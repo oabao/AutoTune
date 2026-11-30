@@ -231,17 +231,22 @@ func main() {
 		}
 	}
 
-	knowledgeSvc := controlplane.NewKnowledgeService()
+	knowledgeSvc := controlplane.NewKnowledgeService(repo)
 	runner.SetKnowledgeService(knowledgeSvc)
 
-	artifactManager := artifact.NewManager(".rsi/artifacts")
+	artifactManager := artifact.NewManager(".rsi/artifacts", repo)
 	runner.SetArtifactManager(artifactManager)
 
 	// 影子评估回放：任务完成后采集可回放工件（Recorder 为 nil 时在线主链路 no-op）。
 	replayRecorder := replay.NewRecorder(artifactManager)
 	runner.SetRecorder(replayRecorder)
 
-	workerManager := worker.NewManager(time.Minute)
+	workerManager := worker.NewManager(time.Minute, repo)
+
+	// 启动重建：在注册 local-worker 之前，从 DB 恢复三包内存态（worker 先标记 OFFLINE 再加载）。
+	// 重建失败仅告警并降级内存态，不阻断启动。
+	hydrateRuntime(knowledgeSvc, artifactManager, workerManager)
+
 	_ = workerManager.Register(&worker.Worker{
 		ID:           "local-worker",
 		Status:       worker.StatusReady,

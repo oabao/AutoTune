@@ -3,18 +3,24 @@ package controlplane
 import (
 	"rsi-platform/internal/knowledge"
 	"rsi-platform/internal/optimizer"
+	"rsi-platform/internal/store"
 )
 
 // KnowledgeService 将优化实验结果沉淀为知识（D05 §11 知识抽取流水线）。
 //
-// MVP 使用进程内 knowledge.Store（重启清空）；生产接 PostgreSQL/向量库见 D05 §9。
+// 可选注入 store.Repository 启用写穿 + 启动 Hydrate；repo 为 nil 时回归纯内存态。
 type KnowledgeService struct {
 	store *knowledge.Store
 }
 
-// NewKnowledgeService 创建知识服务（内存存储）。
-func NewKnowledgeService() *KnowledgeService {
-	return &KnowledgeService{store: knowledge.NewStore()}
+// NewKnowledgeService 创建知识服务。repo 可选（nil 时纯内存）。
+func NewKnowledgeService(repo ...*store.Repository) *KnowledgeService {
+	return &KnowledgeService{store: knowledge.NewStore(repo...)}
+}
+
+// Hydrate 从 DB 全量重建知识缓存（服务启动时调用；失败仅返回 error，由调用方降级）。
+func (s *KnowledgeService) Hydrate() error {
+	return s.store.Hydrate()
 }
 
 // PersistTaskKnowledge 从优化报告抽取知识并写入存储（忽略抽取/写入错误，不阻断主流程）。

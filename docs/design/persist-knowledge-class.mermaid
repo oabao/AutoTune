@@ -1,0 +1,109 @@
+classDiagram
+    direction LR
+
+    class KnowledgeStore {
+        -mu sync.RWMutex
+        -items map~string~*Knowledge
+        -repo *store.Repository
+        +NewStore(repo ...*store.Repository) *Store
+        +Create(k *Knowledge) error
+        +Get(id string) (*Knowledge, error)
+        +List() []*Knowledge
+        +Query(f Filter) []*Knowledge
+        +Deprecate(id string) error
+        +Count() int
+        +Hydrate() error
+    }
+
+    class ArtifactManager {
+        -rootDir string
+        -mu sync.RWMutex
+        -artifacts map~string~*Artifact
+        -repo *store.Repository
+        +NewManager(rootDir string, repo ...*store.Repository) *Manager
+        +Save(experimentID, candidateID string, typ ArtifactType, data []byte) (*Artifact, error)
+        +Get(id string) (*Artifact, error)
+        +List() []*Artifact
+        +ListByExperiment(experimentID string) []*Artifact
+        +Read(id string) ([]byte, error)
+        +Hydrate() error
+    }
+
+    class WorkerManager {
+        -workers map~string~*Worker
+        -leases map~string~*Lease
+        -leaseTTL time.Duration
+        -repo *store.Repository
+        -now func() time.Time
+        +NewManager(leaseTTL time.Duration, repo ...*store.Repository) *Manager
+        +Register(w *Worker) error
+        +Heartbeat(workerID string) error
+        +DetectFailures() []string
+        +Get(workerID string) (*Worker, error)
+        +List() []*Worker
+        +Assign(workerID, jobID string, req Requirements) (*Lease, error)
+        +Hydrate() error
+    }
+
+    class KnowledgeService {
+        -store *knowledge.Store
+        +NewKnowledgeService(repo ...*store.Repository) *KnowledgeService
+        +PersistTaskKnowledge(taskID, language string, report *optimizer.Report)
+        +ListByType(t knowledge.KnowledgeType) []*knowledge.Knowledge
+        +ListAll() []*knowledge.Knowledge
+        +Hydrate() error
+    }
+
+    class Repository {
+        -db *gorm.DB
+        +UpsertKnowledge(row *model.Knowledge) error
+        +ListKnowledge() ([]model.Knowledge, error)
+        +UpdateKnowledgeStatus(id, status string) error
+        +CreateArtifactRecord(row *model.ArtifactRecord) error
+        +ListArtifactRecords() ([]model.ArtifactRecord, error)
+        +UpsertWorker(row *model.WorkerRecord) error
+        +ListWorkers() ([]model.WorkerRecord, error)
+        +MarkWorkersOffline() error
+    }
+
+    class ModelKnowledge {
+        +ID string
+        +KnowledgeType string
+        +Title string
+        +Description string
+        +Scope KnowledgeScope
+        +Evidence KnowledgeEvidence
+        +ConfidenceLevel string
+        +ConfidenceScore float64
+        +Status string
+        +CreatedAt time.Time
+    }
+    class ModelArtifactRecord {
+        +ID string
+        +ExperimentID string
+        +CandidateID string
+        +Type string
+        +Hash string
+        +Size int64
+        +ContentType string
+        +StorageURI string
+        +CreatedAt time.Time
+    }
+    class ModelWorkerRecord {
+        +ID string
+        +Status string
+        +Resources WorkerResources
+        +Capabilities []string
+        +Labels map~string~string
+        +LastHeartbeat time.Time
+        +CreatedAt time.Time
+        +UpdatedAt time.Time
+    }
+
+    KnowledgeService --> KnowledgeStore : 持有
+    KnowledgeStore --> Repository : repo（可选，nil=纯内存）
+    ArtifactManager --> Repository : repo（可选）
+    WorkerManager --> Repository : repo（可选）
+    Repository --> ModelKnowledge : 读写
+    Repository --> ModelArtifactRecord : 读写
+    Repository --> ModelWorkerRecord : 读写

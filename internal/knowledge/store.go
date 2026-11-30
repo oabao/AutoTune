@@ -5,6 +5,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"rsi-platform/internal/store"
 )
 
 // 存储相关错误。
@@ -22,18 +24,26 @@ type Filter struct {
 	Domain   string          // 按领域
 }
 
-// Store 是知识存储（MVP 内存实现；PostgreSQL/ClickHouse/S3/pgvector 属部署层，D05 §9）。
+// Store 是知识存储（内存缓存 + 可选 DB 写穿；DB 为权威、内存为查询缓存）。
 type Store struct {
 	mu    sync.RWMutex
 	items map[string]*Knowledge
+	repo  *store.Repository // 可为 nil（纯内存态）
 }
 
-// NewStore 创建空知识库。
-func NewStore() *Store {
-	return &Store{items: make(map[string]*Knowledge)}
+// NewStore 创建知识库。repo 可选：nil（或不传）时回归纯内存行为。
+func NewStore(repo ...*store.Repository) *Store {
+	s := &Store{items: make(map[string]*Knowledge)}
+	if len(repo) > 0 {
+		s.repo = repo[0]
+	}
+	return s
 }
 
 // Create 校验并保存知识（D05 §3.3 统一元数据 + §17.3 污染防护）。
+//
+// repo==nil 时保持旧语义：重复 ID 返回 ErrKnowledgeExists。
+// repo!=nil 时为严格写穿：先落库（幂等 upsert，重复 ID 覆盖不报错），落库失败不写内存。
 func (s *Store) Create(k *Knowledge) error {
 	if k == nil {
 		return errors.New("knowledge 不能为空")
@@ -47,10 +57,18 @@ func (s *Store) Create(k *Knowledge) error {
 	if k.CreatedAt.IsZero() {
 		k.CreatedAt = time.Now()
 	}
+	// 严格写穿：DB 先于内存，DB 失败不污染内存。
+	if s.repo != nil {
+		if err := s.repo.UpsertKnowledge(knowledgeToModel(k)); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, exists := s.items[k.ID]; exists {
-		return ErrKnowledgeExists
+	if s.repo == nil {
+		if _, exists := s.items[k.ID]; exists {
+			return ErrKnowledgeExists
+		}
 	}
 	// 复制避免外部修改。
 	cp := *k
@@ -104,7 +122,20 @@ func (s *Store) Query(f Filter) []*Knowledge {
 }
 
 // Deprecate 标记知识失效（D05 §13.3：知识失效不删除历史，保留记录）。
+//
+// repo!=nil 时为严格写穿：先落库 status，失败不翻内存。
 func (s *Store) Deprecate(id string) error {
+	s.mu.RLock()
+	_, ok := s.items[id]
+	s.mu.RUnlock()
+	if !ok {
+		return ErrKnowledgeNotFound
+	}
+	if s.repo != nil {
+		if err := s.repo.UpdateKnowledgeStatus(id, string(StatusDeprecated)); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k, ok := s.items[id]

@@ -14,6 +14,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"rsi-platform/internal/store"
 )
 
 // ArtifactType 是 Artifact 类型（D04 §17.1）。
@@ -52,14 +54,19 @@ type Manager struct {
 	rootDir   string
 	mu        sync.RWMutex
 	artifacts map[string]*Artifact
+	repo      *store.Repository // 可为 nil（纯内存索引态）
 }
 
-// NewManager 创建以 rootDir 为存储根的 Artifact Manager。
-func NewManager(rootDir string) *Manager {
-	return &Manager{
+// NewManager 创建以 rootDir 为存储根的 Artifact Manager。repo 可选（nil 时纯内存索引）。
+func NewManager(rootDir string, repo ...*store.Repository) *Manager {
+	m := &Manager{
 		rootDir:   rootDir,
 		artifacts: make(map[string]*Artifact),
 	}
+	if len(repo) > 0 {
+		m.repo = repo[0]
+	}
+	return m
 }
 
 // Save 保存数据并返回 Artifact 元数据（D04 §17.2：记录 hash/size/URI）。
@@ -86,6 +93,13 @@ func (m *Manager) Save(experimentID, candidateID string, typ ArtifactType, data 
 		Size:         int64(len(data)),
 		StorageURI:   uri,
 		CreatedAt:    time.Now(),
+	}
+	// 严格写穿：写文件 → 写 DB 行 → 写内存索引；DB 失败回删已写文件（best-effort 补偿）。
+	if m.repo != nil {
+		if err := m.repo.CreateArtifactRecord(artifactToModel(art)); err != nil {
+			_ = os.Remove(uri)
+			return nil, err
+		}
 	}
 	m.mu.Lock()
 	m.artifacts[id] = art

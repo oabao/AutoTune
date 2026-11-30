@@ -460,3 +460,73 @@ func (r *Repository) ListAuditLogs(limit int) ([]model.AuditLog, error) {
 	err := r.db.Order("created_at DESC").Limit(limit).Find(&list).Error
 	return list, err
 }
+
+// ---- Knowledge（P0：知识库写穿，DB 为权威）----
+
+// UpsertKnowledge 幂等 upsert 知识条目。
+// 冲突(id)时覆盖除 created_at 外的全部字段（重复创建不产生重复行、不报错覆盖）。
+func (r *Repository) UpsertKnowledge(row *model.Knowledge) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"knowledge_type", "title", "description", "scope", "evidence",
+			"confidence_level", "confidence_score", "status",
+		}),
+	}).Create(row).Error
+}
+
+// ListKnowledge 返回全量知识条目（启动 Hydrate 用）。
+func (r *Repository) ListKnowledge() ([]model.Knowledge, error) {
+	var list []model.Knowledge
+	err := r.db.Find(&list).Error
+	return list, err
+}
+
+// UpdateKnowledgeStatus 更新知识的 status（Deprecate 写穿）。
+func (r *Repository) UpdateKnowledgeStatus(id, status string) error {
+	return r.db.Model(&model.Knowledge{}).
+		Where("id = ?", id).
+		Update("status", status).Error
+}
+
+// ---- Artifact（P0：产物索引下沉 DB，文件仍在磁盘）----
+
+// CreateArtifactRecord 新增产物索引行（Save 写穿）。
+func (r *Repository) CreateArtifactRecord(row *model.ArtifactRecord) error {
+	return r.db.Create(row).Error
+}
+
+// ListArtifactRecords 返回全量产物索引（启动 Hydrate 用）。
+func (r *Repository) ListArtifactRecords() ([]model.ArtifactRecord, error) {
+	var list []model.ArtifactRecord
+	err := r.db.Find(&list).Error
+	return list, err
+}
+
+// ---- Worker（P0：注册信息落库，DB 为尽力快照）----
+
+// UpsertWorker 幂等 upsert Worker 注册信息快照。
+// 冲突(id)时更新 status/resources/capabilities/labels/last_heartbeat/updated_at。
+func (r *Repository) UpsertWorker(row *model.WorkerRecord) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"status", "resources", "capabilities", "labels", "last_heartbeat", "updated_at",
+		}),
+	}).Create(row).Error
+}
+
+// ListWorkers 返回全量 Worker 注册名单（启动 Hydrate 用）。
+func (r *Repository) ListWorkers() ([]model.WorkerRecord, error) {
+	var list []model.WorkerRecord
+	err := r.db.Find(&list).Error
+	return list, err
+}
+
+// MarkWorkersOffline 将 DB 中所有非 OFFLINE 的 Worker 置为 OFFLINE（幂等）。
+// 用于重启 Hydrate：进程死后在线性即失效，统一标记后等待重新心跳。
+func (r *Repository) MarkWorkersOffline() error {
+	return r.db.Model(&model.WorkerRecord{}).
+		Where("status <> ?", "OFFLINE").
+		Updates(map[string]interface{}{"status": "OFFLINE", "updated_at": gorm.Expr("now()")}).Error
+}

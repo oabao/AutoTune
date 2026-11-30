@@ -11,6 +11,9 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"rsi-platform/internal/model"
+	"rsi-platform/internal/store"
 )
 
 // WorkerStatus 是 Worker 运行状态（D04 §5.3 心跳 status 字段）。
@@ -72,40 +75,55 @@ type Manager struct {
 	workers  map[string]*Worker
 	leases   map[string]*Lease
 	leaseTTL time.Duration
-	now      func() time.Time // 可注入时钟，便于测试
+	now      func() time.Time  // 可注入时钟，便于测试
+	repo     *store.Repository // 可为 nil（纯内存态）；非 nil 时仅尽力快照，非权威
 }
 
 // NewManager 创建 Worker Manager。leaseTTL 既是租约有效期，也是心跳超时阈值。
-func NewManager(leaseTTL time.Duration) *Manager {
-	return &Manager{
+// repo 可选：nil（或不传）时回归纯内存行为；非 nil 时 Register/Heartbeat 尽力落库快照。
+func NewManager(leaseTTL time.Duration, repo ...*store.Repository) *Manager {
+	m := &Manager{
 		workers:  make(map[string]*Worker),
 		leases:   make(map[string]*Lease),
 		leaseTTL: leaseTTL,
 		now:      time.Now,
 	}
+	if len(repo) > 0 {
+		m.repo = repo[0]
+	}
+	return m
 }
 
 // Register 注册或更新 Worker（幂等，Worker 重启重注册是正常行为）。
+//
+// 内存权威：先写内存保证 liveness；DB 仅尽力快照，快照失败不向调用方返回错误。
 func (m *Manager) Register(w *Worker) error {
 	if w == nil || w.ID == "" {
 		return fmt.Errorf("worker 与 worker id 不能为空")
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	w.LastHeartbeat = m.now()
 	if w.Status == "" {
 		w.Status = StatusReady
 	}
 	m.workers[w.ID] = w
+	var rec *model.WorkerRecord
+	if m.repo != nil {
+		rec = workerToRecord(w)
+	}
+	m.mu.Unlock()
+	m.snapshotWorker(rec)
 	return nil
 }
 
 // Heartbeat 更新 Worker 心跳时间。
+//
+// 内存权威：先更新内存；DB 仅尽力快照。仅对「worker 不存在」返回 ErrWorkerNotFound。
 func (m *Manager) Heartbeat(workerID string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	w, ok := m.workers[workerID]
 	if !ok {
+		m.mu.Unlock()
 		return ErrWorkerNotFound
 	}
 	w.LastHeartbeat = m.now()
@@ -113,6 +131,12 @@ func (m *Manager) Heartbeat(workerID string) error {
 	if w.Status == StatusOffline {
 		w.Status = StatusReady
 	}
+	var rec *model.WorkerRecord
+	if m.repo != nil {
+		rec = workerToRecord(w)
+	}
+	m.mu.Unlock()
+	m.snapshotWorker(rec)
 	return nil
 }
 
@@ -155,11 +179,13 @@ func (m *Manager) ListByCapability(cap string) []*Worker {
 }
 
 // DetectFailures 检测心跳超时的 Worker，将其置为 OFFLINE 并返回其 ID 列表。
+//
+// 内存权威：先标记内存 OFFLINE；对被置离线的 worker 尽力落库快照（失败不返回错误）。
 func (m *Manager) DetectFailures() []string {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := m.now()
 	var offline []string
+	var recs []*model.WorkerRecord
 	for id, w := range m.workers {
 		if w.Status == StatusOffline {
 			continue
@@ -167,9 +193,16 @@ func (m *Manager) DetectFailures() []string {
 		if now.Sub(w.LastHeartbeat) > m.leaseTTL {
 			w.Status = StatusOffline
 			offline = append(offline, id)
+			if m.repo != nil {
+				recs = append(recs, workerToRecord(w))
+			}
 		}
 	}
 	sort.Strings(offline)
+	m.mu.Unlock()
+	for _, rec := range recs {
+		m.snapshotWorker(rec)
+	}
 	return offline
 }
 
