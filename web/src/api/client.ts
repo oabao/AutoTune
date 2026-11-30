@@ -4,6 +4,7 @@
  */
 
 import type {
+  AdapterFilter,
   AdapterInfo,
   AgentEvent,
   ArtifactInfo,
@@ -119,7 +120,24 @@ export const api = {
   listMemberships: (orgId: string) =>
     request<{ memberships: Membership[] }>(`/memberships?org_id=${encodeURIComponent(orgId)}`),
 
-  listAdapters: () => request<{ adapters: AdapterInfo[] }>('/adapters'),
+  listAdapters: (filter?: AdapterFilter) => {
+    const params = new URLSearchParams();
+    if (filter?.type) params.set('type', filter.type);
+    if (filter?.language) params.set('language', filter.language);
+    if (filter?.status) params.set('status', filter.status);
+    const qs = params.toString();
+    return request<{ adapters: AdapterInfo[] }>(`/adapters${qs ? `?${qs}` : ''}`);
+  },
+
+  enableAdapter: (id: string) =>
+    request<{ adapter_id: string; status: string }>(`/adapters/${encodeURIComponent(id)}/enable`, {
+      method: 'POST',
+    }),
+
+  disableAdapter: (id: string) =>
+    request<{ adapter_id: string; status: string }>(`/adapters/${encodeURIComponent(id)}/disable`, {
+      method: 'POST',
+    }),
 
   listAuditLogs: (limit = 200) =>
     request<{ logs: AuditLog[] }>(`/audit-logs?limit=${limit}`),

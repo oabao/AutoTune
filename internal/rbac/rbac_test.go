@@ -46,6 +46,25 @@ func TestUnknownRoleHasNoPermission(t *testing.T) {
 	}
 }
 
+func TestManageAdaptersPermission(t *testing.T) {
+	// 组织管理员拥有全部权限。
+	if !HasPermission(RoleOrgAdmin, ActionManageAdapters) {
+		t.Fatal("organization_admin 应有 manage_adapters 权限")
+	}
+	// project_owner 可启停插件。
+	if !HasPermission(RoleProjectOwner, ActionManageAdapters) {
+		t.Fatal("project_owner 应有 manage_adapters 权限")
+	}
+	// viewer 只读，不能启停插件。
+	if HasPermission(RoleViewer, ActionManageAdapters) {
+		t.Fatal("viewer 不应有 manage_adapters 权限")
+	}
+	// 未知角色无权限。
+	if HasPermission("unknown", ActionManageAdapters) {
+		t.Fatal("未知角色不应有 manage_adapters 权限")
+	}
+}
+
 func TestManageModelsPermission(t *testing.T) {
 	// 组织管理员拥有全部权限。
 	if !HasPermission(RoleOrgAdmin, ActionManageModels) {

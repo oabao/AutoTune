@@ -188,3 +188,74 @@ func TestRegistryResolveDomainByID(t *testing.T) {
 		t.Errorf("未注册应返回 ErrAdapterNotFound，实际 %v", err)
 	}
 }
+
+func TestRegistryStatusLifecycle(t *testing.T) {
+	r := NewRegistry()
+	_ = r.Register(&fakeAdapter{manifest: validManifest("go-adapter")})
+
+	if st, err := r.Status("go-adapter"); err != nil || st != StatusEnabled {
+		t.Fatalf("默认 status 应为 enabled，实际 %s err=%v", st, err)
+	}
+	if err := r.SetStatus("go-adapter", StatusDisabled); err != nil {
+		t.Fatalf("停用失败: %v", err)
+	}
+	if st, _ := r.Status("go-adapter"); st != StatusDisabled {
+		t.Fatalf("status 应为 disabled，实际 %s", st)
+	}
+
+	// 底层访问仍返回停用条目（供详情展示）。
+	if _, err := r.Get("go-adapter"); err != nil {
+		t.Errorf("停用后 Get 仍应返回条目: %v", err)
+	}
+	if _, err := r.GetManifest("go-adapter"); err != nil {
+		t.Errorf("停用后 GetManifest 仍应返回条目: %v", err)
+	}
+	if list := r.List(); len(list) != 1 {
+		t.Errorf("停用后 List 仍应返回全部条目，实际 %d", len(list))
+	}
+
+	// 解析层不再命中 disabled。
+	if got := r.ListByLanguage("go"); len(got) != 0 {
+		t.Errorf("停用后 ListByLanguage 应为空，实际 %d", len(got))
+	}
+
+	// 重新启用恢复。
+	if err := r.SetStatus("go-adapter", StatusEnabled); err != nil {
+		t.Fatalf("启用失败: %v", err)
+	}
+	if got := r.ListByLanguage("go"); len(got) != 1 {
+		t.Errorf("启用后 ListByLanguage 应命中 1 个，实际 %d", len(got))
+	}
+}
+
+func TestRegistrySetStatusInvalid(t *testing.T) {
+	r := NewRegistry()
+	_ = r.Register(&fakeAdapter{manifest: validManifest("go-adapter")})
+	if err := r.SetStatus("go-adapter", AdapterStatus("bogus")); err == nil {
+		t.Errorf("非法状态应报错")
+	}
+}
+
+func TestRegistrySetStatusNotFound(t *testing.T) {
+	r := NewRegistry()
+	if err := r.SetStatus("nope", StatusDisabled); !errors.Is(err, ErrAdapterNotFound) {
+		t.Errorf("未注册应返回 ErrAdapterNotFound，实际 %v", err)
+	}
+}
+
+func TestRegistryResolveExcludesDisabledDomain(t *testing.T) {
+	r := NewRegistry()
+	domain := validManifest("starrocks-adapter")
+	domain.Type = AdapterTypeDomain
+	_ = r.Register(&fakeAdapter{manifest: domain})
+
+	if _, _, err := r.ResolveDomainByID("starrocks-adapter"); err != nil {
+		t.Fatalf("停用前应命中: %v", err)
+	}
+	if err := r.SetStatus("starrocks-adapter", StatusDisabled); err != nil {
+		t.Fatalf("停用失败: %v", err)
+	}
+	if _, _, err := r.ResolveDomainByID("starrocks-adapter"); !errors.Is(err, ErrAdapterNotFound) {
+		t.Errorf("停用后应返回 ErrAdapterNotFound，实际 %v", err)
+	}
+}

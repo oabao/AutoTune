@@ -14,13 +14,14 @@ const (
 
 // 动作（权限点）。
 const (
-	ActionView          = "view"
-	ActionCreateProject = "create_project"
-	ActionCreateProgram = "create_program"
-	ActionCreateTask    = "create_task"
-	ActionApprove       = "approve"
-	ActionViewAudit     = "view_audit"
-	ActionManageModels  = "manage_models" // 管理模型配置（§8.5 模型调用权限）
+	ActionView           = "view"
+	ActionCreateProject  = "create_project"
+	ActionCreateProgram  = "create_program"
+	ActionCreateTask     = "create_task"
+	ActionApprove        = "approve"
+	ActionViewAudit      = "view_audit"
+	ActionManageModels   = "manage_models"   // 管理模型配置（§8.5 模型调用权限）
+	ActionManageAdapters = "manage_adapters" // 管理插件启停（P1 插件治理）
 )
 
 // rolePermissions 角色 → 权限点集合。"*" 表示全部权限。
@@ -29,6 +30,7 @@ var rolePermissions = map[string]map[string]bool{
 	RoleProjectOwner: {
 		ActionCreateProject: true, ActionCreateProgram: true,
 		ActionCreateTask: true, ActionView: true, ActionManageModels: true,
+		ActionManageAdapters: true,
 	},
 	RoleDeveloper: {
 		ActionCreateProgram: true, ActionView: true,
@@ -64,5 +66,6 @@ func AllActions() []string {
 	return []string{
 		ActionView, ActionCreateProject, ActionCreateProgram,
 		ActionCreateTask, ActionApprove, ActionViewAudit, ActionManageModels,
+		ActionManageAdapters,
 	}
 }

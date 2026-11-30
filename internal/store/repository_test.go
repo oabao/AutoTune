@@ -133,6 +133,91 @@ func TestOptimisticLock(t *testing.T) {
 	}
 }
 
+func TestAdapterRegistryUpsertPreservesStatus(t *testing.T) {
+	repo := newTestRepo(t)
+	row := &model.AdapterRegistry{
+		ID: "go-adapter", Name: "Go Adapter", Type: "language", Version: "1.0.0",
+		APIVersion: "1.0", Capabilities: []string{"benchmark"},
+		SupportedTargets: []string{"service"}, SupportedLanguages: []string{"go"},
+	}
+	if err := repo.UpsertAdapterRegistry(row); err != nil {
+		t.Fatalf("首次 upsert 失败: %v", err)
+	}
+	// 停用。
+	if err := repo.UpdateAdapterStatus("go-adapter", "disabled"); err != nil {
+		t.Fatalf("更新 status 失败: %v", err)
+	}
+	// 再次 upsert（元数据变化，status 置零值），不应覆盖 status / created_at。
+	row2 := &model.AdapterRegistry{
+		ID: "go-adapter", Name: "Go Adapter v2", Type: "language", Version: "1.1.0",
+		APIVersion: "1.1", Capabilities: []string{"benchmark", "build"},
+		SupportedTargets: []string{"service"}, SupportedLanguages: []string{"go"},
+	}
+	if err := repo.UpsertAdapterRegistry(row2); err != nil {
+		t.Fatalf("二次 upsert 失败: %v", err)
+	}
+	st, err := repo.GetAdapterStatus("go-adapter")
+	if err != nil || st != "disabled" {
+		t.Fatalf("status 应保持 disabled，实际 %s err=%v", st, err)
+	}
+	var n int64
+	if err := repo.DB().Model(&model.AdapterRegistry{}).Where("id = ?", "go-adapter").Count(&n).Error; err != nil {
+		t.Fatalf("count 失败: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("应只有 1 行，实际 %d", n)
+	}
+	var got model.AdapterRegistry
+	if err := repo.DB().First(&got, "id = ?", "go-adapter").Error; err != nil {
+		t.Fatalf("读取失败: %v", err)
+	}
+	if got.Version != "1.1.0" || got.Name != "Go Adapter v2" {
+		t.Errorf("元数据应已更新，实际 version=%s name=%s", got.Version, got.Name)
+	}
+}
+
+func TestAdapterCapabilityUpsertIdempotent(t *testing.T) {
+	repo := newTestRepo(t)
+	c1 := model.NewAdapterCapability("go-adapter", "benchmark")
+	c2 := model.NewAdapterCapability("go-adapter", "benchmark") // 不同 ID，同 (adapter_id, capability_name)
+	if err := repo.UpsertAdapterCapability(c1); err != nil {
+		t.Fatalf("首次 upsert 失败: %v", err)
+	}
+	if err := repo.UpsertAdapterCapability(c2); err != nil {
+		t.Fatalf("二次 upsert 失败: %v", err)
+	}
+	var n int64
+	if err := repo.DB().Model(&model.AdapterCapability{}).
+		Where("adapter_id = ? AND capability_name = ?", "go-adapter", "benchmark").
+		Count(&n).Error; err != nil {
+		t.Fatalf("count 失败: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("应只有 1 行，实际 %d", n)
+	}
+}
+
+func TestAdapterStatusReadback(t *testing.T) {
+	repo := newTestRepo(t)
+	if _, err := repo.GetAdapterStatus("nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("未落库应返回 ErrNotFound，实际 %v", err)
+	}
+	row := &model.AdapterRegistry{
+		ID: "java-adapter", Name: "Java Adapter", Type: "language", Version: "1.0.0",
+		APIVersion: "1.0", Capabilities: []string{"benchmark"}, SupportedLanguages: []string{"java"},
+	}
+	if err := repo.UpsertAdapterRegistry(row); err != nil {
+		t.Fatalf("upsert 失败: %v", err)
+	}
+	statuses, err := repo.ListAdapterStatuses()
+	if err != nil {
+		t.Fatalf("ListAdapterStatuses 失败: %v", err)
+	}
+	if statuses["java-adapter"] != "enabled" {
+		t.Errorf("默认 status 应为 enabled，实际 %s", statuses["java-adapter"])
+	}
+}
+
 func TestProgramBuildSpecRoundTrip(t *testing.T) {
 	repo := newTestRepo(t)
 	org := model.NewOrganization("契约测试组织")

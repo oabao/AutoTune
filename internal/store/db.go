@@ -43,6 +43,8 @@ var allModels = []interface{}{
 	&model.Evaluation{},
 	&model.Artifact{},
 	&model.Adapter{},
+	&model.AdapterRegistry{},
+	&model.AdapterCapability{},
 	&model.User{},
 	&model.Membership{},
 	&model.AuditLog{},
@@ -60,7 +62,8 @@ func ResetDB(db *gorm.DB) error {
 		"evaluations", "experiment_attempts", "experiments", "candidates",
 		"optimization_tasks", "optimization_goals", "correctness_contracts",
 		"workloads", "program_versions", "programs", "projects", "organizations",
-		"artifacts", "adapters", "audit_logs", "memberships", "users", "model_profiles",
+		"artifacts", "adapters", "adapter_registry", "adapter_capability",
+		"audit_logs", "memberships", "users", "model_profiles",
 	}
 	for _, t := range tables {
 		if err := db.Exec("TRUNCATE TABLE " + t + " CASCADE").Error; err != nil {

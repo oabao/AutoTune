@@ -1,0 +1,72 @@
+sequenceDiagram
+    autonumber
+    participant M as main.go
+    participant B as bootstrap
+    participant AR as adapter.Registry
+    participant AS as AdapterService
+    participant R as store.Repository
+    participant DB as PostgreSQL
+
+    M->>B: Builtins() 注册 6 个内置 Adapter（status=enabled）
+    B-->>M: *adapter.Registry
+    M->>AS: NewAdapterService(areg, repo)
+    M->>AS: SyncFromRegistry()
+
+    alt repo == nil（DB 不可用）
+        AS-->>M: 跳过落库，内存保持全 enabled（降级）
+    else repo 可用
+        loop 每个 manifest（go/python/cpp/java/starrocks/pulsar）
+            AS->>AS: manifestToRegistry(m)
+            AS->>R: UpsertAdapterRegistry(row)（冲突只更新元数据，不覆盖 status）
+            R->>DB: INSERT ... ON CONFLICT(id) DO UPDATE（不含 status/created_at）
+            loop 每个 capability
+                AS->>R: UpsertAdapterCapability(adapter_id, capability_name)（DoNothing）
+            end
+        end
+        AS->>R: ListAdapterStatuses()
+        R->>DB: SELECT id,status FROM adapter_registry
+        DB-->>R: map[id]status
+        loop id→status
+            AS->>AR: SetStatus(id, dbStatus)（DB 覆盖内存态）
+        end
+    end
+
+    Note over M,AS: === 前端启停 + Resolve 缓存失效 ===
+
+    participant FE as 前端插件管理页
+    participant H as main.go handler
+    participant CP as controlplane.Registry
+    participant AU as adminSvc.Audit
+
+    FE->>H: POST /adapters/starrocks-adapter/disable
+    H->>H: RequireAuth + RequirePermission(manage_adapters)
+    H->>AS: SetStatus("starrocks-adapter", disabled)
+    AS->>AR: Status(id) 校验存在
+    alt 不存在
+        AS-->>H: adapter.ErrAdapterNotFound → 404
+    else repo == nil
+        AS-->>H: ErrDBUnavailable → 503
+    else 正常
+        AS->>R: UpdateAdapterStatus(id, "disabled")
+        R->>DB: UPDATE adapter_registry SET status='disabled'
+        AS->>AR: SetStatus(id, disabled)（内存态同步）
+        AS-->>H: nil
+    end
+    H->>CP: InvalidateResolutions()（清空 resolutions）
+    H->>AU: Audit("system","adapter.disable",id,"OK","")
+    H-->>FE: 200 {adapter_id,status:"disabled"}
+
+    Note over FE,AR: === 停用后的 Resolve（缓存已失效，disabled 被排除） ===
+
+    FE->>CP: Discover/Resolve("starrocks")
+    CP->>CP: resolutions 已清空 → 重新解析
+    CP->>AR: ResolveLanguage("cpp")（仅 enabled）
+    AR-->>CP: cpp-adapter（enabled，命中）
+    CP->>AR: ResolveDomainByID("starrocks-adapter")（仅 enabled）
+    alt starrocks-adapter 已 disabled
+        AR-->>CP: ErrAdapterNotFound（被过滤）
+        CP-->>FE: error "解析领域适配器失败: 无可用 Adapter"
+    else 已重新 enable
+        AR-->>CP: starrocks-adapter 实例 + Manifest
+        CP-->>FE: DiscoveryReport（正常）
+    end

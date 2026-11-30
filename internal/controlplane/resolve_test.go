@@ -3,6 +3,7 @@ package controlplane
 import (
 	"testing"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/bootstrap"
 )
 
@@ -93,5 +94,19 @@ func TestResolveCaches(t *testing.T) {
 	}
 	if a != b {
 		t.Errorf("Resolve 应缓存同一 *Resolution 实例")
+	}
+}
+
+func TestInvalidateResolutions(t *testing.T) {
+	r := newRegistryWithBuiltins(t)
+	if _, err := r.Resolve("starrocks"); err != nil {
+		t.Fatalf("Resolve(starrocks) 失败: %v", err)
+	}
+	if err := r.registry.SetStatus("starrocks-adapter", adapter.StatusDisabled); err != nil {
+		t.Fatalf("SetStatus 失败: %v", err)
+	}
+	r.InvalidateResolutions()
+	if _, err := r.Resolve("starrocks"); err == nil {
+		t.Errorf("停用并失效缓存后 Resolve(starrocks) 应报错")
 	}
 }

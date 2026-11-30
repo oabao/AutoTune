@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -150,6 +151,28 @@ func isValidRole(role string) bool {
 	return false
 }
 
+// setAdapterStatus 统一处理 Adapter 启停：落库 + 改内存 → 失效 Resolve 缓存 → 审计。
+//
+// 错误映射：不存在 → 404；DB 不可用 → 503；非法状态 → 400。
+func setAdapterStatus(c *gin.Context, adapterSvc *controlplane.AdapterService, reg *controlplane.Registry, adminSvc *controlplane.AdminService, id string, status adapter.AdapterStatus, action string) {
+	if err := adapterSvc.SetStatus(id, status); err != nil {
+		switch {
+		case errors.Is(err, adapter.ErrAdapterNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "未知 Adapter: " + id})
+		case errors.Is(err, controlplane.ErrDBUnavailable):
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		}
+		return
+	}
+	reg.InvalidateResolutions()
+	if adminSvc != nil {
+		_ = adminSvc.Audit("system", action, id, "OK", "")
+	}
+	c.JSON(http.StatusOK, gin.H{"adapter_id": id, "status": string(status)})
+}
+
 func main() {
 	demoBin, err := buildDemo()
 	if err != nil {
@@ -169,21 +192,21 @@ func main() {
 		persister = controlplane.NewPersister(repo)
 	}
 
-	// 将注册表内的适配器幂等落库，供治理工作台 GET /api/v1/adapters 展示真实注册信息。
+	// 回载已持久化的构建/测试/验证契约（含多检查项正确性契约，D06 §4.6）。
 	if persister != nil {
 		for _, p := range reg.Programs() {
-			adapterType := reg.SourceType(p.ID)
-			if adapterType == "" {
-				adapterType = "binary"
-			}
-			if err := persister.EnsureAdapter(p.ID, adapterType, "1.0", "1.0"); err != nil {
-				log.Printf("适配器落库失败 %s: %v", p.ID, err)
-			}
-			// 回载已持久化的构建/测试/验证契约（含多检查项正确性契约，D06 §4.6）。
 			if spec, err := persister.LoadBuildSpec(p.ID); err == nil && spec != nil {
 				reg.SetBuildSpec(p.ID, spec)
 			}
 		}
+	}
+
+	// P1：Adapter 插件化注册中心（统一数据源 = 内存 manifest + 内存 status）。
+	// 启动时 upsert 元数据快照 + seed capability + 用 DB status 覆盖内存态；
+	// repo 为 nil（DB 不可用）时降级为纯内存态，GET 仍可返回。
+	adapterSvc := controlplane.NewAdapterService(areg, repo)
+	if err := adapterSvc.SyncFromRegistry(); err != nil {
+		log.Printf("适配器注册元数据同步失败: %v", err)
 	}
 
 	strategies := meta.NewRegistry()
@@ -620,18 +643,26 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"memberships": memberships})
 	})
 
-	// 适配器注册列表。
+	// 适配器注册列表（P1：统一数据源 = 内存 manifest + 内存 status，支持 type/language/status 过滤）。
 	api.GET("/adapters", func(c *gin.Context) {
-		if adminSvc == nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
-			return
+		filter := controlplane.AdapterFilter{
+			Type:     c.Query("type"),
+			Language: c.Query("language"),
+			Status:   c.Query("status"),
 		}
-		adapters, err := adminSvc.ListAdapters()
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
+		adapters := adapterSvc.List(filter)
+		if adapters == nil {
+			adapters = []controlplane.AdapterInfo{}
 		}
 		c.JSON(http.StatusOK, gin.H{"adapters": adapters})
+	})
+
+	// 启用/停用 Adapter（P1-4：先落库再改内存 + 失效 Resolve 缓存 + 审计）。
+	api.POST("/adapters/:id/enable", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
+		setAdapterStatus(c, adapterSvc, reg, adminSvc, c.Param("id"), adapter.StatusEnabled, "adapter.enable")
+	})
+	api.POST("/adapters/:id/disable", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
+		setAdapterStatus(c, adapterSvc, reg, adminSvc, c.Param("id"), adapter.StatusDisabled, "adapter.disable")
 	})
 
 	// 审计日志（最近 limit 条）。

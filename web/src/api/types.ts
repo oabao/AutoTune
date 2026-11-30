@@ -232,13 +232,70 @@ export interface Membership {
   created_at: string;
 }
 
+export type AdapterStatus = 'enabled' | 'disabled' | 'error';
+
+export interface DomainOperationInfo {
+  name: string;
+  capability: string;
+  label: string;
+  description: string;
+}
+
+export interface ParameterSchemaInfo {
+  name: string;
+  type: string;
+  description?: string;
+  default?: unknown;
+  minimum?: unknown;
+  maximum?: unknown;
+  enum?: string[];
+  scope?: string;
+  mutability?: string;
+  risk?: string;
+  restart_required?: boolean;
+}
+
+export interface MetricSchemaInfo {
+  name: string;
+  type: string;
+  unit?: string;
+  description?: string;
+  lower_is_better?: boolean;
+}
+
+export interface RuntimeRequirementsInfo {
+  supported_os?: string[];
+  supported_architectures?: string[];
+  tools?: string[];
+  memory_mb?: number;
+  cpu_cores?: number;
+  disk_mb?: number;
+}
+
 export interface AdapterInfo {
-  id: string;
-  adapter_name: string;
-  adapter_type: string;
-  adapter_version: string;
+  adapter_id: string;
+  name: string;
+  type: string;
+  version: string;
   sdk_version: string;
-  status: string;
+  language: string;
+  capability_level: string;
+  capabilities: string[];
+  supported_languages: string[];
+  supported_program_types: string[];
+  domain_operations?: DomainOperationInfo[];
+  parameter_schemas?: ParameterSchemaInfo[];
+  metric_schemas?: MetricSchemaInfo[];
+  runtime_requirements?: RuntimeRequirementsInfo;
+  status: AdapterStatus | string;
+  permissions: string;
+  permission_manifest?: Record<string, unknown>;
+}
+
+export interface AdapterFilter {
+  type?: string;
+  language?: string;
+  status?: string;
 }
 
 export interface AuditLog {

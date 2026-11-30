@@ -25,6 +25,7 @@ type RuntimeInfo struct {
 type adapterEntry struct {
 	manifest *Manifest
 	adapter  Adapter
+	status   AdapterStatus // 默认 enabled（P1 状态机）
 }
 
 // Registry 维护 Adapter 的注册、版本、能力与兼容性（D03 §10）。
@@ -53,12 +54,14 @@ func (r *Registry) Register(a Adapter) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	status := StatusEnabled
 	if existing, ok := r.entries[m.AdapterID]; ok {
 		if existing.manifest.Version == m.Version {
 			return ErrAdapterExists
 		}
+		status = existing.status // 同 ID 升级时保留既有状态
 	}
-	r.entries[m.AdapterID] = adapterEntry{manifest: m, adapter: a}
+	r.entries[m.AdapterID] = adapterEntry{manifest: m, adapter: a, status: status}
 	return nil
 }
 
@@ -84,6 +87,33 @@ func (r *Registry) GetManifest(adapterID string) (*Manifest, error) {
 	return e.manifest, nil
 }
 
+// SetStatus 幂等设置 Adapter 状态（校验合法性 + 存在性）。
+func (r *Registry) SetStatus(adapterID string, status AdapterStatus) error {
+	if !IsValidStatus(string(status)) {
+		return fmt.Errorf("invalid adapter status: %q", status)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[adapterID]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrAdapterNotFound, adapterID)
+	}
+	e.status = status
+	r.entries[adapterID] = e
+	return nil
+}
+
+// Status 返回 Adapter 当前状态。
+func (r *Registry) Status(adapterID string) (AdapterStatus, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	e, ok := r.entries[adapterID]
+	if !ok {
+		return "", fmt.Errorf("%w: %s", ErrAdapterNotFound, adapterID)
+	}
+	return e.status, nil
+}
+
 // List 返回所有已注册 Adapter 的 Manifest（按 AdapterID 排序保证确定性）。
 func (r *Registry) List() []*Manifest {
 	r.mu.RLock()
@@ -100,45 +130,52 @@ func (r *Registry) List() []*Manifest {
 	return out
 }
 
-// ListByLanguage 返回支持指定语言的 Adapter Manifest。
+// ListByLanguage 返回支持指定语言且处于 enabled 状态的 Adapter Manifest。
 func (r *Registry) ListByLanguage(lang string) []*Manifest {
-	return filterManifests(r.List(), func(m *Manifest) bool {
-		return m.SupportsLanguage(lang)
-	})
+	entries := r.listEnabledEntries()
+	out := make([]*Manifest, 0, len(entries))
+	for _, e := range entries {
+		if e.manifest.SupportsLanguage(lang) {
+			out = append(out, e.manifest)
+		}
+	}
+	return out
 }
 
-// ListByCapability 返回声明了指定能力的 Adapter Manifest。
+// ListByCapability 返回声明了指定能力且处于 enabled 状态的 Adapter Manifest。
 func (r *Registry) ListByCapability(cap string) []*Manifest {
-	return filterManifests(r.List(), func(m *Manifest) bool {
-		return m.SupportsCapability(cap)
-	})
+	entries := r.listEnabledEntries()
+	out := make([]*Manifest, 0, len(entries))
+	for _, e := range entries {
+		if e.manifest.SupportsCapability(cap) {
+			out = append(out, e.manifest)
+		}
+	}
+	return out
 }
 
-// ListByType 返回指定类型（generic/language/domain）的 Adapter Manifest。
+// ListByType 返回指定类型（generic/language/domain）且处于 enabled 状态的 Adapter Manifest。
 func (r *Registry) ListByType(t AdapterType) []*Manifest {
-	return filterManifests(r.List(), func(m *Manifest) bool {
-		return m.Type == t
-	})
+	entries := r.listEnabledEntries()
+	out := make([]*Manifest, 0, len(entries))
+	for _, e := range entries {
+		if e.manifest.Type == t {
+			out = append(out, e.manifest)
+		}
+	}
+	return out
 }
 
 // ResolveLanguage 按归一化语言选择唯一的 Language Adapter（实例 + Manifest）。
 // 无匹配返回 ErrAdapterNotFound。
 func (r *Registry) ResolveLanguage(lang string) (Adapter, *Manifest, error) {
 	key := CanonicalLanguage(lang)
-	r.mu.RLock()
-	ids := make([]string, 0, len(r.entries))
-	for id := range r.entries {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
 	var matches []adapterEntry
-	for _, id := range ids {
-		e := r.entries[id]
+	for _, e := range r.listEnabledEntries() {
 		if e.manifest.Type == AdapterTypeLanguage && e.manifest.Language == key {
 			matches = append(matches, e)
 		}
 	}
-	r.mu.RUnlock()
 	if len(matches) == 0 {
 		return nil, nil, fmt.Errorf("%w: language %q", ErrAdapterNotFound, key)
 	}
@@ -157,17 +194,29 @@ func (r *Registry) ResolveDomainByID(adapterID string) (Adapter, *Manifest, erro
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: %s", ErrAdapterNotFound, adapterID)
 	}
+	if e.status != StatusEnabled {
+		return nil, nil, fmt.Errorf("%w: %s", ErrAdapterNotFound, adapterID)
+	}
 	if e.manifest.Type != AdapterTypeDomain {
 		return nil, nil, fmt.Errorf("%w: %s 不是 domain 类型（type=%s）", ErrAdapterNotFound, adapterID, e.manifest.Type)
 	}
 	return e.adapter, e.manifest, nil
 }
 
-func filterManifests(list []*Manifest, pred func(*Manifest) bool) []*Manifest {
-	out := make([]*Manifest, 0, len(list))
-	for _, m := range list {
-		if pred(m) {
-			out = append(out, m)
+// listEnabledEntries 返回全部 status == enabled 的条目（按 AdapterID 排序保证确定性）。
+// 解析层（ListBy*/ResolveLanguage/ResolveDomainByID）只基于 enabled 条目，停用即排除。
+func (r *Registry) listEnabledEntries() []adapterEntry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.entries))
+	for id := range r.entries {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]adapterEntry, 0, len(ids))
+	for _, id := range ids {
+		if r.entries[id].status == StatusEnabled {
+			out = append(out, r.entries[id])
 		}
 	}
 	return out

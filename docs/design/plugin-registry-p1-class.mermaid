@@ -1,0 +1,94 @@
+classDiagram
+    class AdapterStatus {
+        <<enumeration>>
+        enabled
+        disabled
+        error
+    }
+    class adapterEntry {
+        +Manifest manifest
+        +Adapter adapter
+        +AdapterStatus status
+    }
+    class adapter_Registry {
+        -map~string~adapterEntry entries
+        +Register(a) error
+        +Get(id) Adapter
+        +GetManifest(id) *Manifest
+        +List() []*Manifest
+        +ListByLanguage(lang) []*Manifest
+        +ListByCapability(cap) []*Manifest
+        +ListByType(t) []*Manifest
+        +ResolveLanguage(lang) (Adapter,*Manifest,error)
+        +ResolveDomainByID(id) (Adapter,*Manifest,error)
+        +SetStatus(id, status) error
+        +Status(id) AdapterStatus
+    }
+    class controlplane_Registry {
+        -registry *adapter.Registry
+        -resolutions map~string~Resolution
+        +Resolve(programID) *Resolution
+        +InvalidateResolutions()
+    }
+    class AdapterService {
+        -areg *adapter.Registry
+        -repo *store.Repository
+        +List(filter) []AdapterInfo
+        +Get(id) *AdapterInfo
+        +SetStatus(id, status) error
+        +SyncFromRegistry() error
+    }
+    class AdapterInfo {
+        +adapter_id string
+        +type string
+        +version string
+        +sdk_version string
+        +language string
+        +capabilities []string
+        +supported_languages []string
+        +supported_program_types []string
+        +domain_operations []DomainOperation
+        +status string
+        +permissions string
+    }
+    class AdapterRegistryModel {
+        +ID string
+        +Name string
+        +Type string
+        +Version string
+        +APIVersion string
+        +Capabilities []string
+        +SupportedTargets []string
+        +SupportedLanguages []string
+        +PermissionManifest map
+        +Status string
+        +CreatedAt time
+        +UpdatedAt time
+    }
+    class AdapterCapabilityModel {
+        +ID string
+        +AdapterID string
+        +CapabilityName string
+        +InputSchema map
+        +OutputSchema map
+        +SupportedVersions []string
+        +Constraints map
+    }
+    class Repository {
+        +UpsertAdapterRegistry(row) error
+        +GetAdapterStatus(id) (string,error)
+        +ListAdapterStatuses() map
+        +UpdateAdapterStatus(id,status) error
+        +UpsertAdapterCapability(row) error
+    }
+
+    adapter_Registry "1" *-- "0..*" adapterEntry
+    adapterEntry --> AdapterStatus
+    controlplane_Registry o-- adapter_Registry : 唯一事实源
+    AdapterService o-- adapter_Registry : manifest + runtime status
+    AdapterService o-- Repository : 持久化状态
+    AdapterService ..> AdapterInfo : 产出
+    AdapterService ..> AdapterRegistryModel : manifestToRegistry
+    AdapterService ..> AdapterCapabilityModel : manifestToCapabilities
+    Repository ..> AdapterRegistryModel
+    Repository ..> AdapterCapabilityModel

@@ -76,6 +76,7 @@ const NAV_GROUPS: MenuProps['items'] = [
       { key: '/governance/approvals', label: '审批 Approvals' },
       { key: '/governance/policies', label: '策略 Policies' },
       { key: '/governance/audit-logs', label: '审计日志 Audit Logs' },
+      { key: '/governance/adapters', label: '插件管理 Plugins' },
     ],
   },
   {

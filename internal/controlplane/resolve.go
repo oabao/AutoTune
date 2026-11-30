@@ -53,6 +53,16 @@ func (r *Registry) Resolve(programID string) (*Resolution, error) {
 	return res, nil
 }
 
+// InvalidateResolutions 清空 Resolve 缓存；Adapter 状态变更后由调用方触发。
+//
+// 一个 Adapter 状态变化会同时影响多个程序（如停用 cpp-adapter 影响 cpp-demo 与 starrocks），
+// 且缓存 map 极小（≤6 项），故全量清空最简单可靠，不做按 key 精准失效。
+func (r *Registry) InvalidateResolutions() {
+	r.resolveMu.Lock()
+	defer r.resolveMu.Unlock()
+	r.resolutions = make(map[string]*Resolution)
+}
+
 // Adapter 返回程序生命周期主 Adapter（不再 switch；domain 优先，否则 language）。
 func (r *Registry) Adapter(programID string) adapter.Adapter {
 	res, err := r.Resolve(programID)

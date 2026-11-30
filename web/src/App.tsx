@@ -23,6 +23,7 @@ import QuotasPage from './pages/resources/QuotasPage';
 import ArtifactStoragePage from './pages/resources/ArtifactStoragePage';
 import ApprovalsPage from './pages/governance/ApprovalsPage';
 import AuditLogsPage from './pages/governance/AuditLogsPage';
+import PluginRegistryPage from './pages/governance/PluginRegistryPage';
 
 export default function App() {
   return (
@@ -48,6 +49,7 @@ export default function App() {
         <Route path="/governance/approvals" element={<ApprovalsPage />} />
         <Route path="/governance/policies" element={<MetaStrategiesPage />} />
         <Route path="/governance/audit-logs" element={<AuditLogsPage />} />
+        <Route path="/governance/adapters" element={<PluginRegistryPage />} />
         <Route path="/governance" element={<Navigate to="/governance/approvals" replace />} />
         <Route path="/admin/models" element={<ModelProfilesPage />} />
         <Route path="/admin/organizations" element={<OrganizationsPage />} />

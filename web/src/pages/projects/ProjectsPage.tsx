@@ -45,7 +45,7 @@ export default function ProjectsPage() {
 
   const adaptersQuery = useQuery({
     queryKey: ['adapters'],
-    queryFn: api.listAdapters,
+    queryFn: () => api.listAdapters(),
     enabled: activeTab === 'adapters',
   });
 
@@ -126,11 +126,19 @@ export default function ProjectsPage() {
   ];
 
   const adapterColumns = [
-    { title: '名称', dataIndex: 'adapter_name', render: (n: string) => <Text strong>{n}</Text> },
-    { title: '类型', dataIndex: 'adapter_type', render: (t: string) => <Tag>{t}</Tag> },
     {
-      title: '适配器版本',
-      dataIndex: 'adapter_version',
+      title: '适配器 ID',
+      dataIndex: 'adapter_id',
+      render: (n: string) => (
+        <Text className="mono" strong>
+          {n}
+        </Text>
+      ),
+    },
+    { title: '类型', dataIndex: 'type', render: (t: string) => <Tag>{t}</Tag> },
+    {
+      title: '版本',
+      dataIndex: 'version',
       render: (v: string) => <Text className="mono">{v}</Text>,
     },
     {
@@ -141,8 +149,10 @@ export default function ProjectsPage() {
     {
       title: '状态',
       dataIndex: 'status',
-      width: 140,
-      render: (s: string) => <Tag color={s === 'REGISTERED' ? 'green' : 'default'}>{s}</Tag>,
+      width: 120,
+      render: (s: string) => (
+        <Tag color={s === 'enabled' ? 'green' : s === 'disabled' ? 'default' : 'red'}>{s}</Tag>
+      ),
     },
   ];
 
@@ -228,7 +238,7 @@ export default function ProjectsPage() {
             children: (
               <Card>
                 <Table
-                  rowKey="id"
+                  rowKey="adapter_id"
                   loading={adaptersQuery.isLoading}
                   columns={adapterColumns}
                   dataSource={adapters}

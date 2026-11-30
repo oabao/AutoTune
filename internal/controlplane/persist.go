@@ -137,6 +137,9 @@ func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
 // ---- 幂等 ensure 方法（固定 ID，先查后建）----
 
 // EnsureAdapter 幂等注册适配器（固定 ID "adp_"+name），供治理工作台展示真实注册信息。
+//
+// Deprecated: P1 起改用 adapter_registry 表与 AdapterService（统一数据源为内存 adapter.Registry）。
+// 该方法保留以兼容旧 adapters 表与既有测试，勿再从 main.go 调用。
 func (p *Persister) EnsureAdapter(name, adapterType, version, sdkVersion string) error {
 	id := "adp_" + name
 	if _, err := p.repo.GetAdapter(id); err == nil {

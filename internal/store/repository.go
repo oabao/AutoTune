@@ -377,6 +377,62 @@ func (r *Repository) ListAdapters() ([]model.Adapter, error) {
 	return list, err
 }
 
+// ---- AdapterRegistry / AdapterCapability（P1 插件注册中心落表，对齐 §14）----
+
+// UpsertAdapterRegistry 幂等 upsert 插件注册元数据。
+// 冲突(id)时只更新元数据列，绝不覆盖 status / created_at。
+func (r *Repository) UpsertAdapterRegistry(row *model.AdapterRegistry) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"name", "type", "version", "api_version", "artifact_uri",
+			"capabilities", "supported_targets", "supported_languages",
+			"permission_manifest", "updated_at",
+		}),
+	}).Create(row).Error
+}
+
+// GetAdapterStatus 返回持久化 status；无记录返回 ErrNotFound。
+func (r *Repository) GetAdapterStatus(id string) (string, error) {
+	var row model.AdapterRegistry
+	if err := r.db.First(&row, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	return row.Status, nil
+}
+
+// ListAdapterStatuses 一次加载全部 id→status。
+func (r *Repository) ListAdapterStatuses() (map[string]string, error) {
+	var rows []model.AdapterRegistry
+	if err := r.db.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(rows))
+	for _, row := range rows {
+		out[row.ID] = row.Status
+	}
+	return out, nil
+}
+
+// UpdateAdapterStatus 更新持久化 status。
+func (r *Repository) UpdateAdapterStatus(id, status string) error {
+	return r.db.Model(&model.AdapterRegistry{}).
+		Where("id = ?", id).
+		Updates(map[string]interface{}{"status": status, "updated_at": gorm.Expr("now()")}).Error
+}
+
+// UpsertAdapterCapability 幂等 seed 能力行。
+// 冲突(adapter_id, capability_name)时 DoNothing（不覆盖 P2 增量 Schema/约束）。
+func (r *Repository) UpsertAdapterCapability(row *model.AdapterCapability) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "adapter_id"}, {Name: "capability_name"}},
+		DoNothing: true,
+	}).Create(row).Error
+}
+
 // ---- AuditLog ----
 
 func (r *Repository) ListAuditLogs(limit int) ([]model.AuditLog, error) {
