@@ -1,0 +1,29 @@
+sequenceDiagram
+    participant Adapter as cppadapter / javaadapter
+    participant PM as ParseModel
+    participant R as parseModelAST
+    participant SP as CppSymbolParser / JavaSymbolParser
+    participant TS as gotreesitter Parser
+    participant RX as parseFunctions + parseDependencies（正则兜底）
+
+    Adapter->>PM: ParseModel(src, CppLang/JavaLang, programID, file)
+    PM->>R: lang ∈ {cpp, java}？
+    alt cpp / java
+        R->>SP: newSymbolParser(lang).Parse(src)
+        SP->>TS: parser.Parse([]byte(src))
+        TS-->>SP: Tree（root node）
+        SP->>SP: 遍历 AST：函数/类/命名空间/依赖/调用
+        SP-->>R: *SymbolTable
+        alt 无 error 且 !HasError 且 (函数数>0 或 正则函数数==0)
+            R->>R: SymbolTable → ProgramModel（ParseEngine=ast）
+            R-->>PM: model(ast)
+        else 解析失败 / 语法错误 / 疑似漏提取
+            R->>RX: parseFunctions + parseDependencies（现有正则）
+            RX-->>R: 正则结果
+            R-->>PM: model(ParseEngine=regex)
+        end
+    else go / python
+        PM->>RX: parseFunctions + parseDependencies
+        RX-->>PM: 正则结果（ParseEngine=regex）
+    end
+    PM-->>Adapter: ProgramModel（函数 + 归属 + 调用 + 依赖 + parse_engine）

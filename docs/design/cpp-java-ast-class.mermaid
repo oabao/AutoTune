@@ -1,0 +1,92 @@
+classDiagram
+    class SymbolParser {
+        <<interface>>
+        +Parse(src string) (*SymbolTable, error)
+    }
+
+    class SymbolTable {
+        +Functions []FunctionSym
+        +Classes []ClassSym
+        +Namespaces []string
+        +Dependencies []Dependency
+    }
+
+    class FunctionSym {
+        +Name string
+        +QualifiedName string
+        +Owner string
+        +LineStart int
+        +LineEnd int
+        +StartByte int
+        +EndByte int
+        +BodyStartByte int
+        +BodyEndByte int
+        +Calls []string
+    }
+
+    class ClassSym {
+        +Name string
+        +QualifiedName string
+        +Kind string
+        +LineStart int
+        +LineEnd int
+    }
+
+    class CppSymbolParser {
+        -lang *gotreesitter.Language
+        +Parse(src string) (*SymbolTable, error)
+    }
+
+    class JavaSymbolParser {
+        -lang *gotreesitter.Language
+        +Parse(src string) (*SymbolTable, error)
+    }
+
+    class ProgramModel {
+        +ProgramID string
+        +Language string
+        +ParseEngine string
+        +Modules []Module
+        +Classes []Class
+        +Namespaces []string
+        +Dependencies []Dependency
+    }
+
+    class Function {
+        +Name string
+        +QualifiedName string
+        +Owner string
+        +File string
+        +LineStart int
+        +LineEnd int
+        +Calls []string
+    }
+
+    class Module {
+        +Name string
+        +Functions []Function
+    }
+
+    class Class {
+        +Name string
+        +QualifiedName string
+        +Kind string
+        +LineStart int
+        +LineEnd int
+    }
+
+    class Dependency {
+        +Name string
+        +Version string
+    }
+
+    SymbolParser <|.. CppSymbolParser
+    SymbolParser <|.. JavaSymbolParser
+    SymbolParser --> SymbolTable : returns
+    SymbolTable *-- FunctionSym
+    SymbolTable *-- ClassSym
+    SymbolTable *-- Dependency
+    ProgramModel *-- Module
+    ProgramModel *-- Class
+    ProgramModel *-- Dependency
+    Module *-- Function
