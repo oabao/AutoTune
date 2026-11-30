@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a0e1a"/>
+      <stop offset="0.5" stop-color="#0d1226"/>
+      <stop offset="1" stop-color="#0a0f20"/>
+    </linearGradient>
+    <linearGradient id="gCore" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="gL1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <linearGradient id="gL2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="gL3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f472b6"/>
+      <stop offset="1" stop-color="#db2777"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3b82f6" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#3b82f6" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="560" fill="url(#bg)"/>
+  <ellipse cx="480" cy="290" rx="330" ry="300" fill="url(#glow)" filter="url(#blur)"/>
+
+  <text x="480" y="58" text-anchor="middle" font-size="30" font-weight="600" fill="#e5eaf5">RSI 递归自我改进闭环</text>
+  <text x="480" y="88" text-anchor="middle" font-size="15" fill="#8b95b3">Recursive Self-Improvement — 优化的对象不只是程序，更是优化本身</text>
+
+  <g transform="translate(340 245)">
+    <rect x="-100" y="-100" width="200" height="200" rx="24" fill="url(#gCore)"/>
+    <text x="0" y="-30" text-anchor="middle" font-size="21" font-weight="600" fill="#ffffff">RSI Core</text>
+    <text x="0" y="-4" text-anchor="middle" font-size="13" fill="#e0e7ff">多 Agent 协作中枢</text>
+    <text x="0" y="20" text-anchor="middle" font-size="13" fill="#e0e7ff">优化 · 决策 · 反思</text>
+  </g>
+
+  <g>
+    <rect x="60" y="120" width="200" height="86" rx="14" fill="#0f1629" stroke="url(#gL1)" stroke-width="1.5"/>
+    <circle cx="90" cy="152" r="4" fill="#22d3ee"/>
+    <text x="104" y="149" font-size="14" font-weight="600" fill="#22d3ee">L1 优化目标程序</text>
+    <text x="80" y="176" font-size="12.5" fill="#aab3cc">降低 CPU / 内存 / IO / 时延</text>
+    <text x="80" y="193" font-size="12.5" fill="#aab3cc">在正确性约束下持续降本</text>
+  </g>
+
+  <g>
+    <rect x="60" y="360" width="200" height="86" rx="14" fill="#0f1629" stroke="url(#gL2)" stroke-width="1.5"/>
+    <circle cx="90" cy="392" r="4" fill="#a78bfa"/>
+    <text x="104" y="389" font-size="14" font-weight="600" fill="#a78bfa">L2 优化优化策略</text>
+    <text x="80" y="416" font-size="12.5" fill="#aab3cc">沉淀决策与实验方法</text>
+    <text x="80" y="433" font-size="12.5" fill="#aab3cc">让「如何调优」不断进化</text>
+  </g>
+
+  <g>
+    <rect x="700" y="240" width="200" height="86" rx="14" fill="#0f1629" stroke="url(#gL3)" stroke-width="1.5"/>
+    <circle cx="730" cy="272" r="4" fill="#f472b6"/>
+    <text x="744" y="269" font-size="14" font-weight="600" fill="#f472b6">L3 递归自我改进</text>
+    <text x="720" y="296" font-size="12.5" fill="#aab3cc">历史经验反哺平台自身</text>
+    <text x="720" y="313" font-size="12.5" fill="#aab3cc">提升分析效率与能力</text>
+  </g>
+
+  <path d="M260 290 C300 210 300 163 260 163" fill="none" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M260 290 C300 370 300 403 260 403" fill="none" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M440 290 C560 290 620 283 700 283" fill="none" stroke="#f472b6" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <path d="M900 283 C930 283 930 460 300 460 C130 460 90 410 70 250 C65 190 80 150 120 130" fill="none" stroke="#8b95b3" stroke-width="1.5" stroke-dasharray="5 5" marker-end="url(#arrow)"/>
+  <text x="930" y="470" font-size="12.5" fill="#8b95b3">反馈回流 · 知识沉淀</text>
+</svg>
