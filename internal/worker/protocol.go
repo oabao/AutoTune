@@ -1,0 +1,34 @@
+// Worker 控制协议 HTTP JSON 契约（版本化 /api/v1，设计 §3.2）。
+//
+// register / heartbeat 的请求响应在此定义；claim / result 的领域类型
+// （ClaimResponse / ResultReport / ResultAck）定义于 job.go，因为它们是
+// Dispatcher 的直接输入输出。
+package worker
+
+// RegisterRequest 是 POST /api/v1/workers/register 的请求体。
+type RegisterRequest struct {
+	WorkerID     string            `json:"worker_id"`
+	Resources    Resources         `json:"resources"`
+	Capabilities []string          `json:"capabilities"`
+	Labels       map[string]string `json:"labels"`
+}
+
+// RegisterResponse 是 register 端点的响应。
+type RegisterResponse struct {
+	Status          string `json:"status"`
+	WorkerID        string `json:"worker_id"`
+	LeaseTTLSeconds int    `json:"lease_ttl_seconds"`
+}
+
+// HeartbeatRequest 是 POST /api/v1/workers/{worker_id}/heartbeat 的请求体。
+// resources 可选，用于刷新 worker 资源占用。
+type HeartbeatRequest struct {
+	Resources *Resources `json:"resources,omitempty"`
+}
+
+// HeartbeatResponse 是 heartbeat 端点的响应。
+type HeartbeatResponse struct {
+	Status          string   `json:"status"`
+	WorkerID        string   `json:"worker_id"`
+	RenewedLeaseIDs []string `json:"renewed_lease_ids"`
+}

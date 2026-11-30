@@ -19,20 +19,41 @@ type Report struct {
 	ClassificationCount map[string]int        `json:"classification_count"`
 }
 
+// BenchRunner 是「候选评价执行」的 seam：由 controlplane 注入分布式分发实现，
+// 默认（nil）走进程内 benchmark.Engine.RunBenchmark。optimizer 不 import worker，
+// 接口只用 adapter/benchmark 类型，保持依赖方向干净。
+type BenchRunner interface {
+	Run(actx *adapter.Context, spec benchmark.RunSpec) (*benchmark.BenchmarkResult, error)
+}
+
 // Engine 是 Optimization Engine 编排（D02 §6.2 协作流程的规则化实现）。
 type Engine struct {
-	adapter   adapter.Adapter
-	benchmark *benchmark.Engine
-	searcher  Searcher
-	workload  benchmark.Workload
-	spec      benchmark.RunSpec
-	store     *knowledge.Store // 可选：实验后自动沉淀知识
-	observer  Observer         // 可选：进度事件观察者
+	adapter     adapter.Adapter
+	benchmark   *benchmark.Engine
+	searcher    Searcher
+	workload    benchmark.Workload
+	spec        benchmark.RunSpec
+	store       *knowledge.Store // 可选：实验后自动沉淀知识
+	observer    Observer         // 可选：进度事件观察者
+	benchRunner BenchRunner      // 可选：候选评价分布式执行 seam（nil=进程内）
 }
 
 // NewEngine 创建优化引擎。
 func NewEngine(a adapter.Adapter, be *benchmark.Engine, s Searcher, wl benchmark.Workload, spec benchmark.RunSpec) *Engine {
 	return &Engine{adapter: a, benchmark: be, searcher: s, workload: wl, spec: spec}
+}
+
+// SetBenchRunner 注入候选评价执行 seam（分布式分发）；nil 表示进程内执行。
+func (e *Engine) SetBenchRunner(br BenchRunner) {
+	e.benchRunner = br
+}
+
+// runCandidate 执行一次候选评价：有 benchRunner 走注入通道，否则进程内。
+func (e *Engine) runCandidate(actx *adapter.Context) (*benchmark.BenchmarkResult, error) {
+	if e.benchRunner != nil {
+		return e.benchRunner.Run(actx, e.spec)
+	}
+	return e.benchmark.RunBenchmark(e.adapter, actx, e.workload, e.spec)
 }
 
 // SetKnowledgeStore 注入知识库，使实验完成后自动沉淀知识（D05 §11，plan.md §10.3）。
@@ -99,7 +120,7 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			continue
 		}
 		// 执行 Benchmark（多轮 + 正确性前后检查）。
-		res, err := e.benchmark.RunBenchmark(e.adapter, actx, e.workload, e.spec)
+		res, err := e.runCandidate(actx)
 		if err != nil {
 			continue // 基础设施失败，跳过该候选
 		}

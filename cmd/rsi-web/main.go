@@ -243,6 +243,19 @@ func main() {
 
 	workerManager := worker.NewManager(time.Minute, repo)
 
+	// 分布式分发通道：在 worker.Manager（调度权威）之上叠加 Job 队列 + 租约连通 + 结果回写。
+	dispatcher := worker.NewDispatcher(workerManager)
+
+	// 周期故障检测 + 过期 lease 重排（w 掉线后由其在线 worker 接管，设计 §4.2）。
+	go func() {
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			_ = workerManager.DetectFailures()
+			_ = dispatcher.RequeueExpiredJobs()
+		}
+	}()
+
 	// 启动重建：在注册 local-worker 之前，从 DB 恢复三包内存态（worker 先标记 OFFLINE 再加载）。
 	// 重建失败仅告警并降级内存态，不阻断启动。
 	hydrateRuntime(knowledgeSvc, artifactManager, workerManager)
@@ -266,6 +279,8 @@ func main() {
 
 	// 优化任务实验执行经 Worker 调度（领取/租约/归还/故障检测，D04 §16.3）。
 	runner.SetWorkerScheduler(workerManager, "local-worker")
+	// 候选评价接入分布式分发通道（有在线远端 worker 走远程，否则进程内回退）。
+	runner.SetDispatcher(dispatcher)
 
 	// 影子回放执行器（P0 规则化回放进程内同步执行，独立 worker 池预置、P1 LLM 回放才真正消费）。
 	replayWorkerManager := worker.NewManager(time.Minute)
@@ -353,6 +368,9 @@ func main() {
 	}
 
 	api := r.Group("/api/v1")
+
+	// worker 控制协议（register/heartbeat/claim/result + 只读 jobs/workers 视图）。
+	controlplane.NewWorkerHandler(workerManager, dispatcher, os.Getenv("RSI_WORKER_TOKEN")).Register(api)
 
 	// 平台配置（LLM 模式与各角色模型，不含密钥）。
 	api.GET("/config", func(c *gin.Context) {

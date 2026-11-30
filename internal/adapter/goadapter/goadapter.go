@@ -43,6 +43,15 @@ func New() *GoAdapter {
 // Describe 返回 Go Adapter 的 Manifest（能力声明）。
 func (g *GoAdapter) Describe() *adapter.Manifest { return g.manifest }
 
+// SetSandboxLimits 注入 sandbox 限制（供分布式 worker 应用 JobSpec.SandboxLimits）。
+// 应在 adapter 并发使用前配置；TimeoutSeconds<=0 时回退默认 30s。
+func (g *GoAdapter) SetSandboxLimits(l sandbox.Limits) {
+	if l.TimeoutSeconds <= 0 {
+		l.TimeoutSeconds = 30
+	}
+	g.sandbox = sandbox.NewSandbox(l)
+}
+
 // Discover 发现程序结构、版本和运行环境（检测 go.mod）。
 func (g *GoAdapter) Discover(ctx *adapter.Context) (*adapter.Result, error) {
 	if ctx == nil || strings.TrimSpace(ctx.WorkDir) == "" {

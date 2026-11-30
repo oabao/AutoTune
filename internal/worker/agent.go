@@ -1,0 +1,161 @@
+// rsi-worker 主循环：注册 -> 心跳 loop -> claim loop -> 执行 -> 回传结果。
+package worker
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"runtime"
+	"time"
+
+	"rsi-platform/internal/adapter"
+)
+
+// AgentConfig 是 worker Agent 的配置。
+type AgentConfig struct {
+	ServerURL         string
+	WorkerID          string
+	Token             string
+	Resources         Resources
+	Capabilities      []string
+	Labels            map[string]string
+	HeartbeatInterval time.Duration
+	PollInterval      time.Duration
+	ResolveAdapter    func(adapterID string) (adapter.Adapter, error)
+}
+
+// Agent 是 rsi-worker 进程的主循环封装。
+type Agent struct {
+	cfg    AgentConfig
+	client *Client
+	exec   *Executor
+}
+
+// NewAgent 创建 Agent，并补齐默认值（心跳 10s、轮询 2s、资源 runtime.NumCPU() 兜底）。
+func NewAgent(cfg AgentConfig) *Agent {
+	if cfg.HeartbeatInterval <= 0 {
+		cfg.HeartbeatInterval = 10 * time.Second
+	}
+	if cfg.PollInterval <= 0 {
+		cfg.PollInterval = 2 * time.Second
+	}
+	if cfg.Resources.CPUTotal <= 0 {
+		n := runtime.NumCPU()
+		cfg.Resources.CPUTotal = n
+		cfg.Resources.CPUAvailable = n
+	}
+	if cfg.Resources.MemoryTotalMB <= 0 {
+		cfg.Resources.MemoryTotalMB = 8192
+		cfg.Resources.MemoryAvailableMB = 8192
+	}
+	return &Agent{
+		cfg:    cfg,
+		client: NewClient(cfg.ServerURL, cfg.Token),
+		exec:   NewExecutor(cfg.ResolveAdapter),
+	}
+}
+
+// Run 执行 worker 主循环，直到 ctx 取消（返回 ctx.Err()）或注册失败（返回 error）。
+func (a *Agent) Run(ctx context.Context) error {
+	reg, err := a.client.Register(RegisterRequest{
+		WorkerID:     a.cfg.WorkerID,
+		Resources:    a.cfg.Resources,
+		Capabilities: a.cfg.Capabilities,
+		Labels:       a.cfg.Labels,
+	})
+	if err != nil {
+		return fmt.Errorf("注册失败: %w", err)
+	}
+	log.Printf("[worker %s] 注册成功，lease_ttl=%ds", a.cfg.WorkerID, reg.LeaseTTLSeconds)
+
+	// 心跳 goroutine：周期心跳，服务端顺带续租活跃 lease。
+	go a.heartbeatLoop(ctx)
+
+	// claim 主循环。
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		resp, err := a.client.Claim(a.cfg.WorkerID)
+		if err != nil {
+			log.Printf("[worker %s] claim 失败: %v", a.cfg.WorkerID, err)
+			if !sleepCtx(ctx, a.cfg.PollInterval) {
+				return ctx.Err()
+			}
+			continue
+		}
+		if !resp.Assigned || resp.Spec == nil {
+			if !sleepCtx(ctx, a.cfg.PollInterval) {
+				return ctx.Err()
+			}
+			continue
+		}
+		a.executeAndReport(resp.Spec, resp.Lease)
+	}
+}
+
+// heartbeatLoop 周期发送心跳；ctx 取消后退出。心跳失败仅记录日志，不中断主循环。
+func (a *Agent) heartbeatLoop(ctx context.Context) {
+	t := time.NewTicker(a.cfg.HeartbeatInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			res := a.cfg.Resources
+			if _, err := a.client.Heartbeat(a.cfg.WorkerID, &res); err != nil {
+				log.Printf("[worker %s] 心跳失败: %v", a.cfg.WorkerID, err)
+			}
+		}
+	}
+}
+
+// executeAndReport 执行一个已认领的 JobSpec 并回传结果（成功/失败都回传）。
+func (a *Agent) executeAndReport(spec *JobSpec, lease *Lease) {
+	rep := ResultReport{
+		WorkerID:       a.cfg.WorkerID,
+		JobID:          spec.JobID,
+		Attempt:        spec.Attempt,
+		IdempotencyKey: spec.IdempotencyKey,
+	}
+	if lease != nil {
+		rep.LeaseID = lease.LeaseID
+	}
+
+	result, err := a.exec.Run(*spec)
+	if err != nil {
+		rep.Error = err.Error()
+	} else {
+		rep.Result = result
+	}
+
+	ack, rerr := a.client.ReportResult(a.cfg.WorkerID, rep)
+	if rerr != nil {
+		log.Printf("[worker %s] 回传结果失败 job=%s: %v", a.cfg.WorkerID, spec.JobID, rerr)
+		return
+	}
+	switch {
+	case ack.StaleLease:
+		log.Printf("[worker %s] 结果被拒（lease 已过期/已接管）job=%s", a.cfg.WorkerID, spec.JobID)
+	case ack.Duplicate:
+		log.Printf("[worker %s] 结果重复回传 job=%s", a.cfg.WorkerID, spec.JobID)
+	default:
+		log.Printf("[worker %s] 任务完成 job=%s", a.cfg.WorkerID, spec.JobID)
+	}
+}
+
+// sleepCtx 在 ctx 可取消的前提下休眠；ctx 被取消时返回 false。
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

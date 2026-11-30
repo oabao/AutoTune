@@ -56,10 +56,14 @@ type Lease struct {
 
 // Requirements 是任务对 Worker 的能力与资源需求（D04 §6.2）。
 type Requirements struct {
-	CPU          int
-	MemoryMB     int
-	Capabilities []string
+	CPU          int      `json:"cpu"`
+	MemoryMB     int      `json:"memory_mb"`
+	Capabilities []string `json:"capabilities"`
 }
+
+// CapRemoteExec 是远端 worker 判别能力：仅独立 rsi-worker 进程声明；
+// 进程内 local-worker / replay-worker 不声明，保证 HasOnlineWorker() 不误判。
+const CapRemoteExec = "remote_exec"
 
 var (
 	ErrWorkerNotFound       = errors.New("worker not found")
@@ -290,6 +294,94 @@ func (m *Manager) ReleaseLease(leaseID string) error {
 		}
 	}
 	delete(m.leases, leaseID)
+	return nil
+}
+
+// LeaseTTLSeconds 返回租约有效期（秒），供控制面 register 契约返回 lease_ttl_seconds。
+func (m *Manager) LeaseTTLSeconds() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	secs := int(m.leaseTTL / time.Second)
+	if secs <= 0 {
+		secs = 1
+	}
+	return secs
+}
+
+// SetStatus 幂等设置 Worker 状态。
+func (m *Manager) SetStatus(workerID string, s WorkerStatus) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w, ok := m.workers[workerID]
+	if !ok {
+		return ErrWorkerNotFound
+	}
+	w.Status = s
+	return nil
+}
+
+// ActiveLeaseCount 返回指定 Worker 当前持有的活跃租约数量。
+func (m *Manager) ActiveLeaseCount(workerID string) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for _, l := range m.leases {
+		if l.WorkerID == workerID {
+			n++
+		}
+	}
+	return n
+}
+
+// LeasesForWorker 返回指定 Worker 的全部租约（按 LeaseID 排序，保证确定性）。
+func (m *Manager) LeasesForWorker(workerID string) []Lease {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Lease, 0)
+	for _, l := range m.leases {
+		if l.WorkerID == workerID {
+			out = append(out, *l)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].LeaseID < out[j].LeaseID })
+	return out
+}
+
+// UpdateResources 刷新 Worker 上报的资源（heartbeat 可选字段）。
+//
+// 容量（CPUTotal / MemoryTotalMB）由上报值权威覆盖；可用量由 Manager 的
+// Assign/ReleaseLease 权威维护，仅在 worker 无活跃租约时同步上报的可用量，
+// 避免心跳把「已扣减的租约资源」错误地冲回满额。
+func (m *Manager) UpdateResources(workerID string, res Resources) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w, ok := m.workers[workerID]
+	if !ok {
+		return ErrWorkerNotFound
+	}
+	if res.CPUTotal > 0 {
+		w.Resources.CPUTotal = res.CPUTotal
+	}
+	if res.MemoryTotalMB > 0 {
+		w.Resources.MemoryTotalMB = res.MemoryTotalMB
+	}
+	hasLease := false
+	for _, l := range m.leases {
+		if l.WorkerID == workerID {
+			hasLease = true
+			break
+		}
+	}
+	if !hasLease {
+		w.Resources.CPUAvailable = res.CPUAvailable
+		w.Resources.MemoryAvailableMB = res.MemoryAvailableMB
+	}
+	if w.Resources.CPUAvailable > w.Resources.CPUTotal {
+		w.Resources.CPUAvailable = w.Resources.CPUTotal
+	}
+	if w.Resources.MemoryAvailableMB > w.Resources.MemoryTotalMB {
+		w.Resources.MemoryAvailableMB = w.Resources.MemoryTotalMB
+	}
 	return nil
 }
 

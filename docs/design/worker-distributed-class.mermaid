@@ -1,0 +1,161 @@
+classDiagram
+    class Manager {
+        -mu sync.RWMutex
+        -workers map~string,Worker~
+        -leases map~string,Lease~
+        -leaseTTL time.Duration
+        +Register(w *Worker) error
+        +Heartbeat(workerID string) error
+        +Get(workerID string) (*Worker, error)
+        +List() []*Worker
+        +DetectFailures() []string
+        +Assign(workerID, jobID string, req Requirements) (*Lease, error)
+        +RenewLease(leaseID string) error
+        +ExpiredLeases() []Lease
+        +ReleaseLease(leaseID string) error
+        +SetStatus(workerID string, s WorkerStatus) error
+        +ActiveLeaseCount(workerID string) int
+        +LeasesForWorker(workerID string) []Lease
+    }
+
+    class Worker {
+        +ID string
+        +Status WorkerStatus
+        +Resources Resources
+        +Capabilities []string
+        +Labels map~string,string~
+        +LastHeartbeat time.Time
+    }
+
+    class Lease {
+        +LeaseID string
+        +JobID string
+        +WorkerID string
+        +CPU int
+        +MemoryMB int
+        +ExpiresAt time.Time
+    }
+
+    class JobSpec {
+        +JobID string
+        +IdempotencyKey string
+        +Attempt int
+        +ExperimentID string
+        +CandidateID string
+        +TaskID string
+        +ProgramID string
+        +AdapterID string
+        +AdapterVersion string
+        +Configuration map~string,interface~
+        +Workload benchmark.Workload
+        +Rounds int
+        +SandboxLimits sandbox.Limits
+        +Source SourceRef
+        +Requirements Requirements
+    }
+
+    class SourceRef {
+        +Type string
+        +WorkDir string
+        +Command string
+    }
+
+    class Job {
+        +Spec JobSpec
+        +Status JobStatus
+        +WorkerID string
+        +LeaseID string
+        +Attempt int
+        +IdempotencyKey string
+        +Result *benchmark.BenchmarkResult
+        +Err string
+    }
+
+    class Dispatcher {
+        -mgr *Manager
+        -mu sync.Mutex
+        -jobs map~string,Job~
+        -queue []string
+        +NewDispatcher(mgr *Manager) *Dispatcher
+        +Enqueue(spec JobSpec) (*Job, error)
+        +EnqueueBatch(specs []JobSpec) ([]*Job, error)
+        +Claim(workerID string) (*JobSpec, *Lease, bool, error)
+        +Complete(rep ResultReport) (ResultAck, error)
+        +RequeueExpiredJobs() []string
+        +HasOnlineWorker() bool
+        +ListJobs(workerID string, status JobStatus) []*Job
+        +DispatchAndWait(ctx context.Context, spec JobSpec) (*benchmark.BenchmarkResult, error)
+    }
+
+    class Client {
+        -baseURL string
+        -token string
+        -hc *http.Client
+        +NewClient(baseURL, token string) *Client
+        +Register(req RegisterRequest) (*RegisterResponse, error)
+        +Heartbeat(workerID string, res *Resources) (*HeartbeatResponse, error)
+        +Claim(workerID string) (*ClaimResponse, error)
+        +ReportResult(workerID string, rep ResultReport) (*ResultAck, error)
+    }
+
+    class Executor {
+        -resolve func(adapterID string) (adapter.Adapter, error)
+        +NewExecutor(resolve func(string)(adapter.Adapter, error)) *Executor
+        +Run(spec JobSpec) (*benchmark.BenchmarkResult, error)
+    }
+
+    class Agent {
+        -cfg AgentConfig
+        -client *Client
+        -exec *Executor
+        +NewAgent(cfg AgentConfig) *Agent
+        +Run(ctx context.Context) error
+    }
+
+    class ResultReport {
+        +WorkerID string
+        +JobID string
+        +LeaseID string
+        +Attempt int
+        +IdempotencyKey string
+        +Result *benchmark.BenchmarkResult
+        +Error string
+    }
+
+    class ResultAck {
+        +Acknowledged bool
+        +Duplicate bool
+        +StaleLease bool
+    }
+
+    class Runner {
+        +dispatcher *worker.Dispatcher
+        +SetDispatcher(d *Dispatcher)
+        +distributedBenchRunner(a, be, wl) optimizer.BenchRunner
+    }
+
+    class agentRunner {
+        +dispatcher *worker.Dispatcher
+        +SetDispatcher(d *Dispatcher)
+        +runCandidate(actx, jobID) (*BenchmarkResult, error)
+    }
+
+    class BenchRunner {
+        <<interface>>
+        +Run(actx *adapter.Context, spec benchmark.RunSpec) (*benchmark.BenchmarkResult, error)
+    }
+
+    Manager "1" o-- "*" Worker : 注册表
+    Manager "1" o-- "*" Lease : 租约
+    Dispatcher "1" *-- "*" Job : 队列
+    Dispatcher "1" --> "1" Manager : Assign/ReleaseLease/ExpiredLeases
+    Job "1" *-- "1" JobSpec
+    JobSpec "1" *-- "1" SourceRef
+    Client ..> ResultReport : 发送
+    Dispatcher ..> ResultAck : 返回
+    Executor ..> JobSpec : 消费
+    Agent "1" *-- "1" Client
+    Agent "1" *-- "1" Executor
+    Runner ..> BenchRunner : 注入
+    agentRunner ..> Dispatcher : 使用
+    Runner ..> Dispatcher : 使用

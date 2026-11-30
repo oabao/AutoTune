@@ -44,6 +44,7 @@ type Runner struct {
 	strategies  *meta.Registry      // 可选：ACTIVE 策略回灌（prompt 等）
 	workerMgr   *worker.Manager     // 可选：Worker 调度（领取/租约/归还/故障检测）
 	workerID    string              // 执行实验的 Worker ID
+	dispatcher  *worker.Dispatcher  // 可选：分布式分发通道（nil=进程内执行）
 	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化「编码」环节委托给它）
 	artifactMgr *artifact.Manager   // 可选：构建制品/日志/源码 patch 归档（D03 §6.2 Step 10）
 	rounds      int                 // 自回归轮数上限
@@ -65,6 +66,9 @@ func (r *Runner) SetWorkerScheduler(mgr *worker.Manager, workerID string) {
 	r.workerMgr = mgr
 	r.workerID = workerID
 }
+
+// SetDispatcher 注入分布式分发通道（nil=候选评价进程内执行）。
+func (r *Runner) SetDispatcher(d *worker.Dispatcher) { r.dispatcher = d }
 
 // SetCodingAgent 注入本地 coding agent（源码优化「编码」环节委托给它自主改码）。
 func (r *Runner) SetCodingAgent(c *codingagent.Client) { r.codingAgent = c }
@@ -250,7 +254,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			}
 			r.emit("experiment", "experiment", "EXPERIMENTING", fmt.Sprintf("执行实验：%s", formatConfig(cfg)))
 
-			res, berr := r.runExperiment(actx, key)
+			res, berr := r.runCandidate(actx, key)
 			if berr != nil {
 				r.emit("experiment", "experiment", "EXPERIMENTING", fmt.Sprintf("实验失败：%v", berr))
 				continue
@@ -308,6 +312,47 @@ func (r *Runner) runExperiment(actx *adapter.Context, jobID string) (*benchmark.
 	}
 	defer r.workerMgr.ReleaseLease(lease.LeaseID)
 	return r.bench.RunBenchmark(r.adapter, actx, r.workload, r.spec)
+}
+
+// runCandidate 执行一次候选评价：有在线远端 worker 走分布式分发，否则回退进程内。
+//
+// 回退判断点（设计 §回退路径）：dispatcher==nil || !HasOnlineWorker() → runExperiment
+// （进程内 bench，仍经 workerMgr 记账）。DispatchAndWait error 直接返回，由调用方
+// emit 后 continue 跳过该候选（与现有 berr!=nil 分支同语义）。
+func (r *Runner) runCandidate(actx *adapter.Context, jobID string) (*benchmark.BenchmarkResult, error) {
+	if r.dispatcher == nil {
+		return r.runExperiment(actx, jobID)
+	}
+	req := worker.Requirements{CPU: 1, MemoryMB: 512}
+	spec := worker.NewJobSpec(actx, r.spec, r.workload, r.bench.Rounds(), req)
+	if r.adapter != nil {
+		if m := r.adapter.Describe(); m != nil {
+			spec.AdapterID = m.AdapterID
+			spec.AdapterVersion = m.Version
+			spec.Requirements.Capabilities = canonicalCaps(m.SupportedLanguages)
+		}
+	}
+	// 只有存在「能力 + 资源都匹配」的在线远端 worker 才走分布式，否则回退进程内，
+	// 避免能力不匹配时入队后无人认领（P1-1）。
+	if !r.dispatcher.CanDispatch(spec.Requirements) {
+		return r.runExperiment(actx, jobID)
+	}
+	res, err := r.dispatcher.DispatchAndWait(context.Background(), spec)
+	if err != nil {
+		return nil, fmt.Errorf("分布式执行失败: %w", err)
+	}
+	return res, nil
+}
+
+// canonicalCaps 将 adapter 支持语言归一化为 worker capability（如 "Go" → "go"）。
+func canonicalCaps(langs []string) []string {
+	out := make([]string, 0, len(langs))
+	for _, l := range langs {
+		if c := adapter.CanonicalLanguage(l); c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func containsStr(list []string, target string) bool {
