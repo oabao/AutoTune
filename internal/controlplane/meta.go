@@ -4,28 +4,43 @@ import (
 	"context"
 	"fmt"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/meta"
+	"rsi-platform/internal/replay"
 )
 
 // MetaService 编排 Meta-Optimizer 闭环（D02 §5.2.7 / §10）。
 //
-// 流程：收集历史任务 → LLM 生成策略改进候选 → 注册 CANDIDATE → 影子评估（简化规则）→ 晋级。
+// 流程：收集历史任务 → LLM 生成策略改进候选 → 注册 CANDIDATE → 影子回放 → 对比 → 晋级。
+// search_algorithm 类候选走 P0 规则化回放；prompt/budget_allocation/candidate_ranking 等
+// LLM 类候选保守不自动晋级（保持 CANDIDATE 人工审批），禁止用规则化结果替 LLM 策略背书。
 // 约束：只改进策略（prompt/搜索/预算/排序），不修改 Evaluator 正确性门禁与安全约束。
 type MetaService struct {
 	persister *Persister
 	llmMeta   *meta.LLMStrategyOptimizer
 	registry  *meta.Registry
 	optimizer *meta.MetaOptimizer
+	programs  *Registry              // 程序/Adapter 解析（回放重建 adapter 用）
+	recorder  *replay.Recorder       // 可回放工件采集
+	executor  *replay.ReplayExecutor // 规则化回放执行器
+	evaluator *replay.ShadowEvaluator
 }
 
-// NewMetaService 创建 Meta 服务。persister 为 nil 时无历史可回放；reg 为共享策略注册表（与 Runner 共用）。
-func NewMetaService(p *Persister, resolver llm.Resolver, reg *meta.Registry) *MetaService {
+// NewMetaService 创建 Meta 服务。reg 为共享策略注册表（与 Runner 共用）；
+// prog 用于解析程序 Adapter；recorder/executor/evaluator 为影子回放三件套（可为 nil，此时保守不晋级）。
+func NewMetaService(p *Persister, resolver llm.Resolver, reg *meta.Registry,
+	prog *Registry, recorder *replay.Recorder, executor *replay.ReplayExecutor,
+	evaluator *replay.ShadowEvaluator) *MetaService {
 	return &MetaService{
 		persister: p,
 		llmMeta:   meta.NewLLMStrategyOptimizer(resolver),
 		registry:  reg,
-		optimizer: meta.NewMetaOptimizer(reg, nil),
+		optimizer: meta.NewMetaOptimizer(reg),
+		programs:  prog,
+		recorder:  recorder,
+		executor:  executor,
+		evaluator: evaluator,
 	}
 }
 
@@ -39,6 +54,8 @@ type MetaIterationResult struct {
 	ShadowReason string                 `json:"shadow_reason,omitempty"`
 	Promoted     bool                   `json:"promoted"`
 	Version      int                    `json:"version"`
+	ReplayCount  int                    `json:"replay_count"` // 实际参与回放的任务数
+	Skipped      int                    `json:"skipped"`      // 基础设施失败剔除数
 }
 
 // RunIteration 执行一轮 Meta 优化，返回结果。
@@ -56,32 +73,111 @@ func (s *MetaService) RunIteration(ctx context.Context) (*MetaIterationResult, e
 	id := string(imp.Type)
 	candidate := s.optimizer.ProposeStrategy(id, imp.Type, imp.Config)
 
-	// 影子评估（简化规则）：MVP 无法低成本重放，以「历史成功率」为采纳依据——
-	// 当前策略成功率偏低（< 50%）时认为改进是有益尝试，予以晋级；否则保持 CANDIDATE 待观察。
-	successRate := successRateOf(history)
-	passed := successRate < 0.5
-	reason := ""
-	if !passed {
-		reason = "当前策略成功率已达标，改进候选保持 CANDIDATE 待观察"
-	}
-
 	result := &MetaIterationResult{
 		HistoryCount: len(history),
 		StrategyType: string(imp.Type),
 		Rationale:    imp.Rationale,
 		Config:       imp.Config,
-		ShadowPassed: passed,
-		ShadowReason: reason,
 		Version:      candidate.Version,
 	}
 
-	if passed {
+	// 策略类型分流：P0 规则化回放只对 search_algorithm 类可信。
+	if imp.Type != meta.StrategySearchAlgorithm {
+		result.ShadowPassed = false
+		result.ShadowReason = "LLM 回放未启用，需人工审批"
+		return result, nil
+	}
+
+	comparison, replayCount, err := s.runShadowReplay(candidate)
+	if err != nil {
+		result.ShadowPassed = false
+		result.ShadowReason = "影子回放不可用: " + err.Error()
+		return result, nil
+	}
+
+	result.ShadowPassed = comparison.Passed
+	result.ShadowReason = comparison.Reason
+	result.ReplayCount = replayCount
+	if result.ReplayCount < 0 {
+		result.ReplayCount = 0
+	}
+	result.Skipped = comparison.SkippedTasks
+
+	if comparison.Passed {
 		if err := s.optimizer.Promote(id, candidate.Version); err != nil {
 			return nil, err
 		}
 		result.Promoted = true
 	}
 	return result, nil
+}
+
+// runShadowReplay 在历史工件集上回放候选 vs 当前，返回对比结论与实际参与回放的任务数。
+//
+// 隔离铁律：候选只在 registry.Clone() 出的快照上 Promote，绝不在共享注册表临时 Promote/Rollback。
+func (s *MetaService) runShadowReplay(candidate *meta.Strategy) (replay.ComparisonResult, int, error) {
+	if s.recorder == nil || s.executor == nil || s.evaluator == nil {
+		return replay.ComparisonResult{}, 0, fmt.Errorf("回放组件未装配（recorder/executor/evaluator）")
+	}
+	// P0 只回放 SourceType==binary 的工件：docker 型 domain（starrocks/pulsar）不纳入，
+	// 避免对真实集群做 ApplyConfiguration/benchmark 产生外部状态副作用（设计 §1.4-⑤）。
+	artifacts := s.recorder.ListBySourceType("binary")
+	if len(artifacts) == 0 {
+		return replay.ComparisonResult{}, 0, fmt.Errorf("无可回放工件（SourceType=binary）")
+	}
+
+	// 无 ACTIVE 基线：只跑候选，退化为「候选相对各自基线」的评估。
+	if s.registry.GetActive(candidate.ID) == nil {
+		candidateScope := s.registry.Clone()
+		if err := candidateScope.Promote(candidate.ID, candidate.Version); err != nil {
+			return replay.ComparisonResult{}, 0, err
+		}
+		var candResults []*replay.ReplayResult
+		for _, art := range artifacts {
+			candResults = append(candResults, s.executeReplay(art, candidateScope))
+		}
+		comparison := s.evaluator.EvaluateWithoutBaseline(candResults)
+		return comparison, len(artifacts) - comparison.SkippedTasks, nil
+	}
+
+	currentScope := s.registry.Clone()
+	candidateScope := s.registry.Clone()
+	if err := candidateScope.Promote(candidate.ID, candidate.Version); err != nil {
+		return replay.ComparisonResult{}, 0, err
+	}
+
+	var curResults, candResults []*replay.ReplayResult
+	for _, art := range artifacts {
+		curResults = append(curResults, s.executeReplay(art, currentScope))
+		candResults = append(candResults, s.executeReplay(art, candidateScope))
+	}
+	comparison := s.evaluator.Compare(curResults, candResults)
+	return comparison, len(artifacts) - comparison.SkippedTasks, nil
+}
+
+// executeReplay 解析 Adapter 并执行一次回放；解析失败产出带 Error 的结果（计入 Skipped）。
+func (s *MetaService) executeReplay(art *replay.ReplayArtifact, scope *meta.Registry) *replay.ReplayResult {
+	a, err := s.adapterFor(art)
+	if err != nil {
+		return &replay.ReplayResult{TaskID: art.TaskID, Error: "解析回放 Adapter 失败: " + err.Error()}
+	}
+	res, err := s.executor.Execute(art, scope, a)
+	if err != nil {
+		return &replay.ReplayResult{TaskID: art.TaskID, Error: err.Error()}
+	}
+	return res
+}
+
+// adapterFor 解析工件对应程序的 Adapter。
+func (s *MetaService) adapterFor(art *replay.ReplayArtifact) (adapter.Adapter, error) {
+	if s.programs == nil {
+		return nil, fmt.Errorf("程序注册表未装配")
+	}
+	a := s.programs.Adapter(art.ProgramID)
+	if a == nil {
+		return nil, fmt.Errorf("程序 %s 无可用 Adapter", art.ProgramID)
+	}
+	return a, nil
 }
 
 // ListStrategies 返回策略注册表中的全部策略（供前端展示）。
@@ -158,13 +254,4 @@ func (s *MetaService) collectHistory() ([]meta.TaskOutcome, error) {
 		out = append(out, meta.TaskOutcome{TaskID: t.TaskID, Improved: best > 0, Improvement: best})
 	}
 	return out, nil
-}
-
-// successRateOf 计算历史任务的成功率（有改善的任务占比）。
-func successRateOf(history []meta.TaskOutcome) float64 {
-	if len(history) == 0 {
-		return 0
-	}
-	m := meta.EvaluateStrategy(history)
-	return m.SuccessRate
 }

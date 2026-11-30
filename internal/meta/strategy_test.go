@@ -53,3 +53,42 @@ func TestRegistryPromoteCandidateOnly(t *testing.T) {
 		t.Errorf("非候选策略晋级应拒绝")
 	}
 }
+
+func TestRegistryCloneDeepCopy(t *testing.T) {
+	r := NewRegistry()
+	_ = r.Register(&Strategy{
+		ID: "search", Type: StrategySearchAlgorithm, Status: StrategyCandidate,
+		Config: map[string]interface{}{"algo": "random", "nested": map[string]interface{}{"k": []interface{}{1, 2}}},
+	})
+	_ = r.Register(&Strategy{
+		ID: "search", Type: StrategySearchAlgorithm, Status: StrategyActive,
+		Config: map[string]interface{}{"algo": "grid"},
+	})
+
+	clone := r.Clone()
+
+	// 在快照上晋级 v1 为 ACTIVE，并原地修改其 Config，不应影响共享注册表。
+	if err := clone.Promote("search", 1); err != nil {
+		t.Fatalf("快照晋级失败: %v", err)
+	}
+	cloneActive := clone.GetActive("search")
+	if cloneActive == nil || cloneActive.Version != 1 {
+		t.Fatalf("快照 ACTIVE 应为 v1，实际 %+v", cloneActive)
+	}
+	cloneActive.Config["algo"] = "tpe"
+	cloneActive.Config["nested"].(map[string]interface{})["k"].([]interface{})[0] = 99
+
+	// 共享注册表仍应 ACTIVE = v2，且 v1 配置未被修改。
+	sharedActive := r.GetActive("search")
+	if sharedActive == nil || sharedActive.Version != 2 {
+		t.Fatalf("共享注册表 ACTIVE 应为 v2，实际 %+v", sharedActive)
+	}
+	sharedV1 := r.List("search")[0]
+	if sharedV1.Config["algo"] != "random" {
+		t.Errorf("共享注册表 v1 algo 应仍为 random，实际 %v", sharedV1.Config["algo"])
+	}
+	nested := sharedV1.Config["nested"].(map[string]interface{})["k"].([]interface{})
+	if nested[0] != 1 {
+		t.Errorf("共享注册表 v1 嵌套值应仍为 1，实际 %v", nested[0])
+	}
+}

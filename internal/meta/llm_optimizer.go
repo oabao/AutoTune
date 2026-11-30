@@ -12,7 +12,7 @@ import (
 //
 // 用 meta_optimizer 槽位的模型分析历史任务结果，提出策略改进候选。
 // 约束（D02 §5.2.7）：只改进策略（prompt/搜索/预算/排序），不修改 Evaluator 的正确性门禁与安全约束，
-// 也不能自行宣布策略有效——有效性必须经影子评估（ShadowEvaluate）。
+// 也不能自行宣布策略有效——有效性必须经影子评估（由 controlplane 编排的离线回放 + 对比）。
 
 // StrategyImprovement 是 LLM 生成的策略改进。
 type StrategyImprovement struct {

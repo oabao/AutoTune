@@ -105,6 +105,71 @@ func (r *Registry) Promote(id string, version int) error {
 	return nil
 }
 
+// Clone 深拷贝策略注册表：每个 Strategy 深拷贝其 Config map。
+//
+// 返回的独立注册表可安全地在回放作用域内 Promote/改状态，绝不污染共享注册表。
+// 用于 Shadow Evaluation 的「策略隔离」：候选只在 Clone 出的快照上置 ACTIVE。
+func (r *Registry) Clone() *Registry {
+	c := NewRegistry()
+	for id, list := range r.strategies {
+		cloneList := make([]*Strategy, 0, len(list))
+		for _, s := range list {
+			cloneList = append(cloneList, s.clone())
+		}
+		c.strategies[id] = cloneList
+	}
+	return c
+}
+
+// clone 深拷贝单个 Strategy（ID/Version/Type/Status 为值类型，Config map 递归深拷贝）。
+func (s *Strategy) clone() *Strategy {
+	return &Strategy{
+		ID:      s.ID,
+		Version: s.Version,
+		Type:    s.Type,
+		Config:  cloneConfig(s.Config),
+		Status:  s.Status,
+	}
+}
+
+// cloneConfig 深拷贝策略配置 map（支持嵌套 map[string]interface{} 与 []interface{}）。
+func cloneConfig(m map[string]interface{}) map[string]interface{} {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		out[k] = cloneConfigValue(v)
+	}
+	return out
+}
+
+// cloneConfigValue 递归深拷贝配置值，保留原始标量类型（int 不转 float64）。
+func cloneConfigValue(v interface{}) interface{} {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		return cloneConfig(t)
+	case []interface{}:
+		out := make([]interface{}, len(t))
+		for i, e := range t {
+			out[i] = cloneConfigValue(e)
+		}
+		return out
+	case []string:
+		out := make([]string, len(t))
+		copy(out, t)
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(t))
+		for k, sv := range t {
+			out[k] = sv
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 // Rollback 回滚到上一个「曾经 ACTIVE」的版本（当前 ACTIVE 之前的最近 RETIRED 版本）。
 func (r *Registry) Rollback(id string) error {
 	list := r.List(id)

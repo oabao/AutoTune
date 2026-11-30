@@ -28,6 +28,7 @@ const (
 	ArtifactMetrics     ArtifactType = "METRICS"
 	ArtifactBenchmark   ArtifactType = "BENCHMARK"
 	ArtifactEnvironment ArtifactType = "ENVIRONMENT"
+	ArtifactReplay      ArtifactType = "REPLAY_ARTIFACT"
 )
 
 // Artifact 是实验产物元数据（D04 §17.2）。

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/agent"
 	"rsi-platform/internal/artifact"
 	"rsi-platform/internal/benchmark"
@@ -14,6 +15,7 @@ import (
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/meta"
 	"rsi-platform/internal/optimizer"
+	"rsi-platform/internal/replay"
 	"rsi-platform/internal/worker"
 )
 
@@ -64,6 +66,7 @@ type Runner struct {
 	workerMgr   *worker.Manager     // 可选：实验执行经 Worker 调度（nil 时单机直连 benchmark）
 	workerID    string              // 执行实验的 Worker ID
 	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化编码环节委托）
+	recorder    *replay.Recorder    // 可选：可回放工件采集（nil 时 no-op，不阻断在线主链路）
 	mu          sync.RWMutex
 	tasks       map[string]*Task
 	brokers     map[string]*eventBroker
@@ -99,6 +102,9 @@ func (r *Runner) SetWorkerScheduler(mgr *worker.Manager, workerID string) {
 
 // SetCodingAgent 注入本地 coding agent（源码优化「编码」环节委托给它自主改码）。
 func (r *Runner) SetCodingAgent(c *codingagent.Client) { r.codingAgent = c }
+
+// SetRecorder 注入可回放工件采集器（nil 时采集 no-op，不影响在线优化主链路）。
+func (r *Runner) SetRecorder(rec *replay.Recorder) { r.recorder = rec }
 
 func (r *Runner) nextID() string {
 	r.seq++
@@ -276,6 +282,20 @@ func (r *Runner) run(task *Task, req CreateTaskRequest) {
 	defer restoreComponentConfig(a, actx)
 	goal := goalToOptimizer(req.Goal)
 
+	// 回放工件采集（可选，Recorder 为 nil 时 no-op）：必须在 engine 执行前深拷贝初始配置，
+	// 因为 ApplyConfiguration 会原地改写 actx.Configuration，执行完的 ctx 已不是「初始配置」。
+	var initSnapshot *replayConfigSnapshot
+	if r.recorder != nil {
+		initSnapshot = &replayConfigSnapshot{
+			config:  replay.CloneConfig(actx.Configuration),
+			env:     replay.CloneEnv(actx.Environment),
+			build:   replay.CloneBuildSpec(actx.Build),
+			version: actx.ProgramVersion,
+			workDir: actx.WorkDir,
+			source:  replay.CaptureSourceSnapshot(a, actx),
+		}
+	}
+
 	rounds := req.Rounds
 	if rounds <= 0 {
 		rounds = 3
@@ -323,6 +343,10 @@ func (r *Runner) run(task *Task, req CreateTaskRequest) {
 
 	dto := reportFromOptimizer(report)
 	hypothesis := r.hypothesisText(task.TaskID) // 需在读锁外计算，避免与写锁嵌套死锁
+
+	// 采集可回放工件（report 产出后、任务置 COMPLETED 前；best-effort，失败不阻断主链路）。
+	r.captureReplayArtifact(task, req, a, goal, wl, rounds, report, initSnapshot)
+
 	r.mu.Lock()
 	t := r.tasks[task.TaskID]
 	t.Report = dto
@@ -366,6 +390,85 @@ func (r *Runner) persistKnowledgeAndArtifacts(taskID, programID string, report *
 				_, _ = r.artifacts.Save(taskID, ec.Candidate.ID, artifact.ArtifactMetrics, b)
 			}
 		}
+	}
+}
+
+// replayConfigSnapshot 是任务启动时（engine 执行前）的初始配置快照，用于组装可回放工件。
+type replayConfigSnapshot struct {
+	config  map[string]interface{}
+	env     map[string]string
+	build   *adapter.BuildSpec
+	version string
+	workDir string
+	source  *replay.SourceSnapshot
+}
+
+// activeStrategies 返回当前策略注册表中各策略类型的 ACTIVE 版本（审计用）。
+func (r *Runner) activeStrategies() map[string]int {
+	out := map[string]int{}
+	if r.strategies == nil {
+		return out
+	}
+	for _, typ := range []meta.StrategyType{
+		meta.StrategyPrompt, meta.StrategySearchAlgorithm, meta.StrategyBudgetAllocation,
+		meta.StrategyCandidateRanking, meta.StrategyKnowledgeRetrieval,
+	} {
+		if s := r.strategies.GetActive(string(typ)); s != nil {
+			out[string(typ)] = s.Version
+		}
+	}
+	return out
+}
+
+// captureReplayArtifact 在任务完成后采集可回放工件（Recorder 为 nil 时 no-op；失败 best-effort）。
+func (r *Runner) captureReplayArtifact(
+	task *Task, req CreateTaskRequest, a adapter.Adapter, goal *optimizer.Goal,
+	wl benchmark.Workload, rounds int, report *optimizer.Report, snap *replayConfigSnapshot,
+) {
+	if r.recorder == nil {
+		return
+	}
+
+	adapterVersion := ""
+	if a != nil {
+		if m := a.Describe(); m != nil {
+			adapterVersion = m.Version
+		}
+	}
+
+	spec := replay.CaptureSpec{
+		TaskID:           task.TaskID,
+		ProgramID:        req.ProgramID,
+		AdapterID:        req.ProgramID + "-adapter",
+		AdapterVersion:   adapterVersion,
+		SourceType:       r.reg.SourceType(req.ProgramID),
+		Rounds:           rounds,
+		SourceSnapshot:   nil,
+		BuildSpec:        nil,
+		Workload:         wl,
+		Goal:             goal,
+		Baseline:         nil,
+		ActiveStrategies: r.activeStrategies(),
+	}
+	if snap != nil {
+		spec.SourceSnapshot = snap.source
+		spec.BuildSpec = snap.build
+		spec.ConfigSnapshot = replay.ConfigSnapshot{
+			ProgramVersion: snap.version,
+			WorkDir:        snap.workDir,
+			Environment:    snap.env,
+			Configuration:  snap.config,
+		}
+	}
+	if report != nil {
+		spec.Baseline = replay.CloneFloatMap(report.Baseline)
+	}
+
+	if _, err := r.recorder.Capture(spec); err != nil {
+		r.emit(task.TaskID, AgentEvent{
+			Role: "planner", Type: "status", Stage: "COMPLETED",
+			Message: "回放工件采集失败: " + err.Error(),
+		})
 	}
 }
 

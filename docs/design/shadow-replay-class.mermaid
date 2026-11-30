@@ -1,0 +1,118 @@
+classDiagram
+    class ReplayArtifact {
+        +string TaskID
+        +string ProgramID
+        +string AdapterID
+        +string AdapterVersion
+        +string SourceType
+        +int Rounds
+        +SourceSnapshot SourceSnapshot
+        +ConfigSnapshot ConfigSnapshot
+        +BuildSpec BuildSpec
+        +Workload Workload
+        +Goal Goal
+        +map~string,float64~ Baseline
+        +StrategyContext StrategyContext
+        +string File
+        +string ManifestHash
+        +time.Time CapturedAt
+        +Payload() []byte
+    }
+    class SourceSnapshot {
+        +string File
+        +string Content
+        +string SHA256
+    }
+    class ConfigSnapshot {
+        +string ProgramVersion
+        +string WorkDir
+        +map~string,string~ Environment
+        +map~string,interface~ Configuration
+    }
+    class StrategyContext {
+        +int64 ReplaySeed
+        +map~string,int~ ActiveStrategies
+    }
+    class ReplayResult {
+        +string TaskID
+        +string StrategyID
+        +int StrategyVersion
+        +bool Improved
+        +float64 Improvement
+        +int ExperimentsUsed
+        +bool Regression
+        +map~string,float64~ Baseline
+        +string Error
+    }
+    class ComparisonResult {
+        +StrategyMetrics Current
+        +StrategyMetrics Candidate
+        +float64 RegressionRate
+        +int SkippedTasks
+        +bool Passed
+        +string Reason
+    }
+    class Recorder {
+        -artifact.Manager artifacts
+        -map~string,ReplayArtifact~ byTask
+        +Capture(CaptureSpec) *ReplayArtifact
+        +List() []*ReplayArtifact
+        +Get(string) (*ReplayArtifact, bool)
+    }
+    class ReplayExecutor {
+        -worker.Manager worker
+        -string workerID
+        -int rounds
+        +Execute(art, scope, adapter) *ReplayResult
+    }
+    class ShadowEvaluator {
+        -float64 RegressionTolerance
+        -int MinReplayTasks
+        +Metrics([]*ReplayResult) StrategyMetrics
+        +Compare(current, candidate) ComparisonResult
+        +EvaluateWithoutBaseline(candidate) ComparisonResult
+    }
+    class meta.Registry {
+        +Clone() *Registry
+        +Register(s) error
+        +GetActive(id) *Strategy
+        +Promote(id, version) error
+        +Rollback(id) error
+    }
+    class meta.Strategy {
+        +string ID
+        +int Version
+        +StrategyType Type
+        +map~string,interface~ Config
+        +StrategyStatus Status
+    }
+    class meta.StrategyMetrics {
+        +float64 SuccessRate
+        +float64 AvgImprovement
+        +float64 MedianImprovement
+        +float64 ExperimentsUsed
+        +int Tasks
+    }
+    class optimizer.Engine {
+        +Run(goal, ctx) *Report
+    }
+    class adapter.Context
+    class benchmark.Workload
+    class artifact.Manager {
+        +Save(expID, candID, type, data) *Artifact
+    }
+
+    ReplayArtifact *-- SourceSnapshot
+    ReplayArtifact *-- ConfigSnapshot
+    ReplayArtifact *-- StrategyContext
+    ReplayArtifact --> benchmark.Workload
+    ReplayArtifact --> adapter.Context
+    Recorder --> ReplayArtifact
+    Recorder --> artifact.Manager
+    ReplayExecutor --> ReplayResult
+    ReplayExecutor --> optimizer.Engine
+    ReplayExecutor --> meta.Registry
+    ShadowEvaluator --> ReplayResult
+    ShadowEvaluator --> ComparisonResult
+    ComparisonResult --> meta.StrategyMetrics
+    meta.Registry *-- meta.Strategy

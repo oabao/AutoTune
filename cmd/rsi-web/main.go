@@ -40,6 +40,7 @@ import (
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/meta"
 	"rsi-platform/internal/rbac"
+	"rsi-platform/internal/replay"
 	"rsi-platform/internal/secret"
 	"rsi-platform/internal/store"
 	"rsi-platform/internal/worker"
@@ -236,6 +237,10 @@ func main() {
 	artifactManager := artifact.NewManager(".rsi/artifacts")
 	runner.SetArtifactManager(artifactManager)
 
+	// 影子评估回放：任务完成后采集可回放工件（Recorder 为 nil 时在线主链路 no-op）。
+	replayRecorder := replay.NewRecorder(artifactManager)
+	runner.SetRecorder(replayRecorder)
+
 	workerManager := worker.NewManager(time.Minute)
 	_ = workerManager.Register(&worker.Worker{
 		ID:           "local-worker",
@@ -257,6 +262,21 @@ func main() {
 	// 优化任务实验执行经 Worker 调度（领取/租约/归还/故障检测，D04 §16.3）。
 	runner.SetWorkerScheduler(workerManager, "local-worker")
 
+	// 影子回放执行器（P0 规则化回放进程内同步执行，独立 worker 池预置、P1 LLM 回放才真正消费）。
+	replayWorkerManager := worker.NewManager(time.Minute)
+	_ = replayWorkerManager.Register(&worker.Worker{
+		ID:           "replay-worker",
+		Status:       worker.StatusReady,
+		Resources:    worker.Resources{CPUTotal: 1, CPUAvailable: 1, MemoryTotalMB: 512, MemoryAvailableMB: 512},
+		Capabilities: []string{"go", "cpp", "java"},
+		Labels:       map[string]string{"host": "local", "role": "replay"},
+	})
+	replayExecutor := replay.NewReplayExecutor(replay.ExecutorOpts{
+		Worker:   replayWorkerManager,
+		WorkerID: "replay-worker",
+	})
+	shadowEvaluator := replay.NewShadowEvaluator()
+
 	// 计算配额：从注册程序构造资源拓扑，为每个程序分配预算（D11 §8.3 Greedy）。
 	topo := global.NewTopology()
 	topo.AddNode(&global.Node{ID: "local-node", CPUCores: 16, MemoryGB: 32, CPUAllocatable: 12, MemoryAllocatable: 24})
@@ -277,7 +297,8 @@ func main() {
 
 	var metaSvc *controlplane.MetaService
 	if persister != nil {
-		metaSvc = controlplane.NewMetaService(persister, gw, strategies)
+		metaSvc = controlplane.NewMetaService(persister, gw, strategies, reg,
+			replayRecorder, replayExecutor, shadowEvaluator)
 	}
 
 	var adminSvc *controlplane.AdminService
