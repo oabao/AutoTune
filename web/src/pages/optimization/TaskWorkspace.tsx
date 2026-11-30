@@ -1,0 +1,408 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { Card, Col, Row, Steps, Tag, Typography, Empty, List, Descriptions, Space, Collapse } from 'antd';
+import { useQuery } from '@tanstack/react-query';
+import type { BarSeriesOption, EChartsOption, ScatterSeriesOption } from 'echarts';
+import { api, subscribeTaskEvents } from '../../api/client';
+import type { AgentEvent, Candidate, OptimizationTask } from '../../api/types';
+import EChart from '../../components/EChart';
+import StatusTag from '../../components/StatusTag';
+import { chartColors } from '../../theme';
+
+const { Text, Title } = Typography;
+
+const FLOW_STATES = [
+  'CREATED',
+  'DISCOVERING',
+  'BASELINING',
+  'ANALYZING',
+  'PLANNING',
+  'OPTIMIZING',
+  'EXPERIMENTING',
+  'EVALUATING',
+  'ITERATING',
+  'COMPLETED',
+];
+
+const ROLE_LABEL: Record<string, string> = {
+  planner: '规划',
+  analyst: '分析',
+  hypothesis: '假设',
+  optimizer: '优化',
+  experiment: '实验',
+  evaluator: '评价',
+  meta_optimizer: '元优化',
+};
+
+export default function TaskWorkspace() {
+  const { taskId = '' } = useParams();
+  const [events, setEvents] = useState<AgentEvent[]>([]);
+  const eventsEndRef = useRef<HTMLDivElement>(null);
+
+  const { data: task, isFetching } = useQuery({
+    queryKey: ['task', taskId],
+    queryFn: () => api.getTask(taskId),
+    refetchInterval: (q) => {
+      const s = q.state.data?.status;
+      const running = s && s !== 'COMPLETED' && s !== 'FAILED' && s !== 'CANCELLED';
+      return running ? 2000 : false;
+    },
+  });
+
+  useEffect(() => {
+    if (!taskId) return;
+    const close = subscribeTaskEvents(taskId, (e) => {
+      setEvents((prev) => [...prev, e]);
+    });
+    return close;
+  }, [taskId]);
+
+  useEffect(() => {
+    eventsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [events]);
+
+  const currentStep = useMemo(() => {
+    const s = task?.status ?? 'CREATED';
+    const idx = FLOW_STATES.indexOf(s);
+    return idx >= 0 ? idx : FLOW_STATES.indexOf('COMPLETED');
+  }, [task?.status]);
+
+  const stepStatus = useMemo(() => {
+    if (!task) return 'process';
+    if (task.status === 'FAILED' || task.status === 'CANCELLED') return 'error';
+    if (task.status === 'COMPLETED') return 'finish';
+    return 'process';
+  }, [task]);
+
+  return (
+    <div className="page">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        <div>
+          <Space align="center" size={12}>
+            <Title level={4} style={{ margin: 0 }}>
+              {task?.program_name ?? '优化任务'}
+            </Title>
+            {task && <StatusTag status={task.status} />}
+            {isFetching && <Text type="secondary">同步中…</Text>}
+          </Space>
+          <div style={{ marginTop: 6, color: '#93a3bd' }}>
+            <Text className="mono" type="secondary">
+              {taskId}
+            </Text>
+            <span style={{ margin: '0 8px' }}>·</span>
+            <span>模式：实验环境（不直接改生产）</span>
+          </div>
+        </div>
+      </div>
+
+      {/* 目标 / 约束 */}
+      <Row gutter={16} style={{ marginTop: 16 }}>
+        <Col span={12}>
+          <Card size="small" title="优化目标 Goal">
+            <Descriptions column={1} size="small" colon={false}>
+              <Descriptions.Item label="最小化">
+                {(task?.goal.minimize ?? []).map((m) => (
+                  <Tag key={m} color="blue">
+                    {m}
+                  </Tag>
+                ))}
+              </Descriptions.Item>
+              <Descriptions.Item label="实验预算">{task?.goal.max_experiments ?? '-'} 个候选</Descriptions.Item>
+            </Descriptions>
+          </Card>
+        </Col>
+        <Col span={12}>
+          <Card size="small" title="约束 Constraints">
+            <Descriptions column={1} size="small" colon={false}>
+              {(task?.goal.constraints ?? []).map((c, i) => (
+                <Descriptions.Item key={i} label={c.metric}>
+                  <Text className="mono">
+                    {c.operator} {c.value}
+                  </Text>
+                </Descriptions.Item>
+              ))}
+              {(!task?.goal.constraints?.length && <Descriptions.Item label="正确性">REQUIRED（强制门禁）</Descriptions.Item>)}
+            </Descriptions>
+          </Card>
+        </Col>
+      </Row>
+
+      {/* 状态机进度 */}
+      <Card size="small" title="优化进度 Progress" style={{ marginTop: 16 }}>
+        <Steps
+          size="small"
+          current={currentStep}
+          status={stepStatus as 'process' | 'error' | 'finish' | 'wait'}
+          items={FLOW_STATES.map((s) => ({ title: s }))}
+          responsive
+        />
+        {task?.error && (
+          <Text type="danger" style={{ display: 'block', marginTop: 12 }}>
+            {task.error}
+          </Text>
+        )}
+      </Card>
+
+      {/* AI 分析 + 当前假设 */}
+      <Row gutter={16} style={{ marginTop: 16 }}>
+        <Col span={12}>
+          <Card size="small" title="AI 分析 Analysis" styles={{ body: { maxHeight: 300, overflow: 'auto' } }}>
+            {task?.hypothesis ? (
+              <div>
+                <Text type="secondary">当前假设（Current Hypothesis）</Text>
+                <div style={{ marginTop: 8, padding: 12, background: '#0f172a', borderRadius: 8 }}>
+                  {task.hypothesis}
+                </div>
+              </div>
+            ) : (
+              <Empty description="等待 AI 分析产出假设" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+            )}
+          </Card>
+        </Col>
+        <Col span={12}>
+          <Card size="small" title="Agent 事件流 Activity" styles={{ body: { maxHeight: 300, overflow: 'auto' } }}>
+            {events.length === 0 ? (
+              <Empty description="暂无事件（等待实验推进）" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+            ) : (
+              <div>
+                {events.map((e, i) => (
+                  <div className="agent-event" key={`${e.seq}-${i}`}>
+                    <Tag color="blue" style={{ height: 'fit-content', marginTop: 2 }}>
+                      {ROLE_LABEL[e.role] ?? e.role}
+                    </Tag>
+                    <div style={{ flex: 1, fontSize: 12.5 }}>
+                      <div style={{ color: '#e6edf7' }}>{e.message}</div>
+                      <div style={{ color: '#64748b' }}>{new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })}</div>
+                    </div>
+                  </div>
+                ))}
+                <div ref={eventsEndRef} />
+              </div>
+            )}
+          </Card>
+        </Col>
+      </Row>
+
+      {/* 候选 + 实验 */}
+      <Row gutter={16} style={{ marginTop: 16 }}>
+        <Col span={14}>
+          <CandidatePanel task={task} />
+        </Col>
+        <Col span={10}>
+          <ExperimentPanel task={task} />
+        </Col>
+      </Row>
+
+      {/* 性能对比图 */}
+      <Card size="small" title="候选性能对比 Performance" style={{ marginTop: 16 }}>
+        <PerformanceChart task={task} />
+      </Card>
+    </div>
+  );
+}
+
+function CandidatePanel({ task }: { task?: OptimizationTask }) {
+  const candidates = task?.candidates ?? [];
+  const metrics = task?.goal.minimize ?? [];
+  return (
+    <Card size="small" title={`候选 Candidates（${candidates.length}）`} styles={{ body: { maxHeight: 420, overflow: 'auto' } }}>
+      {candidates.length === 0 ? (
+        <Empty description="暂无候选" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+      ) : (
+        <List
+          size="small"
+          dataSource={candidates}
+          renderItem={(c: Candidate) => {
+            const cfg = c.config ?? {};
+            const { source_diff: diff, summary, ...rest } = cfg as Record<string, unknown>;
+            const diffText = typeof diff === 'string' ? diff : '';
+            const summaryText = typeof summary === 'string' ? summary : '';
+            const isSourceCandidate = diffText !== '' || 'source_patch' in cfg;
+            return (
+              <List.Item>
+                <List.Item.Meta
+                  title={
+                    <Space>
+                      <Text className="mono" style={{ fontSize: 12 }}>
+                        {c.candidate_id.slice(0, 12)}…
+                      </Text>
+                      <StatusTag status={c.classification} />
+                      {isSourceCandidate && <Tag color="purple">源码优化</Tag>}
+                      {!c.correctness && <Tag color="red">正确性失败</Tag>}
+                    </Space>
+                  }
+                  description={
+                    <div style={{ fontSize: 12 }}>
+                      {Object.keys(rest).length > 0 && (
+                        <div style={{ color: '#93a3bd' }}>
+                          {Object.entries(rest)
+                            .map(([k, v]) => `${k}=${String(v)}`)
+                            .join('  ')}
+                        </div>
+                      )}
+                      {summaryText && (
+                        <div style={{ color: '#cbd5e1', marginTop: 4, whiteSpace: 'pre-wrap' }}>
+                          {summaryText}
+                        </div>
+                      )}
+                      {diffText && (
+                        <div style={{ marginTop: 8 }}>
+                          <Collapse
+                            size="small"
+                            items={[
+                              {
+                                key: 'diff',
+                                label: '源码改动 diff',
+                                children: <DiffView diff={diffText} />,
+                              },
+                            ]}
+                          />
+                        </div>
+                      )}
+                      <div className="mono" style={{ color: '#e6edf7', marginTop: 6 }}>
+                        {metrics.map((m) => `${m}: ${c.metrics?.[m]?.toFixed?.(2) ?? '—'}`).join('   ')}
+                      </div>
+                    </div>
+                  }
+                />
+              </List.Item>
+            );
+          }}
+        />
+      )}
+    </Card>
+  );
+}
+
+function DiffView({ diff }: { diff: string }) {
+  const lines = diff.split('\n');
+  return (
+    <pre
+      className="mono"
+      style={{ fontSize: 11, lineHeight: 1.55, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 260, overflow: 'auto' }}
+    >
+      {lines.map((l, i) => {
+        let color = '#94a3b8';
+        if (l.startsWith('+') && !l.startsWith('+++')) color = '#4ade80';
+        else if (l.startsWith('-') && !l.startsWith('---')) color = '#f87171';
+        else if (l.startsWith('@@')) color = '#60a5fa';
+        else if (l.startsWith('diff --git') || l.startsWith('index ')) color = '#64748b';
+        return (
+          <div key={i} style={{ color }}>
+            {l || '\u00a0'}
+          </div>
+        );
+      })}
+    </pre>
+  );
+}
+
+function ExperimentPanel({ task }: { task?: OptimizationTask }) {
+  const exps = task?.experiments ?? [];
+  return (
+    <Card size="small" title={`实验 Experiments（${exps.length}）`} styles={{ body: { maxHeight: 340, overflow: 'auto' } }}>
+      {exps.length === 0 ? (
+        <Empty description="暂无实验" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+      ) : (
+        <List
+          size="small"
+          dataSource={exps}
+          renderItem={(e) => (
+            <List.Item>
+              <List.Item.Meta
+                title={
+                  <Space>
+                    <Text className="mono" style={{ fontSize: 12 }}>
+                      {e.experiment_id.slice(0, 12)}…
+                    </Text>
+                    <StatusTag status={e.status} />
+                  </Space>
+                }
+                description={
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    轮次 {e.rounds} · 正确性 {e.correctness ? '通过' : '失败'}
+                  </Text>
+                }
+              />
+            </List.Item>
+          )}
+        />
+      )}
+    </Card>
+  );
+}
+
+function PerformanceChart({ task }: { task?: OptimizationTask }) {
+  const candidates = task?.candidates ?? [];
+  const metrics = task?.goal.minimize ?? [];
+  const baseline = task?.baseline ?? {};
+
+  const option = useMemo<EChartsOption>(() => {
+    // 单目标：柱状图；多目标：散点图（前两个目标）。
+    if (metrics.length >= 2) {
+      const [mx, my] = metrics;
+      const pts = candidates
+        .filter((c) => c.metrics?.[mx] != null && c.metrics?.[my] != null)
+        .map((c) => ({
+          name: c.candidate_id.slice(0, 10),
+          value: [c.metrics[mx], c.metrics[my]] as [number, number],
+          itemStyle: {
+            color: c.classification === 'PARETO_OPTIMAL' ? chartColors.green : chartColors.primary,
+          },
+        }));
+      const baseX = baseline[mx];
+      const baseY = baseline[my];
+      const series: ScatterSeriesOption[] = [
+        { name: '候选', type: 'scatter', data: pts, symbolSize: 13 },
+      ];
+      if (baseX != null && baseY != null) {
+        series.push({
+          name: '基线',
+          type: 'scatter',
+          data: [{ name: 'Baseline', value: [baseX, baseY] }],
+          symbolSize: 18,
+          symbol: 'diamond',
+          itemStyle: { color: chartColors.orange },
+        });
+      }
+      return {
+        backgroundColor: 'transparent',
+        grid: { left: 60, right: 30, top: 30, bottom: 50 },
+        xAxis: { name: mx, type: 'value', axisLabel: { color: chartColors.axis }, splitLine: { lineStyle: { color: chartColors.splitLine } } },
+        yAxis: { name: my, type: 'value', axisLabel: { color: chartColors.axis }, splitLine: { lineStyle: { color: chartColors.splitLine } } },
+        tooltip: { trigger: 'item' },
+        legend: { textStyle: { color: chartColors.axis } },
+        series,
+      };
+    }
+    const m = metrics[0];
+    const names = candidates.map((c) => c.candidate_id.slice(0, 10));
+    const values = candidates.map((c) => c.metrics?.[m] ?? 0);
+    const barSeries: BarSeriesOption = {
+      name: m,
+      type: 'bar',
+      data: values,
+      itemStyle: { color: chartColors.primary },
+    };
+    if (baseline[m] != null) {
+      barSeries.markLine = {
+        data: [{ yAxis: baseline[m], name: 'Baseline' }],
+        lineStyle: { color: chartColors.orange },
+        label: { color: chartColors.orange },
+      };
+    }
+    return {
+      backgroundColor: 'transparent',
+      grid: { left: 60, right: 30, top: 30, bottom: 60 },
+      xAxis: { type: 'category', data: names, axisLabel: { color: chartColors.axis, rotate: 30 } },
+      yAxis: { name: m, type: 'value', axisLabel: { color: chartColors.axis }, splitLine: { lineStyle: { color: chartColors.splitLine } } },
+      tooltip: { trigger: 'axis' },
+      series: [barSeries],
+    };
+  }, [candidates, metrics, baseline]);
+
+  if (candidates.length === 0) {
+    return <Empty description="实验完成后展示候选性能对比" image={Empty.PRESENTED_IMAGE_SIMPLE} />;
+  }
+  return <EChart option={option} height={320} />;
+}

@@ -1,0 +1,327 @@
+// Package pulsar 实现 Pulsar Domain Adapter（D03 §7.3 + plan.md P6-01）。
+//
+// 通过 Admin REST API（8080）发现组件、版本、参数与指标，通过 pulsar-client CLI
+// 执行消息生产/消费基准与正确性验证，使 Pulsar 无需修改 RSI Core 即可接入统一优化流程。
+package pulsar
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"rsi-platform/internal/adapter"
+)
+
+// Adapter 是 Pulsar Domain Adapter。
+type Adapter struct {
+	manifest   *adapter.Manifest
+	adminURL   string // http://127.0.0.1:8080
+	serviceURL string // pulsar://127.0.0.1:6650
+
+	// mu 保护领域能力的状态（配置回滚快照）。
+	mu          sync.Mutex
+	lastApplied map[string]string // ApplyBrokerConfig/ApplyConfiguration 记录的旧值
+}
+
+// New 创建 Pulsar Adapter。
+func New(adminURL, serviceURL string) *Adapter {
+	return &Adapter{manifest: defaultManifest(), adminURL: adminURL, serviceURL: serviceURL}
+}
+
+// Describe 返回 Pulsar Adapter 的能力声明。
+func (a *Adapter) Describe() *adapter.Manifest { return a.manifest }
+
+// connect 验证 Admin API 可达。
+func (a *Adapter) connect() (string, error) {
+	resp, err := http.Get(a.adminURL + "/admin/v2/brokers/version")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("admin api 状态 %d", resp.StatusCode)
+	}
+	return strings.Trim(string(body), "\"\n"), nil
+}
+
+// Discover 发现 Pulsar 组件、版本（D03 §7.3）。
+func (a *Adapter) Discover(ctx *adapter.Context) (*adapter.Result, error) {
+	version, err := a.connect()
+	if err != nil {
+		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+	}
+	var brokers []string
+	_ = a.getJSON("/admin/v2/brokers/active-brokers", &brokers)
+	return &adapter.Result{
+		Status: adapter.StatusSuccess,
+		Data: map[string]interface{}{
+			"version":      version,
+			"broker_count": len(brokers),
+			"brokers":      brokers,
+			"domain":       "message_queue",
+		},
+	}, nil
+}
+
+// ValidateEnvironment 检查连接。
+func (a *Adapter) ValidateEnvironment(ctx *adapter.Context) (*adapter.Result, error) {
+	if _, err := a.connect(); err != nil {
+		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+	}
+	return adapter.NewSuccessResult(), nil
+}
+
+// Inspect 分析 Pulsar 结构（版本 + broker）。
+func (a *Adapter) Inspect(ctx *adapter.Context) (*adapter.Result, error) {
+	return a.Discover(ctx)
+}
+
+// DiscoverParameters 发现可动态变更的 Broker 配置（`/configuration/values`）。
+//
+// 注意：`/configuration/runtime` 返回全部 530 项运行时配置，但其中大部分不可动态变更
+// （经 /configuration/{key}/{value} 会返回 412）。`/configuration/values` 才是真正
+// 可动态调整的参数（当前 10 项），用于参数搜索空间建模。
+func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, error) {
+	var cfg map[string]string
+	if err := a.getJSON("/admin/v2/brokers/configuration/values", &cfg); err != nil {
+		return adapter.NewFailedResult("获取配置失败: " + err.Error()), nil
+	}
+	var params []adapter.ParameterSchema
+	for k, v := range cfg {
+		params = append(params, adapter.ParameterSchema{
+			Name:        k,
+			Type:        inferType(v),
+			Description: "Broker 动态可变更配置",
+			Default:     v,
+			Risk:        "medium",
+			Scope:       "broker",
+		})
+	}
+	if len(params) == 0 {
+		return adapter.NewFailedResult("未发现可调参数"), nil
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Parameters: params}, nil
+}
+
+// ApplyConfiguration 应用候选配置（经 ApplyBrokerConfig，记录旧值快照供任务结束后回滚）。
+func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
+	return a.ApplyBrokerConfig(ctx, cfg)
+}
+
+// Start / Stop：Pulsar 由外部管理，MVP 返回结构化结果。
+func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthHealthy, Data: map[string]interface{}{"managed": "external"}}, nil
+}
+
+func (a *Adapter) Stop(ctx *adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"managed": "external"}}, nil
+}
+
+// HealthCheck 检查 broker 健康。
+func (a *Adapter) HealthCheck(ctx *adapter.Context) (*adapter.Result, error) {
+	if _, err := a.connect(); err != nil {
+		return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthUnhealthy}, nil
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthHealthy}, nil
+}
+
+// CollectMetrics 采集 broker 消息速率与积压指标（D03 §7.3）。
+func (a *Adapter) CollectMetrics(ctx *adapter.Context) (*adapter.Result, error) {
+	var stats []brokerStat
+	if err := a.getJSON("/admin/v2/broker-stats/metrics", &stats); err != nil {
+		return adapter.NewFailedResult("获取指标失败: " + err.Error()), nil
+	}
+	metrics := map[string]adapter.MetricValue{}
+	for _, s := range stats {
+		for k, v := range s.Metrics {
+			switch k {
+			case "brk_in_rate", "brk_out_rate", "brk_msg_backlog":
+				metrics[k] = adapter.MetricValue{Value: toFloat(v), Unit: "per_sec"}
+			}
+		}
+	}
+	if len(metrics) == 0 {
+		metrics["brk_in_rate"] = adapter.MetricValue{Value: 0, Unit: "per_sec"}
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Metrics: metrics}, nil
+}
+
+// Benchmark 生产消息并测量吞吐（经 pulsar-client CLI）。
+func (a *Adapter) Benchmark(ctx *adapter.Context) (*adapter.Result, error) {
+	const topic = "persistent://public/default/rsi-bench"
+	const n = 1000
+	start := time.Now()
+	if err := a.runPulsarClient("produce", "-m", "benchmark-message", "-n", strconv.Itoa(n), topic); err != nil {
+		return adapter.NewFailedResult("生产失败: " + err.Error()), nil
+	}
+	elapsed := time.Since(start)
+	rate := float64(n) / elapsed.Seconds()
+	latencyMs := elapsed.Seconds() * 1000 / float64(n) // 平均每消息生产延迟
+	metrics := map[string]adapter.MetricValue{
+		"produce_rate": {Value: rate, Unit: "msg_per_sec"},
+		"latency_ms":   {Value: latencyMs, Unit: "ms"},
+		"messages":     {Value: float64(n), Unit: "count"},
+	}
+	// 合并 Broker 领域指标（D03 §12.3：让任务能以消息积压/系统速率为优化目标）。
+	a.mergeBrokerMetrics(ctx, metrics)
+	return &adapter.Result{
+		Status:  adapter.StatusSuccess,
+		Metrics: metrics,
+	}, nil
+}
+
+// ValidateCorrectness 生产并消费消息，校验无丢失（D03 §7.3 正确性验证）。
+func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, error) {
+	const topic = "persistent://public/default/rsi-correctness"
+	const n = 1000
+	// 唯一订阅名，避免旧订阅累积。
+	sub := fmt.Sprintf("rsi-sub-%d", time.Now().UnixNano())
+	// 生产 n 条。
+	if err := a.runPulsarClient("produce", "-m", "msg", "-n", strconv.Itoa(n), topic); err != nil {
+		return adapter.NewFailedResult("生产失败: " + err.Error()), nil
+	}
+	// 消费 n 条，统计收到条数。
+	out, err := a.runPulsarClientOut("consume", "-n", strconv.Itoa(n), "-s", sub, "-p", "Earliest", topic)
+	if err != nil {
+		return adapter.NewFailedResult("消费失败: " + err.Error()), nil
+	}
+	received := strings.Count(out, "----- got message -----")
+	if received >= n {
+		return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"passed": true, "received": received}}, nil
+	}
+	return adapter.NewFailedResult(fmt.Sprintf("消息丢失: 发送 %d 收到 %d", n, received)), nil
+}
+
+// ---- 内部辅助 ----
+
+type brokerStat struct {
+	Metrics map[string]interface{} `json:"metrics"`
+}
+
+func (a *Adapter) getJSON(path string, out interface{}) error {
+	resp, err := http.Get(a.adminURL + path)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return json.Unmarshal(body, out)
+}
+
+func (a *Adapter) post(path string) error {
+	resp, err := http.Post(a.adminURL+path, "application/json", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// runPulsarClient 在 Pulsar 容器内执行 pulsar-client 命令。
+func (a *Adapter) runPulsarClient(args ...string) error {
+	_, err := a.runPulsarClientOut(args...)
+	return err
+}
+
+func (a *Adapter) runPulsarClientOut(args ...string) (string, error) {
+	full := append([]string{"exec", "pulsar", "bin/pulsar-client"}, args...)
+	out, err := exec.Command("docker", full...).CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("%v: %s", err, string(out))
+	}
+	return string(out), nil
+}
+
+func inferType(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "false":
+		return "boolean"
+	}
+	if _, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return "integer"
+	}
+	if _, err := strconv.ParseFloat(value, 64); err == nil {
+		return "float"
+	}
+	return "string"
+}
+
+func toFloat(v interface{}) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	default:
+		f, _ := strconv.ParseFloat(fmt.Sprint(v), 64)
+		return f
+	}
+}
+
+// defaultManifest 返回 Pulsar Adapter 的能力声明。
+func defaultManifest() *adapter.Manifest {
+	return &adapter.Manifest{
+		AdapterID:       "pulsar-adapter",
+		Name:            "Pulsar Domain Adapter",
+		Version:         "1.0.0",
+		SDKVersion:      "1.0",
+		Type:            adapter.AdapterTypeDomain,
+		Language:        "java",
+		CapabilityLevel: adapter.CapabilityBenchmark, // L2
+		Capabilities: []string{
+			adapter.CapProgramDiscovery,
+			adapter.CapParameterDiscovery,
+			adapter.CapRuntimeTuning,
+			adapter.CapBenchmark,
+			adapter.CapCorrectnessValidation,
+			adapter.CapDomainBrokerMetrics,
+			adapter.CapDomainMessageIntegrity,
+			adapter.CapDomainRecoveryValidation,
+		},
+		DomainOperations: []adapter.DomainOperation{
+			{Name: "get_broker_config", Capability: adapter.CapDomainConfigRollback, Label: "Broker 配置读取", Description: "读取 Broker 运行时配置"},
+			{Name: "collect_publish_metrics", Capability: adapter.CapDomainBrokerMetrics, Label: "发布指标", Description: "聚合全部 topic 的发布速率与吞吐"},
+			{Name: "collect_consume_metrics", Capability: adapter.CapDomainBrokerMetrics, Label: "消费指标", Description: "聚合全部 topic 的消费速率与吞吐"},
+			{Name: "collect_backlog_metrics", Capability: adapter.CapDomainBrokerMetrics, Label: "积压指标", Description: "聚合全部订阅的消息积压"},
+			{Name: "validate_message_integrity", Capability: adapter.CapDomainMessageIntegrity, Label: "消息完整性验证", Description: "校验消息序号连续：无丢失、无重复、无乱序"},
+			{Name: "validate_recovery", Capability: adapter.CapDomainRecoveryValidation, Label: "故障恢复验证", Description: "重启 Broker 后校验消息持久化不丢失"},
+			{Name: "apply_broker_config", Capability: adapter.CapDomainConfigRollback, Label: "Broker 配置变更", Description: "安全变更 Broker 运行时配置（记录旧值，可回滚）"},
+			{Name: "rollback_config", Capability: adapter.CapDomainConfigRollback, Label: "配置回滚", Description: "回滚 Broker 配置到上次变更前"},
+		},
+		SupportedProgramTypes: []string{"message_queue", "streaming"},
+		SupportedLanguages:    []string{"java"},
+		SupportedOperations: []string{
+			"discover", "validate_environment", "inspect", "discover_parameters",
+			"apply_configuration", "health_check", "collect_metrics", "benchmark", "validate_correctness",
+			"get_broker_config", "collect_publish_metrics", "collect_consume_metrics",
+			"collect_backlog_metrics", "validate_message_integrity", "validate_recovery",
+			"apply_broker_config", "rollback_config",
+		},
+		MetricSchemas: []adapter.MetricSchema{
+			{Name: "brk_in_rate", Type: "gauge", Unit: "per_sec", Description: "进消息速率", LowerIsBetter: false},
+			{Name: "brk_msg_backlog", Type: "gauge", Unit: "count", Description: "消息积压", LowerIsBetter: true},
+			{Name: "produce_rate", Type: "gauge", Unit: "msg_per_sec", Description: "生产速率", LowerIsBetter: false},
+		},
+		RuntimeRequirements: adapter.RuntimeRequirements{
+			SupportedOS:            []string{"linux"},
+			SupportedArchitectures: []string{"amd64", "arm64"},
+		},
+	}
+}

@@ -1,0 +1,406 @@
+package controlplane
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"rsi-platform/internal/agent"
+	"rsi-platform/internal/artifact"
+	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/codingagent"
+	"rsi-platform/internal/llm"
+	"rsi-platform/internal/meta"
+	"rsi-platform/internal/optimizer"
+	"rsi-platform/internal/worker"
+)
+
+// eventBroker 是单任务的 Agent 事件广播（用于 SSE 实时推送）。
+type eventBroker struct {
+	mu   sync.Mutex
+	subs map[chan AgentEvent]struct{}
+}
+
+func newEventBroker() *eventBroker {
+	return &eventBroker{subs: make(map[chan AgentEvent]struct{})}
+}
+
+// publish 向所有订阅者广播事件；订阅者消费过慢时丢弃（不阻塞优化主流程）。
+func (b *eventBroker) publish(e AgentEvent) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch := range b.subs {
+		select {
+		case ch <- e:
+		default: // 丢弃，避免阻塞
+		}
+	}
+}
+
+// subscribe 注册一个订阅者，返回事件通道与取消函数。
+func (b *eventBroker) subscribe() (chan AgentEvent, func()) {
+	ch := make(chan AgentEvent, 64)
+	b.mu.Lock()
+	b.subs[ch] = struct{}{}
+	b.mu.Unlock()
+	return ch, func() {
+		b.mu.Lock()
+		delete(b.subs, ch)
+		b.mu.Unlock()
+		close(ch)
+	}
+}
+
+// Runner 是优化任务的编排器：状态机、事件流与结果存储。
+type Runner struct {
+	reg         *Registry
+	resolver    llm.Resolver        // 可选：配置后启用 LLM Agent 自回归，否则规则化搜索
+	persister   *Persister          // 可选：任务/候选/评价落库（nil 时仅内存态）
+	strategies  *meta.Registry      // 可选：Meta-Optimizer 策略回灌
+	knowledge   *KnowledgeService   // 可选：实验后沉淀知识（nil 时跳过）
+	artifacts   *artifact.Manager   // 可选：候选 metrics 产物落盘（nil 时跳过）
+	workerMgr   *worker.Manager     // 可选：实验执行经 Worker 调度（nil 时单机直连 benchmark）
+	workerID    string              // 执行实验的 Worker ID
+	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化编码环节委托）
+	mu          sync.RWMutex
+	tasks       map[string]*Task
+	brokers     map[string]*eventBroker
+	seq         int
+}
+
+// NewRunner 创建任务编排器。resolver 为 nil 或未启用时使用规则化搜索兜底；persister 为 nil 时仅内存态。
+func NewRunner(reg *Registry, resolver llm.Resolver, persister *Persister, strategies *meta.Registry) *Runner {
+	return &Runner{
+		reg:        reg,
+		resolver:   resolver,
+		persister:  persister,
+		strategies: strategies,
+		tasks:      make(map[string]*Task),
+		brokers:    make(map[string]*eventBroker),
+	}
+}
+
+// LLMEnabled 报告当前是否启用 LLM Agent 模式。
+func (r *Runner) LLMEnabled() bool { return r.resolver != nil && r.resolver.Enabled() }
+
+// SetKnowledgeService 注入知识服务（实验完成后沉淀知识）。
+func (r *Runner) SetKnowledgeService(ks *KnowledgeService) { r.knowledge = ks }
+
+// SetArtifactManager 注入产物管理器（实验完成后落盘候选 metrics）。
+func (r *Runner) SetArtifactManager(m *artifact.Manager) { r.artifacts = m }
+
+// SetWorkerScheduler 注入 Worker 调度（实验执行经 Worker 领取/租约/归还，D04 §16.3）。
+func (r *Runner) SetWorkerScheduler(mgr *worker.Manager, workerID string) {
+	r.workerMgr = mgr
+	r.workerID = workerID
+}
+
+// SetCodingAgent 注入本地 coding agent（源码优化「编码」环节委托给它自主改码）。
+func (r *Runner) SetCodingAgent(c *codingagent.Client) { r.codingAgent = c }
+
+func (r *Runner) nextID() string {
+	r.seq++
+	return fmt.Sprintf("task-%d", r.seq)
+}
+
+// Create 校验并创建优化任务，异步启动执行。
+func (r *Runner) Create(req CreateTaskRequest) (*Task, error) {
+	if !r.reg.Exists(req.ProgramID) {
+		return nil, fmt.Errorf("未知程序: %s", req.ProgramID)
+	}
+	goal := goalToOptimizer(req.Goal)
+	if err := goal.Validate(); err != nil {
+		return nil, err
+	}
+
+	id := r.nextID()
+
+	// 落库（可选）：确保资源链 + 创建持久化任务，成功则用 DB 生成的任务 ID。
+	if r.persister != nil {
+		pt, st := programMeta(req.ProgramID)
+		if refs, err := r.persister.EnsureBaseResources(req.ProgramID, r.reg.Name(req.ProgramID), pt, st); err == nil {
+			if mt, err := r.persister.CreateTask(refs, req.Goal, r.reg.Name(req.ProgramID)); err == nil {
+				id = mt.ID
+			}
+		}
+	}
+
+	now := time.Now().Format(time.RFC3339)
+	task := &Task{
+		TaskID:      id,
+		ProgramID:   req.ProgramID,
+		ProgramName: r.reg.Name(req.ProgramID),
+		Status:      "CREATED",
+		Goal:        req.Goal,
+		StartedAt:   now,
+		Events:      []AgentEvent{},
+	}
+
+	r.mu.Lock()
+	r.tasks[id] = task
+	r.brokers[id] = newEventBroker()
+	r.mu.Unlock()
+
+	r.emit(id, AgentEvent{Role: "planner", Type: "status", Stage: "CREATED", Message: "优化任务已创建，准备启动"})
+
+	go r.run(task, req)
+	return task, nil
+}
+
+// Get 返回任务状态（内存优先，否则从 DB 重建历史任务）。
+func (r *Runner) Get(id string) (*Task, bool) {
+	r.mu.RLock()
+	t, ok := r.tasks[id]
+	r.mu.RUnlock()
+	if ok {
+		return t, true
+	}
+	if r.persister != nil {
+		if ht, err := r.persister.GetHistoricalTask(id); err == nil {
+			return ht, true
+		}
+	}
+	return nil, false
+}
+
+// List 返回全部任务：内存态 + DB 历史（去重，内存优先）。
+func (r *Runner) List() []Task {
+	r.mu.RLock()
+	out := make([]Task, 0, len(r.tasks))
+	seen := make(map[string]bool, len(r.tasks))
+	for _, t := range r.tasks {
+		out = append(out, *t)
+		seen[t.TaskID] = true
+	}
+	r.mu.RUnlock()
+
+	if r.persister != nil {
+		if hist, err := r.persister.ListHistoricalTasks(); err == nil {
+			for _, t := range hist {
+				if !seen[t.TaskID] {
+					out = append(out, t)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Cancel 取消一个运行中的任务（尽力而为，引擎当前为同步执行，取消在下一次检查点生效）。
+func (r *Runner) Cancel(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.tasks[id]
+	if !ok {
+		return false
+	}
+	if t.Status == "COMPLETED" || t.Status == "FAILED" || t.Status == "CANCELLED" {
+		return false
+	}
+	t.Status = "CANCELLED"
+	return true
+}
+
+// Subscribe 返回任务的已积累事件快照 + 实时事件通道 + 取消函数。
+func (r *Runner) Subscribe(id string) ([]AgentEvent, <-chan AgentEvent, func(), bool) {
+	r.mu.RLock()
+	t, ok := r.tasks[id]
+	b, bok := r.brokers[id]
+	var hist []AgentEvent
+	if ok {
+		hist = append([]AgentEvent(nil), t.Events...)
+	}
+	r.mu.RUnlock()
+	if !ok || !bok {
+		return nil, nil, nil, false
+	}
+	ch, cancel := b.subscribe()
+	return hist, ch, cancel, true
+}
+
+// emit 记录事件到任务历史并广播（供引擎 observer 回调与 runner 自身使用）。
+func (r *Runner) emit(taskID string, e AgentEvent) {
+	r.mu.Lock()
+	t := r.tasks[taskID]
+	if t == nil {
+		r.mu.Unlock()
+		return
+	}
+	e.Seq = len(t.Events) + 1
+	if e.At == "" {
+		e.At = time.Now().Format(time.RFC3339)
+	}
+	if e.Stage != "" {
+		t.Status = e.Stage
+	}
+	t.Events = append(t.Events, e)
+	r.mu.Unlock()
+
+	if b, ok := func() (*eventBroker, bool) {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		b, ok := r.brokers[taskID]
+		return b, ok
+	}(); ok {
+		b.publish(e)
+	}
+}
+
+// observer 把引擎事件桥接到 Runner 事件通道。
+func (r *Runner) observer(taskID string) optimizer.Observer {
+	return func(ev optimizer.Event) {
+		r.emit(taskID, AgentEvent{Role: ev.Role, Type: ev.Type, Stage: ev.Stage, Message: ev.Message})
+	}
+}
+
+// run 在后台执行一次优化闭环（对齐 D02 §6.2 流程）。
+//
+// 已配置 LLM 时走多 Agent 自回归（agent.Runner）；否则回退规则化 Engine。
+// 状态机：CREATED → DISCOVERING → BASELINING → ANALYZING → OPTIMIZING → EXPERIMENTING → EVALUATING → COMPLETED/FAILED。
+func (r *Runner) run(task *Task, req CreateTaskRequest) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			r.finish(task.TaskID, "FAILED", fmt.Sprintf("panic: %v", rec))
+		}
+	}()
+
+	a := r.reg.Adapter(req.ProgramID)
+	if a == nil {
+		r.finish(task.TaskID, "FAILED", fmt.Sprintf("程序 %s 无可用 Adapter（未注册适配器）", req.ProgramID))
+		return
+	}
+	actx := r.reg.Context(req.ProgramID)
+	// 任务结束后恢复领域配置（消除参数优化对长驻服务的配置副作用，对齐 L3 worktree 隔离原则）。
+	defer restoreComponentConfig(a, actx)
+	goal := goalToOptimizer(req.Goal)
+
+	rounds := req.Rounds
+	if rounds <= 0 {
+		rounds = 3
+	}
+	be := benchmark.NewEngineWithRounds(rounds)
+
+	spec := benchmark.RunSpec{
+		ExperimentID: task.TaskID + "-exp",
+		TaskID:       task.TaskID,
+		ProgramID:    req.ProgramID,
+		AdapterID:    req.ProgramID + "-adapter",
+	}
+	wl := benchmark.Workload{ID: "wl-1", WarmupSeconds: r.reg.WarmupSeconds(req.ProgramID)}
+
+	var report *optimizer.Report
+	var err error
+
+	if r.resolver != nil && r.resolver.Enabled() {
+		// LLM 多 Agent 自回归（D02 §5/§6）。
+		r.emit(task.TaskID, AgentEvent{Role: "planner", Type: "status", Stage: "CREATED", Message: "已启用 LLM 多 Agent 自回归模式"})
+		ar := agent.New(r.resolver, a, be, wl, spec)
+		ar.SetObserver(r.observer(task.TaskID))
+		ar.SetStrategyRegistry(r.strategies)
+		ar.SetWorkerScheduler(r.workerMgr, r.workerID)
+		ar.SetCodingAgent(r.codingAgent)
+		ar.SetArtifactManager(r.artifacts)
+		report, err = ar.Run(goal, actx)
+	} else {
+		// 规则化搜索兜底（无模型时）。
+		var searcher optimizer.Searcher
+		if req.SearchStrategy == "random" {
+			searcher = optimizer.NewRandomSearch(time.Now().UnixNano())
+		} else {
+			searcher = &optimizer.GridSearch{}
+		}
+		engine := optimizer.NewEngine(a, be, searcher, wl, spec)
+		engine.SetObserver(r.observer(task.TaskID))
+		report, err = engine.Run(goal, actx)
+	}
+
+	if err != nil {
+		r.finish(task.TaskID, "FAILED", err.Error())
+		return
+	}
+
+	dto := reportFromOptimizer(report)
+	hypothesis := r.hypothesisText(task.TaskID) // 需在读锁外计算，避免与写锁嵌套死锁
+	r.mu.Lock()
+	t := r.tasks[task.TaskID]
+	t.Report = dto
+	t.Baseline = report.Baseline
+	t.Candidates = dto.Candidates
+	t.Hypothesis = hypothesis
+	t.FinishedAt = time.Now().Format(time.RFC3339)
+	t.Status = "COMPLETED"
+	r.mu.Unlock()
+
+	// 落库候选/评价 + 结果摘要 + 终态（可选，失败不影响内存态结果）。
+	if r.persister != nil {
+		if err := r.persister.SaveOutcome(task.TaskID, report); err != nil {
+			r.emit(task.TaskID, AgentEvent{Role: "planner", Type: "status", Stage: "COMPLETED", Message: "产物落库失败: " + err.Error()})
+		}
+		_ = r.persister.SaveTaskResult(task.TaskID, report.Baseline, report.Improvement, hypothesis)
+		_ = r.persister.FinishTask(task.TaskID, "COMPLETED")
+	}
+
+	// 知识沉淀 + 候选 metrics 产物落盘（可选，均不阻断主流程）。
+	r.persistKnowledgeAndArtifacts(task.TaskID, req.ProgramID, report)
+
+	r.emit(task.TaskID, AgentEvent{Role: "evaluator", Type: "status", Stage: "COMPLETED",
+		Message: fmt.Sprintf("优化完成：%d 个候选，%d 个 Pareto 最优", len(dto.Candidates), len(dto.ParetoFront))})
+}
+
+// persistKnowledgeAndArtifacts 在任务完成后沉淀知识并落盘候选 metrics 产物（可选，不阻断主流程）。
+func (r *Runner) persistKnowledgeAndArtifacts(taskID, programID string, report *optimizer.Report) {
+	if report == nil {
+		return
+	}
+	if r.knowledge != nil {
+		r.knowledge.PersistTaskKnowledge(taskID, r.reg.Language(programID), report)
+	}
+	if r.artifacts != nil {
+		for _, ec := range report.Candidates {
+			if ec == nil || ec.Candidate == nil || ec.Evaluation == nil {
+				continue
+			}
+			if b, err := json.Marshal(ec.Evaluation.Metrics); err == nil {
+				_, _ = r.artifacts.Save(taskID, ec.Candidate.ID, artifact.ArtifactMetrics, b)
+			}
+		}
+	}
+}
+
+// hypothesisText 从任务事件中提取 AI 生成的假设（finding/hypothesis 事件），拼接为展示文本。
+func (r *Runner) hypothesisText(taskID string) string {
+	r.mu.RLock()
+	t := r.tasks[taskID]
+	var lines []string
+	if t != nil {
+		for _, e := range t.Events {
+			if e.Type == "hypothesis" || e.Type == "finding" {
+				lines = append(lines, e.Message)
+			}
+		}
+	}
+	r.mu.RUnlock()
+
+	if len(lines) == 0 {
+		return "未产生 AI 假设（规则化搜索，未启用 LLM）。"
+	}
+	return strings.Join(lines, "\n")
+}
+
+// finish 将任务置为终态并记录错误。
+func (r *Runner) finish(taskID, status, errMsg string) {
+	r.mu.Lock()
+	t := r.tasks[taskID]
+	if t != nil {
+		t.Status = status
+		t.Error = errMsg
+		t.FinishedAt = time.Now().Format(time.RFC3339)
+	}
+	r.mu.Unlock()
+	if r.persister != nil {
+		_ = r.persister.FinishTask(taskID, status)
+	}
+	r.emit(taskID, AgentEvent{Role: "planner", Type: "status", Stage: status, Message: errMsg})
+}

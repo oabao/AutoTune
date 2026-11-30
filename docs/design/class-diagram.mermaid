@@ -1,0 +1,88 @@
+classDiagram
+    class Adapter {
+        <<interface>>
+        +Describe() *Manifest
+        +Discover(ctx) (*Result, error)
+        +Inspect(ctx) (*Result, error)
+        +DiscoverParameters(ctx) (*Result, error)
+        +ApplyConfiguration(ctx, cfg) (*Result, error)
+        +CollectMetrics(ctx) (*Result, error)
+        +Benchmark(ctx) (*Result, error)
+        +ValidateCorrectness(ctx) (*Result, error)
+    }
+    class SourceOptimizationAdapter {
+        <<interface>>
+        +ParseSource(ctx) (*Result, error)
+        +Build(ctx) (*Result, error)
+    }
+    class StarRocksComponentAdapter {
+        <<interface>>
+        +GetBEConfigs(ctx) (*Result, error)
+        +CollectCompactionMetrics(ctx) (*Result, error)
+        +ApplyBEConfig(ctx, cfg) (*Result, error)
+        +RollbackConfig(ctx) (*Result, error)
+    }
+    class PulsarComponentAdapter {
+        <<interface>>
+        +GetBrokerConfig(ctx) (*Result, error)
+        +CollectBacklogMetrics(ctx) (*Result, error)
+        +ApplyBrokerConfig(ctx, cfg) (*Result, error)
+        +RollbackConfig(ctx) (*Result, error)
+    }
+    class Manifest {
+        +AdapterID string
+        +Version string
+        +SDKVersion string
+        +Type AdapterType
+        +Language string
+        +Capabilities []string
+        +SupportedLanguages []string
+        +SupportedProgramTypes []string
+        +SupportedOperations []string
+        +DomainOperations []DomainOperation
+    }
+    class DomainOperation {
+        +Name string
+        +Capability string
+        +Label string
+        +Description string
+    }
+    class Registry {
+        -entries map~string~adapterEntry
+        +Register(a Adapter) error
+        +Get(id) Adapter
+        +ListByType(t) []*Manifest
+        +ResolveLanguage(lang) (Adapter,*Manifest,error)
+        +ResolveDomainByID(id) (Adapter,*Manifest,error)
+    }
+    class controlplane_Registry {
+        -registry *adapter.Registry
+        -programs []programDef
+        -resolutions map~string~Resolution
+        +Resolve(programID) (*Resolution, error)
+        +Adapter(programID) Adapter
+        +Context(programID) *Context
+        +DomainCapabilities(programID) []DomainCapability
+    }
+    class Resolution {
+        +Language *Manifest
+        +Domain *Manifest
+        +LanguageAdapter Adapter
+        +DomainAdapter Adapter
+        +Primary Adapter
+    }
+    class bootstrap {
+        <<package>>
+        +RegisterAll(r *adapter.Registry)
+        +Builtins() *adapter.Registry
+    }
+
+    Manifest "1" *-- "0..*" DomainOperation
+    Adapter ..> Manifest : Describe
+    controlplane_Registry o-- Registry : 持有唯一事实源
+    controlplane_Registry o-- Resolution : 缓存
+    Resolution o-- Adapter : Language/Domain/Primary
+    bootstrap ..> Registry : RegisterAll 注入
+    StarRocksComponentAdapter ..|> Adapter
+    PulsarComponentAdapter ..|> Adapter
+    SourceOptimizationAdapter ..|> Adapter

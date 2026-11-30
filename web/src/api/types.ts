@@ -1,0 +1,315 @@
+/**
+ * 前端与后端 API 的契约类型。
+ * 对齐 ControlPlane §13 与 optimizer 领域模型，字段为后端产出的干净 snake_case DTO。
+ */
+
+export interface Parameter {
+  name: string;
+  type: 'integer' | 'float' | 'boolean' | 'enum';
+  min?: number;
+  max?: number;
+  step?: number;
+  enum?: string[];
+  default?: unknown;
+}
+
+export interface Constraint {
+  metric: string;
+  operator: '>=' | '<=' | '>' | '<' | '==';
+  value: number;
+}
+
+export interface Goal {
+  goal_id?: string;
+  minimize: string[];
+  constraints: Constraint[];
+  max_experiments: number;
+}
+
+export interface Program {
+  id: string;
+  name: string;
+  language: string;
+  minimize: string[];
+  status: string;
+  adapter: string;
+}
+
+export interface FunctionInfo {
+  name: string;
+  line_start?: number;
+  line_end?: number;
+  calls?: string[];
+}
+
+export interface DomainCapability {
+  name: string;
+  label: string;
+  description: string;
+  available: boolean;
+}
+
+export interface DiscoveryReport {
+  program_id: string;
+  language: string;
+  module: string;
+  go_version?: string;
+  parameters: Parameter[];
+  capabilities: string[];
+  limitations: string[];
+  functions?: FunctionInfo[];
+  dependencies?: string[];
+  domain_capabilities?: DomainCapability[];
+}
+
+export interface ComponentOpResult {
+  status: string;
+  metrics?: Record<string, { value: number; unit?: string }>;
+  data?: Record<string, unknown>;
+  error?: string;
+}
+
+export interface InvariantRule {
+  name: string;
+  left_field: string;
+  operator: string;
+  right_field: string;
+}
+
+export interface CorrectnessCheck {
+  type: string;
+  name: string;
+  command?: string;
+  success_condition?: string;
+  mandatory: boolean;
+  failure_policy?: string;
+  reference_file?: string;
+  rules?: InvariantRule[];
+}
+
+export interface BuildSpec {
+  source_dir?: string;
+  build_system?: string;
+  build_command?: string;
+  test_command?: string;
+  validation_command?: string;
+  static_check_command?: string;
+  deploy_type?: string;
+  deploy_spec?: string;
+  checks?: CorrectnessCheck[];
+}
+
+export interface Candidate {
+  candidate_id: string;
+  parent_id: string;
+  config: Record<string, unknown>;
+  classification: string;
+  metrics: Record<string, number>;
+  correctness: boolean;
+}
+
+export interface MetricStats {
+  mean: number;
+  median: number;
+  stddev: number;
+}
+
+export interface Experiment {
+  experiment_id: string;
+  candidate_id: string;
+  status: string;
+  rounds: number;
+  metrics: Record<string, MetricStats>;
+  correctness: boolean;
+}
+
+export interface Report {
+  goal: Goal;
+  baseline: Record<string, number>;
+  candidates: Candidate[];
+  pareto_front: Candidate[];
+  improvement: Record<string, number>;
+  classification_count: Record<string, number>;
+}
+
+export interface AgentEvent {
+  seq: number;
+  role: string;
+  type: 'status' | 'finding' | 'hypothesis' | 'candidate' | 'experiment' | 'evaluation';
+  message: string;
+  at: string;
+}
+
+export type TaskStatus =
+  | 'CREATED'
+  | 'DISCOVERING'
+  | 'BASELINING'
+  | 'ANALYZING'
+  | 'PLANNING'
+  | 'OPTIMIZING'
+  | 'EXPERIMENTING'
+  | 'EVALUATING'
+  | 'ITERATING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'PAUSED'
+  | 'WAITING_APPROVAL'
+  | 'BUDGET_EXCEEDED'
+  | 'ENVIRONMENT_UNSTABLE';
+
+export interface OptimizationTask {
+  task_id: string;
+  program_id: string;
+  program_name: string;
+  status: TaskStatus;
+  goal: Goal;
+  baseline?: Record<string, number>;
+  started_at: string;
+  finished_at?: string;
+  error?: string;
+  hypothesis?: string;
+  report?: Report;
+  candidates?: Candidate[];
+  experiments?: Experiment[];
+  events?: AgentEvent[];
+}
+
+export interface CreateTaskRequest {
+  program_id: string;
+  goal: Goal;
+  search_strategy?: 'grid' | 'random';
+  rounds?: number;
+}
+
+export interface ModelRoleInfo {
+  role: string;
+  base_url: string;
+  api_format: string;
+  model: string;
+  enabled: boolean;
+}
+
+export interface StrategyInfo {
+  id: string;
+  version: number;
+  type: string;
+  config: Record<string, unknown>;
+  status: string;
+}
+
+export interface MetaIterationResult {
+  history_count: number;
+  strategy_type: string;
+  rationale: string;
+  config: Record<string, unknown>;
+  shadow_passed: boolean;
+  shadow_reason?: string;
+  promoted: boolean;
+  version: number;
+}
+
+export interface Organization {
+  id: string;
+  name: string;
+  description?: string;
+  status: string;
+  created_at: string;
+}
+
+export interface User {
+  id: string;
+  name: string;
+  email?: string;
+  created_at: string;
+}
+
+export interface Membership {
+  id: string;
+  user_id: string;
+  organization_id: string;
+  role: string;
+  created_at: string;
+}
+
+export interface AdapterInfo {
+  id: string;
+  adapter_name: string;
+  adapter_type: string;
+  adapter_version: string;
+  sdk_version: string;
+  status: string;
+}
+
+export interface AuditLog {
+  id: string;
+  actor: string;
+  action: string;
+  resource: string;
+  result: string;
+  detail?: string;
+  created_at: string;
+}
+
+export interface RoleInfo {
+  role: string;
+  description: string;
+}
+
+export interface ProgramVersionInfo {
+  id: string;
+  program_id: string;
+  version_name?: string;
+  source_revision?: string;
+  source_hash?: string;
+  adapter_version?: string;
+  created_at: string;
+}
+
+export interface KnowledgeConfidence {
+  level: string;
+  score: number;
+}
+
+export interface KnowledgeItem {
+  knowledge_id: string;
+  knowledge_type: string;
+  title: string;
+  description?: string;
+  confidence: KnowledgeConfidence;
+  status: string;
+  created_at: string;
+}
+
+export interface WorkerResources {
+  cpu_total: number;
+  cpu_available: number;
+  memory_total_mb: number;
+  memory_available_mb: number;
+}
+
+export interface WorkerInfo {
+  worker_id: string;
+  status: string;
+  resources: WorkerResources;
+  capabilities: string[];
+  labels: Record<string, string>;
+  last_heartbeat: string;
+}
+
+export interface QuotaAllocation {
+  program_id: string;
+  cpu: number;
+  memory_gb: number;
+}
+
+export interface ArtifactInfo {
+  artifact_id: string;
+  experiment_id: string;
+  candidate_id: string;
+  type: string;
+  hash: string;
+  size: number;
+  storage_uri: string;
+  created_at: string;
+}

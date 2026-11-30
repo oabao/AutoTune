@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RSI Platform · 通用程序自动调优 Demo</title>
+  <link rel="stylesheet" href="/style.css">
+  <!-- 需联网加载 ECharts；若 CDN 加载失败，页面会提示但不崩溃 -->
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">RSI Platform</span>
+      <span class="brand-sub">通用程序自动调优 Demo</span>
+    </div>
+    <div class="top-controls">
+      <button class="prog-btn" data-program="data_processor">数据处理程序</button>
+      <button class="prog-btn" data-program="http_service">模拟 HTTP 服务</button>
+    </div>
+    <div class="top-status">
+      <span id="status-badge" class="badge">IDLE</span>
+      <span id="program-label" class="program-label">-</span>
+    </div>
+  </header>
+
+  <div class="progress-wrap">
+    <div id="progress-steps" class="progress-steps"></div>
+    <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+  </div>
+
+  <main class="layout">
+    <aside class="left">
+      <section class="card">
+        <h3>优化目标</h3>
+        <div id="objectives-list" class="kv-list"></div>
+      </section>
+      <section class="card">
+        <h3>硬约束</h3>
+        <div id="constraints-list" class="kv-list"></div>
+      </section>
+      <section class="card">
+        <h3>预算</h3>
+        <div id="budget-list" class="kv-list"></div>
+      </section>
+      <section class="card">
+        <h3>参数搜索空间</h3>
+        <div id="searchspace-list" class="param-list"></div>
+      </section>
+    </aside>
+
+    <section class="center">
+      <div class="card">
+        <h3>CPU vs 峰值内存 · Pareto 前沿</h3>
+        <div id="pareto-chart" class="chart"></div>
+        <div id="pareto-hint" class="chart-hint"></div>
+      </div>
+      <div class="card">
+        <h3>性能趋势（按实验序号）</h3>
+        <div id="trend-chart" class="chart"></div>
+      </div>
+      <div class="card">
+        <h3>候选实验表</h3>
+        <div class="table-wrap">
+          <table id="candidate-table" class="data-table">
+            <thead>
+              <tr>
+                <th>候选</th><th>参数配置</th><th>正确性</th><th>约束</th>
+                <th>CPU(ms)</th><th>内存(KB)</th><th>改善率</th><th>结论/Pareto</th>
+              </tr>
+            </thead>
+            <tbody id="candidate-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h3>优化前后对比</h3>
+        <div id="result-content"></div>
+      </div>
+    </section>
+
+    <aside class="right">
+      <section class="card log-card">
+        <h3>Agent 活动日志</h3>
+        <div id="log-stream" class="log-stream"></div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

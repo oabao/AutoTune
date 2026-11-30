@@ -1,0 +1,369 @@
+package starrocks
+
+// 本文件实现 StarRocks Component Adapter（D03 §3.5）：领域扩展能力。
+//
+// 案例目标（D03 §12.2）：降低 BE Compaction CPU 峰值，同时降低查询干扰。
+// 领域能力聚焦：BE 配置读取、Compaction 指标、查询 Profile、BE 配置安全变更与回滚、数据正确性验证。
+
+import (
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"rsi-platform/internal/adapter"
+)
+
+// beBaseURL 返回 BE HTTP 基地址（默认 127.0.0.1:8040，可用环境变量覆盖）。
+func beBaseURL(ctx *adapter.Context) string {
+	if ctx != nil && ctx.Environment != nil {
+		if u := ctx.Environment["STARROCKS_BE_HTTP"]; u != "" {
+			return strings.TrimRight(u, "/")
+		}
+	}
+	return "http://127.0.0.1:8040"
+}
+
+// GetBEConfigs 读取 BE 配置（从 /varz HTML 提取 Configurations 区块的 key=value）。
+func (a *Adapter) GetBEConfigs(ctx *adapter.Context) (*adapter.Result, error) {
+	cfg, err := a.fetchBEConfigs(ctx)
+	if err != nil {
+		return adapter.NewFailedResult(err.Error()), nil
+	}
+	data := make(map[string]interface{}, len(cfg))
+	for k, v := range cfg {
+		data[k] = v
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Data: data}, nil
+}
+
+// CollectCompactionMetrics 采集 BE Compaction 领域指标（D03 §12.2）。
+//
+// 从 BE /metrics 解析 base/cumulative/update 三类 compaction 的耗时、字节、delta、
+// 请求数与 IO 读写量，用于刻画「Compaction CPU 峰值」的来源。
+func (a *Adapter) CollectCompactionMetrics(ctx *adapter.Context) (*adapter.Result, error) {
+	raw, err := httpGet(beBaseURL(ctx) + "/metrics")
+	if err != nil {
+		return adapter.NewFailedResult("获取 BE 指标失败: " + err.Error()), nil
+	}
+	m := parseCompactionMetrics(raw)
+	if len(m) == 0 {
+		return adapter.NewFailedResult("未发现 compaction 指标"), nil
+	}
+	metrics := map[string]adapter.MetricValue{}
+	for k, v := range m {
+		metrics[k] = adapter.MetricValue{Value: v, Unit: compactionMetricUnit(k)}
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Metrics: metrics}, nil
+}
+
+// CollectQueryProfile 采集查询延迟分布（P50/P99/max，Query P99 验证，D03 §12.2）。
+//
+// 跑 N 次聚合查询，统计延迟分布，刻画查询干扰水平。
+func (a *Adapter) CollectQueryProfile(ctx *adapter.Context) (*adapter.Result, error) {
+	db, err := a.connect()
+	if err != nil {
+		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+	}
+	if err := ensureBenchData(db); err != nil {
+		return adapter.NewFailedResult("准备基准数据失败: " + err.Error()), nil
+	}
+	const samples = 20
+	var latencies []float64
+	for i := 0; i < samples; i++ {
+		start := time.Now()
+		var sum int64
+		if err := db.QueryRow("select sum(val) from rsi_bench.t").Scan(&sum); err != nil {
+			return adapter.NewFailedResult("查询失败: " + err.Error()), nil
+		}
+		_ = sum
+		latencies = append(latencies, float64(time.Since(start).Milliseconds()))
+	}
+	sort.Float64s(latencies)
+	p50 := latencies[len(latencies)/2]
+	p99 := latencies[int(float64(len(latencies)-1)*0.99)]
+	max := latencies[len(latencies)-1]
+	metrics := map[string]adapter.MetricValue{
+		"query_latency_p50_ms": {Value: p50, Unit: "ms"},
+		"query_latency_p99_ms": {Value: p99, Unit: "ms"},
+		"query_latency_max_ms": {Value: max, Unit: "ms"},
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Metrics: metrics}, nil
+}
+
+// ApplyBEConfig 变更 BE 配置（安全：记录旧值，供 RollbackConfig 回滚）。
+func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]interface{}) (*adapter.Result, error) {
+	if len(configuration) == 0 {
+		return adapter.NewFailedResult("无配置变更"), nil
+	}
+	current, err := a.fetchBEConfigs(ctx)
+	if err != nil {
+		return adapter.NewFailedResult("读取当前配置失败: " + err.Error()), nil
+	}
+	a.mu.Lock()
+	if a.lastApplied == nil {
+		a.lastApplied = make(map[string]string)
+	}
+	applied := make(map[string]string, len(configuration))
+	for key := range configuration {
+		old := current[key]
+		// 只在第一次记录旧值，保留「初始状态」，多次变更后仍能回滚到起点。
+		if _, exists := a.lastApplied[key]; !exists {
+			a.lastApplied[key] = old
+		}
+		applied[key] = old
+	}
+	a.mu.Unlock()
+
+	var failed []string
+	for key, val := range configuration {
+		if err := a.setBEConfig(ctx, key, fmt.Sprintf("%v", val)); err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", key, err))
+			// 变更失败：该参数未变，从回滚快照移除，避免恢复时误改。
+			a.mu.Lock()
+			delete(a.lastApplied, key)
+			a.mu.Unlock()
+		}
+	}
+	if len(failed) > 0 {
+		return adapter.NewFailedResult("部分配置变更失败: " + strings.Join(failed, "; ")), nil
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"applied": applied}}, nil
+}
+
+// RollbackConfig 回滚配置到 ApplyBEConfig/ApplyConfiguration 前的值（按 FE/BE 作用域路由）。
+func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) {
+	a.mu.Lock()
+	if len(a.lastApplied) == 0 {
+		a.mu.Unlock()
+		return adapter.NewFailedResult("无待回滚的配置变更"), nil
+	}
+	rollback := make(map[string]string, len(a.lastApplied))
+	for k, v := range a.lastApplied {
+		rollback[k] = v
+	}
+	a.lastApplied = nil
+	a.mu.Unlock()
+
+	// 按作用域分离 FE/BE，分别恢复。
+	feCfg := make(map[string]string)
+	beCfg := make(map[string]string)
+	for key, old := range rollback {
+		if a.paramScope(key) == "be" {
+			beCfg[key] = old
+		} else {
+			feCfg[key] = old
+		}
+	}
+
+	var failed []string
+	// BE 参数：BE HTTP /api/update_config 恢复。
+	for key, old := range beCfg {
+		if err := a.setBEConfig(ctx, key, old); err != nil {
+			failed = append(failed, fmt.Sprintf("BE %s: %v", key, err))
+		}
+	}
+	// FE 参数：admin set frontend config 恢复。
+	if len(feCfg) > 0 {
+		db, err := a.connect()
+		if err != nil {
+			failed = append(failed, "连接失败: "+err.Error())
+		} else {
+			for key, old := range feCfg {
+				sql := fmt.Sprintf("admin set frontend config (\"%s\" = \"%v\")", key, old)
+				if _, err := db.Exec(sql); err != nil {
+					failed = append(failed, fmt.Sprintf("FE %s: %v", key, err))
+				}
+			}
+		}
+	}
+	if len(failed) > 0 {
+		return adapter.NewFailedResult("部分配置回滚失败: " + strings.Join(failed, "; ")), nil
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"rolled_back": rollback}}, nil
+}
+
+// ValidateData 执行领域数据正确性验证（D03 §12.2 数据正确性验证）。
+//
+// 校验 rsi_bench.t 的 sum(val) 与解析解一致（val = id % 1000，1..1000000）。
+func (a *Adapter) ValidateData(ctx *adapter.Context) (*adapter.Result, error) {
+	return a.ValidateCorrectness(ctx)
+}
+
+// ---- 内部实现 ----
+
+// setBEConfig 通过 BE HTTP POST /api/update_config 变更单项配置。
+func (a *Adapter) setBEConfig(ctx *adapter.Context, key, value string) error {
+	url := fmt.Sprintf("%s/api/update_config?%s=%s", beBaseURL(ctx), key, value)
+	req, err := http.NewRequest(http.MethodPost, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// fetchBEConfigs 从 BE /varz 提取 Configurations 区块的 key=value。
+func (a *Adapter) fetchBEConfigs(ctx *adapter.Context) (map[string]string, error) {
+	raw, err := httpGet(beBaseURL(ctx) + "/varz")
+	if err != nil {
+		return nil, err
+	}
+	cfg := parseVarzConfigs(raw)
+	if len(cfg) == 0 {
+		return nil, fmt.Errorf("未能从 /varz 解析出配置")
+	}
+	return cfg, nil
+}
+
+var (
+	// htmlTagRe 匹配 HTML 标签，用于把 /varz HTML 还原为纯文本。
+	htmlTagRe = regexp.MustCompile(`<[^>]*>`)
+	// kvLineRe 匹配 Configurations 区块中的 key=value 行。
+	kvLineRe = regexp.MustCompile(`^([a-z_][a-z0-9_]*)=(\S+)$`)
+	// promMetricRe 匹配 Prometheus 文本指标：name{labels} value。
+	promMetricRe = regexp.MustCompile(`(?m)^([a-z_][a-z0-9_]*)(\{[^}]*\})?\s+([0-9.eE+-]+)$`)
+)
+
+// parseVarzConfigs 从 /varz HTML 提取 Configurations 区块的配置。
+func parseVarzConfigs(html string) map[string]string {
+	text := htmlTagRe.ReplaceAllString(html, "\n")
+	// 定位 Configurations 区块。
+	idx := strings.Index(text, "Configurations")
+	if idx < 0 {
+		return nil
+	}
+	out := map[string]string{}
+	// 从区块标记之后提取 key=value 行，直到遇到空行块或下一个区块（如 Memory/MemTracker）。
+	for _, line := range strings.Split(text[idx:], "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if m := kvLineRe.FindStringSubmatch(line); m != nil {
+			out[m[1]] = m[2]
+			continue
+		}
+		// 一旦遇到非 key=value 行且已提取到配置，说明区块结束。
+		if len(out) > 0 {
+			break
+		}
+	}
+	return out
+}
+
+// parseCompactionMetrics 从 Prometheus 文本提取 compaction 相关指标（归一化命名）。
+func parseCompactionMetrics(text string) map[string]float64 {
+	out := map[string]float64{}
+	for _, m := range promMetricRe.FindAllStringSubmatch(text, -1) {
+		name := m[1]
+		labels := m[2]
+		val, _ := strconv.ParseFloat(m[3], 64)
+		switch {
+		case name == "starrocks_be_base_compaction_task_cost_time_ms":
+			out["base_compaction_cost_time_ms"] = val
+		case name == "starrocks_be_base_compaction_task_byte_per_second":
+			out["base_compaction_byte_per_second"] = val
+		case name == "starrocks_be_cumulative_compaction_task_cost_time_ms":
+			out["cumulative_compaction_cost_time_ms"] = val
+		case name == "starrocks_be_compaction_bytes_total":
+			out["compaction_bytes_"+labelVal(labels, "type")] = val
+		case name == "starrocks_be_compaction_deltas_total":
+			out["compaction_deltas_"+labelVal(labels, "type")] = val
+		case name == "starrocks_be_engine_requests_total" && labelVal(labels, "status") == "total":
+			// 只保留 compaction 类型的引擎请求（过滤 clone/create_tablet/publish 等）。
+			switch labelVal(labels, "type") {
+			case "base_compaction", "cumulative_compaction", "update_compaction":
+				out[labelVal(labels, "type")+"_requests"] = val
+			}
+		case name == "starrocks_be_io_read_bytes" && labelVal(labels, "tag") == "COMPACTION":
+			out["compaction_io_read_bytes"] = val
+		case name == "starrocks_be_io_write_bytes" && labelVal(labels, "tag") == "COMPACTION":
+			out["compaction_io_write_bytes"] = val
+		}
+	}
+	return out
+}
+
+// labelVal 从 Prometheus label 串 {type="base",status="total"} 提取指定 label 的值。
+func labelVal(labels, key string) string {
+	m := regexp.MustCompile(key + `="([^"]*)"`).FindStringSubmatch(labels)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// compactionMetricUnit 返回 compaction 指标的单位（用于 MetricValue）。
+func compactionMetricUnit(name string) string {
+	switch {
+	case strings.Contains(name, "cost_time_ms"):
+		return "ms"
+	case strings.Contains(name, "byte_per_second"):
+		return "byte_per_sec"
+	case strings.Contains(name, "bytes"):
+		return "bytes"
+	case strings.Contains(name, "deltas"), strings.Contains(name, "requests"):
+		return "count"
+	default:
+		return ""
+	}
+}
+
+// optimizableCompactionMetrics 是「适合作为优化目标」的 compaction 指标（瞬时值/gauge）。
+//
+// 累计值（bytes_total / deltas_total / requests / io_*）会单调递增，不适合作为
+// minimize 目标，故仅将「任务耗时 / 速率」这类瞬时值合并进优化目标函数。
+var optimizableCompactionMetrics = map[string]bool{
+	"base_compaction_cost_time_ms":          true,
+	"base_compaction_byte_per_second":       true,
+	"cumulative_compaction_cost_time_ms":    true,
+	"cumulative_compaction_byte_per_second": true,
+}
+
+// mergeCompactionMetrics 采集 Compaction 领域指标并合并「可优化」的瞬时值到目标 map。
+//
+// 采集失败时静默跳过（compaction 指标是优化目标的补充，不是硬性依赖）。
+func mergeCompactionMetrics(ctx *adapter.Context, dst map[string]adapter.MetricValue) {
+	raw, err := httpGet(beBaseURL(ctx) + "/metrics")
+	if err != nil {
+		return
+	}
+	for k, v := range parseCompactionMetrics(raw) {
+		if !optimizableCompactionMetrics[k] {
+			continue
+		}
+		dst[k] = adapter.MetricValue{Value: v, Unit: compactionMetricUnit(k)}
+	}
+}
+
+func httpGet(url string) (string, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var b strings.Builder
+	buf := make([]byte, 4096)
+	for {
+		n, err := resp.Body.Read(buf)
+		b.Write(buf[:n])
+		if err != nil {
+			break
+		}
+	}
+	return b.String(), nil
+}

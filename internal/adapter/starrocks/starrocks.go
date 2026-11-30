@@ -1,0 +1,535 @@
+// Package starrocks 实现 StarRocks Domain Adapter（D03 §7.4 + plan.md P6-02）。
+//
+// 通过 MySQL 协议（FE 9030）与 BE HTTP 接口（8040）发现组件、版本、参数与指标，
+// 使 StarRocks 无需修改 RSI Core 即可接入统一优化流程。
+package starrocks
+
+import (
+	"database/sql"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+
+	"rsi-platform/internal/adapter"
+)
+
+// Adapter 是 StarRocks Domain Adapter。
+type Adapter struct {
+	manifest *adapter.Manifest
+	dsn      string
+	db       *sql.DB
+
+	// mu 保护领域能力的状态（配置回滚快照、参数 scope 缓存）。
+	mu          sync.Mutex
+	lastApplied map[string]string // ApplyBEConfig 记录的旧值，供 RollbackConfig 回滚
+	paramScopes map[string]string // 参数名 → fe/be（DiscoverParameters 时填充）
+}
+
+// New 创建 StarRocks Adapter。dsn 形如 "root@tcp(127.0.0.1:9030)/"。
+func New(dsn string) *Adapter {
+	return &Adapter{manifest: defaultManifest(), dsn: dsn}
+}
+
+// Describe 返回 StarRocks Adapter 的能力声明。
+func (a *Adapter) Describe() *adapter.Manifest { return a.manifest }
+
+// connect 建立（或复用）到 FE 的 MySQL 连接。
+func (a *Adapter) connect() (*sql.DB, error) {
+	if a.db != nil {
+		if err := a.db.Ping(); err == nil {
+			return a.db, nil
+		}
+		_ = a.db.Close()
+		a.db = nil
+	}
+	db, err := sql.Open("mysql", a.dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetConnMaxLifetime(3 * time.Minute)
+	db.SetMaxOpenConns(4)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	a.db = db
+	return db, nil
+}
+
+// Discover 发现 StarRocks 组件、版本与运行环境（D03 §7.4）。
+func (a *Adapter) Discover(ctx *adapter.Context) (*adapter.Result, error) {
+	db, err := a.connect()
+	if err != nil {
+		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+	}
+	version, err := queryVersion(db)
+	if err != nil {
+		return adapter.NewFailedResult(err.Error()), nil
+	}
+	feCount, _ := countRows(db, "show frontends")
+	beCount, _ := countRows(db, "show backends")
+	return &adapter.Result{
+		Status: adapter.StatusSuccess,
+		Data: map[string]interface{}{
+			"version":  version,
+			"fe_count": feCount,
+			"be_count": beCount,
+			"domain":   "olap",
+		},
+	}, nil
+}
+
+// ValidateEnvironment 检查连接是否可用。
+func (a *Adapter) ValidateEnvironment(ctx *adapter.Context) (*adapter.Result, error) {
+	db, err := a.connect()
+	if err != nil {
+		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+	}
+	if err := db.Ping(); err != nil {
+		return adapter.NewFailedResult("ping 失败: " + err.Error()), nil
+	}
+	return adapter.NewSuccessResult(), nil
+}
+
+// Inspect 分析 StarRocks 结构（版本 + FE/BE 节点）。
+func (a *Adapter) Inspect(ctx *adapter.Context) (*adapter.Result, error) {
+	return a.Discover(ctx)
+}
+
+// DiscoverParameters 发现 FE/BE 可调参数（D03 §7.4）。
+//
+// FE 参数来自 `admin show frontend config`（IsMutable=true 者可动态调整）；
+// BE 参数来自 BE HTTP /varz（key=value）。
+func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, error) {
+	db, err := a.connect()
+	if err != nil {
+		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+	}
+	var params []adapter.ParameterSchema
+	scopes := make(map[string]string)
+	feParams, err := queryFrontendConfig(db)
+	if err == nil {
+		for _, p := range feParams {
+			scopes[p.Key] = "fe"
+			params = append(params, adapter.ParameterSchema{
+				Name:            p.Key,
+				Type:            inferType(p.Value),
+				Description:     "FE 配置",
+				Default:         p.Value,
+				Mutability:      map[bool]string{true: "dynamic", false: "static"}[p.IsMutable],
+				Risk:            "medium",
+				RestartRequired: !p.IsMutable,
+				Scope:           "fe",
+			})
+		}
+	}
+	// BE 参数（经 HTTP /varz）。
+	if beParams, err := a.queryBackendConfig(ctx); err == nil {
+		for _, kv := range beParams {
+			scopes[kv.key] = "be"
+			params = append(params, adapter.ParameterSchema{
+				Name:        kv.key,
+				Type:        inferType(kv.value),
+				Description: "BE 配置",
+				Default:     kv.value,
+				Risk:        "medium",
+				Scope:       "be",
+			})
+		}
+	}
+	if len(params) == 0 {
+		return adapter.NewFailedResult("未发现可调参数"), nil
+	}
+	// 缓存参数 scope（供 ApplyConfiguration 路由 FE/BE 变更路径）。
+	a.mu.Lock()
+	a.paramScopes = scopes
+	a.mu.Unlock()
+	return &adapter.Result{Status: adapter.StatusSuccess, Parameters: params}, nil
+}
+
+// paramScope 返回参数所属作用域（fe/be），未知默认 fe。
+func (a *Adapter) paramScope(key string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.paramScopes != nil {
+		if s := a.paramScopes[key]; s != "" {
+			return s
+		}
+	}
+	return "fe"
+}
+
+// ApplyConfiguration 应用候选配置。
+//
+// 按参数作用域路由：BE 参数走 BE HTTP /api/update_config（ApplyBEConfig），
+// FE 参数走 `admin set frontend config`。避免把 BE 参数（如 compaction 相关）
+// 误发给 FE 导致失败。
+func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
+	feCfg := make(map[string]interface{})
+	beCfg := make(map[string]interface{})
+	for key, val := range cfg {
+		if a.paramScope(key) == "be" {
+			beCfg[key] = val
+		} else {
+			feCfg[key] = val
+		}
+	}
+
+	// BE 参数：走 BE HTTP（经 ApplyBEConfig，记录旧值快照供任务结束后回滚）。
+	if len(beCfg) > 0 {
+		if res, err := a.ApplyBEConfig(ctx, beCfg); err != nil || res == nil || res.Status != adapter.StatusSuccess {
+			if res != nil {
+				return res, nil
+			}
+			return adapter.NewFailedResult("BE 参数变更失败: " + err.Error()), nil
+		}
+	}
+	// FE 参数：走 admin set frontend config（记录旧值快照供任务结束后回滚）。
+	if len(feCfg) > 0 {
+		db, err := a.connect()
+		if err != nil {
+			return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+		}
+		// 读 FE 当前配置，记录旧值（第一次）。
+		feCurrent := map[string]string{}
+		if fps, ferr := queryFrontendConfig(db); ferr == nil {
+			for _, p := range fps {
+				feCurrent[p.Key] = p.Value
+			}
+		}
+		a.mu.Lock()
+		if a.lastApplied == nil {
+			a.lastApplied = make(map[string]string)
+		}
+		for key := range feCfg {
+			if _, exists := a.lastApplied[key]; !exists {
+				a.lastApplied[key] = feCurrent[key]
+			}
+		}
+		a.mu.Unlock()
+		for key, val := range feCfg {
+			sql := fmt.Sprintf("admin set frontend config (\"%s\" = \"%v\")", key, val)
+			if _, err := db.Exec(sql); err != nil {
+				return adapter.NewFailedResult(fmt.Sprintf("设置 %s 失败: %v", key, err)), nil
+			}
+		}
+	}
+	return adapter.NewSuccessResult(), nil
+}
+
+// Start / Stop：StarRocks 由外部（集群/容器）管理，MVP 返回结构化「外部管理」结果。
+func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthHealthy, Data: map[string]interface{}{"managed": "external"}}, nil
+}
+
+func (a *Adapter) Stop(ctx *adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"managed": "external"}}, nil
+}
+
+// HealthCheck 检查 FE/BE 健康状态。
+func (a *Adapter) HealthCheck(ctx *adapter.Context) (*adapter.Result, error) {
+	db, err := a.connect()
+	if err != nil {
+		return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthUnhealthy}, nil
+	}
+	beCount, _ := countRows(db, "show backends where Alive = true")
+	if err := db.Ping(); err != nil || beCount == 0 {
+		return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthUnhealthy}, nil
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthHealthy}, nil
+}
+
+// CollectMetrics 采集 BE 资源指标（CPU/内存/运行查询数，D03 §7.4）。
+func (a *Adapter) CollectMetrics(ctx *adapter.Context) (*adapter.Result, error) {
+	db, err := a.connect()
+	if err != nil {
+		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+	}
+	metrics, err := queryBackendMetrics(db)
+	if err != nil {
+		return adapter.NewFailedResult(err.Error()), nil
+	}
+	out := map[string]adapter.MetricValue{
+		"cpu_used_pct":        {Value: metrics.cpuUsedPct, Unit: "percent"},
+		"mem_used_pct":        {Value: metrics.memUsedPct, Unit: "percent"},
+		"num_running_queries": {Value: float64(metrics.numRunningQueries), Unit: "count"},
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess, Metrics: out}, nil
+}
+
+// Benchmark 执行领域 Benchmark（建表 + 聚合查询，MVP）。
+func (a *Adapter) Benchmark(ctx *adapter.Context) (*adapter.Result, error) {
+	db, err := a.connect()
+	if err != nil {
+		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+	}
+	if err := ensureBenchData(db); err != nil {
+		return adapter.NewFailedResult("准备基准数据失败: " + err.Error()), nil
+	}
+	// 聚合查询基准。
+	start := time.Now()
+	var sum int64
+	var cnt int64
+	if err := db.QueryRow("select sum(val), count(*) from rsi_bench.t").Scan(&sum, &cnt); err != nil {
+		return adapter.NewFailedResult("基准查询失败: " + err.Error()), nil
+	}
+	elapsed := time.Since(start)
+	metrics := map[string]adapter.MetricValue{
+		"query_latency_ms": {Value: float64(elapsed.Milliseconds()), Unit: "ms"},
+		"rows_scanned":     {Value: float64(cnt), Unit: "rows"},
+	}
+	// 合并 Compaction 领域指标（D03 §12.2：让任务能以 Compaction 开销为优化目标）。
+	mergeCompactionMetrics(ctx, metrics)
+	return &adapter.Result{
+		Status:  adapter.StatusSuccess,
+		Metrics: metrics,
+		Data:    map[string]interface{}{"checksum": sum},
+	}, nil
+}
+
+// ValidateCorrectness 验证查询结果正确性（sum 与解析解一致），自包含（自动准备基准数据）。
+func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, error) {
+	db, err := a.connect()
+	if err != nil {
+		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+	}
+	if err := ensureBenchData(db); err != nil {
+		return adapter.NewFailedResult("准备基准数据失败: " + err.Error()), nil
+	}
+	var sum int64
+	var cnt int64
+	if err := db.QueryRow("select sum(val), count(*) from rsi_bench.t").Scan(&sum, &cnt); err != nil {
+		return adapter.NewFailedResult("查询失败: " + err.Error()), nil
+	}
+	// val = id % 1000，1..1000000 的 sum(val) 为 999 * 500 * 1000 = 499500000（每 1000 个一组 sum=499500，共 1000 组）。
+	expected := int64(499500) * 1000
+	if sum == expected && cnt == 1000000 {
+		return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"passed": true, "checksum": sum}}, nil
+	}
+	return adapter.NewFailedResult(fmt.Sprintf("正确性失败: sum=%d expected=%d cnt=%d", sum, expected, cnt)), nil
+}
+
+// ensureBenchData 准备基准数据（建表 + 插入 100 万行，幂等）。
+func ensureBenchData(db *sql.DB) error {
+	if _, err := db.Exec("create database if not exists rsi_bench"); err != nil {
+		return err
+	}
+	if _, err := db.Exec("create table if not exists rsi_bench.t (id bigint, val int) distributed by hash(id) buckets 4"); err != nil {
+		return err
+	}
+	if _, err := db.Exec("truncate table rsi_bench.t"); err != nil {
+		return err
+	}
+	_, err := db.Exec("insert into rsi_bench.t select generate_series, generate_series % 1000 from table(generate_series(1, 1000000))")
+	return err
+}
+
+// ---- 内部查询辅助 ----
+
+func queryVersion(db *sql.DB) (string, error) {
+	var v string
+	if err := db.QueryRow("select current_version()").Scan(&v); err != nil {
+		return "", fmt.Errorf("查询版本失败: %w", err)
+	}
+	return v, nil
+}
+
+func countRows(db *sql.DB, query string) (int, error) {
+	rows, err := db.Query(query)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		n++
+	}
+	return n, rows.Err()
+}
+
+type feConfig struct {
+	Key       string
+	Value     string
+	IsMutable bool
+}
+
+func queryFrontendConfig(db *sql.DB) ([]feConfig, error) {
+	rows, err := db.Query("admin show frontend config")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	var out []feConfig
+	for rows.Next() {
+		vals := make([]interface{}, len(cols))
+		ptrs := make([]interface{}, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		c := feConfig{}
+		for i, col := range cols {
+			switch col {
+			case "Key":
+				c.Key = stringVal(vals[i])
+			case "Value":
+				c.Value = stringVal(vals[i])
+			case "IsMutable":
+				c.IsMutable = strings.EqualFold(stringVal(vals[i]), "true")
+			}
+		}
+		if c.Key != "" {
+			out = append(out, c)
+		}
+	}
+	return out, rows.Err()
+}
+
+type backendMetrics struct {
+	cpuUsedPct        float64
+	memUsedPct        float64
+	numRunningQueries int64
+}
+
+func queryBackendMetrics(db *sql.DB) (backendMetrics, error) {
+	var m backendMetrics
+	rows, err := db.Query("show backends")
+	if err != nil {
+		return m, err
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	for rows.Next() {
+		vals := make([]interface{}, len(cols))
+		ptrs := make([]interface{}, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return m, err
+		}
+		for i, col := range cols {
+			switch col {
+			case "CpuUsedPct":
+				m.cpuUsedPct = parsePercent(stringVal(vals[i]))
+			case "MemUsedPct":
+				m.memUsedPct = parsePercent(stringVal(vals[i]))
+			case "NumRunningQueries":
+				m.numRunningQueries, _ = strconv.ParseInt(stringVal(vals[i]), 10, 64)
+			}
+		}
+		break // 取第一个 BE 节点
+	}
+	return m, rows.Err()
+}
+
+func parsePercent(s string) float64 {
+	s = strings.TrimSpace(strings.TrimSuffix(s, "%"))
+	v, _ := strconv.ParseFloat(s, 64)
+	return v
+}
+
+// stringVal 将 database/sql 扫描到的值转为字符串（MySQL 驱动返回 []byte，需转 string）。
+func stringVal(v interface{}) string {
+	switch t := v.(type) {
+	case []byte:
+		return string(t)
+	case string:
+		return t
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+// inferType 根据参数值推断类型（boolean / integer / float / string），供搜索空间建模。
+func inferType(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "false":
+		return "boolean"
+	}
+	if _, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return "integer"
+	}
+	if _, err := strconv.ParseFloat(value, 64); err == nil {
+		return "float"
+	}
+	return "string"
+}
+
+type kv struct{ key, value string }
+
+// queryBackendConfig 从 BE HTTP /varz 获取配置（key=value）。
+//
+// 复用 fetchBEConfigs（正确解析 /varz 的 HTML Configurations 区块），
+// 避免旧实现把 HTML 标签误当作 key=value 配置行。
+func (a *Adapter) queryBackendConfig(ctx *adapter.Context) ([]kv, error) {
+	cfg, err := a.fetchBEConfigs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]kv, 0, len(cfg))
+	for k, v := range cfg {
+		out = append(out, kv{key: k, value: v})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
+	return out, nil
+}
+
+// defaultManifest 返回 StarRocks Adapter 的能力声明。
+func defaultManifest() *adapter.Manifest {
+	return &adapter.Manifest{
+		AdapterID:       "starrocks-adapter",
+		Name:            "StarRocks Domain Adapter",
+		Version:         "1.0.0",
+		SDKVersion:      "1.0",
+		Type:            adapter.AdapterTypeDomain,
+		Language:        "cpp",
+		CapabilityLevel: adapter.CapabilityBenchmark, // L2
+		Capabilities: []string{
+			adapter.CapProgramDiscovery,
+			adapter.CapParameterDiscovery,
+			adapter.CapRuntimeTuning,
+			adapter.CapBenchmark,
+			adapter.CapCorrectnessValidation,
+			adapter.CapDomainCompactionMetrics,
+			adapter.CapDomainQueryProfile,
+			adapter.CapDomainConfigRollback,
+			adapter.CapDomainDataValidation,
+		},
+		DomainOperations: []adapter.DomainOperation{
+			{Name: "get_be_configs", Capability: adapter.CapDomainConfigRollback, Label: "BE 配置读取", Description: "读取 BE 全部配置项（key=value）"},
+			{Name: "collect_compaction_metrics", Capability: adapter.CapDomainCompactionMetrics, Label: "Compaction 指标", Description: "采集 base/cumulative/update 三类 Compaction 的耗时、字节、delta、请求数与 IO"},
+			{Name: "collect_query_profile", Capability: adapter.CapDomainQueryProfile, Label: "查询 Profile", Description: "统计查询延迟分布（P50/P99/max），刻画查询干扰"},
+			{Name: "apply_be_config", Capability: adapter.CapDomainConfigRollback, Label: "BE 配置变更", Description: "安全变更 BE 配置（记录旧值，可回滚）"},
+			{Name: "validate_data", Capability: adapter.CapDomainDataValidation, Label: "数据正确性验证", Description: "校验基准表 sum(val) 与解析解一致"},
+			{Name: "rollback_config", Capability: adapter.CapDomainConfigRollback, Label: "配置回滚", Description: "回滚 BE 配置到上次变更前"},
+		},
+		SupportedProgramTypes: []string{"database", "olap"},
+		SupportedLanguages:    []string{"cpp", "java"},
+		SupportedOperations: []string{
+			"discover", "validate_environment", "inspect", "discover_parameters",
+			"apply_configuration", "health_check", "collect_metrics", "benchmark", "validate_correctness",
+			"get_be_configs", "collect_compaction_metrics", "collect_query_profile",
+			"apply_be_config", "validate_data", "rollback_config",
+		},
+		MetricSchemas: []adapter.MetricSchema{
+			{Name: "cpu_used_pct", Type: "gauge", Unit: "percent", Description: "BE CPU 使用率", LowerIsBetter: true},
+			{Name: "mem_used_pct", Type: "gauge", Unit: "percent", Description: "BE 内存使用率", LowerIsBetter: true},
+			{Name: "query_latency_ms", Type: "gauge", Unit: "ms", Description: "查询延迟", LowerIsBetter: true},
+		},
+		RuntimeRequirements: adapter.RuntimeRequirements{
+			SupportedOS:            []string{"linux"},
+			SupportedArchitectures: []string{"amd64", "arm64"},
+		},
+	}
+}

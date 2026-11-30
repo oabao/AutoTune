@@ -1,0 +1,29 @@
+sequenceDiagram
+    autonumber
+    participant FE as 前端/接入用户
+    participant CP as controlplane.Registry
+    participant AR as adapter.Registry
+    participant LA as LanguageAdapter (go/cpp/java/python)
+    participant DA as DomainAdapter (starrocks/pulsar)
+    participant BOOT as bootstrap (Composition Root)
+
+    Note over BOOT: 启动期接线（main.go）
+    BOOT->>AR: RegisterAll() 注册 6 个 Adapter（实例 + Manifest）
+    CP->>CP: NewRegistryWithAdapters(workDir, demoBin, AR)
+
+    FE->>CP: GET /programs/:id/discovery-report
+    CP->>CP: Resolve(programID)（带缓存）
+    CP->>CP: find(programID) → programDef（Language/DomainAdapter/ProgramType）
+    CP->>AR: ResolveLanguage(CanonicalLanguage(p.Language))
+    AR-->>CP: LA 实例 + Manifest（language 类型）
+    CP->>AR: ResolveDomainByID(p.DomainAdapter)  [DomainAdapter != ""]
+    AR-->>CP: DA 实例 + Manifest（domain 类型）
+    CP->>CP: Primary = DomainAdapter 优先，否则 LanguageAdapter
+
+    CP->>CP: Context(programID) ← ContextConfig + Workers + WorkDir
+    CP->>LA: Primary.Discover/Inspect/DiscoverParameters
+    LA-->>CP: Result
+    CP->>DA: (仅领域程序) Discover/DiscoverParameters/CollectMetrics
+    DA-->>CP: Result
+    CP->>CP: DomainCapabilities ← DA.Manifest.DomainOperations + 类型断言可用性
+    CP-->>FE: DiscoveryReport（capabilities/limitations/language_adapter/domain_adapter）

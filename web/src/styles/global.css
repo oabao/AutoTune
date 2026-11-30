@@ -1,0 +1,79 @@
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: #0b0f1a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #22304d;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #2c3e63;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 等宽数字/ID 场景 */
+.mono {
+  font-family: 'SF Mono', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 页面内容统一间距 */
+.page {
+  padding: 20px 24px;
+}
+
+.page-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: #e6edf7;
+  margin: 0 0 4px;
+}
+
+.page-subtitle {
+  color: #93a3bd;
+  font-size: 13px;
+  margin: 0 0 20px;
+}
+
+/* 指标卡数值 */
+.metric-value {
+  font-size: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.metric-label {
+  color: #93a3bd;
+  font-size: 12px;
+}
+
+/* Agent 事件流 */
+.agent-event {
+  display: flex;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid #1a2540;
+}
+.agent-event:last-child {
+  border-bottom: none;
+}

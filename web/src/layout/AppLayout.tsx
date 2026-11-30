@@ -1,0 +1,220 @@
+import { useMemo, useState } from 'react';
+import { Layout, Menu, Button, Space, Tag, Tooltip } from 'antd';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../api/client';
+import {
+  DashboardOutlined,
+  ProjectOutlined,
+  ExperimentOutlined,
+  DatabaseOutlined,
+  ClusterOutlined,
+  SafetyOutlined,
+  SettingOutlined,
+  PlusOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+} from '@ant-design/icons';
+import type { MenuProps } from 'antd';
+
+const { Sider, Header, Content } = Layout;
+
+const NAV_GROUPS: MenuProps['items'] = [
+  {
+    key: '/',
+    icon: <DashboardOutlined />,
+    label: '总览 Overview',
+  },
+  {
+    key: 'projects',
+    icon: <ProjectOutlined />,
+    label: '项目 Projects',
+    children: [
+      { key: '/projects', label: '程序 Program' },
+      { key: '/projects?tab=versions', label: '版本 Versions' },
+      { key: '/projects?tab=components', label: '组件 Components' },
+      { key: '/projects?tab=adapters', label: '适配器 Adapters' },
+    ],
+  },
+  {
+    key: 'optimization',
+    icon: <ExperimentOutlined />,
+    label: '优化 Optimization',
+    children: [
+      { key: '/optimization/tasks', label: '任务 Tasks' },
+      { key: '/optimization/candidates', label: '候选 Candidates' },
+      { key: '/optimization/experiments', label: '实验 Experiments' },
+      { key: '/optimization/results', label: '结果 Results' },
+    ],
+  },
+  {
+    key: 'knowledge',
+    icon: <DatabaseOutlined />,
+    label: '知识库 Knowledge',
+    children: [
+      { key: '/knowledge/patterns', label: '优化模式 Patterns' },
+      { key: '/knowledge/issues', label: '性能问题 Issues' },
+      { key: '/knowledge/history', label: '实验历史 History' },
+      { key: '/knowledge/strategies', label: '策略库 Strategy' },
+    ],
+  },
+  {
+    key: 'resources',
+    icon: <ClusterOutlined />,
+    label: '资源中心 Resource',
+    children: [
+      { key: '/resources/workers', label: 'Worker 池' },
+      { key: '/resources/quotas', label: '计算配额' },
+      { key: '/resources/artifacts', label: '产物存储' },
+    ],
+  },
+  {
+    key: 'governance',
+    icon: <SafetyOutlined />,
+    label: '治理 Governance',
+    children: [
+      { key: '/governance/approvals', label: '审批 Approvals' },
+      { key: '/governance/policies', label: '策略 Policies' },
+      { key: '/governance/audit-logs', label: '审计日志 Audit Logs' },
+    ],
+  },
+  {
+    key: 'admin',
+    icon: <SettingOutlined />,
+    label: '管理 Administration',
+    children: [
+      { key: '/admin/models', label: '模型配置 Models' },
+      { key: '/admin/organizations', label: '组织 Organizations' },
+      { key: '/admin/users', label: '用户 Users' },
+      { key: '/admin/roles', label: '角色 Roles' },
+      { key: '/admin/integrations', label: '集成 Integrations' },
+      { key: '/admin/settings', label: '平台设置 Settings' },
+    ],
+  },
+];
+
+// 路由 → 展开的父菜单 key（用于高亮/展开当前分组）。
+function parentKeyOf(pathname: string): string {
+  if (pathname.startsWith('/projects')) return 'projects';
+  if (pathname.startsWith('/optimization')) return 'optimization';
+  if (pathname.startsWith('/knowledge')) return 'knowledge';
+  if (pathname.startsWith('/resources')) return 'resources';
+  if (pathname.startsWith('/governance')) return 'governance';
+  if (pathname.startsWith('/admin')) return 'admin';
+  return '/';
+}
+
+export default function AppLayout() {
+  const [collapsed, setCollapsed] = useState(false);
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const { data: cfg } = useQuery({ queryKey: ['config'], queryFn: api.getConfig });
+  const llmActive = cfg?.llm_mode === 'llm';
+  const defaultModel = cfg?.roles?.find((r) => r.role === 'default')?.model;
+
+  const selectedKey = useMemo(() => {
+    if (location.pathname.startsWith('/optimization/tasks')) return '/optimization/tasks';
+    if (location.pathname.startsWith('/optimization/candidates')) return '/optimization/candidates';
+    if (location.pathname.startsWith('/optimization/experiments')) return '/optimization/experiments';
+    if (location.pathname.startsWith('/optimization/results')) return '/optimization/results';
+    if (location.pathname.startsWith('/projects')) return '/projects';
+    return location.pathname;
+  }, [location.pathname]);
+
+  return (
+    <Layout style={{ minHeight: '100vh' }}>
+      <Sider
+        width={232}
+        collapsed={collapsed}
+        collapsible
+        trigger={null}
+        style={{ borderRight: '1px solid #1a2540' }}
+      >
+        <div
+          style={{
+            height: 56,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '0 16px',
+            borderBottom: '1px solid #1a2540',
+          }}
+        >
+          <div
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 6,
+              background: 'linear-gradient(135deg,#3b82f6,#2dd4bf)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontWeight: 700,
+              color: '#06121f',
+              fontSize: 13,
+              flexShrink: 0,
+            }}
+          >
+            R
+          </div>
+          {!collapsed && (
+            <span style={{ fontWeight: 600, fontSize: 15, color: '#e6edf7', whiteSpace: 'nowrap' }}>
+              RSI Platform
+            </span>
+          )}
+        </div>
+        <Menu
+          theme="dark"
+          mode="inline"
+          items={NAV_GROUPS}
+          selectedKeys={[selectedKey]}
+          defaultOpenKeys={[parentKeyOf(location.pathname)]}
+          onClick={({ key }) => {
+            if (key.startsWith('/')) navigate(key);
+          }}
+          style={{ borderRight: 'none', paddingTop: 8 }}
+        />
+      </Sider>
+
+      <Layout>
+        <Header
+          style={{
+            height: 56,
+            padding: '0 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            borderBottom: '1px solid #1a2540',
+          }}
+        >
+          <Button
+            type="text"
+            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onClick={() => setCollapsed((c) => !c)}
+          />
+          <Space>
+            <Tooltip title={llmActive ? `LLM 多 Agent 模式（${defaultModel ?? '多角色路由'}）` : '未配置 LLM，使用规则化搜索兜底'}>
+              <Tag color={llmActive ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
+                {llmActive ? 'LLM Agent' : '规则化搜索'}
+              </Tag>
+            </Tooltip>
+            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+              控制面 · MVP
+            </Tag>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => navigate('/optimization/tasks?new=1')}
+            >
+              新建优化任务
+            </Button>
+          </Space>
+        </Header>
+        <Content style={{ overflow: 'auto', height: 'calc(100vh - 56px)' }}>
+          <Outlet />
+        </Content>
+      </Layout>
+    </Layout>
+  );
+}

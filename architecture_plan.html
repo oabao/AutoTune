@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RSI 平台 · 整体架构与开发计划</title>
+<style>
+  :root {
+    --bg:#f7f8fa; --card:#fff; --ink:#1f2430; --muted:#6b7280; --line:#e5e7eb;
+    --blue:#2f6bff; --purple:#7d3eb0; --teal:#0a9c8c; --amber:#f0a020; --green:#0a9c6a;
+    --red:#c0392b; --gray:#9aa1ad;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--ink); line-height:1.7; }
+  .wrap { max-width:1080px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:26px; margin:0 0 6px; }
+  .sub { color:var(--muted); font-size:14px; margin-bottom:8px; }
+  .tagline { font-size:13px; color:var(--muted); border-left:3px solid var(--blue); padding-left:10px; margin:14px 0 26px; }
+
+  .section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:22px; margin-bottom:22px; }
+  .section h2 { font-size:18px; margin:0 0 6px; }
+  .section .desc { font-size:13px; color:var(--muted); margin-bottom:16px; }
+
+  /* 状态标签 */
+  .st { display:inline-block; padding:2px 9px; border-radius:999px; font-size:11.5px; font-weight:600; }
+  .st.done { background:#e8f7ef; color:var(--green); }
+  .st.doing { background:#fff3e0; color:#c77a00; }
+  .st.todo { background:#eef1f6; color:var(--muted); }
+
+  /* 架构图 */
+  .arch { display:flex; flex-direction:column; gap:8px; }
+  .plane { border:1.5px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .plane .p-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .plane .p-title { font-weight:700; font-size:14px; }
+  .plane .p-en { font-size:11px; color:var(--muted); }
+  .plane .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { background:#fafbfc; border:1px solid var(--line); border-radius:6px; padding:2px 8px; font-size:11.5px; color:#4b5563; }
+  .arrow { text-align:center; color:var(--muted); font-size:16px; line-height:1; }
+  .p-user { border-color:#c9d8ff; background:#f5f8ff; }
+  .p-control { border-color:#b9d4ff; background:#f2f7ff; }
+  .p-core { border-color:#d9c6f0; background:#faf6ff; }
+  .p-adapter { border-color:#bfe8e1; background:#f2fbf9; }
+  .p-exp { border-color:#ffe0b3; background:#fffaf0; }
+  .p-knowledge { border-color:#d2e8d8; background:#f5fbf6; }
+  .p-infra { border-color:#e3e6eb; background:#f7f8fa; }
+
+  /* 闭环步骤 */
+  .flow { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .step { background:#f2f7ff; border:1px solid #d6e2ff; color:#2f5bd0; border-radius:8px; padding:6px 12px; font-size:12.5px; font-weight:600; }
+  .step.flow-arrow { background:none; border:none; color:var(--muted); padding:6px 2px; }
+
+  /* 旅程表 */
+  .journey { display:grid; grid-template-columns: 1fr 1fr; gap:0; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .j-head { background:#fafbfc; font-weight:700; font-size:13px; padding:10px 14px; border-bottom:1px solid var(--line); }
+  .j-row { display:contents; }
+  .j-cell { padding:9px 14px; font-size:12.5px; border-bottom:1px solid var(--line); }
+  .j-cell.user { background:#fbfcfe; }
+  .j-cell.sys { background:#fbfefb; }
+  .j-num { display:inline-block; width:20px; height:20px; line-height:20px; text-align:center; border-radius:50%; background:#eef1f6; color:#4b5563; font-size:11px; margin-right:6px; font-weight:700; }
+  .j-cell .phase { font-size:10.5px; color:var(--muted); margin-left:4px; }
+
+  /* 开发计划表 */
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th,td { padding:9px 11px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  th { background:#fafbfc; color:var(--muted); font-weight:600; white-space:nowrap; }
+  .phase-name { font-weight:700; white-space:nowrap; }
+  .doc-ref { color:var(--muted); font-size:11px; }
+
+  /* 疑问解答 */
+  .qa { border:1px solid #ffe0b3; background:#fffaf0; border-radius:10px; padding:14px 16px; margin-top:14px; }
+  .qa b { color:#c77a00; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RSI 通用程序自动调优平台 · 整体架构与开发计划</h1>
+  <div class="sub">基于 docs/ 下 13 份设计文档的完整理解 · 生成于 2026-11-26</div>
+  <div class="tagline">
+    定位：AI 驱动的、面向任意可执行程序的持续自动调优基础设施。<br>
+    核心闭环：理解程序 → 建立基线 → 发现瓶颈 → 生成假设 → 生成候选 → 执行实验 → 验证正确性 → 评价收益 → 积累知识 → 改进策略。
+  </div>
+
+  <!-- ================= 一、整体架构 ================= -->
+  <div class="section">
+    <h2>一、整体架构（五平面 + 基础设施）</h2>
+    <div class="desc">逻辑上分五平面，物理上采用「模块化单体 + 独立运行时」，资源隔离（控制面 / AI 推理 / 实验 Worker 分离）。</div>
+    <div class="arch">
+      <div class="plane p-user">
+        <div class="p-head"><span class="p-title">用户 / 开发者</span><span class="p-en">User / Developer</span></div>
+        <div class="chips"><span class="chip">性能工程师</span><span class="chip">开发者</span><span class="chip">审批人</span></div>
+      </div>
+      <div class="arrow">↓ REST / WebSocket / 事件</div>
+      <div class="plane p-control">
+        <div class="p-head"><span class="p-title">控制平面</span><span class="p-en">Control Plane（Go）</span></div>
+        <div class="chips">
+          <span class="chip">Web UI</span><span class="chip">API Gateway</span><span class="chip">项目 Project</span><span class="chip">程序 Program</span>
+          <span class="chip">任务 Task</span><span class="chip">审批 Approval</span><span class="chip">审计 Audit</span><span class="chip">RBAC / 配额</span>
+        </div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="plane p-core">
+        <div class="p-head"><span class="p-title">智能决策层（RSI Intelligence）</span><span class="p-en">RSI Core（Go 编排 + Python 优化）</span></div>
+        <div class="chips">
+          <span class="chip">Goal Manager</span><span class="chip">Program Model</span><span class="chip">Planner</span><span class="chip">Analyst</span>
+          <span class="chip">Hypothesis</span><span class="chip">Optimizer</span><span class="chip">Candidate Manager</span><span class="chip">Evaluator</span><span class="chip">Meta-Optimizer</span>
+        </div>
+      </div>
+      <div class="arrow">↙ 生成候选 / 提交实验　↘ 检索知识</div>
+      <div class="arch" style="flex-direction:row; gap:12px">
+        <div class="plane p-adapter" style="flex:1">
+          <div class="p-head"><span class="p-title">接入层</span><span class="p-en">Adapter Plane</span></div>
+          <div class="chips"><span class="chip">Generic</span><span class="chip">Language（Go/C++/Java/Python/Rust）</span><span class="chip">Domain（Pulsar/StarRocks/Kafka）</span></div>
+        </div>
+        <div class="plane p-exp" style="flex:1">
+          <div class="p-head"><span class="p-title">实验执行层</span><span class="p-en">Experiment Plane</span></div>
+          <div class="chips"><span class="chip">Scheduler</span><span class="chip">Worker</span><span class="chip">Sandbox</span><span class="chip">Build/Test/Benchmark</span><span class="chip">Profiler</span><span class="chip">Validator</span></div>
+        </div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="plane p-knowledge">
+        <div class="p-head"><span class="p-title">知识与数据平面</span><span class="p-en">Knowledge &amp; Data Plane</span></div>
+        <div class="chips">
+          <span class="chip">PostgreSQL（元数据）</span><span class="chip">ClickHouse（指标）</span><span class="chip">S3/RustFS（制品）</span><span class="chip">pgvector（向量检索）</span>
+          <span class="chip">程序知识</span><span class="chip">性能知识</span><span class="chip">优化模式</span><span class="chip">策略知识</span>
+        </div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="plane p-infra">
+        <div class="p-head"><span class="p-title">基础设施层</span><span class="p-en">Infrastructure</span></div>
+        <div class="chips"><span class="chip">Kubernetes</span><span class="chip">NATS JetStream</span><span class="chip">Model Gateway</span><span class="chip">Prometheus/Grafana</span><span class="chip">OpenTelemetry</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 二、核心闭环 ================= -->
+  <div class="section">
+    <h2>二、核心优化闭环</h2>
+    <div class="desc">AI 负责理解与探索，实验系统负责验证，Evaluator 负责判断，控制平面负责治理与交付。</div>
+    <div class="flow">
+      <span class="step">理解程序</span><span class="step flow-arrow">→</span>
+      <span class="step">建立基线</span><span class="step flow-arrow">→</span>
+      <span class="step">发现瓶颈</span><span class="step flow-arrow">→</span>
+      <span class="step">生成假设</span><span class="step flow-arrow">→</span>
+      <span class="step">生成候选</span><span class="step flow-arrow">→</span>
+      <span class="step">执行实验</span><span class="step flow-arrow">→</span>
+      <span class="step">验证正确性</span><span class="step flow-arrow">→</span>
+      <span class="step">评价收益</span><span class="step flow-arrow">→</span>
+      <span class="step">积累知识</span><span class="step flow-arrow">→</span>
+      <span class="step">改进策略</span><span class="step flow-arrow">↺</span>
+    </div>
+  </div>
+
+  <!-- ================= 三、端到端旅程 ================= -->
+  <div class="section">
+    <h2>三、新项目调优 · 端到端旅程</h2>
+    <div class="desc">左侧 = 用户在控制平面上的操作，右侧 = 平台内部的自动化流程。绿色 = 当前 MVP 已覆盖，灰色 = 待实现。</div>
+    <div class="journey">
+      <div class="j-head">用户操作（控制平面）</div><div class="j-head">平台内部自动化</div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">1</span>创建组织 / 项目 <span class="phase">Phase 1</span></div>
+        <div class="j-cell sys"><span class="j-num">—</span>租户与项目初始化</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">2</span>接入目标程序（Git / 镜像 / 二进制） <span class="phase">Phase 1</span></div>
+        <div class="j-cell sys"><span class="j-num">A</span>自动发现 Discovery（语言/构建/参数/能力）</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">3</span>配置 Workload（输入测试集 / 负载） <span class="phase">Phase 1</span></div>
+        <div class="j-cell sys"><span class="j-num">B</span>Workload / 数据集 Hash 固化，保证可复现</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">4</span>定义正确性契约 <span class="phase">Phase 1</span></div>
+        <div class="j-cell sys"><span class="j-num">C</span>Correctness Contract 版本化</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">5</span>定义优化目标（自然语言 → 结构化 Goal） <span class="phase">Phase 1</span></div>
+        <div class="j-cell sys"><span class="j-num">D</span>Goal Manager 生成目标 + 约束 + 预算</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">6</span>启动优化任务</div>
+        <div class="j-cell sys"><span class="j-num">E</span>建立基线 Baseline + Profile（<b>已实现</b>）</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">7</span>查看进度 / 分析结论</div>
+        <div class="j-cell sys"><span class="j-num">F</span>AI 分析瓶颈 → 生成假设 → 生成候选（<b>已实现</b>）</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">8</span>查看候选 / 实验</div>
+        <div class="j-cell sys"><span class="j-num">G</span>Build / Test / Benchmark / 正确性验证（<b>已实现</b>）</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">9</span>比较 Pareto 结果</div>
+        <div class="j-cell sys"><span class="j-num">H</span>Evaluator 评价 + Pareto 前沿（<b>已实现</b>）</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">10</span>审批候选 <span class="phase">Phase 5</span></div>
+        <div class="j-cell sys"><span class="j-num">I</span>风险分级 + 审批门禁</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">11</span>导出 / 交付 <span class="phase">Phase 1~3</span></div>
+        <div class="j-cell sys"><span class="j-num">J</span>Delivery Manifest + 参数差异 / Git Patch（参数差异 <b>已实现</b>）</div>
+      </div>
+      <div class="j-row">
+        <div class="j-cell user"><span class="j-num">12</span>生产部署 + 观察 <span class="phase">Phase 5</span></div>
+        <div class="j-cell sys"><span class="j-num">K</span>生产反馈闭环 → 知识沉淀（<b>已实现基础</b>）</div>
+      </div>
+    </div>
+    <div class="qa">
+      <b>你的疑问解答：</b>「选项目」「接入程序」「输入测试集」分别是旅程的第 1、2、3 步，属于
+      <b>Phase 1（控制平面产品化）</b>——当前 MVP（Phase 0）只实现了第 6~9 步的「调优引擎内部闭环」，
+      尚未实现第 1~5 步的「用户接入向导界面」。所以现在网站上还看不到这些入口。
+    </div>
+  </div>
+
+  <!-- ================= 四、整体开发计划 ================= -->
+  <div class="section">
+    <h2>四、整体开发计划（覆盖 docs 全部设计，六阶段）</h2>
+    <div class="desc">按文档《总体架构》第 16 节「核心研发实施顺序」+ 各模块文档的研发路线梳理。</div>
+    <table>
+      <thead>
+        <tr><th>阶段</th><th>对应文档</th><th>核心功能</th><th>验收标准</th><th>状态</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="phase-name">Phase 0<br>核心闭环</td>
+          <td class="doc-ref">arch.md<br>RSICore<br>OptimizationSearchEngine</td>
+          <td>目标程序 + Generic Adapter + 参数搜索 + 真实实验 + 正确性/硬约束门禁 + Pareto 评价 + 报告/工作台 + 参数差异导出</td>
+          <td>接入一个 Go 程序，跑通「基线→搜索→实验→验证→评价→交付」</td>
+          <td><span class="st done">已完成</span></td>
+        </tr>
+        <tr>
+          <td class="phase-name">Phase 1<br>控制平面产品化</td>
+          <td class="doc-ref">ControlPlane</td>
+          <td>组织/项目管理（<b>选项目</b>）、程序接入向导 + Discovery 报告、<b>Workload 配置（输入测试集）</b>、正确性契约、Goal Builder、任务工作台</td>
+          <td>用户通过界面完成「选项目→接程序→配测试集→定目标→启动」</td>
+          <td><span class="st todo">待实现</span></td>
+        </tr>
+        <tr>
+          <td class="phase-name">Phase 2<br>实验闭环深化</td>
+          <td class="doc-ref">ExperimentPlane<br>Benchmark &amp; Evaluation<br>AdapterSDK/Worker</td>
+          <td>Environment Fingerprint（可复现）、Experiment Result Schema、Artifact 管理、配对实验 + 置信区间 + 实际改善阈值</td>
+          <td>结果可复现；1%~5% 改善有统计证据而非噪声</td>
+          <td><span class="st todo">待实现</span></td>
+        </tr>
+        <tr>
+          <td class="phase-name">Phase 3<br>RSI Core 深化</td>
+          <td class="doc-ref">OptimizationSearchEngine<br>Optimization Engine</td>
+          <td>Hypothesis Agent、TPE/贝叶斯优化、参数敏感性分析、源码级优化（LLM Patch + 进化搜索）、Git Patch 导出</td>
+          <td>能生成假设、智能搜索、源码级 Patch</td>
+          <td><span class="st todo">待实现</span></td>
+        </tr>
+        <tr>
+          <td class="phase-name">Phase 4<br>Knowledge Plane</td>
+          <td class="doc-ref">Knowledge &amp; Data Plane</td>
+          <td>实验历史沉淀、性能知识、优化模式库、混合检索（pgvector）、跨任务/跨版本复用</td>
+          <td>新任务能检索复用历史有效经验，减少无效实验</td>
+          <td><span class="st todo">待实现</span></td>
+        </tr>
+        <tr>
+          <td class="phase-name">Phase 5<br>企业化 + 领域 + 自改进</td>
+          <td class="doc-ref">总体技术架构<br>ControlPlane（审批/RBAC）</td>
+          <td>多租户/RBAC、审批流程、领域 Adapter（Pulsar/StarRocks）、Meta-Optimizer 策略演进、生产交付反馈闭环</td>
+          <td>企业级治理 + 领域优化 + 递归自我改进</td>
+          <td><span class="st todo">待实现</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ================= 五、总结 ================= -->
+  <div class="section">
+    <h2>五、理解总结</h2>
+    <div class="desc" style="margin-bottom:8px">
+      我对这套设计的完整理解是：<b>RSI 不是「AI 帮忙改代码」的工具，而是一个「AI 驱动的软件自动优化基础设施」</b>，
+      由四个协同部分组成——
+    </div>
+    <div class="flow" style="margin-top:8px">
+      <span class="step">AI 理解与探索</span><span class="step flow-arrow">+</span>
+      <span class="step">实验系统验证</span><span class="step flow-arrow">+</span>
+      <span class="step">Evaluator 判断</span><span class="step flow-arrow">+</span>
+      <span class="step">控制平面治理交付</span>
+    </div>
+    <div class="desc" style="margin-top:10px">
+      最终闭环为「理解程序 → 基线 → 瓶颈 → 假设 → 候选 → 实验 → 正确性 → 评价 → 知识 → 策略」，并递归改进自身。
+      三条铁律贯穿始终：<b>正确性优先、硬约束优先、多目标 Pareto（不加权求和）</b>。
+    </div>
+  </div>
+</div>
+</body>
+</html>

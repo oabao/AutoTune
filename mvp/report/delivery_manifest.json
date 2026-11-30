@@ -1,0 +1,89 @@
+{
+  "delivery_id": "delivery-cnd_0016",
+  "program": "transactions-agg",
+  "candidate_id": "cnd_0016",
+  "optimization_goal": [
+    {
+      "name": "elapsed_ms",
+      "direction": "minimize",
+      "label": "耗时(ms)"
+    },
+    {
+      "name": "peak_rss_kb",
+      "direction": "minimize",
+      "label": "峰值内存(KB)"
+    }
+  ],
+  "constraints": [
+    {
+      "metric": "peak_rss_kb",
+      "operator": "LTE",
+      "value": 204800,
+      "hard": true,
+      "label": "峰值内存 ≤ 200MB"
+    }
+  ],
+  "parameter_diff": [
+    {
+      "param": "batch",
+      "baseline": 10000,
+      "optimized": 40747,
+      "changed": true
+    },
+    {
+      "param": "buffer",
+      "baseline": 16,
+      "optimized": 216,
+      "changed": true
+    },
+    {
+      "param": "workers",
+      "baseline": 1,
+      "optimized": 8,
+      "changed": true
+    }
+  ],
+  "performance": {
+    "baseline": {
+      "elapsed_ms": 605.67,
+      "peak_rss_kb": 148368,
+      "cpu_time": 0.7078,
+      "throughput": 4953151.4,
+      "checksum": 11329586360059204506,
+      "error_rate": 0.0,
+      "p99_ms": 0.0
+    },
+    "optimized": {
+      "elapsed_ms": 247.12,
+      "peak_rss_kb": 199280,
+      "cpu_time": 1.0176,
+      "throughput": 12139752.8,
+      "checksum": 11329586360059204506,
+      "error_rate": 0.0,
+      "p99_ms": 0.0
+    },
+    "improvement": {
+      "elapsed_ms": 0.592,
+      "peak_rss_kb": -0.3431
+    }
+  },
+  "validation": {
+    "correctness": "PASS",
+    "constraints": "PASS"
+  },
+  "rollback": {
+    "baseline_config": {
+      "workers": 1,
+      "buffer": 16,
+      "batch": 10000
+    }
+  },
+  "reproducibility": {
+    "budget": {
+      "max_experiments": 16,
+      "repetitions": 3
+    },
+    "candidate_id": "cnd_0016",
+    "reference_checksum": 11329586360059204506
+  }
+}

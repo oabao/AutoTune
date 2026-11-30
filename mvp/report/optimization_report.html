@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RSI 优化报告 · transactions-agg</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+<style>
+  :root { --bg:#f7f8fa; --card:#ffffff; --ink:#1f2430; --muted:#6b7280; --line:#e5e7eb; --red:#e64545; --amber:#f0a020; --blue:#4a7df0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--ink); line-height:1.6; }
+  .wrap { max-width:1080px; margin:0 auto; padding:24px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:18px; }
+  .card h2 { font-size:15px; margin:0 0 12px; }
+  .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:18px; }
+  .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; }
+  .metric { background:#fafbfc; border:1px solid var(--line); border-radius:8px; padding:12px; text-align:center; }
+  .metric .v { font-size:22px; font-weight:600; }
+  .metric .k { font-size:12px; color:var(--muted); }
+  .pos { color:#0a9c6a; font-weight:600; }
+  .neg { color:var(--red); font-weight:600; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { padding:8px 10px; border-bottom:1px solid var(--line); text-align:left; }
+  th { background:#fafbfc; color:var(--muted); font-weight:600; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; }
+  .tag.acc { background:#e8f7ef; color:#0a9c6a; }
+  .tag.dom { background:#eef1f6; color:#6b7280; }
+  .tag.inv { background:#fdeaea; color:#c0392b; }
+  #pareto { width:100%; height:420px; }
+  #log { max-height:260px; overflow:auto; font-size:12px; }
+  #log div { padding:3px 0; border-bottom:1px dashed var(--line); color:#4b5563; }
+  .best-card { background:#fff8ec; border:1px solid #f3d9a4; border-radius:8px; padding:14px; margin-bottom:14px; }
+  .best-title { font-weight:600; font-size:15px; }
+  .best-cfg { color:var(--muted); font-size:13px; margin:4px 0; }
+  .best-imp { font-size:14px; }
+  .warn { color:var(--muted); font-size:12px; margin-top:6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RSI 通用程序自动调优 · 优化报告</h1>
+  <div class="sub">目标程序：transactions-agg（Go · CSV 分组聚合）　|　测试集：300 万行交易数据　|　优化目标：minimize 耗时 &amp; 峰值内存</div>
+  <div class="sub" style="color:#c0392b;font-weight:600">硬约束：峰值内存 ≤ 200MB</div>
+
+  
+        <div class="best-card">
+          <div class="best-title">最优 Pareto 候选：cnd_0016</div>
+          <div class="best-cfg">参数：batch=40747, buffer=216, workers=8</div>
+          <div class="best-imp">耗时 <b>+59.2%</b> · 峰值内存 <b>-34.3%</b></div>
+        </div>
+
+  <div class="card">
+    <h2>优化概览</h2>
+    <div class="grid3">
+      <div class="metric"><div class="v">16</div><div class="k">候选总数</div></div>
+      <div class="metric"><div class="v">7</div><div class="k">Pareto 前沿</div></div>
+      <div class="metric"><div class="v">7</div><div class="k">违反硬约束</div></div>
+      <div class="metric"><div class="v">0</div><div class="k">正确性失败</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>基线 vs 最优候选</h2>
+    <table>
+      <tr><th>指标</th><th>Baseline（默认参数）</th><th>最优 cnd_0016</th><th>改善</th></tr>
+      <tr><td>耗时 (ms)</td><td>605.67</td><td>247.12</td><td class="pos">+59.2%</td></tr>
+      <tr><td>峰值内存 (MB)</td><td>144.9</td><td>194.6</td><td class="pos">-34.3%</td></tr>
+      <tr><td>吞吐 (rows/s)</td><td>4953151</td><td>12139753</td><td>-</td></tr>
+      <tr><td>CPU 时间 (s)</td><td>0.7078</td><td>1.0176</td><td>-</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Pareto 前沿（耗时 vs 峰值内存）</h2>
+    <div id="pareto"></div>
+    <div class="warn">红色 = 基线，黄色 = Pareto 前沿，蓝色 = 被支配，紫色 = 违反约束，灰色 = 正确性失败。左下角为更优方向。</div>
+  </div>
+
+  <div class="card">
+    <h2>候选列表</h2>
+    <table id="cand-table">
+      <tr><th>ID</th><th>参数</th><th>正确性</th><th>判定</th><th>耗时(ms)</th><th>内存(MB)</th><th>耗时改善</th><th>内存改善</th></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Agent 活动日志</h2>
+    <div id="log"></div>
+  </div>
+</div>
+<script>
+  const D = {"baseline": {"elapsed_ms": 605.67, "peak_rss_kb": 148368, "cpu_time": 0.7078, "throughput": 4953151.4, "checksum": 11329586360059204506, "error_rate": 0.0, "p99_ms": 0.0}, "baseline_config": {"workers": 1, "buffer": 16, "batch": 10000}, "objectives": [{"name": "elapsed_ms", "direction": "minimize", "label": "耗时(ms)"}, {"name": "peak_rss_kb", "direction": "minimize", "label": "峰值内存(KB)"}], "constraints": [{"metric": "peak_rss_kb", "operator": "LTE", "value": 204800, "hard": true, "label": "峰值内存 ≤ 200MB"}], "parameters": [{"name": "workers", "type": "integer", "default": 1, "min": 1, "max": 16, "choices": null, "description": "goroutine 并发度"}, {"name": "buffer", "type": "integer", "default": 16, "min": 4, "max": 512, "choices": null, "description": "bufio 缓冲区大小(KB)"}, {"name": "batch", "type": "integer", "default": 10000, "min": 1000, "max": 100000, "choices": null, "description": "每批处理行数"}], "budget": {"max_experiments": 16, "repetitions": 3}, "summary": {"total_candidates": 16, "accepted": 7, "dominated": 2, "invalid": 0, "infeasible": 7, "best_id": "cnd_0016", "best_elapsed_improve": 0.592, "best_rss_improve": -0.3431}, "best": {"id": "cnd_0016", "config": {"workers": 8, "buffer": 216, "batch": 40747}, "correctness_ok": true, "decision": "ACCEPTED", "improvement": {"elapsed_ms": 0.592, "peak_rss_kb": -0.3431}, "metrics": {"elapsed_ms": 247.12, "peak_rss_kb": 199280, "cpu_time": 1.0176, "throughput": 12139752.8, "checksum": 11329586360059204506, "error_rate": 0.0, "p99_ms": 0.0}, "violations": null}, "pareto": [{"id": "cnd_0001", "metrics": {"elapsed_ms": 592.69, "peak_rss_kb": 148688, "cpu_time": 0.6905, "throughput": 5061702.1, "checksum": 11329586360059204506, "error_rate": 0.0, "p99_ms": 0.0}}, {"id": "cnd_0006", "metrics": {"elapsed_ms": 281.45, "peak_rss_kb": 195184, "cpu_time": 1.0744, "throughput": 10659049.0, "checksum": 11329586360059204506, "error_rate": 0.0, "p99_ms": 0.0}}, {"id": "cnd_0007", "metrics": {"elapsed_ms": 618.6, "peak_rss_kb": 133920, "cpu_time": 0.7232, "throughput": 4849699.7, "checksum": 11329586360059204506, "error_rate": 0.0, "p99_ms": 0.0}}, {"id": "cnd_0016", "metrics": {"elapsed_ms": 247.12, "peak_rss_kb": 199280, "cpu_time": 1.0176, "throughput": 12139752.8, "checksum": 11329586360059204506, "error_rate": 0.0, "p99_ms": 0.0}}], "scatter": [{"name": "Baseline", "value": [605.67, 148368], "itemStyle": {"color": "#e64545"}}, {"name": "cnd_0001", "value": [592.69, 148688], "itemStyle": {"color": "#f0a020"}, "label": "Pareto 前沿"}, {"name": "cnd_0002", "value": [629.07, 144144], "itemStyle": {"color": "#4a7df0"}, "label": "被支配"}, {"name": "cnd_0003", "value": [314.46, 214640], "itemStyle": {"color": "#8e44ad"}, "label": "违反约束"}, {"name": "cnd_0004", "value": [321.0, 227408], "itemStyle": {"color": "#8e44ad"}, "label": "违反约束"}, {"name": "cnd_0005", "value": [603.73, 157648], "itemStyle": {"color": "#4a7df0"}, "label": "被支配"}, {"name": "cnd_0006", "value": [281.45, 195184], "itemStyle": {"color": "#f0a020"}, "label": "Pareto 前沿"}, {"name": "cnd_0007", "value": [618.6, 133920], "itemStyle": {"color": "#f0a020"}, "label": "Pareto 前沿"}, {"name": "cnd_0008", "value": [256.46, 204640], "itemStyle": {"color": "#4a7df0"}, "label": "被支配"}, {"name": "cnd_0009", "value": [271.64, 214752], "itemStyle": {"color": "#8e44ad"}, "label": "违反约束"}, {"name": "cnd_0010", "value": [260.49, 215808], "itemStyle": {"color": "#8e44ad"}, "label": "违反约束"}, {"name": "cnd_0011", "value": [258.21, 201136], "itemStyle": {"color": "#4a7df0"}, "label": "被支配"}, {"name": "cnd_0012", "value": [689.82, 144848], "itemStyle": {"color": "#4a7df0"}, "label": "被支配"}, {"name": "cnd_0013", "value": [323.72, 213264], "itemStyle": {"color": "#8e44ad"}, "label": "违反约束"}, {"name": "cnd_0014", "value": [264.22, 223968], "itemStyle": {"color": "#8e44ad"}, "label": "违反约束"}, {"name": "cnd_0015", "value": [265.18, 241840], "itemStyle": {"color": "#8e44ad"}, "label": "违反约束"}, {"name": "cnd_0016", "value": [247.12, 199280], "itemStyle": {"color": "#f0a020"}, "label": "Pareto 前沿"}], "rows": [{"id": "cnd_0001", "config": "batch=10000, buffer=16, workers=1", "correct": "通过", "decision": "Pareto 前沿", "elapsed": 592.69, "rss_mb": 145.2, "imp_elapsed": "+2.1%", "imp_rss": "-0.2%"}, {"id": "cnd_0002", "config": "batch=1000, buffer=13, workers=1", "correct": "通过", "decision": "Pareto 前沿", "elapsed": 629.07, "rss_mb": 140.8, "imp_elapsed": "-3.9%", "imp_rss": "+2.9%"}, {"id": "cnd_0003", "config": "batch=1158, buffer=70, workers=3", "correct": "通过", "decision": "违反约束", "elapsed": 314.46, "rss_mb": 209.6, "imp_elapsed": "-", "imp_rss": "-"}, {"id": "cnd_0004", "config": "batch=10250, buffer=12, workers=3", "correct": "通过", "decision": "违反约束", "elapsed": 321.0, "rss_mb": 222.1, "imp_elapsed": "-", "imp_rss": "-"}, {"id": "cnd_0005", "config": "batch=27042, buffer=61, workers=1", "correct": "通过", "decision": "被支配", "elapsed": 603.73, "rss_mb": 154.0, "imp_elapsed": "+0.3%", "imp_rss": "-6.2%"}, {"id": "cnd_0006", "config": "batch=15085, buffer=12, workers=14", "correct": "通过", "decision": "Pareto 前沿", "elapsed": 281.45, "rss_mb": 190.6, "imp_elapsed": "+53.5%", "imp_rss": "-31.6%"}, {"id": "cnd_0007", "config": "batch=2086, buffer=159, workers=1", "correct": "通过", "decision": "Pareto 前沿", "elapsed": 618.6, "rss_mb": 130.8, "imp_elapsed": "-2.1%", "imp_rss": "+9.7%"}, {"id": "cnd_0008", "config": "batch=2046, buffer=21, workers=14", "correct": "通过", "decision": "Pareto 前沿", "elapsed": 256.46, "rss_mb": 199.8, "imp_elapsed": "+57.7%", "imp_rss": "-37.9%"}, {"id": "cnd_0009", "config": "batch=5752, buffer=7, workers=11", "correct": "通过", "decision": "违反约束", "elapsed": 271.64, "rss_mb": 209.7, "imp_elapsed": "-", "imp_rss": "-"}, {"id": "cnd_0010", "config": "batch=2086, buffer=159, workers=6", "correct": "通过", "decision": "违反约束", "elapsed": 260.49, "rss_mb": 210.8, "imp_elapsed": "-", "imp_rss": "-"}, {"id": "cnd_0011", "config": "batch=1235, buffer=122, workers=7", "correct": "通过", "decision": "Pareto 前沿", "elapsed": 258.21, "rss_mb": 196.4, "imp_elapsed": "+57.4%", "imp_rss": "-35.6%"}, {"id": "cnd_0012", "config": "batch=2752, buffer=92, workers=1", "correct": "通过", "decision": "被支配", "elapsed": 689.82, "rss_mb": 141.5, "imp_elapsed": "-13.9%", "imp_rss": "+2.4%"}, {"id": "cnd_0013", "config": "batch=2199, buffer=77, workers=3", "correct": "通过", "decision": "违反约束", "elapsed": 323.72, "rss_mb": 208.3, "imp_elapsed": "-", "imp_rss": "-"}, {"id": "cnd_0014", "config": "batch=3467, buffer=38, workers=6", "correct": "通过", "decision": "违反约束", "elapsed": 264.22, "rss_mb": 218.7, "imp_elapsed": "-", "imp_rss": "-"}, {"id": "cnd_0015", "config": "batch=48496, buffer=111, workers=8", "correct": "通过", "decision": "违反约束", "elapsed": 265.18, "rss_mb": 236.2, "imp_elapsed": "-", "imp_rss": "-"}, {"id": "cnd_0016", "config": "batch=40747, buffer=216, workers=8", "correct": "通过", "decision": "Pareto 前沿", "elapsed": 247.12, "rss_mb": 194.6, "imp_elapsed": "+59.2%", "imp_rss": "-34.3%"}], "log": [{"ts": 1795660737899, "msg": "Planner：识别到 Go 程序 transactions-agg，进入参数级自动调优流程"}, {"ts": 1795660737899, "msg": "Experiment：使用默认参数建立基线（重复 3 轮取中位数）"}, {"ts": 1795660739789, "msg": "Analyst：基线已建立，耗时 606 ms，峰值内存 145 MB"}, {"ts": 1795660739789, "msg": "Optimizer：生成初始候选 8 个（默认+边界+随机）"}, {"ts": 1795660739789, "msg": "Experiment：开始第 1 批候选实验（8 个）"}, {"ts": 1795660739789, "msg": "Experiment：候选 cnd_0001 运行中，参数 batch=10000, buffer=16, workers=1"}, {"ts": 1795660741587, "msg": "Evaluator：候选 cnd_0001 进入 Pareto 前沿，耗时改善 2.1%，内存改善 -0.2%"}, {"ts": 1795660741587, "msg": "Experiment：候选 cnd_0002 运行中，参数 batch=1000, buffer=13, workers=1"}, {"ts": 1795660743490, "msg": "Evaluator：候选 cnd_0002 进入 Pareto 前沿，耗时改善 -3.9%，内存改善 2.8%"}, {"ts": 1795660743490, "msg": "Experiment：候选 cnd_0003 运行中，参数 batch=1158, buffer=70, workers=3"}, {"ts": 1795660744455, "msg": "Evaluator：候选 cnd_0003 违反硬约束 峰值内存 ≤ 200MB（实际 214640），判 INFEASIBLE"}, {"ts": 1795660744455, "msg": "Experiment：候选 cnd_0004 运行中，参数 batch=10250, buffer=12, workers=3"}, {"ts": 1795660745447, "msg": "Evaluator：候选 cnd_0004 违反硬约束 峰值内存 ≤ 200MB（实际 227408），判 INFEASIBLE"}, {"ts": 1795660745447, "msg": "Experiment：候选 cnd_0005 运行中，参数 batch=27042, buffer=61, workers=1"}, {"ts": 1795660747271, "msg": "Evaluator：候选 cnd_0005 被前沿支配，判 DOMINATED"}, {"ts": 1795660747271, "msg": "Experiment：候选 cnd_0006 运行中，参数 batch=15085, buffer=12, workers=14"}, {"ts": 1795660748139, "msg": "Evaluator：候选 cnd_0006 进入 Pareto 前沿，耗时改善 53.5%，内存改善 -31.6%"}, {"ts": 1795660748139, "msg": "Experiment：候选 cnd_0007 运行中，参数 batch=2086, buffer=159, workers=1"}, {"ts": 1795660750049, "msg": "Evaluator：候选 cnd_0007 进入 Pareto 前沿，耗时改善 -2.1%，内存改善 9.7%"}, {"ts": 1795660750049, "msg": "Experiment：候选 cnd_0008 运行中，参数 batch=2046, buffer=21, workers=14"}, {"ts": 1795660750837, "msg": "Evaluator：候选 cnd_0008 进入 Pareto 前沿，耗时改善 57.7%，内存改善 -37.9%"}, {"ts": 1795660750837, "msg": "Experiment：开始第 2 批候选实验（8 个）"}, {"ts": 1795660750837, "msg": "Experiment：候选 cnd_0009 运行中，参数 batch=5752, buffer=7, workers=11"}, {"ts": 1795660751658, "msg": "Evaluator：候选 cnd_0009 违反硬约束 峰值内存 ≤ 200MB（实际 214752），判 INFEASIBLE"}, {"ts": 1795660751658, "msg": "Experiment：候选 cnd_0010 运行中，参数 batch=2086, buffer=159, workers=6"}, {"ts": 1795660752455, "msg": "Evaluator：候选 cnd_0010 违反硬约束 峰值内存 ≤ 200MB（实际 215808），判 INFEASIBLE"}, {"ts": 1795660752455, "msg": "Experiment：候选 cnd_0011 运行中，参数 batch=1235, buffer=122, workers=7"}, {"ts": 1795660753265, "msg": "Evaluator：候选 cnd_0011 进入 Pareto 前沿，耗时改善 57.4%，内存改善 -35.6%"}, {"ts": 1795660753265, "msg": "Experiment：候选 cnd_0012 运行中，参数 batch=2752, buffer=92, workers=1"}, {"ts": 1795660755280, "msg": "Evaluator：候选 cnd_0012 被前沿支配，判 DOMINATED"}, {"ts": 1795660755280, "msg": "Experiment：候选 cnd_0013 运行中，参数 batch=2199, buffer=77, workers=3"}, {"ts": 1795660756274, "msg": "Evaluator：候选 cnd_0013 违反硬约束 峰值内存 ≤ 200MB（实际 213264），判 INFEASIBLE"}, {"ts": 1795660756274, "msg": "Experiment：候选 cnd_0014 运行中，参数 batch=3467, buffer=38, workers=6"}, {"ts": 1795660757088, "msg": "Evaluator：候选 cnd_0014 违反硬约束 峰值内存 ≤ 200MB（实际 223968），判 INFEASIBLE"}, {"ts": 1795660757088, "msg": "Experiment：候选 cnd_0015 运行中，参数 batch=48496, buffer=111, workers=8"}, {"ts": 1795660757903, "msg": "Evaluator：候选 cnd_0015 违反硬约束 峰值内存 ≤ 200MB（实际 241840），判 INFEASIBLE"}, {"ts": 1795660757903, "msg": "Experiment：候选 cnd_0016 运行中，参数 batch=40747, buffer=216, workers=8"}, {"ts": 1795660758680, "msg": "Evaluator：候选 cnd_0016 进入 Pareto 前沿，耗时改善 59.2%，内存改善 -34.3%"}, {"ts": 1795660758680, "msg": "Planner：搜索完成，共 16 次实验，Pareto 前沿 4 个候选"}]};
+  // Pareto 图
+  const chart = echarts.init(document.getElementById('pareto'));
+  chart.setOption({
+    grid: { left:70, right:30, top:40, bottom:50 },
+    xAxis: { type:'value', name:'耗时 (ms)', nameLocation:'middle', nameGap:30 },
+    yAxis: { type:'value', name:'峰值内存 (KB)', nameLocation:'middle', nameGap:50 },
+    tooltip: { formatter: p => p.data.name + '<br/>耗时: ' + p.data.value[0] + ' ms<br/>内存: ' + p.data.value[1] + ' KB<br/>' + (p.data.label||'') },
+    series: [{
+      type:'scatter', data: D.scatter, symbolSize: 14,
+      label: { show:false },
+    }],
+  });
+
+  // 候选表格
+  const tb = document.getElementById('cand-table');
+  for (const r of D.rows) {
+    const tr = document.createElement('tr');
+    const tag = r.decision === 'ACCEPTED' ? 'acc' : (r.decision === 'INVALID' ? 'inv' : 'dom');
+    const impEl = r.correct === '失败' ? '-' : (r.imp_elapsed.startsWith('+') ? `<span class="pos">${r.imp_elapsed}</span>` : `<span class="neg">${r.imp_elapsed}</span>`);
+    const impR = r.correct === '失败' ? '-' : (r.imp_rss.startsWith('+') ? `<span class="pos">${r.imp_rss}</span>` : `<span class="neg">${r.imp_rss}</span>`);
+    tr.innerHTML = `<td>${r.id}</td><td>${r.config}</td><td>${r.correct}</td><td><span class="tag ${tag}">${r.decision}</span></td><td>${r.elapsed}</td><td>${r.rss_mb}</td><td>${impEl}</td><td>${impR}</td>`;
+    tb.appendChild(tr);
+  }
+
+  // 日志
+  const lg = document.getElementById('log');
+  for (const l of D.log) {
+    const div = document.createElement('div');
+    div.textContent = l.msg;
+    lg.appendChild(div);
+  }
+</script>
+</body>
+</html>

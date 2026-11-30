@@ -1,0 +1,210 @@
+package optimizer
+
+import (
+	"fmt"
+	"strings"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/knowledge"
+)
+
+// Report 是优化报告（plan.md §9.4 MVP 验收输出）。
+type Report struct {
+	Goal                *Goal                 `json:"goal"`
+	Baseline            map[string]float64    `json:"baseline"`
+	Candidates          []*EvaluatedCandidate `json:"candidates"`
+	ParetoFront         []*EvaluatedCandidate `json:"pareto_front"`
+	Improvement         map[string]float64    `json:"improvement"` // 最优候选相对基线的改善率
+	ClassificationCount map[string]int        `json:"classification_count"`
+}
+
+// Engine 是 Optimization Engine 编排（D02 §6.2 协作流程的规则化实现）。
+type Engine struct {
+	adapter   adapter.Adapter
+	benchmark *benchmark.Engine
+	searcher  Searcher
+	workload  benchmark.Workload
+	spec      benchmark.RunSpec
+	store     *knowledge.Store // 可选：实验后自动沉淀知识
+	observer  Observer         // 可选：进度事件观察者
+}
+
+// NewEngine 创建优化引擎。
+func NewEngine(a adapter.Adapter, be *benchmark.Engine, s Searcher, wl benchmark.Workload, spec benchmark.RunSpec) *Engine {
+	return &Engine{adapter: a, benchmark: be, searcher: s, workload: wl, spec: spec}
+}
+
+// SetKnowledgeStore 注入知识库，使实验完成后自动沉淀知识（D05 §11，plan.md §10.3）。
+func (e *Engine) SetKnowledgeStore(s *knowledge.Store) {
+	e.store = s
+}
+
+// SetObserver 注入进度事件观察者，用于 Control Plane 实时反馈。
+func (e *Engine) SetObserver(o Observer) {
+	e.observer = o
+}
+
+// emit 在观察者存在时回调一个进度事件。
+func (e *Engine) emit(role, typ, stage, msg string) {
+	if e.observer != nil {
+		e.observer(Event{Role: role, Type: typ, Stage: stage, Message: msg})
+	}
+}
+
+// Run 执行完整优化闭环（plan.md §9.4 MVP 8 步）。
+//
+// 目标 → 基线 → 发现参数 → 构建搜索空间 → 生成候选 → 实验 → 评价 → Pareto → 报告。
+func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
+	if err := goal.Validate(); err != nil {
+		return nil, err
+	}
+
+	// 1. 分析程序 + 发现参数（D07 §3.3）。
+	e.emit("planner", "status", "DISCOVERING", "正在分析程序并发现可调参数…")
+	program, err := AnalyzeProgram(e.adapter, actx)
+	if err != nil {
+		return nil, err
+	}
+	e.emit("planner", "status", "DISCOVERING", fmt.Sprintf("程序分析完成：语言=%s，发现 %d 个可调参数", program.Language, len(program.Parameters)))
+
+	// 2. 采集基线（D02 §7.1 阶段一 Baseline）。
+	e.emit("experiment", "status", "BASELINING", "开始采集基线指标…")
+	baseline, err := e.runBaseline(actx)
+	if err != nil {
+		return nil, err
+	}
+	e.emit("experiment", "status", "BASELINING", fmt.Sprintf("基线采集完成：%s", formatMetrics(baseline)))
+
+	// 3. 构建搜索空间。
+	space, err := BuildSpace(program.Parameters)
+	if err != nil {
+		return nil, err
+	}
+	if len(space.Parameters) == 0 {
+		return nil, fmt.Errorf("未发现可调参数")
+	}
+
+	// 4. 生成候选（去重）。
+	configs := Dedup(e.searcher.Propose(space, goal.MaxExperiments))
+	e.emit("optimizer", "candidate", "OPTIMIZING", fmt.Sprintf("生成 %d 个候选配置", len(configs)))
+
+	// 5. 执行实验 + 评价（D02 §9.2 评价六步前三步）。
+	cm := NewCandidateManager()
+	var evals []*EvaluatedCandidate
+	for _, cfg := range configs {
+		// 应用候选配置（幂等覆盖）。检查结构化结果状态，失败则跳过该候选。
+		applied, err := e.adapter.ApplyConfiguration(actx, cfg)
+		if err != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
+			continue
+		}
+		// 执行 Benchmark（多轮 + 正确性前后检查）。
+		res, err := e.benchmark.RunBenchmark(e.adapter, actx, e.workload, e.spec)
+		if err != nil {
+			continue // 基础设施失败，跳过该候选
+		}
+		c := cm.Add(cfg, "")
+		ev := Evaluate(res, baseline, goal)
+		evals = append(evals, &EvaluatedCandidate{Candidate: c, Evaluation: ev})
+		e.emit("evaluator", "evaluation", "EVALUATING", fmt.Sprintf("候选 %s 评价完成：%s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+	}
+
+	// 6. Pareto Front（对通过正确性/约束/性能的候选做非支配排序）。
+	var valid []*EvaluatedCandidate
+	for _, ev := range evals {
+		if ev.Evaluation.Classification == ClassValid {
+			ev.Evaluation.Classification = ClassDominated // 默认被支配，进入 front 的改 PARETO_OPTIMAL
+			valid = append(valid, ev)
+		}
+	}
+	front := ParetoFront(valid, goal.Minimize)
+	for _, f := range front {
+		f.Evaluation.Classification = ClassParetoOptimal
+	}
+
+	// 7. 知识自动沉淀（D05 §11，在 Pareto 排序后使用最终分类，避免被支配候选误记为有效）。
+	if e.store != nil {
+		for _, ev := range evals {
+			for _, k := range knowledge.ExtractKnowledge(knowledge.ExperimentOutcome{
+				ExperimentID:   e.spec.ExperimentID,
+				CandidateID:    ev.Candidate.ID,
+				Classification: ev.Evaluation.Classification,
+				Config:         ev.Candidate.Config,
+				Metrics:        ev.Evaluation.Metrics,
+				Language:       program.Language,
+			}) {
+				_ = e.store.Create(k)
+			}
+		}
+	}
+
+	// 8. 报告。
+	return BuildReport(goal, baseline, evals, front), nil
+}
+
+// runBaseline 采集基线指标（默认配置下多轮 Benchmark）。
+func (e *Engine) runBaseline(actx *adapter.Context) (map[string]float64, error) {
+	res, err := e.benchmark.RunBenchmark(e.adapter, actx, e.workload, e.spec)
+	if err != nil {
+		return nil, fmt.Errorf("基线采集失败: %w", err)
+	}
+	if !res.Correctness.Passed {
+		return nil, fmt.Errorf("基线正确性校验失败")
+	}
+	return extractMeans(res), nil
+}
+
+// BuildReport 组装优化报告（目标/基线/候选/Pareto/改善率/分类计数）。
+// 供规则化 Engine 与 LLM Agent Runner 复用。
+func BuildReport(goal *Goal, baseline map[string]float64, evals, front []*EvaluatedCandidate) *Report {
+	report := &Report{
+		Goal:                goal,
+		Baseline:            baseline,
+		Candidates:          evals,
+		ParetoFront:         front,
+		Improvement:         make(map[string]float64),
+		ClassificationCount: make(map[string]int),
+	}
+	for _, ev := range evals {
+		report.ClassificationCount[ev.Evaluation.Classification]++
+	}
+	// 改善率：对每个 minimize 目标，取 Pareto Front 中该目标的最优值。
+	for _, m := range goal.Minimize {
+		base, ok := baseline[m]
+		if !ok {
+			continue
+		}
+		best := base
+		for _, f := range front {
+			if v, ok := f.Evaluation.Metrics[m]; ok && v < best {
+				best = v
+			}
+		}
+		if base != 0 {
+			report.Improvement[m] = (base - best) / base
+		} else {
+			report.Improvement[m] = 0
+		}
+	}
+	return report
+}
+
+// formatMetrics 将指标映射格式化为紧凑的 "k=v, k=v" 字符串（用于事件消息）。
+func formatMetrics(m map[string]float64) string {
+	if len(m) == 0 {
+		return "(无指标)"
+	}
+	parts := make([]string, 0, len(m))
+	for k, v := range m {
+		parts = append(parts, fmt.Sprintf("%s=%.3f", k, v))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// shortID 截取 ID 前缀用于日志/事件消息展示。
+func shortID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
+}

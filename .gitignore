@@ -1,0 +1,24 @@
+# 敏感凭据
+.rsi/secret.key
+.rsi/*.key
+
+# 运行时产物（Artifact 存储）
+.rsi/artifacts/
+.rsi/project-state.yaml
+
+# Go 构建产物
+/bin/
+/examples/go-demo/
+/examples/cpp-demo/cpp-demo-bin
+/examples/java-demo/*.class
+/examples/java-demo/*.jfr
+/examples/py-demo/__pycache__/
+
+# 前端构建产物与依赖
+/web/node_modules/
+/web/dist/
+
+# IDE / 系统
+.DS_Store
+.idea/
+.vscode/

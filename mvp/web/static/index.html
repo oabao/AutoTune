@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RSI 通用程序自动调优 · 工作台</title>
+<link rel="stylesheet" href="/style.css">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <!-- 顶栏 -->
+  <div class="header">
+    <div>
+      <div class="title">RSI 通用程序自动调优<span class="sub">MVP 工作台 · Go 目标程序 transactions-agg</span></div>
+    </div>
+    <div class="header-right">
+      <div class="project-picker">
+        <span class="picker-label">项目</span>
+        <select id="project-select" onchange="onProjectSelect(this.value)"></select>
+        <button class="btn" style="background:#fff;color:#2f6bff;border-color:#c9d8ff" onclick="newProject()">新建项目</button>
+      </div>
+      <div id="program-switcher" class="program-switcher"></div>
+      <span class="status-badge" id="status-badge">初始化</span>
+      <div class="progress"><div id="progress-fill" style="width:0%"></div></div>
+      <button class="btn" id="run-btn" onclick="restart()">重新运行优化</button>
+    </div>
+  </div>
+
+  <!-- 用户旅程向导 -->
+  <div class="card" id="wizard-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <h2 style="margin:0">新建调优任务 · 用户旅程</h2>
+      <button class="btn" style="background:#fff;color:#2f6bff;border-color:#c9d8ff" onclick="toggleWizard()">收起</button>
+    </div>
+    <div id="wizard-steps" class="wizard-steps"></div>
+    <div id="wizard-body"></div>
+    <div id="wizard-nav" style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap"></div>
+  </div>
+
+  <!-- 概览 -->
+  <div class="card">
+    <h2>优化概览</h2>
+    <div class="grid3" id="overview"></div>
+  </div>
+
+  <!-- 优化目标与参数 -->
+  <div class="card">
+    <h2>优化目标 &amp; 参数搜索空间</h2>
+    <div id="objectives" style="margin-bottom:10px"></div>
+    <div class="param-list" id="params"></div>
+  </div>
+
+  <!-- 图表 -->
+  <div class="grid">
+    <div class="card">
+      <h2>Pareto 前沿（耗时 vs 峰值内存）</h2>
+      <div class="chart" id="pareto"></div>
+      <div class="warn">红色 = 基线，黄色 = Pareto 前沿，蓝色 = 被支配，灰色 = 正确性失败。左下角为更优方向。</div>
+    </div>
+    <div class="card">
+      <h2>性能趋势（随候选）</h2>
+      <div class="chart" id="trend"></div>
+      <div class="warn">蓝线 = 耗时(ms)，橙线 = 峰值内存(MB)。</div>
+    </div>
+  </div>
+
+  <!-- 候选列表 -->
+  <div class="card">
+    <h2>候选列表（<span id="cand-count">0</span>）</h2>
+    <table>
+      <thead>
+        <tr><th>ID</th><th>参数</th><th>正确性</th><th>判定</th><th>耗时(ms)</th><th>内存(MB)</th><th>吞吐(rows/s)</th><th>耗时改善</th><th>内存改善</th></tr>
+      </thead>
+      <tbody id="cand-body"></tbody>
+    </table>
+  </div>
+
+  <!-- 交付物 -->
+  <div class="card" id="delivery-card" style="display:none">
+    <h2>交付物 · 参数差异（最优候选）</h2>
+    <div id="delivery"></div>
+  </div>
+
+  <!-- 活动日志 -->
+  <div class="card">
+    <h2>Agent 活动日志</h2>
+    <div id="log"></div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

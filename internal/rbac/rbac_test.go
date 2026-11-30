@@ -1,0 +1,66 @@
+package rbac
+
+import "testing"
+
+func TestOrganizationAdminHasAllPermissions(t *testing.T) {
+	for _, action := range AllActions() {
+		if !HasPermission(RoleOrgAdmin, action) {
+			t.Errorf("Organization Admin 应有权限 %s", action)
+		}
+	}
+}
+
+func TestProjectOwnerPermissions(t *testing.T) {
+	if !HasPermission(RoleProjectOwner, ActionCreateProject) {
+		t.Errorf("Project Owner 应能创建项目")
+	}
+	if !HasPermission(RoleProjectOwner, ActionCreateTask) {
+		t.Errorf("Project Owner 应能创建任务")
+	}
+}
+
+func TestViewerIsReadOnly(t *testing.T) {
+	if !HasPermission(RoleViewer, ActionView) {
+		t.Errorf("Viewer 应有查看权限")
+	}
+	if HasPermission(RoleViewer, ActionCreateProject) {
+		t.Errorf("Viewer 不应能创建项目")
+	}
+	if HasPermission(RoleViewer, ActionCreateTask) {
+		t.Errorf("Viewer 不应能创建任务")
+	}
+}
+
+func TestApproverCanApproveOnly(t *testing.T) {
+	if !HasPermission(RoleApprover, ActionApprove) {
+		t.Errorf("Approver 应有审批权限")
+	}
+	if HasPermission(RoleApprover, ActionCreateProgram) {
+		t.Errorf("Approver 不应能接入程序")
+	}
+}
+
+func TestUnknownRoleHasNoPermission(t *testing.T) {
+	if HasPermission("unknown_role", ActionView) {
+		t.Errorf("未知角色不应有权限")
+	}
+}
+
+func TestManageModelsPermission(t *testing.T) {
+	// 组织管理员拥有全部权限。
+	if !HasPermission(RoleOrgAdmin, ActionManageModels) {
+		t.Fatal("organization_admin 应有 manage_models 权限")
+	}
+	// project_owner 可管理模型配置。
+	if !HasPermission(RoleProjectOwner, ActionManageModels) {
+		t.Fatal("project_owner 应有 manage_models 权限")
+	}
+	// viewer 只读，不能改模型配置。
+	if HasPermission(RoleViewer, ActionManageModels) {
+		t.Fatal("viewer 不应有 manage_models 权限")
+	}
+	// 未知角色无权限。
+	if HasPermission("unknown", ActionManageModels) {
+		t.Fatal("未知角色不应有 manage_models 权限")
+	}
+}

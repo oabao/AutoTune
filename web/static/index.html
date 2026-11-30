@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>RSI 通用程序自动调优平台</title>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+  <style>
+    :root{
+      --bg:#0f172a; --panel:#1e293b; --border:#334155; --text:#e2e8f0;
+      --muted:#94a3b8; --accent:#38bdf8; --green:#34d399; --red:#f87171; --amber:#fbbf24;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+      background:var(--bg);color:var(--text);font-size:14px}
+    header{padding:16px 24px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+    header h1{font-size:18px;margin:0;font-weight:600}
+    header .sub{color:var(--muted);font-size:12px}
+    .container{max-width:1200px;margin:0 auto;padding:20px 24px}
+    .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:16px}
+    .card h2{font-size:14px;margin:0 0 12px;font-weight:600;color:var(--accent)}
+    .grid{display:grid;gap:16px}
+    .grid.cols-2{grid-template-columns:1fr 1fr}
+    @media(max-width:800px){.grid.cols-2{grid-template-columns:1fr}}
+    label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+    input,select{width:100%;background:#0b1220;border:1px solid var(--border);border-radius:8px;
+      color:var(--text);padding:8px 10px;font-size:13px}
+    input:focus,select:focus{outline:none;border-color:var(--accent)}
+    button{background:var(--accent);color:#06283d;border:none;border-radius:8px;padding:10px 18px;
+      font-size:14px;font-weight:600;cursor:pointer}
+    button:disabled{opacity:.5;cursor:not-allowed}
+    .metrics{display:flex;gap:20px;flex-wrap:wrap}
+    .metric{flex:1;min-width:120px;background:#0b1220;border:1px solid var(--border);border-radius:10px;padding:12px}
+    .metric .k{font-size:12px;color:var(--muted)}
+    .metric .v{font-size:22px;font-weight:700;margin-top:4px}
+    .metric .v.up{color:var(--green)} .metric .v.down{color:var(--red)}
+    .badge{display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600}
+    .badge.PARETO_OPTIMAL{background:#064e3b;color:var(--green)}
+    .badge.DOMINATED{background:#334155;color:var(--muted)}
+    .badge.REGRESSION{background:#7f1d1d;color:var(--red)}
+    .badge.INVALID,.badge.INFEASIBLE{background:#78350f;color:var(--amber)}
+    table{width:100%;border-collapse:collapse;font-size:12px}
+    th,td{padding:8px;text-align:left;border-bottom:1px solid var(--border)}
+    th{color:var(--muted);font-weight:500}
+    #chart{width:100%;height:340px}
+    .status{font-size:13px;color:var(--muted)}
+    .status.running{color:var(--amber)} .status.completed{color:var(--green)} .status.failed{color:var(--red)}
+    .form-row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
+    .form-row>div{flex:1;min-width:140px}
+  </style>
+</head>
+<body>
+<header>
+  <h1>RSI 通用程序自动调优平台</h1>
+  <span class="sub">Recursive Self-Improvement · 目标 → 基线 → 候选 → 实验 → 评价 → 报告</span>
+</header>
+
+<div class="container">
+  <div class="card">
+    <h2>创建优化目标</h2>
+    <div class="form-row">
+      <div>
+        <label>目标程序</label>
+        <select id="program"><option value="">加载中…</option></select>
+      </div>
+      <div>
+        <label>候选数量（预算）</label>
+        <input id="budget" type="number" value="8" min="1" max="50"/>
+      </div>
+      <div>
+        <button id="runBtn" onclick="run()">开始优化</button>
+      </div>
+    </div>
+    <div class="status" id="programHint" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card" id="statusCard" style="display:none">
+    <h2>优化任务 <span id="taskId" class="status"></span></h2>
+    <div class="status" id="statusText">…</div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <h2>优化结果</h2>
+    <div class="metrics" id="metrics"></div>
+  </div>
+
+  <div class="grid cols-2">
+    <div class="card" id="chartCard" style="display:none">
+      <h2>多目标 Pareto 前沿</h2>
+      <div id="chart"></div>
+    </div>
+    <div class="card" id="candidateCard" style="display:none">
+      <h2>候选列表</h2>
+      <div style="max-height:380px;overflow:auto"><table id="candidates"></table></div>
+    </div>
+  </div>
+</div>
+
+<script>
+let chart = null;
+let pollTimer = null;
+let programList = [];
+
+function loadPrograms(){
+  fetch('/api/programs').then(r=>r.json()).then(d=>{
+    programList = d.programs || [];
+    const sel = document.getElementById('program');
+    sel.innerHTML = '';
+    for(const p of programList){
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      sel.appendChild(opt);
+    }
+    sel.onchange = showHint;
+    showHint();
+  });
+}
+
+function showHint(){
+  const p = programList.find(x=>x.id===document.getElementById('program').value);
+  document.getElementById('programHint').textContent = p ? ('优化指标：' + p.minimize.join(' + ')) : '';
+}
+
+function fmt(v, digits=2){
+  if(v === undefined || v === null) return '-';
+  if(Math.abs(v) >= 1e6) return (v/1e6).toFixed(2)+'M';
+  if(Math.abs(v) >= 1e3) return (v/1e3).toFixed(2)+'k';
+  return Number(v).toFixed(digits);
+}
+function pct(v){
+  if(v === undefined || v === null) return '-';
+  return (v*100).toFixed(1)+'%';
+}
+
+function run(){
+  const req = {
+    program_id: document.getElementById('program').value,
+    max_experiments: parseInt(document.getElementById('budget').value)||8
+  };
+  if(!req.program_id){ alert('请选择目标程序'); return; }
+  document.getElementById('runBtn').disabled = true;
+  fetch('/api/optimize', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(req)})
+    .then(r=>r.json())
+    .then(d=>{
+      if(d.error){alert(d.error); document.getElementById('runBtn').disabled=false; return;}
+      document.getElementById('statusCard').style.display='block';
+      document.getElementById('taskId').textContent = d.task_id;
+      poll(d.task_id);
+    });
+}
+
+function poll(id){
+  document.getElementById('statusText').className = 'status running';
+  document.getElementById('statusText').textContent = '优化进行中…';
+  pollTimer = setInterval(()=>{
+    fetch('/api/optimize/'+id)
+      .then(r=>r.json())
+      .then(d=>{
+        if(d.status==='RUNNING'){ return; }
+        clearInterval(pollTimer);
+        document.getElementById('runBtn').disabled=false;
+        if(d.status==='FAILED'){
+          document.getElementById('statusText').className='status failed';
+          document.getElementById('statusText').textContent = '失败：'+d.error;
+          return;
+        }
+        document.getElementById('statusText').className='status completed';
+        document.getElementById('statusText').textContent = '完成';
+        render(d.report);
+      });
+  }, 1000);
+}
+
+function render(report){
+  document.getElementById('resultCard').style.display='block';
+  // 指标卡片
+  const metrics = document.getElementById('metrics');
+  metrics.innerHTML = '';
+  const base = report.baseline || {};
+  const imp = report.improvement || {};
+  for(const m of report.goal.minimize){
+    const div = document.createElement('div'); div.className='metric';
+    const k = document.createElement('div'); k.className='k'; k.textContent = '基线 '+m;
+    const v = document.createElement('div'); v.className='v'; v.textContent = fmt(base[m]);
+    div.appendChild(k); div.appendChild(v); metrics.appendChild(div);
+
+    const div2 = document.createElement('div'); div2.className='metric';
+    const k2 = document.createElement('div'); k2.className='k'; k2.textContent = m+' 改善率';
+    const v2 = document.createElement('div');
+    const val = imp[m];
+    v2.className = 'v '+(val>0?'up':(val<0?'down':''));
+    v2.textContent = pct(val);
+    div2.appendChild(k2); div2.appendChild(v2); metrics.appendChild(div2);
+  }
+
+  // Pareto 散点（单指标时按候选序号展示）
+  const evals = report.candidates || [];
+  const mins = report.goal.minimize || [];
+  const x = mins[0]||'metric';
+  const hasY = mins.length >= 2;
+  const y = hasY ? mins[1] : 'candidate';
+  const series = evals.map((e, idx)=>({
+    value: hasY ? [e.evaluation.metrics[x]||0, e.evaluation.metrics[y]||0]
+                : [idx, e.evaluation.metrics[x]||0],
+    classification:e.evaluation.classification,
+    config:e.candidate.config
+  }));
+  const colors = {PARETO_OPTIMAL:'#34d399',DOMINATED:'#64748b',REGRESSION:'#f87171',INVALID:'#fbbf24',INFEASIBLE:'#fbbf24',VALID:'#38bdf8'};
+  document.getElementById('chartCard').style.display='block';
+  if(!chart) chart = echarts.init(document.getElementById('chart'));
+  chart.setOption({
+    backgroundColor:'transparent',
+    tooltip:{trigger:'item', formatter:p=>{
+      const c=p.data.config||{}; return p.seriesName+'<br/>'+x+'='+fmt(hasY?p.value[0]:p.value[1])+'<br/>'+JSON.stringify(c);
+    }},
+    xAxis:{name:hasY?x:'候选', nameTextStyle:{color:'#94a3b8'}, axisLine:{lineStyle:{color:'#334155'}}, axisLabel:{color:'#94a3b8'}},
+    yAxis:{name:hasY?y:x, nameTextStyle:{color:'#94a3b8'}, axisLine:{lineStyle:{color:'#334155'}}, axisLabel:{color:'#94a3b8'}},
+    grid:{left:50,right:20,top:30,bottom:50},
+    series:[{
+      type:'scatter', data:series,
+      itemStyle:{color:p=>colors[p.data.classification]||'#38bdf8'},
+      symbolSize:12
+    }]
+  });
+
+  // 候选表
+  const tbl = document.getElementById('candidates');
+  tbl.innerHTML = '<tr><th>配置</th><th>'+x+'</th>'+(hasY?'<th>'+y+'</th>':'')+'<th>分类</th></tr>';
+  for(const e of evals){
+    const tr = document.createElement('tr');
+    const cfg = e.candidate.config||{};
+    const cfgStr = Object.entries(cfg).map(([k,v])=>k+'='+v).join(' ');
+    tr.innerHTML = '<td>'+cfgStr+'</td><td>'+fmt(e.evaluation.metrics[x])+'</td>'+(hasY?'<td>'+fmt(e.evaluation.metrics[y])+'</td>':'')+'<td><span class="badge '+e.evaluation.classification+'">'+e.evaluation.classification+'</span></td>';
+    tbl.appendChild(tr);
+  }
+  document.getElementById('candidateCard').style.display='block';
+}
+
+window.addEventListener('load', loadPrograms);
+</script>
+</body>
+</html>

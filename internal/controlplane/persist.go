@@ -1,0 +1,449 @@
+package controlplane
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/model"
+	"rsi-platform/internal/optimizer"
+	"rsi-platform/internal/store"
+)
+
+// 默认资源链的确定性 ID（幂等：先查后建）。
+const (
+	defaultOrgID     = "org_default"
+	defaultProjectID = "prj_default"
+)
+
+// ResourceRefs 是创建任务所需的程序级资源链 ID（不含 goal，goal 是任务级）。
+type ResourceRefs struct {
+	OrganizationID string
+	ProjectID      string
+	ProgramID      string
+	VersionID      string
+	WorkloadID     string
+	ContractID     string
+}
+
+// Persister 负责执行工作台的资源链保证与任务/产物落库（复用 model + store，对齐《核心数据模型》）。
+type Persister struct {
+	repo *store.Repository
+}
+
+// NewPersister 创建持久化器。
+func NewPersister(repo *store.Repository) *Persister {
+	return &Persister{repo: repo}
+}
+
+// EnsureBaseResources 幂等确保某程序的程序级资源链（org/project/program/version/workload/contract）。
+func (p *Persister) EnsureBaseResources(programID, programName, programType, sourceType string) (*ResourceRefs, error) {
+	if err := p.ensureOrganization(); err != nil {
+		return nil, err
+	}
+	if err := p.ensureProject(); err != nil {
+		return nil, err
+	}
+	prg, err := p.ensureProgram(programID, programName, programType, sourceType)
+	if err != nil {
+		return nil, err
+	}
+	ver, err := p.ensureVersion(prg.ID, programID)
+	if err != nil {
+		return nil, err
+	}
+	wl, err := p.ensureWorkload(prg.ID, programID)
+	if err != nil {
+		return nil, err
+	}
+	cc, err := p.ensureContract(prg.ID, programID)
+	if err != nil {
+		return nil, err
+	}
+	return &ResourceRefs{
+		OrganizationID: defaultOrgID,
+		ProjectID:      defaultProjectID,
+		ProgramID:      prg.ID,
+		VersionID:      ver.ID,
+		WorkloadID:     wl.ID,
+		ContractID:     cc.ID,
+	}, nil
+}
+
+// CreateTask 落库创建任务：为任务新建 goal + task，返回 model 任务（含生成的 ID）。
+func (p *Persister) CreateTask(refs *ResourceRefs, goal Goal, name string) (*model.OptimizationTask, error) {
+	g := model.NewGoal(refs.ProgramID, name+"-goal",
+		map[string]interface{}{"minimize": goal.Minimize},
+		map[string]interface{}{"constraints": constraintsToAny(goal.Constraints)},
+		nil,
+		map[string]interface{}{"max_experiments": goal.MaxExperiments})
+	g.ID = "goal_" + refs.ProgramID + "_" + nowID()
+	if err := p.repo.Create(g); err != nil {
+		return nil, err
+	}
+
+	t := model.NewTask(refs.OrganizationID, refs.ProjectID, refs.ProgramID,
+		refs.VersionID, g.ID, refs.WorkloadID, refs.ContractID, name)
+	if err := p.repo.Create(t); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// SetTaskStatus 同步任务状态（无乐观锁，供执行状态机推进）。
+func (p *Persister) SetTaskStatus(taskID, status string) error {
+	return p.repo.SetTaskStatus(taskID, status)
+}
+
+// FinishTask 将任务置为终态并记录完成时间。
+func (p *Persister) FinishTask(taskID, status string) error {
+	return p.repo.FinishTask(taskID, status, time.Now().UTC())
+}
+
+// SaveTaskResult 保存任务执行结果摘要（基线/假设/改善率），供跨重启完整重建。
+func (p *Persister) SaveTaskResult(taskID string, baseline, improvement map[string]float64, hypothesis string) error {
+	return p.repo.SaveTaskResult(taskID, metricsToAny(baseline), metricsToAny(improvement), hypothesis)
+}
+
+// SaveOutcome 落库任务产物：每个候选 → Candidate + Evaluation（对齐《核心数据模型》§4.4/§5.3）。
+func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
+	for _, ec := range report.Candidates {
+		cType := "parameter"
+		if _, ok := ec.Candidate.Config["source_patch"]; ok {
+			cType = "source"
+		}
+		c := model.NewCandidate(taskID, cType, ec.Candidate.Config)
+		c.ID = ec.Candidate.ID
+		c.ParentCandidateID = ec.Candidate.ParentID
+		c.Status = ec.Evaluation.Classification
+		if err := p.repo.Create(c); err != nil {
+			return fmt.Errorf("候选落库失败: %w", err)
+		}
+
+		ev := model.NewEvaluation(taskID, ec.Candidate.ID)
+		ev.EvaluationStatus = ec.Evaluation.Classification
+		ev.CorrectnessResult = map[string]interface{}{"passed": ec.Evaluation.Correctness}
+		ev.PerformanceResult = metricsToAny(ec.Evaluation.Metrics)
+		ev.ParetoStatus = ec.Evaluation.Classification
+		if err := p.repo.Create(ev); err != nil {
+			return fmt.Errorf("评价落库失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// ---- 幂等 ensure 方法（固定 ID，先查后建）----
+
+// EnsureAdapter 幂等注册适配器（固定 ID "adp_"+name），供治理工作台展示真实注册信息。
+func (p *Persister) EnsureAdapter(name, adapterType, version, sdkVersion string) error {
+	id := "adp_" + name
+	if _, err := p.repo.GetAdapter(id); err == nil {
+		return nil
+	}
+	a := model.NewAdapter(name, adapterType, version, sdkVersion)
+	a.ID = id
+	return p.repo.Create(a)
+}
+
+func (p *Persister) ensureOrganization() error {
+	if _, err := p.repo.GetOrganization(defaultOrgID); err == nil {
+		return nil
+	}
+	org := model.NewOrganization("默认组织")
+	org.ID = defaultOrgID
+	return p.repo.Create(org)
+}
+
+func (p *Persister) ensureProject() error {
+	if _, err := p.repo.GetProject(defaultProjectID); err == nil {
+		return nil
+	}
+	prj := model.NewProject(defaultOrgID, "默认项目")
+	prj.ID = defaultProjectID
+	return p.repo.Create(prj)
+}
+
+func (p *Persister) ensureProgram(programID, name, programType, sourceType string) (*model.Program, error) {
+	id := "prg_" + programID
+	if prg, err := p.repo.GetProgram(id); err == nil {
+		return prg, nil
+	}
+	prg := model.NewProgram(defaultOrgID, defaultProjectID, name, programType, sourceType)
+	prg.ID = id
+	prg.Status = "READY"
+	if err := p.repo.Create(prg); err != nil {
+		return nil, err
+	}
+	return prg, nil
+}
+
+func (p *Persister) ensureVersion(programID, key string) (*model.ProgramVersion, error) {
+	id := "pvr_" + key
+	if ver, err := p.repo.GetProgramVersion(id); err == nil {
+		return ver, nil
+	}
+	ver := model.NewProgramVersion(programID)
+	ver.ID = id
+	ver.VersionName = "v1"
+	if err := p.repo.Create(ver); err != nil {
+		return nil, err
+	}
+	return ver, nil
+}
+
+func (p *Persister) ensureWorkload(programID, key string) (*model.Workload, error) {
+	id := "wl_" + key
+	if wl, err := p.repo.GetWorkload(id); err == nil {
+		return wl, nil
+	}
+	wl := model.NewWorkload(programID, "默认负载", "synthetic", map[string]interface{}{"reproducible": true})
+	wl.ID = id
+	if err := p.repo.Create(wl); err != nil {
+		return nil, err
+	}
+	return wl, nil
+}
+
+func (p *Persister) ensureContract(programID, key string) (*model.CorrectnessContract, error) {
+	id := "cc_" + key
+	if cc, err := p.repo.GetContract(id); err == nil {
+		return cc, nil
+	}
+	cc := model.NewContract(programID, "默认正确性契约", "1.0", map[string]interface{}{"mandatory": true})
+	cc.ID = id
+	if err := p.repo.Create(cc); err != nil {
+		return nil, err
+	}
+	return cc, nil
+}
+
+// SaveBuildSpec 保存程序的构建/测试/验证/部署契约（含多检查项正确性契约，D03 §3.3 + D06 §4.6）。
+// 幂等：先确保程序资源存在，再落库。spec 为 nil 时清空契约。
+func (p *Persister) SaveBuildSpec(programID, name string, spec *adapter.BuildSpec) error {
+	pt, st := programMeta(programID)
+	prg, err := p.ensureProgram(programID, name, pt, st)
+	if err != nil {
+		return err
+	}
+	return p.repo.SaveProgramBuildSpec(prg.ID, buildSpecToAny(spec))
+}
+
+// LoadBuildSpec 读取程序的构建/测试/验证/部署契约；无契约或程序不存在时返回 nil。
+func (p *Persister) LoadBuildSpec(programID string) (*adapter.BuildSpec, error) {
+	m, err := p.repo.GetProgramBuildSpec("prg_" + programID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(m) == 0 {
+		return nil, nil
+	}
+	return buildSpecFromAny(m), nil
+}
+
+// buildSpecToAny 将契约序列化为 JSONB 友好的 map（保留 Checks 多检查项）。
+func buildSpecToAny(spec *adapter.BuildSpec) map[string]interface{} {
+	if spec == nil {
+		return nil
+	}
+	b, _ := json.Marshal(spec)
+	var m map[string]interface{}
+	_ = json.Unmarshal(b, &m)
+	return m
+}
+
+// buildSpecFromAny 从 JSONB map 反序列化契约。
+func buildSpecFromAny(m map[string]interface{}) *adapter.BuildSpec {
+	b, _ := json.Marshal(m)
+	var s adapter.BuildSpec
+	_ = json.Unmarshal(b, &s)
+	return &s
+}
+
+// ---- 历史加载（跨重启可查）----
+
+// loadCandidates 从 DB 加载任务的候选 + 评价，重建 Candidate DTO。
+func (p *Persister) loadCandidates(taskID string) []Candidate {
+	cands, _ := p.repo.ListCandidates(taskID)
+	out := make([]Candidate, 0, len(cands))
+	for _, c := range cands {
+		dto := Candidate{
+			CandidateID:    c.ID,
+			ParentID:       c.ParentCandidateID,
+			Config:         c.Configuration,
+			Classification: c.Status,
+			Metrics:        map[string]float64{},
+		}
+		if evs, err := p.repo.ListEvaluations(c.ID); err == nil {
+			for _, ev := range evs {
+				dto.Classification = ev.EvaluationStatus
+				dto.Metrics = metricsFromAny(ev.PerformanceResult)
+				dto.Correctness = boolFromAny(ev.CorrectnessResult["passed"])
+				break // 取最新一条评价
+			}
+		}
+		out = append(out, dto)
+	}
+	return out
+}
+
+// ListHistoricalTasks 返回 DB 中的历史任务摘要（按创建时间倒序，含候选与 Pareto）。
+func (p *Persister) ListHistoricalTasks() ([]Task, error) {
+	list, err := p.repo.ListAllTasks()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Task, 0, len(list))
+	for _, t := range list {
+		task := Task{
+			TaskID:      t.ID,
+			ProgramID:   t.ProgramID,
+			ProgramName: t.TaskName,
+			Status:      t.Status,
+			StartedAt:   t.CreatedAt.Format(time.RFC3339),
+		}
+		if t.CompletedAt != nil {
+			task.FinishedAt = t.CompletedAt.Format(time.RFC3339)
+		}
+		if g, err := p.repo.GetGoal(t.GoalID); err == nil {
+			task.Goal = goalFromModel(g)
+		}
+		task.Baseline = metricsFromAny(t.BaselineMetrics)
+		task.Hypothesis = t.Hypothesis
+		task.Candidates = p.loadCandidates(t.ID)
+		task.Report = buildReportFromTask(task, metricsFromAny(t.Improvement))
+		out = append(out, task)
+	}
+	return out, nil
+}
+
+// buildReportFromTask 从任务 DTO 重建 Report（改善率 + Pareto 前沿 + 分类计数）。
+func buildReportFromTask(task Task, improvement map[string]float64) *Report {
+	report := &Report{
+		Goal:                task.Goal,
+		Baseline:            task.Baseline,
+		Candidates:          task.Candidates,
+		Improvement:         improvement,
+		ClassificationCount: map[string]int{},
+		ParetoFront:         []Candidate{},
+	}
+	for _, c := range task.Candidates {
+		report.ClassificationCount[c.Classification]++
+		if c.Classification == "PARETO_OPTIMAL" {
+			report.ParetoFront = append(report.ParetoFront, c)
+		}
+	}
+	return report
+}
+
+// GetHistoricalTask 从 DB 重建单个任务的完整 DTO（含候选/评价）。
+func (p *Persister) GetHistoricalTask(taskID string) (*Task, error) {
+	t, err := p.repo.GetTask(taskID)
+	if err != nil {
+		return nil, err
+	}
+	task := &Task{
+		TaskID:      t.ID,
+		ProgramID:   t.ProgramID,
+		ProgramName: t.TaskName,
+		Status:      t.Status,
+		StartedAt:   t.CreatedAt.Format(time.RFC3339),
+	}
+	if t.CompletedAt != nil {
+		task.FinishedAt = t.CompletedAt.Format(time.RFC3339)
+	}
+	if g, err := p.repo.GetGoal(t.GoalID); err == nil {
+		task.Goal = goalFromModel(g)
+	}
+	task.Baseline = metricsFromAny(t.BaselineMetrics)
+	task.Hypothesis = t.Hypothesis
+	task.Candidates = p.loadCandidates(t.ID)
+	task.Report = buildReportFromTask(*task, metricsFromAny(t.Improvement))
+	return task, nil
+}
+
+// goalFromModel 从 model.OptimizationGoal 重建 Goal DTO。
+func goalFromModel(g *model.OptimizationGoal) Goal {
+	goal := Goal{Minimize: []string{}, Constraints: []Constraint{}}
+	if g.ObjectiveSchema != nil {
+		if mm, ok := g.ObjectiveSchema["minimize"].([]interface{}); ok {
+			for _, m := range mm {
+				goal.Minimize = append(goal.Minimize, fmt.Sprint(m))
+			}
+		}
+	}
+	if g.ConstraintSchema != nil {
+		if cs, ok := g.ConstraintSchema["constraints"].([]interface{}); ok {
+			for _, c := range cs {
+				cm, _ := c.(map[string]interface{})
+				goal.Constraints = append(goal.Constraints, Constraint{
+					Metric:   fmt.Sprint(cm["metric"]),
+					Operator: fmt.Sprint(cm["operator"]),
+					Value:    anyToFloat(cm["value"]),
+				})
+			}
+		}
+	}
+	if g.SearchBudget != nil {
+		if n, ok := g.SearchBudget["max_experiments"].(float64); ok {
+			goal.MaxExperiments = int(n)
+		}
+	}
+	return goal
+}
+
+func metricsFromAny(m map[string]interface{}) map[string]float64 {
+	out := make(map[string]float64, len(m))
+	for k, v := range m {
+		out[k] = anyToFloat(v)
+	}
+	return out
+}
+
+func anyToFloat(v interface{}) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	default:
+		return 0
+	}
+}
+
+func boolFromAny(v interface{}) bool {
+	b, _ := v.(bool)
+	return b
+}
+
+// ---- 辅助 ----
+
+func constraintsToAny(cs []Constraint) []map[string]interface{} {
+	out := make([]map[string]interface{}, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, map[string]interface{}{
+			"metric": c.Metric, "operator": c.Operator, "value": c.Value,
+		})
+	}
+	return out
+}
+
+func metricsToAny(m map[string]float64) map[string]interface{} {
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func nowID() string {
+	return fmt.Sprintf("%d", time.Now().UnixNano())
+}

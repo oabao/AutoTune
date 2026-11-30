@@ -1,0 +1,132 @@
+package knowledge
+
+import (
+	"errors"
+	"sort"
+	"sync"
+	"time"
+)
+
+// 存储相关错误。
+var (
+	ErrKnowledgeExists   = errors.New("knowledge already exists")
+	ErrKnowledgeNotFound = errors.New("knowledge not found")
+)
+
+// Filter 是知识检索过滤条件（D05 §10.3 检索维度）。
+type Filter struct {
+	Type     KnowledgeType   // 按知识类型
+	Status   KnowledgeStatus // 按状态
+	Level    ConfidenceLevel // 按可信度
+	Language string          // 按语言
+	Domain   string          // 按领域
+}
+
+// Store 是知识存储（MVP 内存实现；PostgreSQL/ClickHouse/S3/pgvector 属部署层，D05 §9）。
+type Store struct {
+	mu    sync.RWMutex
+	items map[string]*Knowledge
+}
+
+// NewStore 创建空知识库。
+func NewStore() *Store {
+	return &Store{items: make(map[string]*Knowledge)}
+}
+
+// Create 校验并保存知识（D05 §3.3 统一元数据 + §17.3 污染防护）。
+func (s *Store) Create(k *Knowledge) error {
+	if k == nil {
+		return errors.New("knowledge 不能为空")
+	}
+	if err := k.Validate(); err != nil {
+		return err
+	}
+	if k.Status == "" {
+		k.Status = StatusActive
+	}
+	if k.CreatedAt.IsZero() {
+		k.CreatedAt = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.items[k.ID]; exists {
+		return ErrKnowledgeExists
+	}
+	// 复制避免外部修改。
+	cp := *k
+	s.items[k.ID] = &cp
+	return nil
+}
+
+// Get 返回指定知识。
+func (s *Store) Get(id string) (*Knowledge, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	k, ok := s.items[id]
+	if !ok {
+		return nil, ErrKnowledgeNotFound
+	}
+	cp := *k
+	return &cp, nil
+}
+
+// List 返回所有知识（按 ID 排序）。
+func (s *Store) List() []*Knowledge {
+	return s.Query(Filter{})
+}
+
+// Query 按过滤条件检索知识（D05 §10.3）。
+func (s *Store) Query(f Filter) []*Knowledge {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []*Knowledge
+	for _, k := range s.items {
+		if f.Type != "" && k.Type != f.Type {
+			continue
+		}
+		if f.Status != "" && k.Status != f.Status {
+			continue
+		}
+		if f.Level != "" && k.Confidence.Level != f.Level {
+			continue
+		}
+		if f.Language != "" && !contains(k.Scope.Language, f.Language) {
+			continue
+		}
+		if f.Domain != "" && !contains(k.Scope.Domain, f.Domain) {
+			continue
+		}
+		cp := *k
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Deprecate 标记知识失效（D05 §13.3：知识失效不删除历史，保留记录）。
+func (s *Store) Deprecate(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, ok := s.items[id]
+	if !ok {
+		return ErrKnowledgeNotFound
+	}
+	k.Status = StatusDeprecated
+	return nil
+}
+
+// Count 返回知识总数。
+func (s *Store) Count() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.items)
+}
+
+func contains(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}

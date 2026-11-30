@@ -1,0 +1,386 @@
+package store
+
+import (
+	"errors"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"rsi-platform/internal/model"
+)
+
+// ErrNotFound 记录不存在。
+var ErrNotFound = errors.New("not found")
+
+// ErrVersionConflict 乐观锁冲突（并发更新失败）。
+var ErrVersionConflict = errors.New("version conflict")
+
+// Repository 统一数据访问层（对应 docs《核心数据模型》3 节 + 13.2 独立 Repository）。
+type Repository struct {
+	db *gorm.DB
+}
+
+func NewRepository(db *gorm.DB) *Repository {
+	return &Repository{db: db}
+}
+
+func (r *Repository) DB() *gorm.DB { return r.db }
+
+// ---- 通用 ----
+
+func (r *Repository) Create(entity interface{}) error {
+	return r.db.Create(entity).Error
+}
+
+// ---- Organization ----
+
+func (r *Repository) GetOrganization(id string) (*model.Organization, error) {
+	var org model.Organization
+	if err := r.db.First(&org, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &org, nil
+}
+
+func (r *Repository) ListOrganizations() ([]model.Organization, error) {
+	var list []model.Organization
+	err := r.db.Order("created_at").Find(&list).Error
+	return list, err
+}
+
+// ---- Project ----
+
+func (r *Repository) GetProject(id string) (*model.Project, error) {
+	var p model.Project
+	if err := r.db.First(&p, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (r *Repository) ListProjects(orgID string) ([]model.Project, error) {
+	var list []model.Project
+	err := r.db.Where("organization_id = ?", orgID).Order("created_at").Find(&list).Error
+	return list, err
+}
+
+// ---- Program ----
+
+func (r *Repository) GetProgram(id string) (*model.Program, error) {
+	var p model.Program
+	if err := r.db.First(&p, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (r *Repository) ListPrograms(projectID string) ([]model.Program, error) {
+	var list []model.Program
+	err := r.db.Where("project_id = ?", projectID).Order("created_at").Find(&list).Error
+	return list, err
+}
+
+// SaveProgramBuildSpec 保存程序的构建/测试/验证/部署契约（D03 §3.3 + D06 §4.6）。
+func (r *Repository) SaveProgramBuildSpec(id string, spec map[string]interface{}) error {
+	return r.db.Model(&model.Program{}).
+		Where("id = ?", id).
+		Updates(map[string]interface{}{"build_spec": spec, "updated_at": gorm.Expr("now()")}).Error
+}
+
+// GetProgramBuildSpec 读取程序的构建/测试/验证/部署契约。
+func (r *Repository) GetProgramBuildSpec(id string) (map[string]interface{}, error) {
+	var p model.Program
+	if err := r.db.First(&p, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return p.BuildSpec, nil
+}
+
+// ---- Workload ----
+
+func (r *Repository) ListWorkloads(programID string) ([]model.Workload, error) {
+	var list []model.Workload
+	err := r.db.Where("program_id = ?", programID).Find(&list).Error
+	return list, err
+}
+
+// ---- CorrectnessContract ----
+
+func (r *Repository) ListContracts(programID string) ([]model.CorrectnessContract, error) {
+	var list []model.CorrectnessContract
+	err := r.db.Where("program_id = ?", programID).Find(&list).Error
+	return list, err
+}
+
+// ---- OptimizationGoal ----
+
+func (r *Repository) GetGoal(id string) (*model.OptimizationGoal, error) {
+	var g model.OptimizationGoal
+	if err := r.db.First(&g, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &g, nil
+}
+
+func (r *Repository) ListGoals(programID string) ([]model.OptimizationGoal, error) {
+	var list []model.OptimizationGoal
+	err := r.db.Where("program_id = ?", programID).Find(&list).Error
+	return list, err
+}
+
+// ---- ProgramVersion ----
+
+func (r *Repository) ListProgramVersions(programID string) ([]model.ProgramVersion, error) {
+	var list []model.ProgramVersion
+	err := r.db.Where("program_id = ?", programID).Find(&list).Error
+	return list, err
+}
+
+func (r *Repository) GetProgramVersion(id string) (*model.ProgramVersion, error) {
+	var v model.ProgramVersion
+	if err := r.db.First(&v, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &v, nil
+}
+
+func (r *Repository) GetWorkload(id string) (*model.Workload, error) {
+	var w model.Workload
+	if err := r.db.First(&w, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &w, nil
+}
+
+func (r *Repository) GetContract(id string) (*model.CorrectnessContract, error) {
+	var c model.CorrectnessContract
+	if err := r.db.First(&c, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &c, nil
+}
+
+// ---- OptimizationTask ----
+
+func (r *Repository) GetTask(id string) (*model.OptimizationTask, error) {
+	var t model.OptimizationTask
+	if err := r.db.First(&t, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (r *Repository) ListTasksByProject(projectID string) ([]model.OptimizationTask, error) {
+	var list []model.OptimizationTask
+	err := r.db.Where("project_id = ?", projectID).Order("created_at DESC").Find(&list).Error
+	return list, err
+}
+
+// ---- Candidate ----
+
+func (r *Repository) ListCandidates(taskID string) ([]model.Candidate, error) {
+	var list []model.Candidate
+	err := r.db.Where("task_id = ?", taskID).Order("created_at").Find(&list).Error
+	return list, err
+}
+
+// ---- Experiment ----
+
+func (r *Repository) ListExperiments(taskID string) ([]model.Experiment, error) {
+	var list []model.Experiment
+	err := r.db.Where("task_id = ?", taskID).Find(&list).Error
+	return list, err
+}
+
+// ---- Evaluation ----
+
+func (r *Repository) ListEvaluations(candidateID string) ([]model.Evaluation, error) {
+	var list []model.Evaluation
+	err := r.db.Where("candidate_id = ?", candidateID).Find(&list).Error
+	return list, err
+}
+
+// ---- 乐观锁更新（文档 15.4：更新使用乐观锁，避免并发覆盖）----
+
+// UpdateTaskStatus 带乐观锁地更新任务状态。
+// 仅当当前 version 匹配时才更新，否则返回 ErrVersionConflict。
+func (r *Repository) UpdateTaskStatus(taskID string, expectedVersion int64, status string) error {
+	res := r.db.Model(&model.OptimizationTask{}).
+		Where("id = ? AND version = ?", taskID, expectedVersion).
+		Updates(map[string]interface{}{
+			"status":     status,
+			"updated_at": gorm.Expr("now()"),
+			"version":    gorm.Expr("version + 1"),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrVersionConflict
+	}
+	return nil
+}
+
+// SetTaskStatus 直接更新任务状态（无乐观锁，供执行状态机推进）。
+func (r *Repository) SetTaskStatus(taskID, status string) error {
+	return r.db.Model(&model.OptimizationTask{}).
+		Where("id = ?", taskID).
+		Updates(map[string]interface{}{"status": status, "updated_at": gorm.Expr("now()")}).Error
+}
+
+// FinishTask 将任务置为终态并记录完成时间。
+func (r *Repository) FinishTask(taskID, status string, completedAt time.Time) error {
+	return r.db.Model(&model.OptimizationTask{}).
+		Where("id = ?", taskID).
+		Updates(map[string]interface{}{
+			"status":       status,
+			"completed_at": completedAt,
+			"updated_at":   gorm.Expr("now()"),
+		}).Error
+}
+
+// SaveTaskResult 保存任务执行结果摘要（基线/假设/改善率）。
+func (r *Repository) SaveTaskResult(taskID string, baseline, improvement map[string]interface{}, hypothesis string) error {
+	return r.db.Model(&model.OptimizationTask{}).
+		Where("id = ?", taskID).
+		Updates(map[string]interface{}{
+			"baseline_metrics": baseline,
+			"hypothesis":       hypothesis,
+			"improvement":      improvement,
+		}).Error
+}
+
+// ListAllTasks 列出全部任务（按创建时间倒序）。
+func (r *Repository) ListAllTasks() ([]model.OptimizationTask, error) {
+	var list []model.OptimizationTask
+	err := r.db.Order("created_at DESC").Find(&list).Error
+	return list, err
+}
+
+// UpdateCandidateStatus 带乐观锁地更新候选状态。
+func (r *Repository) UpdateCandidateStatus(candidateID string, expectedVersion int64, status string) error {
+	res := r.db.Model(&model.Candidate{}).
+		Where("id = ? AND version = ?", candidateID, expectedVersion).
+		Updates(map[string]interface{}{
+			"status":  status,
+			"version": gorm.Expr("version + 1"),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrVersionConflict
+	}
+	return nil
+}
+
+// UpsertProject 项目名在组织内唯一，重复则冲突（文档 3.3 UNIQUE(organization_id, name)）。
+func (r *Repository) UpsertProject(p *model.Project) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "organization_id"}, {Name: "name"}},
+		DoNothing: true,
+	}).Create(p).Error
+}
+
+// ---- ModelProfile（DEC-009：模型网关按角色路由）----
+
+// GetModelProfile 按角色读取模型配置。
+func (r *Repository) GetModelProfile(role string) (*model.ModelProfile, error) {
+	var p model.ModelProfile
+	if err := r.db.First(&p, "role = ?", role).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &p, nil
+}
+
+// ListModelProfiles 读取全部模型配置。
+func (r *Repository) ListModelProfiles() ([]model.ModelProfile, error) {
+	var list []model.ModelProfile
+	err := r.db.Order("role").Find(&list).Error
+	return list, err
+}
+
+// UpsertModelProfile 按角色 upsert 模型配置（role 唯一）。
+func (r *Repository) UpsertModelProfile(p *model.ModelProfile) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "role"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"base_url", "api_format", "model", "auth_token", "temperature",
+			"max_tokens", "timeout_seconds", "enabled", "updated_at",
+		}),
+	}).Create(p).Error
+}
+
+// ---- User ----
+
+func (r *Repository) ListUsers() ([]model.User, error) {
+	var list []model.User
+	err := r.db.Order("created_at").Find(&list).Error
+	return list, err
+}
+
+// ---- Membership ----
+
+func (r *Repository) ListMemberships(orgID string) ([]model.Membership, error) {
+	var list []model.Membership
+	err := r.db.Where("organization_id = ?", orgID).Find(&list).Error
+	return list, err
+}
+
+// ---- Adapter ----
+
+func (r *Repository) GetAdapter(id string) (*model.Adapter, error) {
+	var a model.Adapter
+	if err := r.db.First(&a, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (r *Repository) ListAdapters() ([]model.Adapter, error) {
+	var list []model.Adapter
+	err := r.db.Order("created_at").Find(&list).Error
+	return list, err
+}
+
+// ---- AuditLog ----
+
+func (r *Repository) ListAuditLogs(limit int) ([]model.AuditLog, error) {
+	var list []model.AuditLog
+	err := r.db.Order("created_at DESC").Limit(limit).Find(&list).Error
+	return list, err
+}

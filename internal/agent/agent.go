@@ -1,0 +1,950 @@
+// Package agent 实现 RSI Core 的多 Agent 协作优化循环（严格对齐 D02 §5/§6）。
+//
+// 角色与职责（D02 §5.2）：
+//   - Planner     制定优化计划（阶段序列），只读，调度 Agent
+//   - Analyst     分析程序与性能瓶颈，输出必须带证据（Finding）
+//   - Hypothesis  将瓶颈转化为可验证优化假设（含预期/风险/验证方法）
+//   - Optimizer   生成候选配置（说明原因/预期影响/风险/验证方法）
+//   - Experiment  通过确定性引擎执行 Benchmark（真实工具，不交给模型判断）
+//   - Evaluator   独立评价（正确性→约束→性能→统计可信度），复用 optimizer.Evaluate
+//
+// 协作机制（D02 §6.1）：状态机驱动 + 结构化任务 + 工具调用，而非自由对话。
+// 未配置模型时（client 为 nil），Run 返回错误，由上层回退到规则化 Engine。
+package agent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/adapter/sourceutil"
+	"rsi-platform/internal/artifact"
+	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/codingagent"
+	"rsi-platform/internal/llm"
+	"rsi-platform/internal/meta"
+	"rsi-platform/internal/optimizer"
+	"rsi-platform/internal/worker"
+)
+
+// Runner 是 LLM 驱动的优化 Agent 编排器。
+type Runner struct {
+	resolver    llm.Resolver
+	adapter     adapter.Adapter
+	bench       *benchmark.Engine
+	workload    benchmark.Workload
+	spec        benchmark.RunSpec
+	observer    optimizer.Observer
+	strategies  *meta.Registry      // 可选：ACTIVE 策略回灌（prompt 等）
+	workerMgr   *worker.Manager     // 可选：Worker 调度（领取/租约/归还/故障检测）
+	workerID    string              // 执行实验的 Worker ID
+	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化「编码」环节委托给它）
+	artifactMgr *artifact.Manager   // 可选：构建制品/日志/源码 patch 归档（D03 §6.2 Step 10）
+	rounds      int                 // 自回归轮数上限
+}
+
+// New 创建 Agent Runner。resolver 为 nil 或未启用时不可用（上层应回退规则化搜索）。
+func New(resolver llm.Resolver, a adapter.Adapter, be *benchmark.Engine, wl benchmark.Workload, spec benchmark.RunSpec) *Runner {
+	return &Runner{resolver: resolver, adapter: a, bench: be, workload: wl, spec: spec, rounds: 3}
+}
+
+// SetObserver 注入进度事件观察者。
+func (r *Runner) SetObserver(o optimizer.Observer) { r.observer = o }
+
+// SetStrategyRegistry 注入策略注册表（Meta-Optimizer 回灌：ACTIVE 策略影响后续优化）。
+func (r *Runner) SetStrategyRegistry(reg *meta.Registry) { r.strategies = reg }
+
+// SetWorkerScheduler 注入 Worker 调度（D04 §16.3：实验执行经 Worker 领取/租约/归还）。
+func (r *Runner) SetWorkerScheduler(mgr *worker.Manager, workerID string) {
+	r.workerMgr = mgr
+	r.workerID = workerID
+}
+
+// SetCodingAgent 注入本地 coding agent（源码优化「编码」环节委托给它自主改码）。
+func (r *Runner) SetCodingAgent(c *codingagent.Client) { r.codingAgent = c }
+
+// SetArtifactManager 注入产物管理器（源码优化的构建制品/日志/patch 归档）。
+func (r *Runner) SetArtifactManager(m *artifact.Manager) { r.artifactMgr = m }
+
+func (r *Runner) emit(role, typ, stage, msg string) {
+	if r.observer != nil {
+		r.observer(optimizer.Event{Role: role, Type: typ, Stage: stage, Message: msg})
+	}
+}
+
+// enabled 报告是否存在可用模型。
+func (r *Runner) enabled() bool {
+	return r.resolver != nil && r.resolver.Enabled()
+}
+
+// clientFor 按角色返回客户端；未配置返回 nil。
+func (r *Runner) clientFor(role string) *llm.Client {
+	if r.resolver == nil {
+		return nil
+	}
+	return r.resolver.ClientFor(role)
+}
+
+// optimizerPrompt 返回当前 ACTIVE 的 prompt 策略（Meta-Optimizer 回灌），无则用默认。
+func (r *Runner) optimizerPrompt() string {
+	if r.strategies != nil {
+		if s := r.strategies.GetActive(string(meta.StrategyPrompt)); s != nil {
+			if p, ok := s.Config["prompt"].(string); ok && strings.TrimSpace(p) != "" {
+				return p
+			}
+		}
+	}
+	return optimizerSystem
+}
+
+// searchAlgorithm 返回 ACTIVE search_algorithm 策略指定的算法（grid/random，无则空）。
+func (r *Runner) searchAlgorithm() string {
+	if r.strategies != nil {
+		if s := r.strategies.GetActive(string(meta.StrategySearchAlgorithm)); s != nil {
+			if alg, ok := s.Config["algorithm"].(string); ok {
+				return alg
+			}
+		}
+	}
+	return ""
+}
+
+// exploreRatio 返回 ACTIVE budget_allocation 策略的探索比例（0~1，无则 0）。
+func (r *Runner) exploreRatio() float64 {
+	if r.strategies != nil {
+		if s := r.strategies.GetActive(string(meta.StrategyBudgetAllocation)); s != nil {
+			if v, ok := s.Config["explore_ratio"].(float64); ok {
+				return v
+			}
+		}
+	}
+	return 0
+}
+
+// rankingMetric 返回 ACTIVE candidate_ranking 策略指定的优先排序指标（无则空）。
+func (r *Runner) rankingMetric() string {
+	if r.strategies != nil {
+		if s := r.strategies.GetActive(string(meta.StrategyCandidateRanking)); s != nil {
+			if m, ok := s.Config["metric"].(string); ok {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
+// Run 执行完整的多 Agent 优化闭环。
+func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Report, error) {
+	if !r.enabled() {
+		return nil, fmt.Errorf("agent: 未配置模型，无法执行 LLM 驱动优化")
+	}
+	if err := goal.Validate(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	// 1. Planner：分析程序、制定优化计划（D02 §5.2.1）。
+	r.emit("planner", "status", "DISCOVERING", "正在分析程序并发现可调参数…")
+	program, err := optimizer.AnalyzeProgram(r.adapter, actx)
+	if err != nil {
+		return nil, err
+	}
+	space, err := optimizer.BuildSpace(program.Parameters)
+	if err != nil {
+		return nil, err
+	}
+	if len(space.Parameters) == 0 {
+		return nil, fmt.Errorf("未发现可调参数")
+	}
+	r.emit("planner", "status", "DISCOVERING", fmt.Sprintf("程序分析完成：语言=%s，发现 %d 个可调参数", program.Language, len(space.Parameters)))
+
+	plan := planStages(goal)
+	r.emit("planner", "status", "PLANNING", fmt.Sprintf("优化计划：%s", strings.Join(stageNames(plan), " → ")))
+
+	// 2. 基线采集（Experiment Agent 执行）。
+	r.emit("experiment", "status", "BASELINING", "开始采集基线指标…")
+	baseline, err := r.runBaseline(actx)
+	if err != nil {
+		return nil, err
+	}
+	r.emit("experiment", "status", "BASELINING", fmt.Sprintf("基线采集完成：%s", formatMetrics(baseline)))
+
+	// 3. Analyst：读基线指标，输出带证据的 Finding（D02 §5.2.2）。
+	r.emit("analyst", "status", "ANALYZING", "AI 分析基线指标，定位性能瓶颈…")
+	findings, err := r.analyze(ctx, goal, baseline, space)
+	if err != nil {
+		return nil, fmt.Errorf("Analyst 分析失败: %w", err)
+	}
+	for _, f := range findings {
+		r.emit("analyst", "finding", "ANALYZING", fmt.Sprintf("发现[%s, 置信度%.0f%%]：%s", f.Type, f.Confidence*100, f.Observation))
+	}
+
+	// 4. Hypothesis：把 Finding 转化为可验证假设（D02 §5.2.3）。
+	r.emit("hypothesis", "status", "ANALYZING", "AI 形成优化假设…")
+	hyps, err := r.hypothesize(ctx, goal, findings)
+	if err != nil {
+		return nil, fmt.Errorf("Hypothesis 生成失败: %w", err)
+	}
+	for _, h := range hyps {
+		r.emit("hypothesis", "hypothesis", "ANALYZING", fmt.Sprintf("假设[%s]：%s（预期 %s）", h.Confidence, h.Hypothesis, h.Expected))
+	}
+
+	// 5. 自回归：Optimizer 生成候选 → Experiment 执行 → Evaluator 评价 → 回灌（D02 §6.2）。
+	if r.optimizerPrompt() != optimizerSystem {
+		r.emit("optimizer", "status", "OPTIMIZING", "已加载 ACTIVE 策略的 prompt（Meta-Optimizer 回灌生效）")
+	}
+	if alg := r.searchAlgorithm(); alg != "" {
+		r.emit("optimizer", "status", "OPTIMIZING", fmt.Sprintf("已加载 ACTIVE search_algorithm 策略：%s", alg))
+	}
+	cm := optimizer.NewCandidateManager()
+	var evals []*optimizer.EvaluatedCandidate
+	tested := make(map[string]bool)
+	roundSize := maxInt(1, (goal.MaxExperiments+r.rounds-1)/r.rounds)
+	firstRoundSize := roundSize
+	if ratio := r.exploreRatio(); ratio > 0 && ratio < 1 {
+		// 探索比例：首轮粗扫描分配更多候选，其余轮均分精调（budget_allocation 回灌）。
+		firstRoundSize = maxInt(1, int(float64(goal.MaxExperiments)*ratio))
+		r.emit("optimizer", "status", "OPTIMIZING", fmt.Sprintf("已加载 ACTIVE budget_allocation 策略：探索比例 %.0f%%", ratio*100))
+	}
+
+	for round := 1; round <= r.rounds && len(evals) < goal.MaxExperiments; round++ {
+		remaining := goal.MaxExperiments - len(evals)
+		if remaining <= 0 {
+			break
+		}
+		n := roundSize
+		if round == 1 {
+			n = firstRoundSize
+		}
+		n = minInt(n, remaining)
+		stage := "OPTIMIZING"
+		if round > 1 {
+			stage = "ITERATING"
+		}
+		r.emit("optimizer", "status", stage, fmt.Sprintf("第 %d 轮：Optimizer 生成候选配置…", round))
+
+		proposals, err := r.propose(ctx, goal, baseline, space, hyps, evals, n)
+		if err != nil {
+			r.emit("optimizer", "status", stage, fmt.Sprintf("第 %d 轮候选生成失败：%v，回退规则采样", round, err))
+			proposals = r.ruleFallback(space, n)
+		}
+
+		for _, cfg := range proposals {
+			cfg = normalizeConfig(cfg, space)
+			key := configKey(cfg)
+			if tested[key] {
+				continue
+			}
+			tested[key] = true
+
+			applied, aerr := r.adapter.ApplyConfiguration(actx, cfg)
+			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
+				continue
+			}
+			r.emit("experiment", "experiment", "EXPERIMENTING", fmt.Sprintf("执行实验：%s", formatConfig(cfg)))
+
+			res, berr := r.runExperiment(actx, key)
+			if berr != nil {
+				r.emit("experiment", "experiment", "EXPERIMENTING", fmt.Sprintf("实验失败：%v", berr))
+				continue
+			}
+			c := cm.Add(cfg, "")
+			ev := optimizer.Evaluate(res, baseline, goal)
+			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
+			r.emit("evaluator", "evaluation", "EVALUATING",
+				fmt.Sprintf("候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+		}
+	}
+
+	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。
+	if err := r.runSourceOptimization(ctx, goal, baseline, actx, cm, &evals); err != nil {
+		r.emit("optimizer", "status", "OPTIMIZING", "源码优化跳过: "+err.Error())
+	}
+
+	// 6. Pareto 排序（Evaluator 层）。
+	var valid []*optimizer.EvaluatedCandidate
+	for _, ev := range evals {
+		if ev.Evaluation.Classification == optimizer.ClassValid {
+			ev.Evaluation.Classification = optimizer.ClassDominated
+			valid = append(valid, ev)
+		}
+	}
+	front := optimizer.ParetoFront(valid, goal.Minimize)
+	if m := r.rankingMetric(); m != "" {
+		// candidate_ranking 策略：Pareto 前沿内按指定指标升序（回灌生效）。
+		sort.SliceStable(front, func(i, j int) bool {
+			return front[i].Evaluation.Metrics[m] < front[j].Evaluation.Metrics[m]
+		})
+		r.emit("evaluator", "status", "EVALUATING", fmt.Sprintf("已加载 ACTIVE candidate_ranking 策略：按 %s 排序", m))
+	}
+	for _, f := range front {
+		f.Evaluation.Classification = optimizer.ClassParetoOptimal
+	}
+
+	return optimizer.BuildReport(goal, baseline, evals, front), nil
+}
+
+// runExperiment 执行一次实验（D04 §16.3）。
+//
+// 若配置了 Worker 调度，则经「故障检测 → 领取租约 → 执行 → 归还租约」生命周期；
+// 否则直接经 benchmark 引擎执行（单机兜底，保持向后兼容）。
+func (r *Runner) runExperiment(actx *adapter.Context, jobID string) (*benchmark.BenchmarkResult, error) {
+	if r.workerMgr == nil || r.workerID == "" {
+		return r.bench.RunBenchmark(r.adapter, actx, r.workload, r.spec)
+	}
+	if off := r.workerMgr.DetectFailures(); containsStr(off, r.workerID) {
+		return nil, fmt.Errorf("worker %s 离线", r.workerID)
+	}
+	lease, err := r.workerMgr.Assign(r.workerID, jobID, worker.Requirements{CPU: 1, MemoryMB: 512})
+	if err != nil {
+		return nil, fmt.Errorf("worker 调度失败: %w", err)
+	}
+	defer r.workerMgr.ReleaseLease(lease.LeaseID)
+	return r.bench.RunBenchmark(r.adapter, actx, r.workload, r.spec)
+}
+
+func containsStr(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+// runBaseline 采集基线指标。
+func (r *Runner) runBaseline(actx *adapter.Context) (map[string]float64, error) {
+	res, err := r.runExperiment(actx, "baseline")
+	if err != nil {
+		return nil, fmt.Errorf("基线采集失败: %w", err)
+	}
+	if !res.Correctness.Passed {
+		return nil, fmt.Errorf("基线正确性校验失败")
+	}
+	out := make(map[string]float64, len(res.Metrics))
+	for name, stats := range res.Metrics {
+		out[name] = stats.Mean
+	}
+	return out, nil
+}
+
+// ---- 结构化 Agent 输出（对齐 D02 §5.2 各角色输出契约）----
+
+type planStage struct {
+	Name     string `json:"name"`
+	Agent    string `json:"agent"`
+	Priority int    `json:"priority"`
+}
+
+type finding struct {
+	FindingID   string  `json:"finding_id"`
+	Type        string  `json:"type"`
+	Metric      string  `json:"metric"`
+	Observation string  `json:"observation"`
+	Evidence    string  `json:"evidence"`
+	Confidence  float64 `json:"confidence"`
+}
+
+type hypothesis struct {
+	Hypothesis   string `json:"hypothesis"`
+	Reasoning    string `json:"reasoning"`
+	Confidence   string `json:"confidence"`
+	Expected     string `json:"expected"`
+	Risk         string `json:"risk"`
+	Verification string `json:"verification"`
+}
+
+type candidateProposal struct {
+	Config         map[string]interface{} `json:"config"`
+	Rationale      string                 `json:"rationale"`
+	ExpectedImpact string                 `json:"expected_impact"`
+	Risk           string                 `json:"risk"`
+	Verification   string                 `json:"verification"`
+}
+
+type findingsResult struct {
+	Findings []finding `json:"findings"`
+}
+
+type hypothesesResult struct {
+	Hypotheses []hypothesis `json:"hypotheses"`
+}
+
+type proposalsResult struct {
+	Candidates []candidateProposal `json:"candidates"`
+}
+
+type sourcePatchProposal struct {
+	Function       string `json:"function"`
+	Code           string `json:"code"`
+	Rationale      string `json:"rationale"`
+	ExpectedImpact string `json:"expected_impact"`
+}
+
+const analystSystem = `你是 RSI 平台的 Analyst Agent，负责分析性能瓶颈。基于给定基线指标与可调参数，定位最可能影响优化目标的瓶颈。
+只输出一个 JSON 对象，不要输出其它文字。格式：
+{"findings":[{"finding_id":"finding-001","type":"cpu_hotspot|memory_high|latency_high|throughput_low","metric":"指标名","observation":"观察事实","evidence":"证据（基线数值）","confidence":0.0~1.0}]}`
+
+const hypothesisSystem = `你是 RSI 平台的 Hypothesis Agent，负责把性能瓶颈转化为可验证的优化假设。不要臆造证据，预期收益只能作为搜索优先级参考。
+只输出一个 JSON 对象，不要输出其它文字。格式：
+{"hypotheses":[{"hypothesis":"...","reasoning":"...","confidence":"high|medium|low","expected":"预期影响","risk":"潜在风险","verification":"验证方法"}]}`
+
+const optimizerSystem = `你是 RSI 平台的 Optimizer Agent，负责生成参数候选配置。必须说明修改原因、预期影响、风险与验证方法；不得把候选直接视为有效优化。
+只输出一个 JSON 对象，不要输出其它文字。格式：
+{"candidates":[{"config":{参数名:值},"rationale":"原因","expected_impact":"预期影响","risk":"风险","verification":"验证方法"}]}
+config 只能使用给定参数名，值必须是合法类型且在范围内。`
+
+const sourceOptimizerSystem = `你是 RSI 平台的 Optimizer Agent（源码优化）。基于当前源码与性能基线，生成一个函数级的源码优化 Patch。
+只输出一个 JSON 对象，不要输出其它文字。格式：
+{"function":"函数名","code":"完整的新函数定义（Go 代码，含 func 关键字与大括号）","rationale":"优化原因","expected_impact":"预期影响"}
+code 必须是完整、可编译的 Go 函数，保持函数签名与语义不变（结果必须与优化前一致），不得引入并发 bug。`
+
+// planStages 制定优化计划（D02 §5.2.1，MVP 阶段序列）。
+func planStages(goal *optimizer.Goal) []planStage {
+	stages := []planStage{
+		{Name: "baseline_analysis", Agent: "analyst", Priority: 1},
+		{Name: "hypothesis_formation", Agent: "hypothesis", Priority: 2},
+		{Name: "parameter_optimization", Agent: "optimizer", Priority: 3},
+		{Name: "experiment_evaluation", Agent: "evaluator", Priority: 4},
+	}
+	_ = goal
+	return stages
+}
+
+func stageNames(stages []planStage) []string {
+	out := make([]string, 0, len(stages))
+	for _, s := range stages {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+func (r *Runner) analyze(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, space *optimizer.SearchSpace) ([]finding, error) {
+	c := r.clientFor(llm.RoleAnalyst)
+	if c == nil {
+		return nil, fmt.Errorf("analyst 角色未配置模型")
+	}
+	user := fmt.Sprintf("优化目标：最小化 %s。\n基线指标：%s\n可调参数：%s\n请定位 2~4 个与目标最相关的瓶颈。",
+		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), formatSpace(space))
+	var out findingsResult
+	if err := c.CompleteJSON(ctx, analystSystem, user, &out); err != nil {
+		return nil, err
+	}
+	return out.Findings, nil
+}
+
+func (r *Runner) hypothesize(ctx context.Context, goal *optimizer.Goal, findings []finding) ([]hypothesis, error) {
+	c := r.clientFor(llm.RoleHypothesis)
+	if c == nil {
+		return nil, fmt.Errorf("hypothesis 角色未配置模型")
+	}
+	user := fmt.Sprintf("优化目标：最小化 %s。\n瓶颈发现：%s\n请提出 2~4 条可验证的优化假设。",
+		strings.Join(goal.Minimize, "、"), formatFindings(findings))
+	var out hypothesesResult
+	if err := c.CompleteJSON(ctx, hypothesisSystem, user, &out); err != nil {
+		return nil, err
+	}
+	return out.Hypotheses, nil
+}
+
+func (r *Runner) propose(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, space *optimizer.SearchSpace, hyps []hypothesis, evals []*optimizer.EvaluatedCandidate, n int) ([]map[string]interface{}, error) {
+	cl := r.clientFor(llm.RoleOptimizerParam)
+	if cl == nil {
+		return nil, fmt.Errorf("optimizer_param 角色未配置模型")
+	}
+	user := fmt.Sprintf("优化目标：最小化 %s。\n基线指标：%s\n可调参数：%s\n优化假设：%s\n历史实验结果：%s\n请提出 %d 个新的候选配置。",
+		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), formatSpace(space), formatHypotheses(hyps), formatEvals(evals), n)
+	var out proposalsResult
+	if err := cl.CompleteJSON(ctx, r.optimizerPrompt(), user, &out); err != nil {
+		return nil, err
+	}
+	cfgs := make([]map[string]interface{}, 0, len(out.Candidates))
+	for _, cand := range out.Candidates {
+		if len(cand.Config) > 0 {
+			cfgs = append(cfgs, cand.Config)
+		}
+	}
+	if len(cfgs) == 0 {
+		return nil, fmt.Errorf("模型未返回有效候选")
+	}
+	return cfgs, nil
+}
+
+// proposeSource 让 optimizer_source 槽位的模型基于当前源码生成一个函数级优化 Patch。
+//
+// 上下文供给（D03 §3.3.1 + D05 函数知识模型）：有统一程序模型时，只喂「热点函数 +
+// 直接调用关系 + 依赖」的精准切片，而非整文件；无模型时回退整文件。
+func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, src string, model *sourceutil.ProgramModel, hotspots []string, evals []*optimizer.EvaluatedCandidate) (*sourcePatchProposal, error) {
+	cl := r.clientFor(llm.RoleOptimizerSource)
+	if cl == nil {
+		return nil, fmt.Errorf("optimizer_source 角色未配置模型")
+	}
+	contextSrc := src
+	if model != nil {
+		if sliced := sourceutil.SliceContext(src, *model, hotspots); strings.TrimSpace(sliced) != "" {
+			contextSrc = sliced
+		}
+	}
+	user := fmt.Sprintf("优化目标：最小化 %s。\n基线指标：%s\n热点函数：%s\n历史结果：%s\n源码上下文（热点函数 + 调用关系 + 依赖）：\n%s\n请生成一个函数级优化 Patch。",
+		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), strings.Join(hotspots, ", "), formatEvals(evals), contextSrc)
+	var out sourcePatchProposal
+	if err := cl.CompleteJSON(ctx, sourceOptimizerSystem, user, &out); err != nil {
+		return nil, err
+	}
+	if out.Function == "" || strings.TrimSpace(out.Code) == "" {
+		return nil, fmt.Errorf("模型未返回有效 Patch")
+	}
+	return &out, nil
+}
+
+// runSourceOptimization 执行 L3 源码优化（D02 §7.2「源码级优化 = LLM Hypothesis + Patch Search」）。
+//
+// 流程：读源码 → 创建独立 worktree → 定位热点 → optimizer_source 生成函数 Patch →
+// 在 worktree 副本上应用/构建/正确性验证/Benchmark → 评价。
+// 所有写操作都在 worktree 副本上（D03 §6.2 Step 2「创建独立 Worktree」），原文件只读、不污染。
+func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate) error {
+	sa, ok := r.adapter.(adapter.SourceOptimizationAdapter)
+	if !ok {
+		return fmt.Errorf("adapter 不支持源码优化")
+	}
+	if r.clientFor(llm.RoleOptimizerSource) == nil {
+		return fmt.Errorf("optimizer_source 未配置模型")
+	}
+
+	parse, err := sa.ParseSource(actx)
+	if err != nil || parse.Status != adapter.StatusSuccess {
+		return fmt.Errorf("解析源码失败")
+	}
+	src, _ := parse.Data["source"].(string)
+	if strings.TrimSpace(src) == "" {
+		return fmt.Errorf("源码为空")
+	}
+	file, _ := parse.Data["file"].(string)
+	// 提取统一程序模型（函数 + 调用关系 + 依赖），用于精准上下文供给。
+	var model *sourceutil.ProgramModel
+	if m, ok := parse.Data["model"].(sourceutil.ProgramModel); ok {
+		model = &m
+	}
+
+	// 创建独立 worktree：后续热点定位/应用 Patch/构建/测试/Benchmark 均在副本上，原文件只读。
+	root, cleanup, err := sourceutil.CreateWorktree(actx.WorkDir, file)
+	if err != nil {
+		return fmt.Errorf("创建 worktree 失败: %w", err)
+	}
+	defer cleanup()
+	wtCtx := cloneContext(actx, root)
+
+	var hotspots []string
+	if h, herr := sa.LocateHotspots(&wtCtx); herr == nil && h.Status == adapter.StatusSuccess {
+		hotspots, _ = h.Data["hotspots"].([]string)
+	}
+	if len(hotspots) == 0 {
+		hotspots = []string{"parallelSum"}
+	}
+
+	r.emit("optimizer", "status", "OPTIMIZING", fmt.Sprintf("进入源码优化阶段（热点：%s，worktree 隔离执行）", strings.Join(hotspots, ", ")))
+
+	// 编码环节：优先委托本地 coding agent 在 worktree 副本上自主改码；
+	// 无 agent 时回退「直接调 DeepSeek 生成函数级 patch + 平台 ApplyPatch」。
+	patchFn := strings.Join(hotspots, ",")
+	var agentSummary, sourceDiff string
+	if r.codingAgent != nil {
+		task := buildSourceTask(goal, baseline, hotspots, model, file)
+		r.emit("optimizer", "status", "OPTIMIZING", "委托本地 coding agent 在 worktree 副本上自主优化源码…")
+		summary, err := r.codingAgent.OptimizeSource(ctx, root, task)
+		if err != nil {
+			return fmt.Errorf("coding agent 优化失败: %w", err)
+		}
+		r.emit("optimizer", "hypothesis", "OPTIMIZING", "coding agent 完成改码："+truncate(summary, 200))
+		agentSummary = summary
+		// 计算 worktree 副本 vs 原源码的 diff，随候选持久化（D03 §6.2 Step 10 归档源码 Patch）。
+		if newBytes, err := os.ReadFile(filepath.Join(root, file)); err == nil {
+			sourceDiff = diffSource(src, string(newBytes), file)
+		}
+	} else {
+		patch, err := r.proposeSource(ctx, goal, baseline, src, model, hotspots, *evals)
+		if err != nil {
+			return err
+		}
+		r.emit("optimizer", "hypothesis", "OPTIMIZING", fmt.Sprintf("生成源码 Patch：%s（%s）", patch.Function, patch.Rationale))
+		if _, err := sa.ApplyPatch(&wtCtx, map[string]interface{}{"function": patch.Function, "code": patch.Code}); err != nil {
+			return fmt.Errorf("应用 Patch 失败: %w", err)
+		}
+		patchFn = patch.Function
+	}
+
+	buildRes, err := sa.Build(&wtCtx)
+	if err != nil || buildRes.Status != adapter.StatusSuccess {
+		return fmt.Errorf("编译失败: %s", resultError(buildRes, err))
+	}
+	// 结构化构建产物（D03 §6.2 Step 4）：补依赖清单并展示制品/哈希/时长。
+	br, _ := buildRes.Data["build"].(adapter.BuildResult)
+	if model != nil {
+		for _, d := range model.Dependencies {
+			br.Dependencies = append(br.Dependencies, d.Name)
+		}
+	}
+	r.emit("experiment", "experiment", "EXPERIMENTING", formatBuildResult(br))
+	if strings.TrimSpace(br.StaticCheck) != "" {
+		r.emit("experiment", "experiment", "EXPERIMENTING", "静态检查："+truncate(br.StaticCheck, 200))
+	}
+	r.emit("experiment", "experiment", "EXPERIMENTING", "源码已编译（worktree 副本），运行正确性验证…")
+	if res, err := sa.RunTests(&wtCtx); err != nil || res.Status != adapter.StatusSuccess {
+		return fmt.Errorf("正确性验证失败: %s", resultError(res, err))
+	}
+
+	res, err := r.runExperiment(&wtCtx, "source-"+patchFn)
+	if err != nil {
+		return fmt.Errorf("Benchmark 失败: %w", err)
+	}
+
+	cfg := map[string]interface{}{"source_patch": patchFn, "rationale": "源码优化候选"}
+	if sourceDiff != "" {
+		cfg["source_diff"] = sourceDiff
+	}
+	if agentSummary != "" {
+		cfg["summary"] = agentSummary
+	}
+	c := cm.Add(cfg, "")
+	// 归档构建制品/日志/源码 patch（D03 §6.2 Step 10 归档和清理）。
+	r.archiveBuildArtifacts(c.ID, br, sourceDiff)
+	ev := optimizer.Evaluate(res, baseline, goal)
+	*evals = append(*evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
+	r.emit("evaluator", "evaluation", "EVALUATING",
+		fmt.Sprintf("源码候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+	return nil
+}
+
+// buildSourceTask 生成给本地 coding agent 的明确优化任务。
+func buildSourceTask(goal *optimizer.Goal, baseline map[string]float64, hotspots []string, model *sourceutil.ProgramModel, file string) string {
+	var deps []string
+	if model != nil {
+		for _, d := range model.Dependencies {
+			deps = append(deps, d.Name)
+		}
+	}
+	return fmt.Sprintf(`你是资深性能优化工程师。请优化目标程序的源码，降低性能指标。
+
+优化目标：最小化 %s
+基线指标：%s
+热点函数：%s
+目标源码文件：%s
+依赖：%s
+
+要求：
+1. 只修改目标源码文件（必要时可增删 import/依赖），不要改动无关代码。
+2. 优先优化热点函数，可采用算法改进（闭式解、更优数据结构）、减少内存分配、并发优化等手段。
+3. 保持函数签名与对外语义不变，确保功能正确。
+4. 修改后运行编译/语法检查和正确性验证，确保不破坏功能。
+5. 完成后用简洁中文说明：改了什么、为什么更快、验证结果（命令与退出码）。
+
+请开始优化。`,
+		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), strings.Join(hotspots, ", "), file, strings.Join(deps, ", "))
+}
+
+// truncate 截断过长的文本（用于事件展示），按 rune 边界截断，避免切在多字节 UTF-8 字符中间。
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// diffSource 用 git diff --no-index 计算两份源码的 unified diff（供候选持久化）。
+// fileName 用于替换临时文件路径，使 diff 头部显示友好文件名。
+func diffSource(oldSrc, newSrc, fileName string) string {
+	if oldSrc == newSrc {
+		return ""
+	}
+	if fileName == "" {
+		fileName = "source"
+	}
+	oldFile, err := os.CreateTemp("", "rsi-old-*.src")
+	if err != nil {
+		return ""
+	}
+	defer os.Remove(oldFile.Name())
+	if _, err := oldFile.WriteString(oldSrc); err != nil {
+		return ""
+	}
+	_ = oldFile.Close()
+
+	newFile, err := os.CreateTemp("", "rsi-new-*.src")
+	if err != nil {
+		return ""
+	}
+	defer os.Remove(newFile.Name())
+	if _, err := newFile.WriteString(newSrc); err != nil {
+		return ""
+	}
+	_ = newFile.Close()
+
+	out, _ := exec.Command("git", "diff", "--no-index", "--no-color", oldFile.Name(), newFile.Name()).CombinedOutput()
+	diff := string(out)
+	diff = strings.ReplaceAll(diff, oldFile.Name(), "a/"+fileName)
+	diff = strings.ReplaceAll(diff, newFile.Name(), "b/"+fileName)
+	return strings.TrimSpace(diff)
+}
+
+// archiveBuildArtifacts 归档构建制品/日志/源码 patch（D03 §6.2 Step 10 归档和清理）。
+func (r *Runner) archiveBuildArtifacts(candidateID string, br adapter.BuildResult, sourceDiff string) {
+	if r.artifactMgr == nil {
+		return
+	}
+	expID := "source-" + candidateID
+	for _, a := range br.Artifacts {
+		if data, err := os.ReadFile(a.Path); err == nil {
+			_, _ = r.artifactMgr.Save(expID, candidateID, artifact.ArtifactBinary, data)
+		}
+	}
+	if br.Log != "" {
+		_, _ = r.artifactMgr.Save(expID, candidateID, artifact.ArtifactBuildLog, []byte(br.Log))
+	}
+	if sourceDiff != "" {
+		_, _ = r.artifactMgr.Save(expID, candidateID, artifact.ArtifactSource, []byte(sourceDiff))
+	}
+}
+
+// resultError 归一化 Adapter 调用的失败信息：优先结构化 Error，其次 error，最后默认文案。
+func resultError(res *adapter.Result, err error) string {
+	if res != nil && strings.TrimSpace(res.Error) != "" {
+		return res.Error
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "操作未通过"
+}
+
+// formatBuildResult 格式化结构化构建结果，展示制品路径/哈希/大小/耗时。
+func formatBuildResult(br adapter.BuildResult) string {
+	if len(br.Artifacts) == 0 {
+		return fmt.Sprintf("构建完成（耗时 %d ms）", br.DurationMs)
+	}
+	a := br.Artifacts[0]
+	h := a.Hash
+	if len(h) > 12 {
+		h = h[:12]
+	}
+	return fmt.Sprintf("构建完成：制品 %s（sha256 %s…，%d 字节，耗时 %d ms）", a.Path, h, a.Size, br.DurationMs)
+}
+
+// cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根，Configuration 深拷贝。
+// 用于源码优化的隔离执行：在 worktree 副本上操作，不污染原上下文。
+func cloneContext(actx *adapter.Context, workDir string) adapter.Context {
+	wt := *actx
+	wt.WorkDir = workDir
+	if actx.Configuration != nil {
+		cfg := make(map[string]interface{}, len(actx.Configuration))
+		for k, v := range actx.Configuration {
+			cfg[k] = v
+		}
+		wt.Configuration = cfg
+	}
+	return wt
+}
+
+// ---- 归一化与兜底 ----
+
+// normalizeConfig 将模型输出的配置归一化到搜索空间（类型/范围钳制，丢弃未知参数）。
+func normalizeConfig(raw map[string]interface{}, space *optimizer.SearchSpace) map[string]interface{} {
+	// 只保留候选明确要改的参数，未提到的参数保持系统当前值。
+	//
+	// 之前会把全部参数用默认值补全，导致大参数空间（如 StarRocks 890 个参数）
+	// 的候选在 ApplyConfiguration 时把不可变静态参数也一并下发而失败。
+	out := make(map[string]interface{}, len(raw))
+	for _, p := range space.Parameters {
+		v, ok := raw[p.Name]
+		if !ok || v == nil {
+			continue
+		}
+		out[p.Name] = coerceParam(v, p)
+	}
+	return out
+}
+
+func coerceParam(v interface{}, p optimizer.Parameter) interface{} {
+	switch p.Type {
+	case "integer":
+		n := toFloat(v)
+		return int(clamp(n, p.Min, p.Max))
+	case "float":
+		return clamp(toFloat(v), p.Min, p.Max)
+	case "boolean":
+		return toBool(v)
+	case "enum":
+		s := fmt.Sprint(v)
+		for _, e := range p.Enum {
+			if e == s {
+				return s
+			}
+		}
+		if len(p.Enum) > 0 {
+			return p.Enum[0]
+		}
+		return p.Default
+	default:
+		return v
+	}
+}
+
+// ruleFallback 在模型生成失败时用规则采样兜底（保证闭环不中断）。
+// 若 ACTIVE search_algorithm 策略指定 random，则用随机采样，否则用网格采样。
+func (r *Runner) ruleFallback(space *optimizer.SearchSpace, n int) []map[string]interface{} {
+	if r.searchAlgorithm() == "random" {
+		g := optimizer.NewRandomSearch(time.Now().UnixNano())
+		return g.Propose(space, n)
+	}
+	g := optimizer.GridSearch{}
+	return g.Propose(space, n)
+}
+
+// ---- 格式化助手 ----
+
+func formatMetrics(m map[string]float64) string {
+	if len(m) == 0 {
+		return "(无指标)"
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%.3f", k, m[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatSpace(space *optimizer.SearchSpace) string {
+	parts := make([]string, 0, len(space.Parameters))
+	for _, p := range space.Parameters {
+		switch p.Type {
+		case "enum":
+			parts = append(parts, fmt.Sprintf("%s(enum:%s)", p.Name, strings.Join(p.Enum, "/")))
+		case "integer", "float":
+			parts = append(parts, fmt.Sprintf("%s(%s:%v~%v)", p.Name, p.Type, p.Min, p.Max))
+		default:
+			parts = append(parts, fmt.Sprintf("%s(%s)", p.Name, p.Type))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatFindings(fs []finding) string {
+	if len(fs) == 0 {
+		return "(无)"
+	}
+	parts := make([]string, 0, len(fs))
+	for _, f := range fs {
+		parts = append(parts, fmt.Sprintf("%s(%s):%s", f.Type, f.Metric, f.Observation))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func formatHypotheses(hs []hypothesis) string {
+	if len(hs) == 0 {
+		return "(无)"
+	}
+	parts := make([]string, 0, len(hs))
+	for _, h := range hs {
+		parts = append(parts, fmt.Sprintf("%s[%s]", h.Hypothesis, h.Confidence))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func formatEvals(evals []*optimizer.EvaluatedCandidate) string {
+	if len(evals) == 0 {
+		return "(无)"
+	}
+	parts := make([]string, 0, len(evals))
+	for _, e := range evals {
+		parts = append(parts, fmt.Sprintf("%s=%s", formatConfig(e.Candidate.Config), e.Evaluation.Classification))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func formatConfig(cfg map[string]interface{}) string {
+	keys := make([]string, 0, len(cfg))
+	for k := range cfg {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%v", k, cfg[k]))
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+func configKey(cfg map[string]interface{}) string {
+	return formatConfig(cfg)
+}
+
+func shortID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
+}
+
+func toFloat(v interface{}) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	default:
+		return 0
+	}
+}
+
+func toBool(v interface{}) bool {
+	switch b := v.(type) {
+	case bool:
+		return b
+	case string:
+		return strings.EqualFold(b, "true") || b == "1"
+	case float64:
+		return b != 0
+	default:
+		return false
+	}
+}
+
+func clamp(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if hi > lo && v > hi {
+		return hi
+	}
+	return v
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

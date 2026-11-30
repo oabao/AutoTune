@@ -1,0 +1,802 @@
+// rsi-web：RSI 平台 Web 工作台服务（ControlPlane §13 API + §6 工作台 + §14.3 实时更新）。
+//
+// 提供：
+//   - 静态托管 React 前端（web/dist，SPA fallback）。
+//   - 程序 / 发现 / 优化任务 / 候选 / 报告 REST API。
+//   - 任务 Agent 事件流 SSE 推送。
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/adapter/bootstrap"
+	"rsi-platform/internal/artifact"
+	"rsi-platform/internal/codingagent"
+	"rsi-platform/internal/controlplane"
+	"rsi-platform/internal/gateway"
+	"rsi-platform/internal/global"
+	"rsi-platform/internal/knowledge"
+	"rsi-platform/internal/llm"
+	"rsi-platform/internal/meta"
+	"rsi-platform/internal/rbac"
+	"rsi-platform/internal/secret"
+	"rsi-platform/internal/store"
+	"rsi-platform/internal/worker"
+)
+
+// buildDemo 构建 go-demo 二进制到临时目录。
+func buildDemo() (string, error) {
+	dir, err := os.MkdirTemp("", "rsi-demo-")
+	if err != nil {
+		return "", err
+	}
+	bin := filepath.Join(dir, "go-demo")
+	cmd := exec.Command(goBin(), "build", "-o", bin, "rsi-platform/examples/go-demo")
+	cmd.Env = append(os.Environ(),
+		"CGO_ENABLED=0",
+		"GOTOOLCHAIN=local",
+		"GOPROXY=https://goproxy.cn,direct",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("构建 go-demo 失败: %v\n%s", err, out)
+	}
+	return bin, nil
+}
+
+// goBin 定位 Go 工具链（优先环境变量，其次本地 toolchain，最后系统 go）。
+func goBin() string {
+	if p := os.Getenv("RSI_GO_BIN"); p != "" {
+		return p
+	}
+	if home := os.Getenv("HOME"); home != "" {
+		cand := filepath.Join(home, "rsi-toolchain/go/bin/go")
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	return "go"
+}
+
+// projectRoot 定位项目根目录（含 go.mod），用于 Adapter 的源码发现。
+func projectRoot() string {
+	if out, err := exec.Command(goBin(), "env", "GOMOD").Output(); err == nil {
+		mod := strings.TrimSpace(string(out))
+		if mod != "" && mod != os.DevNull && mod != "NUL" {
+			return filepath.Dir(mod)
+		}
+	}
+	if wd, err := os.Getwd(); err == nil {
+		return wd
+	}
+	return "."
+}
+
+// sseWrite 写一条 SSE 数据帧。
+func sseWrite(w io.Writer, v interface{}) {
+	b, _ := json.Marshal(v)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+}
+
+// initData 初始化数据库与模型网关（DEC-009 + 任务落库）。
+//
+// 返回 repo（用于任务/产物落库，DB 不可用时为 nil）、gw（模型路由，DB 不可用时回退内存态）、mgw（管理接口，DB 不可用时为 nil）。
+func initData() (*store.Repository, llm.Resolver, *gateway.Gateway) {
+	db, err := store.Open(store.DefaultDSN)
+	if err != nil {
+		log.Printf("PostgreSQL 不可用，仅内存态: %v", err)
+		return nil, envGateway(), nil
+	}
+	if err := store.Migrate(db); err != nil {
+		log.Printf("数据库迁移失败，仅内存态: %v", err)
+		return nil, envGateway(), nil
+	}
+	repo := store.NewRepository(db)
+
+	key := secret.KeyFromEnv()
+	if key == nil {
+		log.Printf("警告：未设置 RSI_SECRET_KEY，模型 auth_token 将明文存储")
+	}
+	g := gateway.New(repo, key)
+	if err := g.Refresh(); err != nil {
+		log.Printf("模型配置加载失败，回退环境变量: %v", err)
+		return repo, envGateway(), nil
+	}
+	if !g.Enabled() {
+		cfg, ok := llm.ConfigFromEnv()
+		if !ok {
+			log.Printf("数据库无模型配置且未设置 LLM 环境变量，使用规则化搜索兜底")
+			return repo, g, g
+		}
+		if err := g.SeedDefault(cfg); err != nil {
+			log.Printf("模型配置 seed 失败: %v", err)
+			return repo, envGateway(), nil
+		}
+		log.Printf("已从环境变量 seed 模型配置到数据库（model=%s base=%s）", cfg.Model, cfg.BaseURL)
+	}
+	return repo, g, g
+}
+
+// envGateway 用环境变量构造内存态网关（仅 default 角色）。
+func envGateway() llm.Resolver {
+	if cfg, ok := llm.ConfigFromEnv(); ok {
+		return llm.NewGateway(map[string]llm.Config{llm.RoleDefault: cfg})
+	}
+	return nil
+}
+
+// isValidRole 校验角色槽是否合法（default + 各 Agent 角色）。
+func isValidRole(role string) bool {
+	if role == llm.RoleDefault {
+		return true
+	}
+	for _, r := range llm.Roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+func main() {
+	demoBin, err := buildDemo()
+	if err != nil {
+		log.Fatalf("构建示例程序失败: %v", err)
+	}
+	log.Printf("go-demo 二进制: %s", demoBin)
+
+	areg := bootstrap.Builtins()
+	reg := controlplane.NewRegistryWithAdapters(projectRoot(), demoBin, areg)
+	repo, gw, mgw := initData()
+	if gw == nil || !gw.Enabled() {
+		log.Printf("未配置任何模型，使用规则化搜索兜底")
+	}
+
+	var persister *controlplane.Persister
+	if repo != nil {
+		persister = controlplane.NewPersister(repo)
+	}
+
+	// 将注册表内的适配器幂等落库，供治理工作台 GET /api/v1/adapters 展示真实注册信息。
+	if persister != nil {
+		for _, p := range reg.Programs() {
+			adapterType := reg.SourceType(p.ID)
+			if adapterType == "" {
+				adapterType = "binary"
+			}
+			if err := persister.EnsureAdapter(p.ID, adapterType, "1.0", "1.0"); err != nil {
+				log.Printf("适配器落库失败 %s: %v", p.ID, err)
+			}
+			// 回载已持久化的构建/测试/验证契约（含多检查项正确性契约，D06 §4.6）。
+			if spec, err := persister.LoadBuildSpec(p.ID); err == nil && spec != nil {
+				reg.SetBuildSpec(p.ID, spec)
+			}
+		}
+	}
+
+	strategies := meta.NewRegistry()
+	runner := controlplane.NewRunner(reg, gw, persister, strategies)
+
+	// 本地 coding agent（源码优化「编码」环节委托 claude CLI 自主改码）。
+	// 复用 optimizer_source 角色的模型配置（DeepSeek 后端，token 已解密）。
+	if gw != nil {
+		if cl := gw.ClientFor(llm.RoleOptimizerSource); cl != nil {
+			if ca := codingagent.NewFromConfig(cl.Config()); ca != nil {
+				runner.SetCodingAgent(ca)
+				log.Printf("已启用本地 coding agent（claude CLI）执行源码优化编码")
+			}
+		}
+	}
+
+	knowledgeSvc := controlplane.NewKnowledgeService()
+	runner.SetKnowledgeService(knowledgeSvc)
+
+	artifactManager := artifact.NewManager(".rsi/artifacts")
+	runner.SetArtifactManager(artifactManager)
+
+	workerManager := worker.NewManager(time.Minute)
+	_ = workerManager.Register(&worker.Worker{
+		ID:           "local-worker",
+		Status:       worker.StatusReady,
+		Resources:    worker.Resources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 8192, MemoryAvailableMB: 8192},
+		Capabilities: []string{"go", "cpp", "java"},
+		Labels:       map[string]string{"host": "local"},
+	})
+	_ = workerManager.Heartbeat("local-worker")
+	// 持续心跳，避免 local-worker 因 leaseTTL 超时被判离线（D04 §5.3）。
+	go func() {
+		t := time.NewTicker(20 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			_ = workerManager.Heartbeat("local-worker")
+		}
+	}()
+
+	// 优化任务实验执行经 Worker 调度（领取/租约/归还/故障检测，D04 §16.3）。
+	runner.SetWorkerScheduler(workerManager, "local-worker")
+
+	// 计算配额：从注册程序构造资源拓扑，为每个程序分配预算（D11 §8.3 Greedy）。
+	topo := global.NewTopology()
+	topo.AddNode(&global.Node{ID: "local-node", CPUCores: 16, MemoryGB: 32, CPUAllocatable: 12, MemoryAllocatable: 24})
+	quotaBudgets := map[string]global.ResourceBudget{}
+	for _, p := range reg.Programs() {
+		topo.AddProgram(&global.Program{ID: p.ID, NodeID: "local-node", Priority: global.P2})
+		quotaBudgets[p.ID] = global.ResourceBudget{
+			CPU:      global.Range{Min: 1, Target: 4, Max: 8},
+			MemoryGB: global.Range{Min: 2, Target: 8, Max: 16},
+		}
+	}
+	quotaAllocations := []global.Allocation{}
+	if allocs, err := global.Allocate(topo, quotaBudgets); err == nil {
+		quotaAllocations = allocs
+	} else {
+		log.Printf("计算配额分配失败: %v", err)
+	}
+
+	var metaSvc *controlplane.MetaService
+	if persister != nil {
+		metaSvc = controlplane.NewMetaService(persister, gw, strategies)
+	}
+
+	var adminSvc *controlplane.AdminService
+	if repo != nil {
+		adminSvc = controlplane.NewAdminService(repo)
+	}
+
+	r := gin.Default()
+
+	// ---- 前端静态资源（web/dist，SPA fallback）----
+	distDir := "./web/dist"
+	distAssets := filepath.Join(distDir, "assets")
+	distIndex := filepath.Join(distDir, "index.html")
+	if _, err := os.Stat(distIndex); err == nil {
+		r.Static("/assets", distAssets)
+		r.GET("/", func(c *gin.Context) {
+			c.File(distIndex)
+		})
+		r.NoRoute(func(c *gin.Context) {
+			if strings.HasPrefix(c.Request.URL.Path, "/api") {
+				c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+				return
+			}
+			c.File(distIndex)
+		})
+	} else {
+		log.Printf("提示：未找到 %s，请先在 web/ 下执行 npm run build（或使用 Vite dev server）。", distIndex)
+	}
+
+	api := r.Group("/api/v1")
+
+	// 平台配置（LLM 模式与各角色模型，不含密钥）。
+	api.GET("/config", func(c *gin.Context) {
+		mode := "rule"
+		roles := []gateway.ProfileInfo{}
+		if runner.LLMEnabled() {
+			mode = "llm"
+			if mgw != nil {
+				roles = mgw.List()
+			} else if cfg, ok := llm.ConfigFromEnv(); ok {
+				roles = []gateway.ProfileInfo{{Role: llm.RoleDefault, BaseURL: cfg.BaseURL, APIFormat: cfg.APIFormat, Model: cfg.Model, Enabled: true}}
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{"llm_mode": mode, "roles": roles})
+	})
+
+	// 模型配置列表（不含 token）。
+	api.GET("/model-profiles", func(c *gin.Context) {
+		if mgw == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "模型配置未持久化（数据库不可用）"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"profiles": mgw.List()})
+	})
+
+	// 新增/更新某角色模型配置（auth_token 加密存储；需管理员权限，§8.5 模型调用权限）。
+	api.PUT("/model-profiles/:role", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageModels), func(c *gin.Context) {
+		if mgw == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "模型配置未持久化（数据库不可用）"})
+			return
+		}
+		role := c.Param("role")
+		if !isValidRole(role) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "非法角色: " + role})
+			return
+		}
+		var req struct {
+			BaseURL        string  `json:"base_url"`
+			APIFormat      string  `json:"api_format"`
+			Model          string  `json:"model"`
+			AuthToken      string  `json:"auth_token"`
+			Temperature    float64 `json:"temperature"`
+			MaxTokens      int     `json:"max_tokens"`
+			TimeoutSeconds int     `json:"timeout_seconds"`
+			Enabled        *bool   `json:"enabled"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if req.BaseURL == "" || req.Model == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "base_url 和 model 不能为空"})
+			return
+		}
+		enabled := true
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		if err := mgw.UpsertProfile(gateway.ProfileInput{
+			Role: role, BaseURL: req.BaseURL, APIFormat: req.APIFormat, Model: req.Model,
+			AuthToken: req.AuthToken, Temperature: req.Temperature, MaxTokens: req.MaxTokens,
+			TimeoutSeconds: req.TimeoutSeconds, Enabled: enabled,
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if adminSvc != nil {
+			_ = adminSvc.Audit("system", "model.profile.update", role, "OK", "")
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "OK", "role": role})
+	})
+
+	// Meta 优化一轮（D02 §5.2.7：LLM 分析历史提出策略改进）。
+	api.POST("/meta/optimize", func(c *gin.Context) {
+		if metaSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Meta 优化需要数据库"})
+			return
+		}
+		res, err := metaSvc.RunIteration(c.Request.Context())
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+
+	// 策略列表（版本/状态）。
+	api.GET("/meta/strategies", func(c *gin.Context) {
+		if metaSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Meta 优化需要数据库"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"strategies": metaSvc.ListStrategies()})
+	})
+
+	// 手动晋级策略（人工审批，D02 §10）。
+	api.POST("/meta/strategies/:id/promote", func(c *gin.Context) {
+		if metaSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Meta 优化需要数据库"})
+			return
+		}
+		version, err := metaSvc.Promote(c.Param("id"))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if adminSvc != nil {
+			_ = adminSvc.Audit("system", "meta.strategy.promote", c.Param("id"), "OK", "")
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "OK", "id": c.Param("id"), "version": version})
+	})
+
+	// 手动创建策略候选。
+	api.POST("/meta/strategies", func(c *gin.Context) {
+		if metaSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Meta 优化需要数据库"})
+			return
+		}
+		var req struct {
+			Type   string                 `json:"type"`
+			Config map[string]interface{} `json:"config"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		s, err := metaSvc.CreateStrategy(req.Type, req.Config)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"id": s.ID, "version": s.Version, "type": string(s.Type)})
+	})
+
+	// 程序列表（前端动态加载）。
+	api.GET("/programs", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"programs": reg.Programs()})
+	})
+
+	// 程序发现报告（ControlPlane §13.3 discovery-report）。
+	api.GET("/programs/:id/discovery-report", func(c *gin.Context) {
+		id := c.Param("id")
+		if !reg.Exists(id) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "未知程序: " + id})
+			return
+		}
+		report, err := reg.Discover(id)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, report)
+	})
+
+	// 领域能力操作（D03 §3.5 Component Adapter）。
+	// apply_be_config 需 body 传 {"config": {...}}；其余操作 body 可省略。
+	api.POST("/programs/:id/component/:op", func(c *gin.Context) {
+		id := c.Param("id")
+		op := c.Param("op")
+		if !reg.Exists(id) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "未知程序: " + id})
+			return
+		}
+		var req struct {
+			Config map[string]interface{} `json:"config"`
+		}
+		_ = c.ShouldBindJSON(&req)
+		res, err := reg.InvokeDomainOperation(id, op, req.Config)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"status":  res.Status,
+			"metrics": res.Metrics,
+			"data":    res.Data,
+			"error":   res.Error,
+		})
+	})
+
+	// 构建/测试/验证契约（D03 §3.3 + D06 §4.6：用户输入「怎么编译/测试/验证/部署」）。
+	api.GET("/programs/:id/build-spec", func(c *gin.Context) {
+		id := c.Param("id")
+		if !reg.Exists(id) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "未知程序: " + id})
+			return
+		}
+		spec := reg.GetBuildSpec(id)
+		c.JSON(http.StatusOK, gin.H{"program_id": id, "build_spec": spec})
+	})
+
+	api.PUT("/programs/:id/build-spec", func(c *gin.Context) {
+		id := c.Param("id")
+		if !reg.Exists(id) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "未知程序: " + id})
+			return
+		}
+		var req struct {
+			SourceDir     string                     `json:"source_dir"`
+			BuildSystem   string                     `json:"build_system"`
+			BuildCommand  string                     `json:"build_command"`
+			TestCommand   string                     `json:"test_command"`
+			ValidationCmd string                     `json:"validation_command"`
+			StaticCheck   string                     `json:"static_check_command"`
+			DeployType    string                     `json:"deploy_type"`
+			DeploySpec    string                     `json:"deploy_spec"`
+			Checks        []adapter.CorrectnessCheck `json:"checks"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		spec := &adapter.BuildSpec{
+			SourceDir:      req.SourceDir,
+			BuildSystem:    req.BuildSystem,
+			BuildCommand:   req.BuildCommand,
+			TestCommand:    req.TestCommand,
+			ValidationCmd:  req.ValidationCmd,
+			StaticCheckCmd: req.StaticCheck,
+			DeployType:     req.DeployType,
+			DeploySpec:     req.DeploySpec,
+			Checks:         req.Checks,
+		}
+		reg.SetBuildSpec(id, spec)
+		// 持久化（D06 §4.6 契约应跨重启保留）。
+		if persister != nil {
+			if err := persister.SaveBuildSpec(id, reg.Name(id), spec); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "契约保存失败: " + err.Error()})
+				return
+			}
+		}
+		if adminSvc != nil {
+			_ = adminSvc.Audit("system", "program.build_spec.update", id, "OK", "")
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "OK", "program_id": id})
+	})
+
+	// ---- 治理与管理工作台（组织/用户/角色/适配器/审计，docs ControlPlane §8/§16）----
+
+	// 组织列表。
+	api.GET("/organizations", func(c *gin.Context) {
+		if adminSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+			return
+		}
+		orgs, err := adminSvc.ListOrganizations()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"organizations": orgs})
+	})
+
+	// 新建组织。
+	api.POST("/organizations", func(c *gin.Context) {
+		if adminSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.Name) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "组织名称不能为空"})
+			return
+		}
+		org, err := adminSvc.CreateOrganization(strings.TrimSpace(req.Name))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		_ = adminSvc.Audit("system", "organization.create", org.ID, "OK", org.Name)
+		c.JSON(http.StatusOK, org)
+	})
+
+	// 用户列表。
+	api.GET("/users", func(c *gin.Context) {
+		if adminSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+			return
+		}
+		users, err := adminSvc.ListUsers()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"users": users})
+	})
+
+	// 新建用户。
+	api.POST("/users", func(c *gin.Context) {
+		if adminSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+			return
+		}
+		var req struct {
+			Name  string `json:"name"`
+			Email string `json:"email"`
+			OrgID string `json:"org_id"`
+			Role  string `json:"role"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.Name) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "用户名不能为空"})
+			return
+		}
+		u, err := adminSvc.CreateUser(strings.TrimSpace(req.Name), strings.TrimSpace(req.Email),
+			strings.TrimSpace(req.OrgID), strings.TrimSpace(req.Role))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		_ = adminSvc.Audit("system", "user.create", u.ID, "OK", u.Name)
+		c.JSON(http.StatusOK, u)
+	})
+
+	// 组织成员关系。
+	api.GET("/memberships", func(c *gin.Context) {
+		if adminSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+			return
+		}
+		orgID := c.Query("org_id")
+		if orgID == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 org_id"})
+			return
+		}
+		memberships, err := adminSvc.ListMemberships(orgID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"memberships": memberships})
+	})
+
+	// 适配器注册列表。
+	api.GET("/adapters", func(c *gin.Context) {
+		if adminSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+			return
+		}
+		adapters, err := adminSvc.ListAdapters()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"adapters": adapters})
+	})
+
+	// 审计日志（最近 limit 条）。
+	api.GET("/audit-logs", func(c *gin.Context) {
+		if adminSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+			return
+		}
+		limit := 200
+		if v := c.Query("limit"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				limit = n
+			}
+		}
+		logs, err := adminSvc.ListAuditLogs(limit)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"logs": logs})
+	})
+
+	// RBAC 角色列表。
+	api.GET("/roles", func(c *gin.Context) {
+		if adminSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"roles": adminSvc.ListRoles()})
+	})
+
+	// 程序版本列表（从 DB 读取，空数组不报错）。
+	api.GET("/programs/:id/versions", func(c *gin.Context) {
+		if repo == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+			return
+		}
+		id := c.Param("id")
+		versions, err := repo.ListProgramVersions("prg_" + id)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"versions": versions})
+	})
+
+	// ---- 知识库（D05 §10.3 检索维度：pattern/issue/history）----
+
+	api.GET("/knowledge", func(c *gin.Context) {
+		var items []*knowledge.Knowledge
+		switch c.Query("type") {
+		case "pattern":
+			items = knowledgeSvc.ListByType(knowledge.TypeValidatedPattern)
+		case "issue":
+			items = knowledgeSvc.ListByType(knowledge.TypeStructuredFact)
+		default:
+			items = knowledgeSvc.ListAll()
+		}
+		if items == nil {
+			items = []*knowledge.Knowledge{}
+		}
+		c.JSON(http.StatusOK, gin.H{"items": items})
+	})
+
+	// ---- 资源中心（Worker 池/计算配额/产物存储）----
+
+	api.GET("/workers", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"workers": workerManager.List()})
+	})
+
+	api.GET("/quotas", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"allocations": quotaAllocations})
+	})
+
+	api.GET("/artifacts", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"artifacts": artifactManager.List()})
+	})
+
+	// 任务列表。
+	api.GET("/optimization/tasks", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"tasks": runner.List()})
+	})
+
+	// 创建任务。
+	api.POST("/optimization/tasks", func(c *gin.Context) {
+		var req controlplane.CreateTaskRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		task, err := runner.Create(req)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if adminSvc != nil {
+			_ = adminSvc.Audit("system", "optimization.task.create", task.TaskID, "OK", "")
+		}
+		c.JSON(http.StatusAccepted, gin.H{"task_id": task.TaskID})
+	})
+
+	// 任务详情。
+	api.GET("/optimization/tasks/:id", func(c *gin.Context) {
+		task, ok := runner.Get(c.Param("id"))
+		if !ok {
+			c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
+			return
+		}
+		c.JSON(http.StatusOK, task)
+	})
+
+	// 取消任务。
+	api.POST("/optimization/tasks/:id/cancel", func(c *gin.Context) {
+		if runner.Cancel(c.Param("id")) {
+			c.JSON(http.StatusOK, gin.H{"status": "CANCELLED"})
+			return
+		}
+		c.JSON(http.StatusConflict, gin.H{"error": "任务不可取消"})
+	})
+
+	// 任务 Agent 事件流（SSE）。
+	api.GET("/optimization/tasks/:id/events", func(c *gin.Context) {
+		id := c.Param("id")
+		hist, ch, cancel, ok := runner.Subscribe(id)
+		if !ok {
+			c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
+			return
+		}
+		defer cancel()
+
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.Header().Set("Cache-Control", "no-cache")
+		c.Writer.Header().Set("Connection", "keep-alive")
+		c.Writer.Header().Set("X-Accel-Buffering", "no")
+		c.Status(http.StatusOK)
+
+		flusher := c.Writer
+		for _, e := range hist {
+			sseWrite(c.Writer, e)
+		}
+		flusher.Flush()
+
+		heartbeat := time.NewTicker(15 * time.Second)
+		defer heartbeat.Stop()
+
+		for {
+			select {
+			case e, open := <-ch:
+				if !open {
+					return
+				}
+				sseWrite(c.Writer, e)
+				flusher.Flush()
+			case <-heartbeat.C:
+				_, _ = fmt.Fprint(c.Writer, ": ping\n\n")
+				flusher.Flush()
+			case <-c.Request.Context().Done():
+				return
+			}
+		}
+	})
+
+	addr := ":8088"
+	log.Printf("rsi-web 工作台启动于 http://127.0.0.1%s", addr)
+	if err := r.Run(addr); err != nil {
+		log.Fatalf("启动失败: %v", err)
+	}
+}

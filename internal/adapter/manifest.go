@@ -1,0 +1,231 @@
+// Package adapter 定义 RSI 通用程序接入体系的 Adapter 模型。
+//
+// 依据 D03《Language Adapter SDK 与通用程序接入体系设计 V1.5》：
+//   - Adapter 分为 Generic / Language / Domain 三层。
+//   - 能力分级 L0~L4（Observe / Parameter Tuning / Benchmark / Source Optimization / Advanced）。
+//   - 每个 Adapter 必须通过 Capability Manifest 声明自身能力，并通过 Contract Test 证明能力可用。
+package adapter
+
+import "strings"
+
+// AdapterType 描述 Adapter 所属层次（D03 §1.3）。
+type AdapterType string
+
+const (
+	// AdapterTypeGeneric 是 Generic Adapter：所有程序必须实现的基础能力。
+	AdapterTypeGeneric AdapterType = "generic"
+	// AdapterTypeLanguage 是 Language Adapter：语言特有能力（Go/C++/Java/Python/Rust）。
+	AdapterTypeLanguage AdapterType = "language"
+	// AdapterTypeDomain 是 Domain Adapter：复杂程序/产品的领域能力（Pulsar/StarRocks）。
+	AdapterTypeDomain AdapterType = "domain"
+)
+
+// CapabilityLevel 是 Adapter 能力分级（D03 §2.1）。
+type CapabilityLevel string
+
+const (
+	// CapabilityObserve L0：运行状态和指标采集。
+	CapabilityObserve CapabilityLevel = "L0"
+	// CapabilityParameterTuning L1：参数发现和运行参数调优。
+	CapabilityParameterTuning CapabilityLevel = "L1"
+	// CapabilityBenchmark L2：自动 Benchmark 和正确性验证。
+	CapabilityBenchmark CapabilityLevel = "L2"
+	// CapabilitySourceOptimization L3：源码分析、Patch、构建、测试。
+	CapabilitySourceOptimization CapabilityLevel = "L3"
+	// CapabilityAdvancedOptimization L4：多进程、分布式系统、跨组件联合调优。
+	CapabilityAdvancedOptimization CapabilityLevel = "L4"
+)
+
+// 预定义能力名称（D03 §2.2 Capability Manifest）。
+const (
+	CapProgramDiscovery        = "program_discovery"
+	CapParameterDiscovery      = "parameter_discovery"
+	CapRuntimeTuning           = "runtime_tuning"
+	CapProfiling               = "profiling"
+	CapBenchmark               = "benchmark"
+	CapCorrectnessValidation   = "correctness_validation"
+	CapSourceAnalysis          = "source_analysis"
+	CapSourcePatch             = "source_patch"
+	CapBuild                   = "build"
+	CapDependencyTuning        = "dependency_tuning"
+	CapDistributedOptimization = "distributed_optimization"
+)
+
+// 领域能力名称（D03 §3.5 Component Adapter 领域扩展）。
+//
+// 这些是领域扩展能力，不应成为 RSI Core 的依赖：RSI Core 通过类型断言可选发现，
+// 仅用于前端展示领域能力与领域指标采集。
+const (
+	// CapDomainCompactionMetrics 采集 Compaction 领域指标（StarRocks）。
+	CapDomainCompactionMetrics = "domain_compaction_metrics"
+	// CapDomainQueryProfile 采集查询 Profile / 延迟分布（StarRocks）。
+	CapDomainQueryProfile = "domain_query_profile"
+	// CapDomainConfigRollback 领域配置安全变更与回滚（StarRocks BE / Pulsar Broker）。
+	CapDomainConfigRollback = "domain_config_rollback"
+	// CapDomainDataValidation 领域数据正确性验证（StarRocks）。
+	CapDomainDataValidation = "domain_data_validation"
+	// CapDomainMessageIntegrity 消息完整性验证（Pulsar）。
+	CapDomainMessageIntegrity = "domain_message_integrity"
+	// CapDomainRecoveryValidation 故障恢复验证（Pulsar）。
+	CapDomainRecoveryValidation = "domain_recovery_validation"
+	// CapDomainBrokerMetrics 采集 Broker 发布/消费/积压指标（Pulsar）。
+	CapDomainBrokerMetrics = "domain_broker_metrics"
+)
+
+// CanonicalLanguage 归一化语言标识（D03 §2.2 语言键约定）：
+// "Go"/"golang"→"go"，"C++"/"cpp"→"cpp"，"Python"→"python"，"Java"→"java"；其余 lower+trim。
+func CanonicalLanguage(lang string) string {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "go", "golang":
+		return "go"
+	case "c++", "cpp":
+		return "cpp"
+	case "python", "py":
+		return "python"
+	case "java":
+		return "java"
+	default:
+		return strings.ToLower(strings.TrimSpace(lang))
+	}
+}
+
+// DomainOperation 是领域能力操作元数据（D03 §3.5，P0-5）。
+// 由 Domain Adapter 在 Manifest 中声明，供前端动态展示领域能力与可用性。
+type DomainOperation struct {
+	// Name 是操作名（前端 POST /programs/:id/component/:op）。
+	Name string `json:"name"`
+	// Capability 是关联的 CapDomain* 能力常量。
+	Capability string `json:"capability"`
+	// Label 是中文标签。
+	Label string `json:"label"`
+	// Description 是描述。
+	Description string `json:"description"`
+}
+
+// Manifest 是 Adapter 的能力声明（D03 §2.2 与 plan.md P2-01）。
+//
+// 注意：Manifest 是能力声明，不是能力证明——Adapter 注册时仍需通过 Contract Test。
+type Manifest struct {
+	// AdapterID 是 Adapter 的唯一标识，例如 "go-adapter"。
+	AdapterID string `json:"adapter_id"`
+	// Name 是可读名称。
+	Name string `json:"name,omitempty"`
+	// Version 是 Adapter 自身版本（语义化版本）。
+	Version string `json:"version"`
+	// SDKVersion 是所遵循的 Adapter SDK 版本。
+	SDKVersion string `json:"sdk_version"`
+	// Type 是 Adapter 层次：generic / language / domain。
+	Type AdapterType `json:"type"`
+	// Language 是目标程序语言（Language/Domain Adapter 使用）。
+	Language string `json:"language,omitempty"`
+	// CapabilityLevel 是能力分级 L0~L4。
+	CapabilityLevel CapabilityLevel `json:"capability_level"`
+
+	// Capabilities 是声明支持的能力列表（见 Cap* 常量）。
+	Capabilities []string `json:"capabilities"`
+	// SupportedProgramTypes 是支持的程序类型（如 service / cli / library / distributed）。
+	SupportedProgramTypes []string `json:"supported_program_types,omitempty"`
+	// SupportedLanguages 是支持的语言列表。
+	SupportedLanguages []string `json:"supported_languages"`
+	// SupportedOperations 是支持的操作列表。
+	SupportedOperations []string `json:"supported_operations,omitempty"`
+	// Interfaces 是实现的 SDK 接口集合（如 describe / discover / benchmark）。
+	Interfaces []string `json:"interfaces,omitempty"`
+	// DomainOperations 是领域能力操作清单（Domain Adapter 声明，P0-5）。
+	DomainOperations []DomainOperation `json:"domain_operations,omitempty"`
+
+	// ParameterSchemas 是参数 Schema（P2-01 的 Parameter Schema）。
+	ParameterSchemas []ParameterSchema `json:"parameter_schemas,omitempty"`
+	// MetricSchemas 是指标 Schema（P2-01 的 Metric Schema）。
+	MetricSchemas []MetricSchema `json:"metric_schemas,omitempty"`
+	// RuntimeRequirements 是运行环境要求（P2-01 的 Runtime Requirements）。
+	RuntimeRequirements RuntimeRequirements `json:"runtime_requirements,omitempty"`
+}
+
+// ParameterSchema 是统一参数模型（D03 §4.3）。
+//
+// 参数必须区分：用户可配置参数、环境变量、JVM 参数、编译参数、运行时动态参数等。
+type ParameterSchema struct {
+	// Name 是参数名。
+	Name string `json:"name"`
+	// Type 是参数类型：integer / float / boolean / string / enum。
+	Type string `json:"type"`
+	// Description 是参数说明。
+	Description string `json:"description,omitempty"`
+	// Default 是默认值（可为 int / float / string / bool 等）。
+	Default interface{} `json:"default,omitempty"`
+	// Minimum 是数值下界（整数/浮点参数）。
+	Minimum interface{} `json:"minimum,omitempty"`
+	// Maximum 是数值上界（整数/浮点参数）。
+	Maximum interface{} `json:"maximum,omitempty"`
+	// Enum 是枚举候选值（enum 类型参数）。
+	Enum []string `json:"enum,omitempty"`
+	// Scope 是作用域：runtime / env / jvm / build / dynamic。
+	Scope string `json:"scope,omitempty"`
+	// Mutability 是可变性：dynamic / static。
+	Mutability string `json:"mutability,omitempty"`
+	// Risk 是变更风险等级：low / medium / high。
+	Risk string `json:"risk,omitempty"`
+	// RestartRequired 表示修改后是否需要重启程序生效。
+	RestartRequired bool `json:"restart_required"`
+}
+
+// MetricSchema 是统一指标模型（D03 §8 与 plan.md P2-01）。
+type MetricSchema struct {
+	// Name 是指标名。
+	Name string `json:"name"`
+	// Type 是指标类型：counter / gauge / histogram。
+	Type string `json:"type"`
+	// Unit 是单位（如 bytes / ms / req_per_sec）。
+	Unit string `json:"unit,omitempty"`
+	// Description 是指标说明。
+	Description string `json:"description,omitempty"`
+	// LowerIsBetter 表示该指标是否越低越好（用于多目标评价方向）。
+	LowerIsBetter bool `json:"lower_is_better"`
+}
+
+// RuntimeRequirements 描述 Adapter 运行环境要求（D03 §2.2 / plan.md P2-01）。
+type RuntimeRequirements struct {
+	// SupportedOS 是支持的操作系统。
+	SupportedOS []string `json:"supported_os,omitempty"`
+	// SupportedArchitectures 是支持的 CPU 架构（amd64 / arm64）。
+	SupportedArchitectures []string `json:"supported_architectures,omitempty"`
+	// Tools 是需要的工具链（如 go / pprof / perf）。
+	Tools []string `json:"tools,omitempty"`
+	// MemoryMB 是建议的最小内存（MB）。
+	MemoryMB int `json:"memory_mb,omitempty"`
+	// CPUCores 是建议的最小 CPU 核数。
+	CPUCores int `json:"cpu_cores,omitempty"`
+	// DiskMB 是建议的最小磁盘（MB）。
+	DiskMB int `json:"disk_mb,omitempty"`
+}
+
+// SupportsCapability 判断 Adapter 是否声明了某个能力。
+func (m *Manifest) SupportsCapability(cap string) bool {
+	for _, c := range m.Capabilities {
+		if c == cap {
+			return true
+		}
+	}
+	return false
+}
+
+// SupportsLanguage 判断 Adapter 是否支持某个语言。
+func (m *Manifest) SupportsLanguage(lang string) bool {
+	for _, l := range m.SupportedLanguages {
+		if l == lang {
+			return true
+		}
+	}
+	return false
+}
+
+// SupportsInterface 判断 Adapter 是否实现了某个 SDK 接口。
+func (m *Manifest) SupportsInterface(name string) bool {
+	for _, i := range m.Interfaces {
+		if i == name {
+			return true
+		}
+	}
+	return false
+}
