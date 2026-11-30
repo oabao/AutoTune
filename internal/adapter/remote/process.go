@@ -108,6 +108,10 @@ func randomToken() string {
 // minimalEnv 清空宿主环境，仅保留最小白名单 + RSI_PLUGIN_* 注入。
 func minimalEnv(adapterID string, port int, token string, pm adapter.PermissionManifest) []string {
 	pathListSep := string(os.PathListSeparator)
+	cpuCores := 0
+	if pm.ResourceLimits != nil {
+		cpuCores = pm.ResourceLimits.CPUCores
+	}
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.Getenv("HOME"),
@@ -122,7 +126,7 @@ func minimalEnv(adapterID string, port int, token string, pm adapter.PermissionM
 		"RSI_PLUGIN_ALLOWED_HOSTS=" + strings.Join(pm.AllowedHosts, ","),
 		"RSI_PLUGIN_NETWORK=" + string(pm.NetworkAccess),
 		"RSI_PLUGIN_ALLOW_SHELL=" + strconv.FormatBool(pm.AllowShell),
-		"RSI_PLUGIN_CPU_CORES=" + strconv.Itoa(pm.ResourceLimits.CPUCores),
+		"RSI_PLUGIN_CPU_CORES=" + strconv.Itoa(cpuCores),
 	}
 	return env
 }

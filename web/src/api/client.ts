@@ -131,6 +131,9 @@ export const api = {
     return request<{ adapters: AdapterInfo[] }>(`/adapters${qs ? `?${qs}` : ''}`);
   },
 
+  getAdapter: (id: string) =>
+    request<AdapterInfo>(`/adapters/${encodeURIComponent(id)}`),
+
   enableAdapter: (id: string) =>
     request<{ adapter_id: string; status: string }>(`/adapters/${encodeURIComponent(id)}/enable`, {
       method: 'POST',

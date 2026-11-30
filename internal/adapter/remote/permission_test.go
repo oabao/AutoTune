@@ -16,7 +16,7 @@ func TestValidatePermissionManifestOK(t *testing.T) {
 			ReadWrite: []string{"/workspace"},
 			Deny:      []string{"/etc"},
 		},
-		ResourceLimits: adapter.ResourceLimits{MemoryMB: 256, CPUCores: 1, TimeoutSeconds: 30},
+		ResourceLimits: &adapter.ResourceLimits{MemoryMB: 256, CPUCores: 1, TimeoutSeconds: 30},
 	}
 	if err := ValidatePermissionManifest(pm); err != nil {
 		t.Fatalf("合法清单不应报错: %v", err)
@@ -73,10 +73,30 @@ func TestValidatePermissionManifestPathConflict(t *testing.T) {
 func TestValidatePermissionManifestBadResource(t *testing.T) {
 	pm := &adapter.PermissionManifest{
 		AllowedOperations: []string{"discover"},
-		ResourceLimits:    adapter.ResourceLimits{MemoryMB: -1},
+		ResourceLimits:    &adapter.ResourceLimits{MemoryMB: -1},
 	}
 	if err := ValidatePermissionManifest(pm); err == nil || !strings.Contains(err.Error(), "memory_mb") {
 		t.Fatalf("非法资源上限应报错，实际 %v", err)
+	}
+}
+
+func TestValidatePermissionManifestZeroResourceRejected(t *testing.T) {
+	pm := &adapter.PermissionManifest{
+		AllowedOperations: []string{"discover"},
+		ResourceLimits:    &adapter.ResourceLimits{MemoryMB: 0, CPUCores: 1, TimeoutSeconds: 30},
+	}
+	if err := ValidatePermissionManifest(pm); err == nil || !strings.Contains(err.Error(), "memory_mb") {
+		t.Fatalf("resource_limits.memory_mb=0 应拒绝，实际 %v", err)
+	}
+}
+
+func TestValidatePermissionManifestOmittedResourceAllowed(t *testing.T) {
+	pm := &adapter.PermissionManifest{
+		AllowedOperations: []string{"discover"},
+		ResourceLimits:    nil, // 省略 resource_limits 应允许，缺省用平台默认值。
+	}
+	if err := ValidatePermissionManifest(pm); err != nil {
+		t.Fatalf("省略 resource_limits 应允许，实际 %v", err)
 	}
 }
 

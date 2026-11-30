@@ -683,11 +683,18 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"adapters": adapters})
 	})
 
+	// 单个 Adapter 详情（P2-3 验收：GET /api/v1/adapters/:id 返回兼容性结果等完整字段）。
+	api.GET("/adapters/:id", controlplane.GetAdapterHandler(adapterSvc))
+
 	// 上传外部插件制品（tar.gz）→ 存受控本地路径 + 返回 sha256 + 大小（P2）。
 	api.POST("/adapters/upload", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
 		file, err := c.FormFile("file")
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少上传文件（multipart 字段 file）"})
+			return
+		}
+		if file.Size > remote.MaxArtifactSizeBytes {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("制品超过大小上限 %d 字节", remote.MaxArtifactSizeBytes)})
 			return
 		}
 		src, err := file.Open()
@@ -713,10 +720,16 @@ func main() {
 		defer out.Close()
 
 		h := sha256.New()
-		n, err := io.Copy(io.MultiWriter(out, h), src)
+		// LimitReader 兜底：即使 Header.Size 被伪造，也绝不多读超过上限 + 1 字节。
+		n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(src, remote.MaxArtifactSizeBytes+1))
 		if err != nil {
 			_ = os.Remove(out.Name())
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if n > remote.MaxArtifactSizeBytes {
+			_ = os.Remove(out.Name())
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("制品超过大小上限 %d 字节", remote.MaxArtifactSizeBytes)})
 			return
 		}
 		if err := out.Close(); err != nil {

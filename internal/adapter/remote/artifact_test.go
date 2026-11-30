@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -86,6 +87,18 @@ func TestLoadArtifactPathTraversalRejected(t *testing.T) {
 	})
 	if _, _, err := LoadArtifact(artifact, dir+"/dest"); err == nil || !strings.Contains(err.Error(), "越界") {
 		t.Fatalf("路径穿越应报错，实际 %v", err)
+	}
+}
+
+func TestLoadArtifactTooLarge(t *testing.T) {
+	dir := t.TempDir()
+	artifact := dir + "/big.tar.gz"
+	// 直接写一个超过 MaxArtifactSizeBytes 的文件（不要求是合法 tar.gz，大小校验先于解析）。
+	if err := os.WriteFile(artifact, make([]byte, MaxArtifactSizeBytes+1), 0o644); err != nil {
+		t.Fatalf("写超大制品失败: %v", err)
+	}
+	if _, _, err := LoadArtifact(artifact, dir+"/dest"); err == nil || !strings.Contains(err.Error(), "大小上限") {
+		t.Fatalf("超大制品应被拒绝，实际 %v", err)
 	}
 }
 

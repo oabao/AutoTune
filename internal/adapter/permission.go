@@ -72,8 +72,8 @@ type PermissionManifest struct {
 	Filesystem FilesystemPermissions `json:"filesystem,omitempty"`
 	// AllowShell 是否允许执行宿主 shell（默认 false）。
 	AllowShell bool `json:"allow_shell,omitempty"`
-	// ResourceLimits 是子进程资源上限。
-	ResourceLimits ResourceLimits `json:"resource_limits,omitempty"`
+	// ResourceLimits 是子进程资源上限。nil 表示省略（缺省用平台默认值）。
+	ResourceLimits *ResourceLimits `json:"resource_limits,omitempty"`
 }
 
 // Allows 判断是否允许调用某方法（describe 恒放行，其余按白名单）。

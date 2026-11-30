@@ -43,7 +43,7 @@ func prepareSandbox(cmd *exec.Cmd, pm adapter.PermissionManifest) {
 // applyResourceLimits 对已 spawn 的子进程尽力设置资源上限（unix.Prlimit）。
 // 失败不影响加载（尽力而为 + 降级可见）。
 func applyResourceLimits(pid int, pm adapter.PermissionManifest) error {
-	if pm.ResourceLimits.MemoryMB > 0 {
+	if pm.ResourceLimits != nil && pm.ResourceLimits.MemoryMB > 0 {
 		limit := uint64(pm.ResourceLimits.MemoryMB) * 1024 * 1024
 		if err := unix.Prlimit(pid, unix.RLIMIT_AS, &unix.Rlimit{Cur: limit, Max: limit}, nil); err != nil {
 			return err

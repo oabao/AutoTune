@@ -377,7 +377,7 @@ func (m *Manager) setRuntimeState(areg *adapter.Registry, mf *adapter.Manifest, 
 }
 
 func pluginTimeout(pm *adapter.PermissionManifest) time.Duration {
-	if pm != nil && pm.ResourceLimits.TimeoutSeconds > 0 {
+	if pm != nil && pm.ResourceLimits != nil && pm.ResourceLimits.TimeoutSeconds > 0 {
 		return time.Duration(pm.ResourceLimits.TimeoutSeconds) * time.Second
 	}
 	return 300 * time.Second

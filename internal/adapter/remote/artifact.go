@@ -15,9 +15,13 @@ import (
 	"strings"
 )
 
+// MaxArtifactSizeBytes 是外部插件 tar.gz 制品的最大允许大小（16MiB）。
+// 上传与加载两处都按此上限拒绝超大制品，防 tar.gz 炸弹 / 整包读入的 DoS。
+const MaxArtifactSizeBytes = 16 << 20 // 16 MiB
+
 // LoadArtifact 解压 tar.gz 制品到 destDir，并返回 (ExternalManifest, sha256, error)。
 //
-// 校验顺序：读文件 + 计算 SHA256 → 解压（防路径穿越）→ strict 解析 manifest.json →
+// 校验顺序：读文件（大小上限 + 计算 SHA256）→ 解压（防路径穿越）→ strict 解析 manifest.json →
 // 校验 entrypoint 存在且可执行 → SHA256 匹配（若 manifest.checksum 声明）。
 // 解压前会清空 destDir，保证幂等重解压。
 func LoadArtifact(artifactURI, destDir string) (*ExternalManifest, string, error) {
@@ -28,9 +32,23 @@ func LoadArtifact(artifactURI, destDir string) (*ExternalManifest, string, error
 		return nil, "", errors.New("oci:// 制品本期不支持，请使用本地 tar.gz 路径")
 	}
 
-	data, err := os.ReadFile(artifactURI)
+	f, err := os.Open(artifactURI)
 	if err != nil {
 		return nil, "", fmt.Errorf("读取制品失败: %w", err)
+	}
+	defer f.Close()
+
+	// 先用 Stat 快速拒绝超限制品（symlink 仍以真实读取兜底）。
+	if st, err := f.Stat(); err == nil && st.Size() > MaxArtifactSizeBytes {
+		return nil, "", fmt.Errorf("制品超过大小上限 %d 字节", MaxArtifactSizeBytes)
+	}
+	// LimitReader 保证即使文件在 Stat 后增长/替换，也不会整包读入超限内容。
+	data, err := io.ReadAll(io.LimitReader(f, MaxArtifactSizeBytes+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("读取制品失败: %w", err)
+	}
+	if int64(len(data)) > MaxArtifactSizeBytes {
+		return nil, "", fmt.Errorf("制品超过大小上限 %d 字节", MaxArtifactSizeBytes)
 	}
 	sum := sha256.Sum256(data)
 	sha256hex := hex.EncodeToString(sum[:])

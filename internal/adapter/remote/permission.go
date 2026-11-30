@@ -60,7 +60,7 @@ func ValidatePermissionManifest(pm *adapter.PermissionManifest) error {
 	if err := validateFilesystem(&pm.Filesystem); err != nil {
 		return err
 	}
-	if err := validateResourceLimits(&pm.ResourceLimits); err != nil {
+	if err := validateResourceLimits(pm.ResourceLimits); err != nil {
 		return err
 	}
 
@@ -94,18 +94,19 @@ func validateFilesystem(fs *adapter.FilesystemPermissions) error {
 }
 
 // validateResourceLimits 校验资源上限数值合法且有界。
+// 省略（rl == nil）允许，使用平台默认值；出现时各项必须 > 0。
 func validateResourceLimits(rl *adapter.ResourceLimits) error {
 	if rl == nil {
 		return nil
 	}
-	if rl.MemoryMB < 0 {
-		return errors.New("resource_limits.memory_mb 不能为负")
+	if rl.MemoryMB <= 0 {
+		return errors.New("resource_limits.memory_mb 必须 > 0")
 	}
-	if rl.CPUCores < 0 {
-		return errors.New("resource_limits.cpu_cores 不能为负")
+	if rl.CPUCores <= 0 {
+		return errors.New("resource_limits.cpu_cores 必须 > 0")
 	}
-	if rl.TimeoutSeconds < 0 {
-		return errors.New("resource_limits.timeout_seconds 不能为负")
+	if rl.TimeoutSeconds <= 0 {
+		return errors.New("resource_limits.timeout_seconds 必须 > 0")
 	}
 	// 上限有界，防资源滥用。
 	if rl.MemoryMB > 65536 {
