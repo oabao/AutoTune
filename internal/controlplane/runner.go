@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -65,6 +66,7 @@ type Runner struct {
 	artifacts   *artifact.Manager   // 可选：候选 metrics 产物落盘（nil 时跳过）
 	workerMgr   *worker.Manager     // 可选：实验执行经 Worker 调度（nil 时单机直连 benchmark）
 	workerID    string              // 执行实验的 Worker ID
+	dispatcher  *worker.Dispatcher  // 可选：候选评价分布式分发通道（nil=进程内）
 	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化编码环节委托）
 	recorder    *replay.Recorder    // 可选：可回放工件采集（nil 时 no-op，不阻断在线主链路）
 	mu          sync.RWMutex
@@ -99,6 +101,9 @@ func (r *Runner) SetWorkerScheduler(mgr *worker.Manager, workerID string) {
 	r.workerMgr = mgr
 	r.workerID = workerID
 }
+
+// SetDispatcher 注入候选评价分布式分发通道（nil=进程内执行）。
+func (r *Runner) SetDispatcher(d *worker.Dispatcher) { r.dispatcher = d }
 
 // SetCodingAgent 注入本地 coding agent（源码优化「编码」环节委托给它自主改码）。
 func (r *Runner) SetCodingAgent(c *codingagent.Client) { r.codingAgent = c }
@@ -320,6 +325,7 @@ func (r *Runner) run(task *Task, req CreateTaskRequest) {
 		ar.SetObserver(r.observer(task.TaskID))
 		ar.SetStrategyRegistry(r.strategies)
 		ar.SetWorkerScheduler(r.workerMgr, r.workerID)
+		ar.SetDispatcher(r.dispatcher)
 		ar.SetCodingAgent(r.codingAgent)
 		ar.SetArtifactManager(r.artifacts)
 		report, err = ar.Run(goal, actx)
@@ -333,6 +339,9 @@ func (r *Runner) run(task *Task, req CreateTaskRequest) {
 		}
 		engine := optimizer.NewEngine(a, be, searcher, wl, spec)
 		engine.SetObserver(r.observer(task.TaskID))
+		if r.dispatcher != nil {
+			engine.SetBenchRunner(r.distributedBenchRunner(task.TaskID, a, be, wl))
+		}
 		report, err = engine.Run(goal, actx)
 	}
 
@@ -371,6 +380,54 @@ func (r *Runner) run(task *Task, req CreateTaskRequest) {
 
 	r.emit(task.TaskID, AgentEvent{Role: "evaluator", Type: "status", Stage: "COMPLETED",
 		Message: fmt.Sprintf("优化完成：%d 个候选，%d 个 Pareto 最优", len(dto.Candidates), len(dto.ParetoFront))})
+}
+
+// benchRunnerFunc 把闭包适配为 optimizer.BenchRunner 接口。
+type benchRunnerFunc func(actx *adapter.Context, spec benchmark.RunSpec) (*benchmark.BenchmarkResult, error)
+
+func (f benchRunnerFunc) Run(actx *adapter.Context, spec benchmark.RunSpec) (*benchmark.BenchmarkResult, error) {
+	return f(actx, spec)
+}
+
+// distributedBenchRunner 返回注入 optimizer.Engine 的候选评价执行 seam。
+//
+// 回退判断点（设计 §回退路径）：无 dispatcher / 无在线远端 worker → 进程内
+// be.RunBenchmark；分发 error → emit 后回退进程内（保证 6 程序回归不变）。
+func (r *Runner) distributedBenchRunner(taskID string, a adapter.Adapter, be *benchmark.Engine, wl benchmark.Workload) optimizer.BenchRunner {
+	return benchRunnerFunc(func(actx *adapter.Context, spec benchmark.RunSpec) (*benchmark.BenchmarkResult, error) {
+		if r.dispatcher == nil {
+			return be.RunBenchmark(a, actx, wl, spec)
+		}
+		js := remoteJobSpec(actx, spec, wl, be.Rounds(), a)
+		// 只有存在「能力 + 资源都匹配」的在线远端 worker 才走分布式（P1-1）。
+		if !r.dispatcher.CanDispatch(js.Requirements) {
+			return be.RunBenchmark(a, actx, wl, spec)
+		}
+		res, err := r.dispatcher.DispatchAndWait(context.Background(), js)
+		if err != nil {
+			r.emit(taskID, AgentEvent{Role: "experiment", Type: "status", Stage: "EXPERIMENTING",
+				Message: "分布式执行失败，回退进程内: " + err.Error()})
+			return be.RunBenchmark(a, actx, wl, spec)
+		}
+		return res, nil
+	})
+}
+
+// remoteJobSpec 组装远程分发的 JobSpec：adapter_id 用真实 manifest id，requirements
+// capabilities 用 adapter 支持语言（归一化），保证 worker 侧 bootstrap.Builtins() 可解析。
+func remoteJobSpec(actx *adapter.Context, spec benchmark.RunSpec, wl benchmark.Workload, rounds int, a adapter.Adapter) worker.JobSpec {
+	req := worker.Requirements{CPU: 1, MemoryMB: 512}
+	js := worker.NewJobSpec(actx, spec, wl, rounds, req)
+	if m := a.Describe(); m != nil {
+		js.AdapterID = m.AdapterID
+		js.AdapterVersion = m.Version
+		for _, l := range m.SupportedLanguages {
+			if c := adapter.CanonicalLanguage(l); c != "" {
+				js.Requirements.Capabilities = append(js.Requirements.Capabilities, c)
+			}
+		}
+	}
+	return js
 }
 
 // persistKnowledgeAndArtifacts 在任务完成后沉淀知识并落盘候选 metrics 产物（可选，不阻断主流程）。

@@ -1,0 +1,31 @@
+sequenceDiagram
+    autonumber
+    participant W1 as w-1(被杀)
+    participant W2 as w-2
+    participant C as 控制面周期任务
+    participant D as Dispatcher
+    participant M as Manager
+    participant R as Runner(等待方)
+
+    Note over W1,M: w-1 已 claim job-1 并持 lease-1，执行中被 kill
+    R->>D: DispatchAndWait(job-1) 挂起等待
+
+    loop 每 10s
+        C->>M: DetectFailures()
+        M-->>C: [w-1] 心跳超时->OFFLINE
+        C->>D: RequeueExpiredJobs()
+        D->>M: ExpiredLeases()
+        M-->>D: [lease-1]
+        D->>D: job-1 -> PENDING, attempt=2, 新 idempotency_key, 重新入队
+        Note over R: 等待方继续等同一 JobID（不唤醒、不回退）
+    end
+
+    W2->>D: Claim(w-2)
+    D->>M: Assign(w-2, job-1)
+    M-->>D: lease-2
+    D-->>W2: spec(attempt=2) + lease-2
+    W2->>W2: Executor.Run(spec)
+    W2->>D: Complete(report, lease-2)
+    D->>M: ReleaseLease(lease-2)
+    D-->>R: 返回 BenchmarkResult
+    R->>R: 任务推进 -> COMPLETED
