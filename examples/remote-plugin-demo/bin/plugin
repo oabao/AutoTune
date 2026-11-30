@@ -1,0 +1,4 @@
+#!/bin/sh
+# Demo 外部插件 entrypoint：exec 同目录上级的 plugin.py。
+# 平台以专用目录为 cwd、注入 RSI_PLUGIN_PORT / RSI_PLUGIN_TOKEN 后执行本脚本。
+exec python3 "$(dirname "$0")/../plugin.py"

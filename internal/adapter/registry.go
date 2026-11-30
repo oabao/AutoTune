@@ -26,6 +26,11 @@ type adapterEntry struct {
 	manifest *Manifest
 	adapter  Adapter
 	status   AdapterStatus // 默认 enabled（P1 状态机）
+
+	// P2 运行时治理元数据（内置插件均为零值）。
+	artifactURI   string
+	errorReason   string
+	compatibility *CompatibilityResult
 }
 
 // Registry 维护 Adapter 的注册、版本、能力与兼容性（D03 §10）。
@@ -112,6 +117,88 @@ func (r *Registry) Status(adapterID string) (AdapterStatus, error) {
 		return "", fmt.Errorf("%w: %s", ErrAdapterNotFound, adapterID)
 	}
 	return e.status, nil
+}
+
+// SetAdapter 替换指定 AdapterID 的实例（保留 status 与 P2 运行时元数据）。
+// 供外部插件 Retry（重新拉起进程后更新 HTTP 客户端代理）使用。
+func (r *Registry) SetAdapter(adapterID string, a Adapter) error {
+	if a == nil {
+		return ErrInvalidManifest
+	}
+	m := a.Describe()
+	if err := validateManifest(m); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[adapterID]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrAdapterNotFound, adapterID)
+	}
+	e.manifest = m
+	e.adapter = a
+	r.entries[adapterID] = e
+	return nil
+}
+
+// SetArtifactURI 记录外部插件制品地址（内置插件保持空）。
+func (r *Registry) SetArtifactURI(adapterID, uri string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[adapterID]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrAdapterNotFound, adapterID)
+	}
+	e.artifactURI = uri
+	r.entries[adapterID] = e
+	return nil
+}
+
+// ArtifactURI 返回外部插件制品地址（内置插件返回空）。
+func (r *Registry) ArtifactURI(adapterID string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.entries[adapterID].artifactURI
+}
+
+// SetErrorReason 记录外部插件运行时错误原因。
+func (r *Registry) SetErrorReason(adapterID, reason string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[adapterID]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrAdapterNotFound, adapterID)
+	}
+	e.errorReason = reason
+	r.entries[adapterID] = e
+	return nil
+}
+
+// ErrorReason 返回外部插件运行时错误原因（内置插件返回空）。
+func (r *Registry) ErrorReason(adapterID string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.entries[adapterID].errorReason
+}
+
+// SetCompatibility 记录外部插件兼容性校验结果。
+func (r *Registry) SetCompatibility(adapterID string, c *CompatibilityResult) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[adapterID]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrAdapterNotFound, adapterID)
+	}
+	e.compatibility = c
+	r.entries[adapterID] = e
+	return nil
+}
+
+// Compatibility 返回外部插件兼容性校验结果（内置插件返回 nil）。
+func (r *Registry) Compatibility(adapterID string) *CompatibilityResult {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.entries[adapterID].compatibility
 }
 
 // List 返回所有已注册 Adapter 的 Manifest（按 AdapterID 排序保证确定性）。

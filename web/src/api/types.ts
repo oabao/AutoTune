@@ -272,6 +272,19 @@ export interface RuntimeRequirementsInfo {
   disk_mb?: number;
 }
 
+export interface CompatibilityInfo {
+  sdk_compatible: boolean;
+  os_compatible: boolean;
+  arch_compatible: boolean;
+  sdk_version: string;
+  runtime_sdk_version: string;
+  os: string;
+  architecture: string;
+  isolation_level: string;
+  checked_at: string;
+  error?: string;
+}
+
 export interface AdapterInfo {
   adapter_id: string;
   name: string;
@@ -290,6 +303,21 @@ export interface AdapterInfo {
   status: AdapterStatus | string;
   permissions: string;
   permission_manifest?: Record<string, unknown>;
+  source?: 'builtin' | 'external' | string;
+  artifact_uri?: string;
+  error_reason?: string;
+  compatibility?: CompatibilityInfo;
+}
+
+export interface RegisterAdapterRequest {
+  adapter_id: string;
+  artifact_uri: string;
+}
+
+export interface UploadResult {
+  artifact_uri: string;
+  sha256: string;
+  size_bytes: number;
 }
 
 export interface AdapterFilter {

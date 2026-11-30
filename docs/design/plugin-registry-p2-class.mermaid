@@ -1,0 +1,170 @@
+classDiagram
+    class PermissionManifest {
+        +[]string AllowedOperations
+        +NetworkAccess NetworkAccess
+        +[]string AllowedHosts
+        +FilesystemPermissions Filesystem
+        +bool AllowShell
+        +ResourceLimits ResourceLimits
+        +Allows(op string) bool
+    }
+    class FilesystemPermissions {
+        +[]string ReadOnly
+        +[]string ReadWrite
+        +[]string Deny
+    }
+    class ResourceLimits {
+        +int MemoryMB
+        +int CPUCores
+        +int TimeoutSeconds
+    }
+    class CompatibilityResult {
+        +bool SDKCompatible
+        +bool OSCompatible
+        +bool ArchCompatible
+        +string SDKVersion
+        +string RuntimeSDKVersion
+        +string OS
+        +string Architecture
+        +string IsolationLevel
+        +time Time CheckedAt
+        +string Error
+    }
+    class Manifest {
+        +string AdapterID
+        +string Version
+        +string SDKVersion
+        +AdapterType Type
+        +[]string Capabilities
+        +RuntimeRequirements RuntimeRequirements
+        +PermissionManifest PermissionManifest
+    }
+    class adapterEntry {
+        +Manifest manifest
+        +Adapter adapter
+        +AdapterStatus status
+        +string artifactURI
+        +string errorReason
+        +CompatibilityResult compatibility
+    }
+    class adapter_Registry {
+        -map~string~adapterEntry entries
+        +Register(a Adapter) error
+        +Get(id) Adapter
+        +GetManifest(id) Manifest
+        +List() []Manifest
+        +ListByLanguage(lang) []Manifest
+        +ResolveLanguage(lang) Adapter
+        +SetStatus(id, status) error
+        +SetErrorReason(id, reason) error
+        +SetCompatibility(id, c) error
+        +Compatibility(id) CompatibilityResult
+    }
+
+    class ExternalManifest {
+        +string AdapterID
+        +string Entrypoint
+        +string Checksum
+        +PermissionManifest PermissionManifest
+        +RuntimeRequirements RuntimeRequirements
+        +[]CapabilitySchema CapabilitySchemas
+        +ToAdapterManifest() Manifest
+    }
+    class CapabilitySchema {
+        +string CapabilityName
+        +map InputSchema
+        +map OutputSchema
+        +[]string SupportedVersions
+        +map Constraints
+    }
+    class RemoteAdapter {
+        +Manifest manifest
+        +PermissionManifest perm
+        +HTTPClient client
+        +AuditFunc audit
+        +Describe() Manifest
+        +Discover(ctx) Result
+        +Inspect(ctx) Result
+        +ApplyConfiguration(ctx, cfg) Result
+        +Start(ctx) Result
+        +Stop(ctx) Result
+        +HealthCheck(ctx) Result
+        +CollectMetrics(ctx) Result
+        +Benchmark(ctx) Result
+        +ValidateCorrectness(ctx) Result
+        +invoke(op, ctx) Result
+    }
+    class HTTPClient {
+        +string baseURL
+        +string token
+        +http.Client client
+        +Invoke(method, ctx) Result
+        +Healthz() error
+    }
+    class Supervisor {
+        +string adapterID
+        +string workDir
+        +int port
+        +string token
+        +exec.Cmd cmd
+        +WaitReady(timeout) error
+        +Stop() error
+    }
+    class Manager {
+        +ManagerConfig cfg
+        +Repository repo
+        +map~string~Supervisor procs
+        +Register(areg, spec) Manifest
+        +Retry(areg, id) error
+        +ReloadPersisted(areg) error
+        +Stop(id) error
+        +IsManaged(id) bool
+        +StopAll()
+    }
+    class AdapterInfo {
+        +string adapter_id
+        +string status
+        +string source
+        +string artifact_uri
+        +string error_reason
+        +CompatibilityResult compatibility
+        +string permissions
+        +map permission_manifest
+    }
+    class AdapterRegistryModel {
+        +string ID
+        +string ArtifactURI
+        +map PermissionManifest
+        +string Status
+        +string ErrorReason
+        +map CompatibilityResult
+    }
+    class Repository {
+        +UpsertAdapterRegistry(row) error
+        +UpdateAdapterStatus(id, status) error
+        +UpdateAdapterRuntimeState(id, status, reason, compat) error
+        +ListAdapterRegistries() []AdapterRegistry
+        +UpsertAdapterCapability(row) error
+    }
+
+    Manifest *-- PermissionManifest
+    PermissionManifest *-- FilesystemPermissions
+    PermissionManifest *-- ResourceLimits
+    Manifest *-- CompatibilityResult : 运行时快照(adapterEntry)
+    adapter_Registry "1" *-- "0..*" adapterEntry
+    adapterEntry *-- Manifest
+    adapterEntry *-- CompatibilityResult
+    ExternalManifest --> PermissionManifest
+    ExternalManifest --> CapabilitySchema
+    ExternalManifest ..> Manifest : ToAdapterManifest
+    RemoteAdapter ..|> Adapter : 实现12方法
+    RemoteAdapter *-- HTTPClient
+    RemoteAdapter *-- PermissionManifest
+    Manager *-- Supervisor
+    Manager ..> RemoteAdapter : 构造并注册
+    Manager ..> Repository : 落库
+    Manager ..> ExternalManifest : LoadArtifact
+    Supervisor ..> HTTPClient : 就绪探测
+    AdapterInfo *-- CompatibilityResult
+    AdapterRegistryModel ..> Manifest : 映射(内置/外部分支)
+    Repository ..> AdapterRegistryModel

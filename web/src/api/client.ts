@@ -22,8 +22,10 @@ import type {
   Program,
   ProgramVersionInfo,
   QuotaAllocation,
+  RegisterAdapterRequest,
   RoleInfo,
   StrategyInfo,
+  UploadResult,
   User,
   WorkerInfo,
 } from './types';
@@ -138,6 +140,30 @@ export const api = {
     request<{ adapter_id: string; status: string }>(`/adapters/${encodeURIComponent(id)}/disable`, {
       method: 'POST',
     }),
+
+  registerAdapter: (body: RegisterAdapterRequest) =>
+    request<{ adapter_id: string; status: string; error_reason?: string }>('/adapters', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  uploadAdapterArtifact: async (file: File): Promise<UploadResult> => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${BASE}/adapters/upload`, {
+      method: 'POST',
+      headers: {
+        'X-User-ID': 'usr-demo-admin',
+        'X-User-Role': 'organization_admin',
+      },
+      body: form,
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(body || `${res.status} ${res.statusText}`);
+    }
+    return res.json() as Promise<UploadResult>;
+  },
 
   listAuditLogs: (limit = 200) =>
     request<{ logs: AuditLog[] }>(`/audit-logs?limit=${limit}`),

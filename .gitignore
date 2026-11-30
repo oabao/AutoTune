@@ -4,6 +4,7 @@
 
 # 运行时产物（Artifact 存储）
 .rsi/artifacts/
+.rsi/plugins/
 .rsi/project-state.yaml
 
 # Go 构建产物
@@ -13,6 +14,7 @@
 /examples/java-demo/*.class
 /examples/java-demo/*.jfr
 /examples/py-demo/__pycache__/
+/examples/remote-plugin-demo/remote-plugin-demo.tar.gz
 
 # 前端构建产物与依赖
 /web/node_modules/

@@ -1,0 +1,62 @@
+sequenceDiagram
+    autonumber
+    participant FE as 前端注册表单
+    participant H as main.go handler
+    participant M as remote.Manager
+    participant ART as remote.artifact
+    participant PM as remote.permission
+    participant CP as adapter.ValidateCompatibility
+    participant AR as adapter.Registry
+    participant REPO as store.Repository
+    participant DB as PostgreSQL
+    participant SUP as Supervisor
+    participant PLG as 外部插件进程(HTTP)
+    participant RA as RemoteAdapter
+    participant AUD as adminSvc.Audit
+
+    FE->>H: POST /api/v1/adapters {adapter_id, artifact_uri}
+    H->>H: RequireAuth + RequirePermission(manage_adapters)
+    H->>M: Register(areg, {adapter_id, artifact_uri})
+
+    M->>ART: LoadArtifact(artifact_uri, .rsi/plugins/<id>/<ver>)
+    ART-->>M: ExternalManifest + sha256（缺失 manifest.json/entrypoint 不可执行/SHA256 不符 → 400，不落库）
+
+    M->>PM: ValidatePermissionManifest(pm)（静态：未知 key/非法操作名/路径冲突/资源非法 → 400）
+    M->>M: ToAdapterManifest()
+    M->>CP: ValidateCompatibility(m, runtime)
+    alt SDK 主版本 / OS / arch 不匹配，或未声明 OS·arch
+        CP-->>M: error → 400（硬拒绝，不落库）
+    else 静态通过
+        M->>M: BuildCompatibilityResult(m, runtime, isolation)
+        M->>REPO: UpsertAdapterRegistry(row){artifact_uri, permission_manifest, compatibility_result}
+        REPO->>DB: INSERT ... ON CONFLICT(id) DO UPDATE（元数据列）
+        loop 每个 capability_schema
+            M->>REPO: UpsertAdapterCapability(input/output/supported_versions/constraints)
+        end
+        M->>AR: Register(RemoteAdapter)（内存，status=enabled）
+        M->>SUP: StartProcess(entrypoint, port, token, resource_limits)
+        SUP->>PLG: spawn（专用目录 + 最小环境 + 仅 127.0.0.1 + rlimit）
+        M->>SUP: WaitReady(10s) → GET /healthz
+        alt 拉起失败 / healthz 超时
+            M->>REPO: UpdateAdapterRuntimeState(id, "error", reason, compat)
+            M->>AR: SetStatus(error) + SetErrorReason(reason)
+            M-->>H: 201 {status:"error", error_reason}
+        else 就绪
+            M->>REPO: UpdateAdapterRuntimeState(id, "enabled", "", compat)
+            M-->>H: 201 {adapter_id, status:"enabled"}
+        end
+    end
+    H->>H: reg.InvalidateResolutions()
+    H-->>FE: 201 结果（成功关抽屉刷新；error 高亮行）
+
+    Note over AR,RA: 之后 Resolve 命中该外部插件，调用其方法
+    AR->>RA: Discover(ctx)
+    RA->>RA: perm.Allows("discover")?
+    alt 未授权
+        RA->>AUD: Audit("system","adapter.permission_denied",id,"DENIED",op)
+        RA-->>AR: Result{Status:FAILED, Error:"permission denied: operation not allowed"}（不转发）
+    else 已授权
+        RA->>PLG: POST /invoke {method:"discover", context}
+        PLG-->>RA: Result{Status:SUCCESS, ...}
+        RA-->>AR: Result
+    end

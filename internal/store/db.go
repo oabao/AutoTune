@@ -18,6 +18,10 @@ const TestDSN = "host=localhost user=rsi password=rsi_dev dbname=rsi_test port=5
 // store 与 controlplane 并行测试共享 rsi_test 会因各自的 ResetDB（TRUNCATE）互相擦数据，故分库隔离。
 const TestDSNControlPlane = "host=localhost user=rsi password=rsi_dev dbname=rsi_test_cp port=5432 sslmode=disable"
 
+// TestDSNRemote adapter/remote 包专用测试库（P2 外部插件 ReloadPersisted 测试）。
+// 与 store / controlplane 分库，避免并行测试互相 TRUNCATE。
+const TestDSNRemote = "host=localhost user=rsi password=rsi_dev dbname=rsi_test_remote port=5432 sslmode=disable"
+
 // Open 建立 PostgreSQL 连接。
 func Open(dsn string) (*gorm.DB, error) {
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})

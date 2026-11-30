@@ -27,6 +27,10 @@ type AdapterRegistry struct {
 	SupportedLanguages []string `gorm:"type:jsonb;serializer:json" json:"supported_languages"`
 	// PermissionManifest 是权限清单（内置 nil，P2 使用）。
 	PermissionManifest map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"permission_manifest"`
+	// ErrorReason 是运行时错误原因（P2：拉起/健康检查失败可重试）。
+	ErrorReason string `gorm:"type:text" json:"error_reason"`
+	// CompatibilityResult 是兼容性校验结果快照（P2 JSONB）。
+	CompatibilityResult map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"compatibility_result"`
 	// Status 是 DB 权威状态（default:enabled），校验统一走 adapter.IsValidStatus。
 	Status string `gorm:"size:32;not null;default:enabled;index" json:"status"`
 	// CreatedAt 是首次落库时间（Upsert 冲突时不覆盖）。

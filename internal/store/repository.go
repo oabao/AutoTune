@@ -387,7 +387,7 @@ func (r *Repository) UpsertAdapterRegistry(row *model.AdapterRegistry) error {
 		DoUpdates: clause.AssignmentColumns([]string{
 			"name", "type", "version", "api_version", "artifact_uri",
 			"capabilities", "supported_targets", "supported_languages",
-			"permission_manifest", "updated_at",
+			"permission_manifest", "error_reason", "compatibility_result", "updated_at",
 		}),
 	}).Create(row).Error
 }
@@ -422,6 +422,26 @@ func (r *Repository) UpdateAdapterStatus(id, status string) error {
 	return r.db.Model(&model.AdapterRegistry{}).
 		Where("id = ?", id).
 		Updates(map[string]interface{}{"status": status, "updated_at": gorm.Expr("now()")}).Error
+}
+
+// UpdateAdapterRuntimeState 更新持久化运行时状态（status + error_reason + compatibility_result）。
+// 供外部插件注册/重试/重载后的状态与错误原因持久化（P2）。
+func (r *Repository) UpdateAdapterRuntimeState(id, status, errorReason string, compat map[string]interface{}) error {
+	return r.db.Model(&model.AdapterRegistry{}).
+		Where("id = ?", id).
+		Updates(map[string]interface{}{
+			"status":               status,
+			"error_reason":         errorReason,
+			"compatibility_result": compat,
+			"updated_at":           gorm.Expr("now()"),
+		}).Error
+}
+
+// ListAdapterRegistries 返回全量注册行（启动 ReloadPersisted 用）。
+func (r *Repository) ListAdapterRegistries() ([]model.AdapterRegistry, error) {
+	var list []model.AdapterRegistry
+	err := r.db.Find(&list).Error
+	return list, err
 }
 
 // UpsertAdapterCapability 幂等 seed 能力行。

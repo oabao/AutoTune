@@ -1,0 +1,36 @@
+{
+  "adapter_id": "demo-remote-adapter",
+  "name": "Demo Remote Adapter (Python)",
+  "type": "generic",
+  "version": "1.0.0",
+  "sdk_version": "1.0",
+  "language": "",
+  "capability_level": "L1",
+  "capabilities": ["program_discovery", "parameter_discovery"],
+  "supported_program_types": ["cli"],
+  "supported_languages": [],
+  "runtime_requirements": {
+    "supported_os": ["linux", "darwin"],
+    "supported_architectures": ["amd64", "arm64"],
+    "tools": ["python3"]
+  },
+  "permission_manifest": {
+    "allowed_operations": ["discover", "inspect", "health_check", "collect_metrics"],
+    "network_access": "none",
+    "allowed_hosts": [],
+    "filesystem": {
+      "read_only": [],
+      "read_write": [],
+      "deny": []
+    },
+    "allow_shell": false,
+    "resource_limits": {
+      "memory_mb": 256,
+      "cpu_cores": 1,
+      "timeout_seconds": 30
+    }
+  },
+  "entrypoint": "bin/plugin",
+  "checksum": "",
+  "capability_schemas": []
+}

@@ -134,6 +134,10 @@ type Manifest struct {
 	// DomainOperations 是领域能力操作清单（Domain Adapter 声明，P0-5）。
 	DomainOperations []DomainOperation `json:"domain_operations,omitempty"`
 
+	// PermissionManifest 是外部插件权限清单（P2 权限强制，§13.4）。
+	// 内置插件恒为 nil；非 nil 即「外部」判别位，走远程加载路径。
+	PermissionManifest *PermissionManifest `json:"permission_manifest,omitempty"`
+
 	// ParameterSchemas 是参数 Schema（P2-01 的 Parameter Schema）。
 	ParameterSchemas []ParameterSchema `json:"parameter_schemas,omitempty"`
 	// MetricSchemas 是指标 Schema（P2-01 的 Metric Schema）。

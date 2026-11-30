@@ -7,6 +7,9 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,15 +18,19 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/bootstrap"
+	"rsi-platform/internal/adapter/remote"
 	"rsi-platform/internal/artifact"
 	"rsi-platform/internal/codingagent"
 	"rsi-platform/internal/controlplane"
@@ -276,6 +283,25 @@ func main() {
 	var adminSvc *controlplane.AdminService
 	if repo != nil {
 		adminSvc = controlplane.NewAdminService(repo)
+	}
+
+	// P2：外部插件加载机制（remote 唯一接线点，composition root）。
+	// 启动时从 DB ReloadPersisted 重建外部插件实例并恢复状态。
+	remoteMgr := remote.NewManager(remote.ManagerConfig{
+		ArtifactsDir: ".rsi/plugins",
+		Runtime: adapter.RuntimeInfo{
+			OS:           runtime.GOOS,
+			Architecture: runtime.GOARCH,
+			SDKVersion:   adapter.CurrentSDKVersion,
+		},
+		Audit: func(action, resource, result, detail string) {
+			if adminSvc != nil {
+				_ = adminSvc.Audit("system", action, resource, result, detail)
+			}
+		},
+	}, repo)
+	if err := remoteMgr.ReloadPersisted(areg); err != nil {
+		log.Printf("外部插件恢复失败: %v", err)
 	}
 
 	r := gin.Default()
@@ -657,12 +683,139 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"adapters": adapters})
 	})
 
-	// 启用/停用 Adapter（P1-4：先落库再改内存 + 失效 Resolve 缓存 + 审计）。
+	// 上传外部插件制品（tar.gz）→ 存受控本地路径 + 返回 sha256 + 大小（P2）。
+	api.POST("/adapters/upload", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
+		file, err := c.FormFile("file")
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少上传文件（multipart 字段 file）"})
+			return
+		}
+		src, err := file.Open()
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		defer src.Close()
+
+		dir := filepath.Join(".rsi", "plugins", "uploads")
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建上传目录失败"})
+			return
+		}
+		out, err := os.CreateTemp(dir, "upload-*.tar.gz")
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建制品文件失败"})
+			return
+		}
+		defer out.Close()
+
+		h := sha256.New()
+		n, err := io.Copy(io.MultiWriter(out, h), src)
+		if err != nil {
+			_ = os.Remove(out.Name())
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if err := out.Close(); err != nil {
+			_ = os.Remove(out.Name())
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, controlplane.UploadResult{
+			ArtifactURI: out.Name(),
+			SHA256:      hex.EncodeToString(h.Sum(nil)),
+			SizeBytes:   n,
+		})
+	})
+
+	// 注册外部插件（P2）：静态失败 400 不落库；动态失败 201 + error 状态 + error_reason 可重试。
+	api.POST("/adapters", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
+		var req controlplane.RegisterAdapterRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.AdapterID) == "" || strings.TrimSpace(req.ArtifactURI) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "adapter_id 与 artifact_uri 不能为空"})
+			return
+		}
+		mf, err := remoteMgr.Register(areg, remote.RegisterSpec{
+			AdapterID:   req.AdapterID,
+			ArtifactURI: req.ArtifactURI,
+			Status:      adapter.StatusEnabled,
+		})
+		if err != nil {
+			if mf != nil {
+				// 动态失败：已落库 + error + error_reason，可重试。
+				reg.InvalidateResolutions()
+				if adminSvc != nil {
+					_ = adminSvc.Audit("system", "adapter.register", req.AdapterID, "ERROR", err.Error())
+				}
+				c.JSON(http.StatusCreated, gin.H{
+					"adapter_id":   req.AdapterID,
+					"status":       string(adapter.StatusError),
+					"error_reason": err.Error(),
+				})
+				return
+			}
+			// 静态失败：400，不落库。
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		reg.InvalidateResolutions()
+		if adminSvc != nil {
+			_ = adminSvc.Audit("system", "adapter.register", req.AdapterID, "OK", "")
+		}
+		c.JSON(http.StatusCreated, gin.H{"adapter_id": req.AdapterID, "status": string(adapter.StatusEnabled)})
+	})
+
+	// 启用/停用 Adapter（P1-4：先落库再改内存 + 失效 Resolve 缓存 + 审计；P2：外部分支走 remote）。
 	api.POST("/adapters/:id/enable", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
-		setAdapterStatus(c, adapterSvc, reg, adminSvc, c.Param("id"), adapter.StatusEnabled, "adapter.enable")
+		id := c.Param("id")
+		if remoteMgr.IsManaged(id) {
+			// 外部插件：重新拉起 + healthz + 重算兼容性。
+			if err := remoteMgr.Retry(areg, id); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			reg.InvalidateResolutions()
+			if adminSvc != nil {
+				_ = adminSvc.Audit("system", "adapter.enable", id, "OK", "")
+			}
+			c.JSON(http.StatusOK, gin.H{"adapter_id": id, "status": string(adapter.StatusEnabled)})
+			return
+		}
+		setAdapterStatus(c, adapterSvc, reg, adminSvc, id, adapter.StatusEnabled, "adapter.enable")
 	})
 	api.POST("/adapters/:id/disable", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
-		setAdapterStatus(c, adapterSvc, reg, adminSvc, c.Param("id"), adapter.StatusDisabled, "adapter.disable")
+		id := c.Param("id")
+		if remoteMgr.IsManaged(id) {
+			// 外部插件：先终止子进程，再落库 + 内存 disabled。
+			if err := remoteMgr.Stop(id); err != nil {
+				log.Printf("停止外部插件 %s 失败: %v", id, err)
+			}
+			if err := adapterSvc.SetStatus(id, adapter.StatusDisabled); err != nil {
+				switch {
+				case errors.Is(err, adapter.ErrAdapterNotFound):
+					c.JSON(http.StatusNotFound, gin.H{"error": "未知 Adapter: " + id})
+				case errors.Is(err, controlplane.ErrDBUnavailable):
+					c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用"})
+				default:
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				}
+				return
+			}
+			reg.InvalidateResolutions()
+			if adminSvc != nil {
+				_ = adminSvc.Audit("system", "adapter.disable", id, "OK", "")
+			}
+			c.JSON(http.StatusOK, gin.H{"adapter_id": id, "status": string(adapter.StatusDisabled)})
+			return
+		}
+		setAdapterStatus(c, adapterSvc, reg, adminSvc, id, adapter.StatusDisabled, "adapter.disable")
 	})
 
 	// 审计日志（最近 limit 条）。
@@ -827,7 +980,26 @@ func main() {
 
 	addr := ":8088"
 	log.Printf("rsi-web 工作台启动于 http://127.0.0.1%s", addr)
-	if err := r.Run(addr); err != nil {
-		log.Fatalf("启动失败: %v", err)
+
+	// 优雅关停：收到 SIGINT/SIGTERM 或监听失败时，显式终止全部外部插件子进程，避免孤儿。
+	srv := &http.Server{Addr: addr, Handler: r}
+	errCh := make(chan error, 1)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			errCh <- err
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case err := <-errCh:
+		log.Printf("启动失败: %v", err)
+		remoteMgr.StopAll()
+	case <-stop:
+		log.Printf("收到关停信号，正在停止外部插件…")
+		remoteMgr.StopAll()
+		_ = srv.Shutdown(context.Background())
 	}
 }
