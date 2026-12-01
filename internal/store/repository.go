@@ -561,3 +561,17 @@ func (r *Repository) MarkWorkersOffline() error {
 		Where("status <> ?", "OFFLINE").
 		Updates(map[string]interface{}{"status": "OFFLINE", "updated_at": gorm.Expr("now()")}).Error
 }
+
+// ---- TaskEvent（Agent 事件落库 + 回放，事件时间是回放的唯一事实源）----
+
+// CreateTaskEvent 追加一条任务事件（单条 insert，由 emit 同步调用）。
+func (r *Repository) CreateTaskEvent(row *model.TaskEvent) error {
+	return r.db.Create(row).Error
+}
+
+// ListTaskEvents 返回某任务的全部历史事件（按 seq 升序，保证与运行时推送顺序一致）。
+func (r *Repository) ListTaskEvents(taskID string) ([]model.TaskEvent, error) {
+	var list []model.TaskEvent
+	err := r.db.Where("task_id = ?", taskID).Order("seq ASC").Find(&list).Error
+	return list, err
+}

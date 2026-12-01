@@ -61,6 +61,7 @@ var allModels = []interface{}{
 	&model.Knowledge{},
 	&model.ArtifactRecord{},
 	&model.WorkerRecord{},
+	&model.TaskEvent{},
 }
 
 // Migrate 执行数据库迁移，创建/更新全部核心表。
@@ -76,7 +77,7 @@ func ResetDB(db *gorm.DB) error {
 		"workloads", "program_versions", "programs", "projects", "organizations",
 		"artifacts", "adapters", "adapter_registry", "adapter_capability",
 		"audit_logs", "memberships", "users", "model_profiles",
-		"knowledge_items", "artifact_index", "worker_registry",
+		"knowledge_items", "artifact_index", "worker_registry", "task_events",
 	}
 	for _, t := range tables {
 		if err := db.Exec("TRUNCATE TABLE " + t + " CASCADE").Error; err != nil {

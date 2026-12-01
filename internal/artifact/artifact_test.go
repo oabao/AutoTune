@@ -69,6 +69,29 @@ func TestList(t *testing.T) {
 	}
 }
 
+// TestListByCandidate 验证按候选 ID + 类型过滤（最终方案导出定位源码 patch）。
+func TestListByCandidate(t *testing.T) {
+	m := NewManager(t.TempDir())
+	_, _ = m.Save("source-cand-1", "cand-1", ArtifactSource, []byte("diff v1"))
+	_, _ = m.Save("source-cand-1", "cand-1", ArtifactBuildLog, []byte("log"))
+	_, _ = m.Save("exp-x", "cand-2", ArtifactSource, []byte("other"))
+
+	all := m.ListByCandidate("cand-1", "")
+	if len(all) != 2 {
+		t.Fatalf("cand-1 应有 2 个 artifact，实际 %d", len(all))
+	}
+	src := m.ListByCandidate("cand-1", ArtifactSource)
+	if len(src) != 1 {
+		t.Fatalf("cand-1 的 SOURCE 应有 1 个，实际 %d", len(src))
+	}
+	if data, err := m.Read(src[0].ID); err != nil || string(data) != "diff v1" {
+		t.Errorf("SOURCE 内容错误: %q / %v", string(data), err)
+	}
+	if len(m.ListByCandidate("missing", ArtifactSource)) != 0 {
+		t.Error("未知候选应返回空集合")
+	}
+}
+
 func TestArtifactFileOnDisk(t *testing.T) {
 	root := t.TempDir()
 	m := NewManager(root)

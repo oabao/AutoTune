@@ -182,6 +182,31 @@ export interface CreateTaskRequest {
   rounds?: number;
 }
 
+/**
+ * 最终方案（采纳候选）摘要，对应 GET /api/v1/tasks/{id}/final-config。
+ * `config` 为可直接应用的完整参数，其余字段用于卡片展示与「为何选它」的可解释性。
+ */
+export interface FinalCandidate {
+  task_id: string;
+  candidate_id: string;
+  candidate_name: string;
+  /** parameter（配置优化）| source（源码优化） */
+  candidate_type: string;
+  /** 候选状态（ACCEPTED / APPROVED / PARETO_OPTIMAL 等） */
+  status: string;
+  selection_reason: string;
+  /** 分指标相对基线改善率（正数 = 变好） */
+  improvement: Record<string, number>;
+  /** 改善率均值，无基线或指标缺失时不返回 */
+  improvement_avg?: number;
+  baseline: Record<string, number>;
+  metrics: Record<string, number>;
+  /** 是否存在可下载的源码 patch */
+  has_patch: boolean;
+  candidate_count: number;
+  config: Record<string, unknown>;
+}
+
 export interface ModelRoleInfo {
   role: string;
   base_url: string;

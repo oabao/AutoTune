@@ -414,9 +414,6 @@ func main() {
 	// 业务路由：统一 Bearer token 鉴权（不再信任 X-User-ID/X-User-Role）。
 	api := r.Group("/api/v1", controlplane.RequireAuth(signer))
 
-	// worker 控制协议（register/heartbeat/claim/result + 只读 jobs/workers 视图）。
-	controlplane.NewWorkerHandler(workerManager, dispatcher, os.Getenv("RSI_WORKER_TOKEN")).Register(api)
-
 	// 平台配置（LLM 模式与各角色模型，不含密钥）。
 	api.GET("/config", func(c *gin.Context) {
 		mode := "rule"
@@ -1038,6 +1035,16 @@ func main() {
 		}
 		c.JSON(http.StatusConflict, gin.H{"error": "任务不可取消"})
 	})
+
+	// ---- 最终方案导出（最终方案卡片：完整配置 JSON + 源码 patch 下载）----
+	// GET /api/v1/tasks/:id/final-config → 采纳候选的完整配置（Content-Disposition 附件）
+	// GET /api/v1/tasks/:id/final-patch  → 采纳候选的源码 patch 文本（Artifact SOURCE）
+	controlplane.NewFinalReportHandler(repo, artifactManager).Register(api)
+
+	// 任务 Agent 事件回放：GET /api/v1/tasks/:id/events（全量历史事件，按 seq 升序）。
+	// 与 SSE（/optimization/tasks/:id/events）互补：SSE 只推实时，回放读落库事实，
+	// 供前端「进化可视化」回放历史任务（DB 不可用时回退内存态快照）。
+	controlplane.NewTaskEventHandler(repo, runner.EventHistory).Register(api)
 
 	// 任务 Agent 事件流（SSE）。
 	api.GET("/optimization/tasks/:id/events", func(c *gin.Context) {

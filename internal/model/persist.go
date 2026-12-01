@@ -79,3 +79,41 @@ type WorkerRecord struct {
 
 // TableName 固定表名为 worker_registry。
 func (WorkerRecord) TableName() string { return "worker_registry" }
+
+// TaskEvent 是任务 Agent 事件的持久化实体（表 task_events）。
+//
+// 语义与 controlplane.AgentEvent 一一对应：一次优化任务产生的全部事件按 Seq 升序
+// 构成可回放的「事件时间线」，前端回放历史任务时读的就是这张表（而非内存态）。
+//
+// Round 表示事件所属的自回归轮次：0 表示不属于任何轮次（DISCOVERING / BASELINING /
+// ANALYZING / 源码优化等阶段），1..N 表示第 N 轮迭代产生的事件。
+// At 用 RFC3339 字符串存储，与 AgentEvent.At 的线上格式完全一致，避免时区/精度往返失真。
+type TaskEvent struct {
+	ID      string `gorm:"primaryKey" json:"id"`
+	TaskID  string `gorm:"not null;index:idx_task_events_task_seq,priority:1" json:"task_id"`
+	Seq     int    `gorm:"not null;index:idx_task_events_task_seq,priority:2" json:"seq"`
+	Round   int    `gorm:"not null;default:0" json:"round,omitempty"`
+	Role    string `gorm:"size:64;not null" json:"role"`
+	Type    string `gorm:"size:64;not null" json:"type"`
+	Stage   string `gorm:"size:64" json:"stage,omitempty"`
+	Message string `gorm:"type:text" json:"message"`
+	At      string `gorm:"size:64" json:"at"`
+}
+
+// TableName 固定表名为 task_events。
+func (TaskEvent) TableName() string { return "task_events" }
+
+// NewTaskEvent 组装一条任务事件持久化实体（ID 全局唯一，前缀 evt_）。
+func NewTaskEvent(taskID string, seq, round int, role, typ, stage, message, at string) *TaskEvent {
+	return &TaskEvent{
+		ID:      newID("evt_"),
+		TaskID:  taskID,
+		Seq:     seq,
+		Round:   round,
+		Role:    role,
+		Type:    typ,
+		Stage:   stage,
+		Message: message,
+		At:      at,
+	}
+}

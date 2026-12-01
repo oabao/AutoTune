@@ -14,6 +14,7 @@ import type {
   ComponentOpResult,
   CreateTaskRequest,
   DiscoveryReport,
+  FinalCandidate,
   KnowledgeItem,
   LoginResponse,
   Membership,
@@ -79,6 +80,57 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/**
+ * 下载类请求：携带 Authorization（浏览器发起的 <a href> 无法带 token）。
+ * 从 Content-Disposition 解析附件名，回退到 fallbackName。
+ */
+async function requestFile(path: string, fallbackName = 'download.bin'): Promise<File> {
+  const headers = new Headers();
+  const token = getToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+
+  const res = await fetch(`${BASE}${path}`, { method: 'GET', headers });
+  if (res.status === 401) {
+    handleUnauthorized();
+    throw new Error(await errorMessage(res));
+  }
+  if (!res.ok) {
+    throw new Error(await errorMessage(res));
+  }
+  const blob = await res.blob();
+  return new File([blob], filenameFrom(res.headers.get('Content-Disposition'), fallbackName), {
+    type: res.headers.get('Content-Type') ?? blob.type,
+  });
+}
+
+/** 从 Content-Disposition 解析 filename（支持 RFC 5987 的 filename*）。 */
+function filenameFrom(disposition: string | null, fallback: string): string {
+  if (!disposition) return fallback;
+  const star = /filename\*=(?:UTF-8|utf-8)''([^;]+)/.exec(disposition);
+  if (star?.[1]) {
+    try {
+      return decodeURIComponent(star[1].replace(/^"|"$/g, ''));
+    } catch {
+      // 解码失败时回退到普通 filename。
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  return plain?.[1]?.trim() || fallback;
+}
+
+/** 触发浏览器保存文件（Blob → 临时 URL → a.click）。 */
+export function saveFile(file: File): void {
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  // 延后释放，避免部分浏览器下载被中断。
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export const api = {
   /** 登录（独立请求，不触发全局 401 跳转，避免登录失败死循环）。 */
   login: async (username: string, password: string): Promise<LoginResponse> => {
@@ -135,6 +187,18 @@ export const api = {
 
   cancelTask: (taskId: string) =>
     request<{ status: string }>(`/optimization/tasks/${taskId}/cancel`, { method: 'POST' }),
+
+  /** 最终方案：采纳候选的完整配置 + 元数据（用于顶部「最终方案」卡片）。 */
+  getFinalCandidate: (taskId: string) =>
+    request<FinalCandidate>(`/tasks/${encodeURIComponent(taskId)}/final-config`),
+
+  /** 最终方案：下载 config.json（仅配置本体，可直接应用）。 */
+  downloadFinalConfig: (taskId: string) =>
+    requestFile(`/tasks/${encodeURIComponent(taskId)}/final-config?raw=1`),
+
+  /** 最终方案：下载源码 patch（.patch）。无 patch 时抛出后端错误文案。 */
+  downloadFinalPatch: (taskId: string) =>
+    requestFile(`/tasks/${encodeURIComponent(taskId)}/final-patch`),
 
   runMetaOptimize: () => request<MetaIterationResult>('/meta/optimize', { method: 'POST' }),
 
