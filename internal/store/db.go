@@ -22,6 +22,11 @@ const TestDSNControlPlane = "host=localhost user=rsi password=rsi_dev dbname=rsi
 // 与 store / controlplane 分库，避免并行测试互相 TRUNCATE。
 const TestDSNRemote = "host=localhost user=rsi password=rsi_dev dbname=rsi_test_remote port=5432 sslmode=disable"
 
+// TestDSNDomain knowledge/artifact/worker 三包 persist 测试专用库。
+// 与 store（rsi_test）分库，避免 store 包 ResetDB（TRUNCATE 全表）擦掉领域包写穿数据。
+// 三个领域包共用此库：各自只 AutoMigrate/TRUNCATE 自己关心的表（表名不重叠），互不冲突。
+const TestDSNDomain = "host=localhost user=rsi password=rsi_dev dbname=rsi_test_domain port=5432 sslmode=disable"
+
 // Open 建立 PostgreSQL 连接。
 func Open(dsn string) (*gorm.DB, error) {
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
@@ -53,6 +58,9 @@ var allModels = []interface{}{
 	&model.Membership{},
 	&model.AuditLog{},
 	&model.ModelProfile{},
+	&model.Knowledge{},
+	&model.ArtifactRecord{},
+	&model.WorkerRecord{},
 }
 
 // Migrate 执行数据库迁移，创建/更新全部核心表。
@@ -68,6 +76,7 @@ func ResetDB(db *gorm.DB) error {
 		"workloads", "program_versions", "programs", "projects", "organizations",
 		"artifacts", "adapters", "adapter_registry", "adapter_capability",
 		"audit_logs", "memberships", "users", "model_profiles",
+		"knowledge_items", "artifact_index", "worker_registry",
 	}
 	for _, t := range tables {
 		if err := db.Exec("TRUNCATE TABLE " + t + " CASCADE").Error; err != nil {

@@ -1,0 +1,58 @@
+sequenceDiagram
+    autonumber
+    participant M as main(composition root)
+    participant DB as store.Repository
+    participant KS as knowledge.Store
+    participant AM as artifact.Manager
+    participant WM as worker.Manager
+
+    Note over M,DB: 启动（Migrate 后、router.Run 前）
+    M->>DB: Open(dsn) + Migrate(allModels)
+    M->>KS: NewStore(repo)
+    M->>KS: Hydrate()
+    KS->>DB: ListKnowledge()
+    DB-->>KS: rows
+    KS->>KS: 重建 items map（DB 权威）
+    M->>AM: NewManager(dir, repo)
+    M->>AM: Hydrate()
+    AM->>DB: ListArtifactRecords()
+    DB-->>AM: rows
+    AM->>AM: 重建 artifacts map（不扫磁盘）
+    M->>WM: NewManager(ttl, repo)
+    M->>WM: Hydrate()
+    WM->>DB: MarkWorkersOffline()
+    WM->>DB: ListWorkers()
+    DB-->>WM: rows（status 已全 OFFLINE）
+    WM->>WM: 重建 workers map（强制 OFFLINE）
+    M->>WM: Register(local-worker)
+    WM->>WM: 写内存 READY
+    WM->>DB: UpsertWorker(快照, best-effort)
+    M->>M: router.Run
+
+    Note over KS,DB: 运行期：knowledge 写穿（DB 先于内存）
+    KS->>KS: Create(k) 校验 + 默认值
+    KS->>DB: UpsertKnowledge(row)
+    alt DB 失败
+        DB-->>KS: err
+        KS-->>KS: 返回 err，内存不新增
+    else 成功
+        DB-->>KS: ok
+        KS->>KS: items[id]=k
+    end
+
+    Note over AM,DB: 运行期：artifact 写穿（文件→DB→内存）
+    AM->>AM: Save: os.WriteFile(uri)
+    AM->>DB: CreateArtifactRecord(row)
+    alt DB 失败
+        DB-->>AM: err
+        AM->>AM: os.Remove(uri) 补偿
+        AM-->>AM: 返回 err，内存不新增
+    else 成功
+        DB-->>AM: ok
+        AM->>AM: artifacts[id]=art
+    end
+
+    Note over WM,DB: 运行期：worker 心跳（内存权威 + DB 快照）
+    WM->>WM: Heartbeat 更新 LastHeartbeat/status
+    WM->>DB: UpsertWorker(快照, best-effort)
+    Note over WM,DB: DB 失败仅 log，不阻断 liveness
