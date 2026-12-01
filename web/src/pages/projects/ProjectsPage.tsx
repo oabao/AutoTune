@@ -6,7 +6,7 @@ import { api } from '../../api/client';
 import StatusTag from '../../components/StatusTag';
 import { PlusOutlined, ExperimentOutlined, EditOutlined, DeleteOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import type { Program, ProgramVersionInfo, UpsertProgramRequest } from '../../api/types';
-import ProgramFormDrawer, { summarizeEnvironments } from './ProgramFormDrawer';
+import ProgramFormDrawer, { summarizeEnvironments, summarizeLoadMatrix } from './ProgramFormDrawer';
 
 const { Text } = Typography;
 
@@ -196,6 +196,21 @@ export default function ProjectsPage() {
               </Tag>
             ))}
           </Space>
+        );
+      },
+    },
+    {
+      title: '负载矩阵',
+      key: 'matrix',
+      width: 150,
+      render: (_: unknown, p: Program) => {
+        const caseCount = p.load_matrix?.cases?.length ?? 0;
+        if (caseCount === 0) return <Text type="secondary">—</Text>;
+        const worstCase = (p.load_matrix?.evaluation ?? 'weighted_mean') === 'worst_case';
+        return (
+          <Tag color={worstCase ? 'volcano' : 'cyan'} style={{ marginInlineEnd: 0, fontSize: 11 }}>
+            {summarizeLoadMatrix(p.load_matrix)}
+          </Tag>
         );
       },
     },

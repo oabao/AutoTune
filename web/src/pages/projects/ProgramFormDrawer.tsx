@@ -9,18 +9,28 @@ import {
   Form,
   Input,
   InputNumber,
+  Radio,
   Row,
   Select,
   Space,
+  Switch,
+  Table,
   Tag,
   Typography,
+  message,
 } from 'antd';
+import type { FormInstance } from 'antd';
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import type {
   AdapterInfo,
   BuildSpec,
   EnvironmentKind,
   EnvironmentNetwork,
+  LoadCase,
+  LoadDimension,
+  LoadEvalMethod,
+  LoadMatrix,
+  LoadMatrixStrategy,
   Program,
   ProgramEnvironment,
   ProgramEnvironments,
@@ -72,6 +82,24 @@ const MINIMIZE_OPTIONS = [
   { value: 'alloc_bytes', label: 'alloc_bytes（内存分配量）' },
 ];
 
+/** 负载矩阵：默认用例上限、上限的输入上限与权重校验容差（与后端一致）。 */
+const DEFAULT_MAX_CASES = 16;
+const MAX_CASES_LIMIT = 10000;
+const WEIGHT_TOLERANCE = 0.01;
+/** 组合数展示上限，避免维度过多时出现无意义的大数。 */
+const CASE_COUNT_PREVIEW_CAP = 1000000;
+
+const MATRIX_STRATEGY_OPTIONS: { value: LoadMatrixStrategy; label: string; hint: string }[] = [
+  { value: 'cartesian', label: '穷举 cartesian', hint: '按标记参与穷举的维度做笛卡尔积，覆盖全部组合' },
+  { value: 'sampling', label: '采样 sampling', hint: '从全部组合中均匀挑 max_cases 个，控制压测规模' },
+  { value: 'explicit', label: '手工指定 explicit', hint: '自己列出每个场景的维度取值与权重' },
+];
+
+const MATRIX_EVAL_OPTIONS: { value: LoadEvalMethod; label: string; hint: string }[] = [
+  { value: 'weighted_mean', label: '加权平均 weighted_mean', hint: '各场景按权重综合，看整体表现' },
+  { value: 'worst_case', label: '最差场景 worst_case', hint: '只看最差的那个场景，评估更保守' },
+];
+
 /** docker 环境的默认资源限制（与后端默认值保持一致）。 */
 const DEFAULT_DOCKER_WORKDIR = '/rsi/work';
 const DEFAULT_CPU_LIMIT = 4;
@@ -80,6 +108,10 @@ const DEFAULT_BUILD_TIMEOUT_SECONDS = 1800;
 
 /** 未隔离提示文案（固定文案，便于前端展示与测试断言）。 */
 export const ENV_NOT_ISOLATED_TEXT = '压测客户端与被测程序在同一环境，可能因资源竞争导致测试数据失真。建议将 client 配置为独立环境。';
+
+/** 适配器未声明负载维度时的固定提示文案（便于前端展示与测试断言）。 */
+export const LOAD_MATRIX_UNSUPPORTED_TEXT =
+  '当前适配器未声明负载维度，不支持负载矩阵。配置矩阵后该程序将只按单一负载压测。';
 
 /* -------------------------------------------------------------------------- */
 /*                                  表单类型                                   */
@@ -111,6 +143,22 @@ interface BuildSpecFormValue {
   build_timeout_seconds?: number;
 }
 
+/** 单个负载用例的表单行：所有维度取值平铺在 params 里，提交时收敛为 Record。 */
+interface LoadCaseFormValue {
+  name?: string;
+  weight?: number;
+  params?: Record<string, string>;
+}
+
+/** 负载矩阵的表单值。`enabled=false` 表示未配置，提交时不下发 load_matrix。 */
+interface LoadMatrixFormValue {
+  enabled?: boolean;
+  strategy?: LoadMatrixStrategy;
+  max_cases?: number;
+  evaluation?: LoadEvalMethod;
+  cases?: LoadCaseFormValue[];
+}
+
 /** 抽屉表单的完整值结构。 */
 export interface ProgramFormValues {
   id?: string;
@@ -128,6 +176,7 @@ export interface ProgramFormValues {
     client: EnvironmentFormValue;
   };
   build_spec: BuildSpecFormValue;
+  load_matrix?: LoadMatrixFormValue;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -232,13 +281,200 @@ function toBuildSpecRequest(spec?: BuildSpecFormValue): BuildSpec {
   return result;
 }
 
+/* ---------------------------- 负载矩阵纯函数 ---------------------------- */
+
+/**
+ * 维度有效取值：去空白 + 去重（保持声明顺序）。
+ *
+ * 与后端 `LoadDimension.EffectiveValues()` 完全一致，保证前端预估的组合数
+ * 与后端实际生成的用例数不会出现偏差。
+ */
+export function effectiveDimensionValues(dimension: LoadDimension): string[] {
+  const seen = new Set<string>();
+  const values: string[] = [];
+  for (const raw of dimension.values ?? []) {
+    const value = String(raw ?? '').trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    values.push(value);
+  }
+  return values;
+}
+
+/**
+ * 维度是否参与穷举。
+ *
+ * ⚠️ 后端 `full` 带 omitempty：值为 false 时字段不出现，因此必须按「缺省 = false」处理，
+ * 不能写成 `dimension.full !== false`（那样会把未声明当成 true）。
+ */
+export function isDimensionFull(dimension: LoadDimension): boolean {
+  return dimension.full === true;
+}
+
+/**
+ * 拆分「参与穷举」与「固定取默认值」两组维度。
+ *
+ * 与后端 `SplitLoadDimensions()` 一致：若没有任何维度标记 full，则全部维度参与穷举
+ * （否则组合只剩一个用例，失去多负载意义）。
+ */
+export function splitLoadDimensions(dimensions: LoadDimension[]): {
+  enumerated: LoadDimension[];
+  fixed: LoadDimension[];
+} {
+  const safe = dimensions ?? [];
+  const anyFull = safe.some(isDimensionFull);
+  const enumerated: LoadDimension[] = [];
+  const fixed: LoadDimension[] = [];
+  for (const dimension of safe) {
+    if (!anyFull || isDimensionFull(dimension)) {
+      enumerated.push(dimension);
+      continue;
+    }
+    fixed.push(dimension);
+  }
+  return { enumerated, fixed };
+}
+
+/** 预估穷举组合数（各参与穷举维度的有效取值数相乘）；无法预估时返回 0。 */
+export function estimateLoadCaseCount(dimensions: LoadDimension[]): number {
+  const { enumerated } = splitLoadDimensions(dimensions);
+  if (enumerated.length === 0) return 0;
+  let total = 1;
+  for (const dimension of enumerated) {
+    const count = effectiveDimensionValues(dimension).length;
+    if (count === 0) return 0;
+    total *= count;
+    if (total >= CASE_COUNT_PREVIEW_CAP) return CASE_COUNT_PREVIEW_CAP;
+  }
+  return total;
+}
+
+/** 用例权重合计（保留 4 位小数，避免浮点累加噪声）。 */
+export function sumCaseWeights(cases?: LoadCaseFormValue[]): number {
+  let total = 0;
+  for (const row of cases ?? []) {
+    const weight = row?.weight;
+    if (typeof weight === 'number' && Number.isFinite(weight)) total += weight;
+  }
+  return Math.round(total * 10000) / 10000;
+}
+
+/** 空矩阵表单值（关闭状态）。 */
+function emptyLoadMatrixFormValue(): LoadMatrixFormValue {
+  return {
+    enabled: false,
+    strategy: 'cartesian',
+    max_cases: DEFAULT_MAX_CASES,
+    evaluation: 'weighted_mean',
+    cases: [],
+  };
+}
+
+/**
+ * 后端负载矩阵 → 表单值。
+ *
+ * 未配置（字段缺失 / 空对象）时返回 `enabled=false`，提交时不会下发 load_matrix。
+ * 注意：后端按 strategy 生成用例后会**把 cases 一并落库**，因此 cartesian 配置回填时
+ * 同时存在 strategy=cartesian 与 cases，此时仍按 strategy 展示（不回退为 explicit）。
+ */
+export function toFormLoadMatrix(matrix?: LoadMatrix): LoadMatrixFormValue {
+  const base = emptyLoadMatrixFormValue();
+  if (!matrix) return base;
+
+  const cases = matrix.cases ?? [];
+  const configured = cases.length > 0 || Boolean(matrix.strategy) || typeof matrix.max_cases === 'number';
+  if (!configured) return base;
+
+  const strategy: LoadMatrixStrategy = matrix.strategy ?? (cases.length > 0 ? 'explicit' : 'cartesian');
+  return {
+    enabled: true,
+    strategy,
+    max_cases:
+      typeof matrix.max_cases === 'number' && matrix.max_cases > 0 ? Math.floor(matrix.max_cases) : DEFAULT_MAX_CASES,
+    evaluation: matrix.evaluation ?? 'weighted_mean',
+    cases: cases.map((item) => ({
+      name: item.name ?? '',
+      weight: typeof item.weight === 'number' ? item.weight : 0,
+      params: { ...(item.params ?? {}) },
+    })),
+  };
+}
+
+/** 用例名兜底：由维度取值拼成 `key=value` 形式，与后端的自动命名风格一致。 */
+function defaultCaseName(params: Record<string, string>, index: number): string {
+  const parts = Object.entries(params).map(([key, value]) => `${key}=${value}`);
+  return parts.length > 0 ? parts.join(',') : `case-${index + 1}`;
+}
+
+/**
+ * 表单值 → 提交用的负载矩阵。
+ *
+ * 返回 `undefined` 表示「未配置」：调用方必须**完全省略** load_matrix 字段，
+ * 这样未配置矩阵的请求体与历史版本逐字节一致。
+ */
+export function toLoadMatrixRequest(value?: LoadMatrixFormValue): LoadMatrix | undefined {
+  if (!value?.enabled) return undefined;
+
+  const strategy: LoadMatrixStrategy = value.strategy ?? 'cartesian';
+  const evaluation: LoadEvalMethod = value.evaluation ?? 'weighted_mean';
+  const maxCases =
+    typeof value.max_cases === 'number' && value.max_cases > 0
+      ? Math.floor(value.max_cases)
+      : DEFAULT_MAX_CASES;
+
+  if (strategy === 'explicit') {
+    const cases: LoadCase[] = (value.cases ?? []).map((row, index) => {
+      const params: Record<string, string> = {};
+      for (const [rawKey, rawValue] of Object.entries(row?.params ?? {})) {
+        const key = rawKey.trim();
+        const val = String(rawValue ?? '').trim();
+        if (key && val) params[key] = val;
+      }
+      const weight = typeof row?.weight === 'number' && Number.isFinite(row.weight) ? row.weight : 0;
+      return {
+        name: (row?.name ?? '').trim() || defaultCaseName(params, index),
+        params,
+        weight: Math.round(weight * 10000) / 10000,
+      };
+    });
+    return { strategy: 'explicit', evaluation, cases };
+  }
+
+  // cartesian / sampling：不下发 cases，交给后端按 Adapter 声明的维度生成并保存
+  return { strategy, max_cases: maxCases, evaluation };
+}
+
+/** 新增一个用例行的默认值：各维度优先取 Adapter 声明的默认值。 */
+function emptyLoadCaseFormValue(dimensions: LoadDimension[]): LoadCaseFormValue {
+  const params: Record<string, string> = {};
+  for (const dimension of dimensions) {
+    const defaultValue = (dimension.default ?? '').trim();
+    if (defaultValue) params[dimension.name] = defaultValue;
+  }
+  return { name: '', weight: 0, params };
+}
+
+/** 矩阵配置摘要（列表展示用）；未配置返回 `—`。 */
+export function summarizeLoadMatrix(matrix?: LoadMatrix): string {
+  const cases = matrix?.cases ?? [];
+  if (cases.length === 0) return '—';
+  const evaluation = matrix?.evaluation ?? 'weighted_mean';
+  return `矩阵 ${cases.length} 例 · ${evaluation === 'worst_case' ? '最差' : '加权'}`;
+}
+
 /**
  * 表单值 → 提交请求体。
  *
- * @param values    抽屉表单值
- * @param programId 编辑态的程序 ID（表单里的 ID 为只读展示）
+ * @param values     抽屉表单值
+ * @param programId  编辑态的程序 ID（表单里的 ID 为只读展示）
+ * @param dimensions 当前 Adapter 声明的负载维度；传空数组表示「不支持矩阵」，
+ *                   此时即便表单里残留旧矩阵也不会下发（避免后端 400）。
  */
-export function toUpsertRequest(values: ProgramFormValues, programId?: string): UpsertProgramRequest {
+export function toUpsertRequest(
+  values: ProgramFormValues,
+  programId?: string,
+  dimensions?: LoadDimension[],
+): UpsertProgramRequest {
   const environments: ProgramEnvironments = {};
   const build = toEnvironmentRequest(values.environments?.build);
   if (build) environments.build = build;
@@ -263,6 +499,13 @@ export function toUpsertRequest(values: ProgramFormValues, programId?: string): 
     environments,
     build_spec: toBuildSpecRequest(values.build_spec),
   };
+
+  // 负载矩阵：未启用 / Adapter 无维度时**不下发该字段**（与历史请求体保持完全一致）。
+  const matrixSupported = !dimensions || dimensions.length > 0;
+  if (matrixSupported) {
+    const loadMatrix = toLoadMatrixRequest(values.load_matrix);
+    if (loadMatrix) request.load_matrix = loadMatrix;
+  }
 
   // 新建时允许用户自定义 ID；编辑时以 URL 上的 ID 为准。
   const id = (values.id ?? '').trim() || (programId ?? '').trim();
@@ -370,6 +613,7 @@ export function buildInitialValues(program?: Program | null): ProgramFormValues 
       static_check_command: spec.static_check_command ?? '',
       build_timeout_seconds: spec.build_timeout_seconds ?? DEFAULT_BUILD_TIMEOUT_SECONDS,
     },
+    load_matrix: toFormLoadMatrix(program?.load_matrix),
   };
 }
 
@@ -406,6 +650,20 @@ export default function ProgramFormDrawer({
   const editing = Boolean(program?.id);
   const initialValues = useMemo(() => buildInitialValues(program), [program]);
 
+  /**
+   * 解析某个适配器声明的负载维度。
+   *
+   * 优先取适配器列表（GET /adapters 带 load_dimensions，切换适配器即时生效），
+   * 回退到程序详情返回的 load_dimensions（适配器列表不可用时仍能回填）。
+   */
+  const resolveLoadDimensions = (adapterId?: string): LoadDimension[] => {
+    const adapter = adapters.find((item) => item.adapter_id === adapterId);
+    if (adapter?.load_dimensions && adapter.load_dimensions.length > 0) {
+      return adapter.load_dimensions;
+    }
+    return program?.load_dimensions ?? [];
+  };
+
   const adapterOptions = useMemo(
     () =>
       adapters.map((adapter) => ({
@@ -432,7 +690,24 @@ export default function ProgramFormDrawer({
 
   const handleFinish = (values: Record<string, unknown>) => {
     const formValues = values as unknown as ProgramFormValues;
-    const body = toUpsertRequest(formValues, program?.id);
+    const matrixForm = formValues.load_matrix;
+    const dimensions = resolveLoadDimensions(form.getFieldValue('adapter_id') as string | undefined);
+
+    // 手工指定的矩阵先在本地拦一道，给出比后端 400 更直观的提示。
+    if (dimensions.length > 0 && matrixForm?.enabled && (matrixForm.strategy ?? 'cartesian') === 'explicit') {
+      const cases = matrixForm.cases ?? [];
+      if (cases.length === 0) {
+        message.error('手工指定的负载矩阵至少需要 1 个用例');
+        return;
+      }
+      const total = sumCaseWeights(cases);
+      if (Math.abs(total - 1) > WEIGHT_TOLERANCE) {
+        message.error(`用例权重之和必须为 1（当前 ${total.toFixed(2)}）`);
+        return;
+      }
+    }
+
+    const body = toUpsertRequest(formValues, program?.id, dimensions);
     // 便于联调排查请求体结构（不输出敏感环境变量以外的内容）。
     console.debug('[ProgramFormDrawer] 提交请求体', JSON.stringify(body, null, 2));
     onSubmit(body);
@@ -623,6 +898,45 @@ export default function ProgramFormDrawer({
           ]}
         />
 
+        <Form.Item
+          noStyle
+          shouldUpdate={(prev: ProgramFormValues, cur: ProgramFormValues) =>
+            prev.adapter_id !== cur.adapter_id || prev.load_matrix !== cur.load_matrix
+          }
+        >
+          {({ getFieldValue }) => {
+            // getFieldValue 直读表单 store（不依赖副作用），首帧即为回填值，避免闪烁
+            const dimensions = resolveLoadDimensions(getFieldValue('adapter_id') as string | undefined);
+            const matrix = (getFieldValue('load_matrix') as LoadMatrixFormValue | undefined) ?? {};
+            return (
+              <>
+                <SectionTitle
+                  text="负载矩阵"
+                  hint="为同一程序配置多个负载场景（并发 / 数据规模等），按维度组合穷举或采样后综合评估；不启用时按单一负载压测"
+                />
+                <Collapse
+                  size="small"
+                  style={{ marginBottom: 16 }}
+                  items={[
+                    {
+                      key: 'load-matrix',
+                      label:
+                        dimensions.length === 0
+                          ? '负载矩阵（当前适配器不支持）'
+                          : '负载矩阵（多负载场景）',
+                      // 折叠时也保持挂载：表单值需要参与提交，且预估 / 权重提示依赖实时值
+                      forceRender: true,
+                      children: (
+                        <LoadMatrixSection dimensions={dimensions} form={form} matrix={matrix} />
+                      ),
+                    },
+                  ]}
+                />
+              </>
+            );
+          }}
+        </Form.Item>
+
         <SectionTitle text="构建配置" hint="声明「怎么编译、怎么测试、怎么验证」，留空则使用适配器内置默认" />
         <Collapse
           size="small"
@@ -692,6 +1006,340 @@ function SectionTitle({ text, hint }: { text: string; hint?: string }) {
       )}
     </div>
   );
+}
+
+/** 负载矩阵面板：维度预览 + 生成策略 + 评价方式 + 用例上限 / 手工用例。 */
+function LoadMatrixSection({
+  dimensions,
+  form,
+  matrix = {},
+}: {
+  dimensions: LoadDimension[];
+  /** 表单实例：仅用于「平均分配权重」这类一次性写回操作 */
+  form: FormInstance;
+  /** 当前的 load_matrix 表单值（由外层 shouldUpdate 提供，保证实时刷新） */
+  matrix?: LoadMatrixFormValue;
+}) {
+  const { enumerated } = useMemo(() => splitLoadDimensions(dimensions), [dimensions]);
+  const estimated = useMemo(() => estimateLoadCaseCount(dimensions), [dimensions]);
+  const dimensionColumns = useMemo(() => buildDimensionColumns(enumerated), [enumerated]);
+
+  // full 在后端是 omitempty：false 时字段不出现，故只认显式的 true
+  const enabled = matrix.enabled === true;
+  const strategy: LoadMatrixStrategy = matrix.strategy ?? 'cartesian';
+  const evaluation: LoadEvalMethod = matrix.evaluation ?? 'weighted_mean';
+  const maxCases =
+    typeof matrix.max_cases === 'number' && matrix.max_cases > 0
+      ? Math.floor(matrix.max_cases)
+      : DEFAULT_MAX_CASES;
+  const cases = matrix.cases ?? [];
+  const weightSum = sumCaseWeights(cases);
+
+  // 适配器未声明维度：只提示，不展示任何矩阵配置项（也绝不因校验失败卡住提交）。
+  if (dimensions.length === 0) {
+    return (
+      <Alert
+        type="info"
+        showIcon
+        message={LOAD_MATRIX_UNSUPPORTED_TEXT}
+        description={
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            如需多负载压测，请在 Adapter Manifest 中声明 load_dimensions。
+          </Text>
+        }
+      />
+    );
+  }
+
+  const overflow = strategy === 'cartesian' && estimated > maxCases;
+  const anyFull = enumerated.some(isDimensionFull);
+
+  const previewText = (() => {
+    if (estimated <= 0) return '无法预估（存在没有有效取值的维度）';
+    if (strategy === 'sampling') {
+      return `全组合 ${estimated} 例，采样后 ${Math.min(estimated, maxCases)} 例`;
+    }
+    return `预计生成 ${estimated} 例`;
+  })();
+
+  const handleEqualizeWeights = () => {
+    const list = (form.getFieldValue(['load_matrix', 'cases']) as LoadCaseFormValue[] | undefined) ?? [];
+    if (list.length === 0) return;
+    const shared = Math.floor((1 / list.length) * 10000) / 10000;
+    const next = list.map((row, index) => ({
+      ...row,
+      // 最后一行吃掉舍入误差，保证合计恰好为 1
+      weight:
+        index === list.length - 1
+          ? Math.round((1 - shared * (list.length - 1)) * 10000) / 10000
+          : shared,
+    }));
+    form.setFieldValue(['load_matrix', 'cases'], next);
+  };
+
+  return (
+    <Space direction="vertical" size={12} style={{ width: '100%' }}>
+      {/* a) 维度预览表：只读，帮用户理解「能配什么」 */}
+      <Table<LoadDimension>
+        size="small"
+        rowKey="name"
+        pagination={false}
+        dataSource={dimensions}
+        columns={dimensionColumns}
+      />
+      {!anyFull && (
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          适配器未显式标记穷举维度，默认全部维度参与穷举。
+        </Text>
+      )}
+
+      <Form.Item
+        name={['load_matrix', 'enabled']}
+        label="启用负载矩阵"
+        valuePropName="checked"
+        style={{ marginBottom: 0 }}
+        extra="默认关闭：关闭时按单一负载压测，提交的请求体与未配置矩阵时完全一致"
+      >
+        <Switch checkedChildren="启用" unCheckedChildren="关闭" />
+      </Form.Item>
+
+      {!enabled && (
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          启用后可选择生成策略、评价方式与用例权重。
+        </Text>
+      )}
+
+      {enabled && (
+        <>
+          {/* b) 生成策略 */}
+          <Form.Item name={['load_matrix', 'strategy']} label="生成策略" style={{ marginBottom: 0 }}>
+            <Radio.Group>
+              <Space direction="vertical" size={4}>
+                {MATRIX_STRATEGY_OPTIONS.map((option) => (
+                  <Radio key={option.value} value={option.value}>
+                    <Space size={6}>
+                      <span>{option.label}</span>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {option.hint}
+                      </Text>
+                    </Space>
+                  </Radio>
+                ))}
+              </Space>
+            </Radio.Group>
+          </Form.Item>
+
+          {/* c) 评价方式 */}
+          <Form.Item name={['load_matrix', 'evaluation']} label="评价方式" style={{ marginBottom: 0 }}>
+            <Radio.Group>
+              <Space direction="vertical" size={4}>
+                {MATRIX_EVAL_OPTIONS.map((option) => (
+                  <Radio key={option.value} value={option.value}>
+                    <Space size={6}>
+                      <span>{option.label}</span>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {option.hint}
+                      </Text>
+                    </Space>
+                  </Radio>
+                ))}
+              </Space>
+            </Radio.Group>
+          </Form.Item>
+          {evaluation === 'worst_case' && (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              最差场景模式下仍会跑完全部用例，最终只取最差的那个场景作为评估结果（权重仅参与展示）。
+            </Text>
+          )}
+
+          {/* d) 用例上限 + 实时预估（穷举 / 采样） */}
+          {strategy !== 'explicit' && (
+            <>
+              <Row gutter={12} align="top">
+                <Col span={10}>
+                  <Form.Item
+                    name={['load_matrix', 'max_cases']}
+                    label="用例上限 max_cases"
+                    style={{ marginBottom: 0 }}
+                    extra="组合数超过此上限会拒绝"
+                  >
+                    <InputNumber min={1} max={MAX_CASES_LIMIT} style={{ width: '100%' }} addonAfter="例" />
+                  </Form.Item>
+                </Col>
+                <Col span={14}>
+                  <div style={{ paddingTop: 32 }}>
+                    <Text type={overflow ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
+                      {previewText}
+                    </Text>
+                  </div>
+                </Col>
+              </Row>
+              {overflow && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`组合数 ${estimated} 超过上限 ${maxCases}，请调大上限或改用采样`}
+                />
+              )}
+            </>
+          )}
+
+          {/* e) 手工指定用例 */}
+          {strategy === 'explicit' && (
+            <Space direction="vertical" size={8} style={{ width: '100%' }}>
+              <div>
+                <Text strong style={{ fontSize: 13 }}>
+                  用例清单
+                </Text>
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    每行 = 一个负载场景；未选的维度由适配器取默认值
+                  </Text>
+                </div>
+              </div>
+              <Form.List name={['load_matrix', 'cases']}>
+                {(fields, { add, remove }) => (
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    {fields.map(({ key, name, ...restField }) => (
+                      <Space key={key} align="baseline" wrap style={{ width: '100%' }}>
+                        <Form.Item {...restField} name={[name, 'name']} style={{ marginBottom: 0 }}>
+                          <Input placeholder="用例名（可留空）" style={{ width: 140 }} />
+                        </Form.Item>
+                        {dimensions.map((dimension) => (
+                          <Form.Item
+                            {...restField}
+                            key={dimension.name}
+                            name={[name, 'params', dimension.name]}
+                            style={{ marginBottom: 0 }}
+                          >
+                            <Select
+                              allowClear
+                              placeholder={dimension.label || dimension.name}
+                              style={{ width: 130 }}
+                              options={effectiveDimensionValues(dimension).map((value) => ({
+                                value,
+                                label: `${dimension.name}=${value}`,
+                              }))}
+                            />
+                          </Form.Item>
+                        ))}
+                        <Form.Item {...restField} name={[name, 'weight']} style={{ marginBottom: 0 }}>
+                          <InputNumber
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            precision={2}
+                            placeholder="权重"
+                            style={{ width: 96 }}
+                            addonAfter="权重"
+                          />
+                        </Form.Item>
+                        <MinusCircleOutlined onClick={() => remove(name)} style={{ color: '#ff4d4f' }} />
+                      </Space>
+                    ))}
+                    <Space size={12} wrap>
+                      <Button
+                        type="dashed"
+                        size="small"
+                        icon={<PlusOutlined />}
+                        onClick={() => add(emptyLoadCaseFormValue(dimensions))}
+                      >
+                        添加用例
+                      </Button>
+                      <Button size="small" onClick={handleEqualizeWeights} disabled={cases.length === 0}>
+                        平均分配权重
+                      </Button>
+                    </Space>
+                  </Space>
+                )}
+              </Form.List>
+              <Text
+                type={Math.abs(weightSum - 1) <= WEIGHT_TOLERANCE ? 'secondary' : 'danger'}
+                style={{ fontSize: 12 }}
+              >
+                权重合计 {weightSum.toFixed(2)}
+                {Math.abs(weightSum - 1) > WEIGHT_TOLERANCE ? '（必须为 1，可用「平均分配权重」一键修正）' : ''}
+              </Text>
+            </Space>
+          )}
+        </>
+      )}
+    </Space>
+  );
+}
+
+/** 维度预览表的列定义（是否参与穷举按 splitLoadDimensions 的结果判定）。 */
+function buildDimensionColumns(enumerated: LoadDimension[]) {
+  const enumeratedNames = new Set(enumerated.map((dimension) => dimension.name));
+  return [
+    {
+      title: '维度',
+      dataIndex: 'name',
+      render: (_: unknown, dimension: LoadDimension) => (
+        <Space direction="vertical" size={0}>
+          <Text strong className="mono" style={{ fontSize: 12 }}>
+            {dimension.name}
+          </Text>
+          {(dimension.label || dimension.unit) && (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              {dimension.label ?? ''}
+              {dimension.unit ? `（${dimension.unit}）` : ''}
+            </Text>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: '说明',
+      dataIndex: 'description',
+      render: (description?: string) => (
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {description || '—'}
+        </Text>
+      ),
+    },
+    {
+      title: '可选值',
+      dataIndex: 'values',
+      render: (_: unknown, dimension: LoadDimension) => {
+        const values = effectiveDimensionValues(dimension);
+        if (values.length === 0) return <Text type="secondary">—</Text>;
+        const defaultValue = (dimension.default ?? '').trim();
+        return (
+          <Space size={4} wrap>
+            {values.map((value) => (
+              <Tag
+                key={value}
+                color={value === defaultValue ? 'blue' : undefined}
+                className="mono"
+                style={{ marginInlineEnd: 0, fontSize: 11 }}
+              >
+                {value}
+              </Tag>
+            ))}
+          </Space>
+        );
+      },
+    },
+    {
+      title: '是否参与穷举',
+      key: 'full',
+      width: 130,
+      render: (_: unknown, dimension: LoadDimension) => {
+        if (enumeratedNames.has(dimension.name)) {
+          return (
+            <Tag color="green" style={{ marginInlineEnd: 0 }}>
+              参与穷举
+            </Tag>
+          );
+        }
+        const defaultValue = (dimension.default ?? '').trim();
+        return (
+          <Tag style={{ marginInlineEnd: 0 }}>固定 {defaultValue || '默认值'}</Tag>
+        );
+      },
+    },
+  ];
 }
 
 /** 单个环境子表单：环境类型 + （docker 时的）镜像/资源/网络 + 环境变量。 */

@@ -2,6 +2,9 @@
 .rsi/secret.key
 .rsi/*.key
 
+# Vite 配置临时快照（构建时生成，不应入库）
+web/vite.config.ts.timestamp-*.mjs
+
 # 运行时产物（Artifact 存储）
 .rsi/artifacts/
 .rsi/plugins/
