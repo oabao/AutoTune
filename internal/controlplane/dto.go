@@ -117,8 +117,13 @@ type Report struct {
 }
 
 // AgentEvent 是推送到前端的实时事件。
+//
+// Round 是事件所属的自回归轮次：0 表示「不属于任何轮次」（DISCOVERING / BASELINING /
+// ANALYZING / 源码优化等阶段），1..N 表示第 N 轮迭代产生的事件，供前端按轮次分组、
+// 画出「每轮指标演进」的时间轴。
 type AgentEvent struct {
 	Seq     int    `json:"seq"`
+	Round   int    `json:"round,omitempty"`
 	Role    string `json:"role"`
 	Type    string `json:"type"`
 	Stage   string `json:"stage,omitempty"`

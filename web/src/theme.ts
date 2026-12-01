@@ -88,6 +88,7 @@ export const statusColorMap: Record<string, string> = {
   BENCHMARKING: '#3b82f6',
   EVALUATED: '#2dd4bf',
   APPROVED: '#22c55e',
+  ACCEPTED: '#22c55e',
   REJECTED: '#ef4444',
   PARETO_OPTIMAL: '#22c55e',
   VALID: '#2dd4bf',

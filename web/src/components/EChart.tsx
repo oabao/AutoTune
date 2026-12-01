@@ -1,17 +1,21 @@
 import { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
-import type { EChartsOption } from 'echarts';
+import { echarts, type EChartsInstance, type EChartsOption } from './echartsSetup';
 
 interface Props {
   option: EChartsOption;
   height?: number | string;
-  onReady?: (instance: echarts.ECharts) => void;
+  onReady?: (instance: EChartsInstance) => void;
 }
 
-/** 轻量 ECharts 封装：深色主题 + 自动 resize + 实例回收。 */
+/**
+ * 轻量 ECharts 封装：深色主题 + 自动 resize + 实例回收。
+ *
+ * 注意：这里从 `./echartsSetup` 引入，而不是 `echarts` 全量包。
+ * 全量包会让每个用到图表的页面都背上 ~1MB 的运行时，按需注册后只保留用到的图表类型。
+ */
 export default function EChart({ option, height = 280, onReady }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<echarts.ECharts | null>(null);
+  const chartRef = useRef<EChartsInstance | null>(null);
 
   useEffect(() => {
     if (!ref.current) return;

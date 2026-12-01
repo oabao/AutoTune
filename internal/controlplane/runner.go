@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -15,10 +16,19 @@ import (
 	"rsi-platform/internal/codingagent"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/meta"
+	"rsi-platform/internal/model"
 	"rsi-platform/internal/optimizer"
 	"rsi-platform/internal/replay"
 	"rsi-platform/internal/worker"
 )
+
+// eventStore 是任务事件落库的持久化 seam（*store.Repository / *Persister 均满足）。
+//
+// 之所以抽成接口而非直接依赖 *Persister：① 让「落库失败不影响优化任务」这条铁律
+// 可以用一个必定报错的假实现单测覆盖；② 允许未来换成批量/异步写入实现而不改 Runner。
+type eventStore interface {
+	CreateTaskEvent(row *model.TaskEvent) error
+}
 
 // eventBroker 是单任务的 Agent 事件广播（用于 SSE 实时推送）。
 type eventBroker struct {
@@ -69,6 +79,7 @@ type Runner struct {
 	dispatcher  *worker.Dispatcher  // 可选：候选评价分布式分发通道（nil=进程内）
 	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化编码环节委托）
 	recorder    *replay.Recorder    // 可选：可回放工件采集（nil 时 no-op，不阻断在线主链路）
+	eventStore  eventStore          // 可选：Agent 事件落库（nil 时仅内存态，回放 API 依赖它）
 	mu          sync.RWMutex
 	tasks       map[string]*Task
 	brokers     map[string]*eventBroker
@@ -76,16 +87,27 @@ type Runner struct {
 }
 
 // NewRunner 创建任务编排器。resolver 为 nil 或未启用时使用规则化搜索兜底；persister 为 nil 时仅内存态。
+//
+// persister 非 nil 时同时作为事件落库通道（两者是同一个 DB），保证「创建任务即有事件回放」。
 func NewRunner(reg *Registry, resolver llm.Resolver, persister *Persister, strategies *meta.Registry) *Runner {
+	var es eventStore
+	if persister != nil {
+		es = persister
+	}
 	return &Runner{
 		reg:        reg,
 		resolver:   resolver,
 		persister:  persister,
 		strategies: strategies,
+		eventStore: es,
 		tasks:      make(map[string]*Task),
 		brokers:    make(map[string]*eventBroker),
 	}
 }
+
+// SetEventStore 覆盖事件落库通道（nil = 关闭落库，仅内存态）。
+// 供 composition root 显式接线与测试注入（含故意报错的实现）使用。
+func (r *Runner) SetEventStore(s eventStore) { r.eventStore = s }
 
 // LLMEnabled 报告当前是否启用 LLM Agent 模式。
 func (r *Runner) LLMEnabled() bool { return r.resolver != nil && r.resolver.Enabled() }
@@ -232,6 +254,10 @@ func (r *Runner) Subscribe(id string) ([]AgentEvent, <-chan AgentEvent, func(), 
 }
 
 // emit 记录事件到任务历史并广播（供引擎 observer 回调与 runner 自身使用）。
+//
+// 顺序固定为「内存态 → 落库 → SSE 广播」：
+//   - 落库在广播之前，保证前端一旦看到某事件，回放 API 一定能读到它；
+//   - 落库是 best-effort（见 persistEvent），失败只记日志，不影响优化主流程。
 func (r *Runner) emit(taskID string, e AgentEvent) {
 	r.mu.Lock()
 	t := r.tasks[taskID]
@@ -249,6 +275,9 @@ func (r *Runner) emit(taskID string, e AgentEvent) {
 	t.Events = append(t.Events, e)
 	r.mu.Unlock()
 
+	// 落库放在锁外：DB 写不占据 Runner 的全局锁，避免拖慢并发任务的 SSE 推送。
+	r.persistEvent(taskID, e)
+
 	if b, ok := func() (*eventBroker, bool) {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
@@ -259,10 +288,40 @@ func (r *Runner) emit(taskID string, e AgentEvent) {
 	}
 }
 
-// observer 把引擎事件桥接到 Runner 事件通道。
+// persistEvent 把一条事件写入事件表（best-effort）。
+//
+// 落库策略：同步单条 insert。理由见 docs 与回报说明——单任务事件量在数十到数百条量级，
+// 单条 insert 相对秒级的 benchmark 可忽略；同步写入换来「事件顺序确定 + 进程退出不丢事件 +
+// 回放读取零延迟」，且天然规避异步队列的 goroutine 泄漏与关停 flush 问题。
+// 唯一代价是 DB 抖动会给 emit 带来毫秒级延迟，故必须保证失败不向上抛。
+func (r *Runner) persistEvent(taskID string, e AgentEvent) {
+	if r.eventStore == nil {
+		return
+	}
+	row := model.NewTaskEvent(taskID, e.Seq, e.Round, e.Role, e.Type, e.Stage, e.Message, e.At)
+	if err := r.eventStore.CreateTaskEvent(row); err != nil {
+		// 绝不因事件丢失而让优化任务失败：仅记日志，继续推 SSE。
+		log.Printf("警告：任务 %s 事件 seq=%d 落库失败（不影响优化主流程）: %v", taskID, e.Seq, err)
+	}
+}
+
+// EventHistory 返回内存态任务的事件快照（按 seq 升序）。
+//
+// 供回放 API 在 DB 不可用（或事件尚未落库）时兜底；第二个返回值表示任务是否在内存中。
+func (r *Runner) EventHistory(taskID string) ([]AgentEvent, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	t, ok := r.tasks[taskID]
+	if !ok {
+		return nil, false
+	}
+	return append([]AgentEvent(nil), t.Events...), true
+}
+
+// observer 把引擎事件桥接到 Runner 事件通道（Round 透传，0 表示非轮次阶段）。
 func (r *Runner) observer(taskID string) optimizer.Observer {
 	return func(ev optimizer.Event) {
-		r.emit(taskID, AgentEvent{Role: ev.Role, Type: ev.Type, Stage: ev.Stage, Message: ev.Message})
+		r.emit(taskID, AgentEvent{Role: ev.Role, Type: ev.Type, Stage: ev.Stage, Round: ev.Round, Message: ev.Message})
 	}
 }
 

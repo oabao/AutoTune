@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Card,
   Table,
@@ -42,6 +42,18 @@ export default function TasksPage() {
     queryFn: api.listTasks,
   });
   const { data: programs } = useQuery({ queryKey: ['programs'], queryFn: api.listPrograms });
+
+  // 响应 ?status= 过滤（总览卡片点击跳转时带入）。
+  // 口径：RUNNING = 非终态；FAILED 含 CANCELLED（与总览卡「失败/取消」一致）；其余按状态精确匹配。
+  const statusFilter = params.get('status');
+  const filteredTasks = useMemo(() => {
+    const all = tasks?.tasks ?? [];
+    if (!statusFilter) return all;
+    const TERMINAL = ['COMPLETED', 'FAILED', 'CANCELLED'];
+    if (statusFilter === 'RUNNING') return all.filter((t) => !TERMINAL.includes(t.status));
+    if (statusFilter === 'FAILED') return all.filter((t) => t.status === 'FAILED' || t.status === 'CANCELLED');
+    return all.filter((t) => t.status === statusFilter);
+  }, [tasks, statusFilter]);
 
   const createMut = useMutation({
     mutationFn: api.createTask,
@@ -98,7 +110,7 @@ export default function TasksPage() {
           rowKey="task_id"
           loading={isLoading}
           columns={columns}
-          dataSource={tasks?.tasks ?? []}
+          dataSource={filteredTasks}
           pagination={{ pageSize: 20 }}
         />
       </Card>

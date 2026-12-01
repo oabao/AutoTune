@@ -153,6 +153,32 @@ func (m *Manager) ListByExperiment(experimentID string) []*Artifact {
 	return out
 }
 
+// ListByCandidate 返回某候选指定类型的 Artifact（按创建时间倒序，最新在前）。
+//
+// 用于「最终方案」导出：按候选 ID 定位 SOURCE 类型的源码 patch（D04 §17.1）。
+// typ 为空串时返回该候选的全部类型。
+func (m *Manager) ListByCandidate(candidateID string, typ ArtifactType) []*Artifact {
+	m.mu.RLock()
+	out := make([]*Artifact, 0, 4)
+	for _, a := range m.artifacts {
+		if a.CandidateID != candidateID {
+			continue
+		}
+		if typ != "" && a.Type != typ {
+			continue
+		}
+		out = append(out, a)
+	}
+	m.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID > out[j].ID // 同刻创建时按 ID 倒序，保证确定性
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
+
 // Read 从存储读回 Artifact 内容。
 func (m *Manager) Read(artifactID string) ([]byte, error) {
 	m.mu.RLock()

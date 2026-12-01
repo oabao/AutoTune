@@ -107,6 +107,14 @@ func (p *Persister) SaveTaskResult(taskID string, baseline, improvement map[stri
 	return p.repo.SaveTaskResult(taskID, metricsToAny(baseline), metricsToAny(improvement), hypothesis)
 }
 
+// CreateTaskEvent 落库一条任务事件（Agent 事件流写穿，供回放 API 读取）。
+//
+// 满足 controlplane.eventStore 接口：Runner.emit 在推 SSE 前调用它。
+// 调用方（emit）按 best-effort 处理返回值，落库失败不会让优化任务失败。
+func (p *Persister) CreateTaskEvent(row *model.TaskEvent) error {
+	return p.repo.CreateTaskEvent(row)
+}
+
 // SaveOutcome 落库任务产物：每个候选 → Candidate + Evaluation（对齐《核心数据模型》§4.4/§5.3）。
 func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
 	for _, ec := range report.Candidates {

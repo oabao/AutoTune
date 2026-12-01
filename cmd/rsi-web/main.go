@@ -110,6 +110,41 @@ func sseWrite(w io.Writer, v interface{}) {
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
 }
 
+// serveTaskEventBacklog 为「不在内存运行态」的任务回放落库事件，然后正常结束响应。
+//
+// 用途：SSE 路由在 runner.Subscribe 失败时的一条 200 兜底通道。
+// 之所以不直接 404：任务是否存在于数据库与它是否正在本进程运行是两件事，
+// 对历史任务订阅 SSE 本来就应该「拿到完整历史后自然结束」，而不是报错。
+//
+// 返回值：true = 已写出 200 响应（调用方不要再写）；false = 任务确实不存在（调用方返回 404）。
+func serveTaskEventBacklog(c *gin.Context, repo *store.Repository, taskID string) bool {
+	if repo == nil {
+		return false
+	}
+	rows, err := repo.ListTaskEvents(taskID)
+	if err != nil {
+		log.Printf("警告：任务 %s 事件回放读取失败: %v", taskID, err)
+		return false
+	}
+	if len(rows) == 0 {
+		// 无事件时仍需区分「任务存在但尚无事件」与「任务不存在」。
+		if _, taskErr := repo.GetTask(taskID); taskErr != nil {
+			return false
+		}
+	}
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.Header().Set("X-Accel-Buffering", "no")
+	c.Status(http.StatusOK)
+	for _, row := range rows {
+		sseWrite(c.Writer, row)
+	}
+	c.Writer.Flush()
+	return true
+}
+
 // initData 初始化数据库与模型网关（DEC-009 + 任务落库）。
 //
 // 返回 repo（用于任务/产物落库，DB 不可用时为 nil）、gw（模型路由，DB 不可用时回退内存态）、mgw（管理接口，DB 不可用时为 nil）。
@@ -413,9 +448,6 @@ func main() {
 
 	// 业务路由：统一 Bearer token 鉴权（不再信任 X-User-ID/X-User-Role）。
 	api := r.Group("/api/v1", controlplane.RequireAuth(signer))
-
-	// worker 控制协议（register/heartbeat/claim/result + 只读 jobs/workers 视图）。
-	controlplane.NewWorkerHandler(workerManager, dispatcher, os.Getenv("RSI_WORKER_TOKEN")).Register(api)
 
 	// 平台配置（LLM 模式与各角色模型，不含密钥）。
 	api.GET("/config", func(c *gin.Context) {
@@ -1039,11 +1071,30 @@ func main() {
 		c.JSON(http.StatusConflict, gin.H{"error": "任务不可取消"})
 	})
 
+	// ---- 最终方案导出（最终方案卡片：完整配置 JSON + 源码 patch 下载）----
+	// GET /api/v1/tasks/:id/final-config → 采纳候选的完整配置（Content-Disposition 附件）
+	// GET /api/v1/tasks/:id/final-patch  → 采纳候选的源码 patch 文本（Artifact SOURCE）
+	controlplane.NewFinalReportHandler(repo, artifactManager).Register(api)
+
+	// 任务 Agent 事件回放：GET /api/v1/tasks/:id/events（全量历史事件，按 seq 升序）。
+	// 与 SSE（/optimization/tasks/:id/events）互补：SSE 只推实时，回放读落库事实，
+	// 供前端「进化可视化」回放历史任务（DB 不可用时回退内存态快照）。
+	controlplane.NewTaskEventHandler(repo, runner.EventHistory).Register(api)
+
 	// 任务 Agent 事件流（SSE）。
 	api.GET("/optimization/tasks/:id/events", func(c *gin.Context) {
 		id := c.Param("id")
 		hist, ch, cancel, ok := runner.Subscribe(id)
 		if !ok {
+			// 任务不在本进程运行态（已完成 / 历史任务 / 进程重启后）。
+			//
+			// 旧实现一律 404 —— 但任务存在与否和「是否正在本进程跑」是两件事：页面对任何
+			// 非活跃任务订阅 SSE 都会拿到 404，devtools 里刷出一片红色 404，前端也容易
+			// 误判成「事件通道异常，正在重试」。这里改为：能读到落库事件就正常推完历史
+			// 再关闭连接（200），只有任务确实不存在才 404。
+			if serveTaskEventBacklog(c, repo, id) {
+				return
+			}
 			c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
 			return
 		}
@@ -1080,6 +1131,13 @@ func main() {
 			}
 		}
 	})
+
+	// 任务 Agent 事件聚合流（SSE）：GET /api/v1/optimization/events/stream?tasks=id1,id2
+	//
+	// 一条连接订阅多个任务，事件帧里带 task_id；某个任务结束只发 task-closed 帧，
+	// 不影响其它任务。大屏从「N 个任务 = N 条长连接」降到 1 条（HTTP/1.1 同域并发仅 6 条）。
+	// 原有单任务端点 /optimization/tasks/:id/events 保持不变（任务详情页仍在用）。
+	controlplane.NewAggregateEventHandler(runner).Register(api)
 
 	addr := ":8088"
 	log.Printf("rsi-web 工作台启动于 http://127.0.0.1%s", addr)

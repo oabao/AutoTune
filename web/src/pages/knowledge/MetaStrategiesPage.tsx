@@ -4,8 +4,9 @@ import { ExperimentOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { MetaIterationResult, StrategyInfo } from '../../api/types';
+import MarkdownSummary from '../../components/MarkdownSummary';
 
-const { Text, Paragraph } = Typography;
+const { Text } = Typography;
 
 const TYPE_LABEL: Record<string, string> = {
   prompt: 'Prompt 改进',
@@ -97,7 +98,7 @@ export default function MetaStrategiesPage() {
           }）`}
           description={
             <Space direction="vertical" size={4} style={{ width: '100%' }}>
-              <Paragraph style={{ margin: 0 }}>{last.rationale}</Paragraph>
+              <MarkdownSummary text={last.rationale} expandLabel="展开完整说明" summaryLines={3} />
               {last.shadow_reason && <Text type="secondary">{last.shadow_reason}</Text>}
             </Space>
           }

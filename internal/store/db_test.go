@@ -19,7 +19,7 @@ func TestMigrateCreatesAllTables(t *testing.T) {
 		"optimization_tasks", "candidates", "experiments",
 		"experiment_attempts", "evaluations", "artifacts", "adapters",
 		"users", "memberships", "audit_logs",
-		"knowledge_items", "artifact_index", "worker_registry",
+		"knowledge_items", "artifact_index", "worker_registry", "task_events",
 	}
 	for _, name := range tables {
 		if !db.Migrator().HasTable(name) {

@@ -76,10 +76,20 @@ func (r *Runner) SetCodingAgent(c *codingagent.Client) { r.codingAgent = c }
 // SetArtifactManager 注入产物管理器（源码优化的构建制品/日志/patch 归档）。
 func (r *Runner) SetArtifactManager(m *artifact.Manager) { r.artifactMgr = m }
 
-func (r *Runner) emit(role, typ, stage, msg string) {
+// emit 上报一条进度事件。
+//
+// round 是事件所属的自回归轮次：0 表示不属于任何轮次（DISCOVERING / BASELINING /
+// ANALYZING / 源码优化等阶段），1..N 表示第 N 轮迭代产生的事件。前端据此按轮次分组
+// 展示「每轮生成了什么候选、结果如何」，并画出轮次维度的指标演进。
+func (r *Runner) emit(role, typ, stage string, round int, msg string) {
 	if r.observer != nil {
-		r.observer(optimizer.Event{Role: role, Type: typ, Stage: stage, Message: msg})
+		r.observer(optimizer.Event{Role: role, Type: typ, Stage: stage, Round: round, Message: msg})
 	}
+}
+
+// emitRoundProgress 上报「第 N 轮」的进度事件（轮次透传给 emit，供前端按轮分组）。
+func (r *Runner) emitRoundProgress(round int, stage, msg string) {
+	r.emit("optimizer", "status", stage, round, msg)
 }
 
 // enabled 报告是否存在可用模型。
@@ -155,7 +165,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	defer cancel()
 
 	// 1. Planner：分析程序、制定优化计划（D02 §5.2.1）。
-	r.emit("planner", "status", "DISCOVERING", "正在分析程序并发现可调参数…")
+	r.emit("planner", "status", "DISCOVERING", 0, "正在分析程序并发现可调参数…")
 	program, err := optimizer.AnalyzeProgram(r.adapter, actx)
 	if err != nil {
 		return nil, err
@@ -167,45 +177,45 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	if len(space.Parameters) == 0 {
 		return nil, fmt.Errorf("未发现可调参数")
 	}
-	r.emit("planner", "status", "DISCOVERING", fmt.Sprintf("程序分析完成：语言=%s，发现 %d 个可调参数", program.Language, len(space.Parameters)))
+	r.emit("planner", "status", "DISCOVERING", 0, fmt.Sprintf("程序分析完成：语言=%s，发现 %d 个可调参数", program.Language, len(space.Parameters)))
 
 	plan := planStages(goal)
-	r.emit("planner", "status", "PLANNING", fmt.Sprintf("优化计划：%s", strings.Join(stageNames(plan), " → ")))
+	r.emit("planner", "status", "PLANNING", 0, fmt.Sprintf("优化计划：%s", strings.Join(stageNames(plan), " → ")))
 
 	// 2. 基线采集（Experiment Agent 执行）。
-	r.emit("experiment", "status", "BASELINING", "开始采集基线指标…")
+	r.emit("experiment", "status", "BASELINING", 0, "开始采集基线指标…")
 	baseline, err := r.runBaseline(actx)
 	if err != nil {
 		return nil, err
 	}
-	r.emit("experiment", "status", "BASELINING", fmt.Sprintf("基线采集完成：%s", formatMetrics(baseline)))
+	r.emit("experiment", "status", "BASELINING", 0, fmt.Sprintf("基线采集完成：%s", formatMetrics(baseline)))
 
 	// 3. Analyst：读基线指标，输出带证据的 Finding（D02 §5.2.2）。
-	r.emit("analyst", "status", "ANALYZING", "AI 分析基线指标，定位性能瓶颈…")
+	r.emit("analyst", "status", "ANALYZING", 0, "AI 分析基线指标，定位性能瓶颈…")
 	findings, err := r.analyze(ctx, goal, baseline, space)
 	if err != nil {
 		return nil, fmt.Errorf("Analyst 分析失败: %w", err)
 	}
 	for _, f := range findings {
-		r.emit("analyst", "finding", "ANALYZING", fmt.Sprintf("发现[%s, 置信度%.0f%%]：%s", f.Type, f.Confidence*100, f.Observation))
+		r.emit("analyst", "finding", "ANALYZING", 0, fmt.Sprintf("发现[%s, 置信度%.0f%%]：%s", f.Type, f.Confidence*100, f.Observation))
 	}
 
 	// 4. Hypothesis：把 Finding 转化为可验证假设（D02 §5.2.3）。
-	r.emit("hypothesis", "status", "ANALYZING", "AI 形成优化假设…")
+	r.emit("hypothesis", "status", "ANALYZING", 0, "AI 形成优化假设…")
 	hyps, err := r.hypothesize(ctx, goal, findings)
 	if err != nil {
 		return nil, fmt.Errorf("Hypothesis 生成失败: %w", err)
 	}
 	for _, h := range hyps {
-		r.emit("hypothesis", "hypothesis", "ANALYZING", fmt.Sprintf("假设[%s]：%s（预期 %s）", h.Confidence, h.Hypothesis, h.Expected))
+		r.emit("hypothesis", "hypothesis", "ANALYZING", 0, fmt.Sprintf("假设[%s]：%s（预期 %s）", h.Confidence, h.Hypothesis, h.Expected))
 	}
 
 	// 5. 自回归：Optimizer 生成候选 → Experiment 执行 → Evaluator 评价 → 回灌（D02 §6.2）。
 	if r.optimizerPrompt() != optimizerSystem {
-		r.emit("optimizer", "status", "OPTIMIZING", "已加载 ACTIVE 策略的 prompt（Meta-Optimizer 回灌生效）")
+		r.emit("optimizer", "status", "OPTIMIZING", 0, "已加载 ACTIVE 策略的 prompt（Meta-Optimizer 回灌生效）")
 	}
 	if alg := r.searchAlgorithm(); alg != "" {
-		r.emit("optimizer", "status", "OPTIMIZING", fmt.Sprintf("已加载 ACTIVE search_algorithm 策略：%s", alg))
+		r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf("已加载 ACTIVE search_algorithm 策略：%s", alg))
 	}
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
@@ -215,7 +225,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	if ratio := r.exploreRatio(); ratio > 0 && ratio < 1 {
 		// 探索比例：首轮粗扫描分配更多候选，其余轮均分精调（budget_allocation 回灌）。
 		firstRoundSize = maxInt(1, int(float64(goal.MaxExperiments)*ratio))
-		r.emit("optimizer", "status", "OPTIMIZING", fmt.Sprintf("已加载 ACTIVE budget_allocation 策略：探索比例 %.0f%%", ratio*100))
+		r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf("已加载 ACTIVE budget_allocation 策略：探索比例 %.0f%%", ratio*100))
 	}
 
 	for round := 1; round <= r.rounds && len(evals) < goal.MaxExperiments; round++ {
@@ -232,11 +242,11 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		if round > 1 {
 			stage = "ITERATING"
 		}
-		r.emit("optimizer", "status", stage, fmt.Sprintf("第 %d 轮：Optimizer 生成候选配置…", round))
+		r.emitRoundProgress(round, stage, fmt.Sprintf("第 %d 轮：Optimizer 生成候选配置…", round))
 
 		proposals, err := r.propose(ctx, goal, baseline, space, hyps, evals, n)
 		if err != nil {
-			r.emit("optimizer", "status", stage, fmt.Sprintf("第 %d 轮候选生成失败：%v，回退规则采样", round, err))
+			r.emit("optimizer", "status", stage, round, fmt.Sprintf("第 %d 轮候选生成失败：%v，回退规则采样", round, err))
 			proposals = r.ruleFallback(space, n)
 		}
 
@@ -252,24 +262,24 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 				continue
 			}
-			r.emit("experiment", "experiment", "EXPERIMENTING", fmt.Sprintf("执行实验：%s", formatConfig(cfg)))
+			r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("执行实验：%s", formatConfig(cfg)))
 
 			res, berr := r.runCandidate(actx, key)
 			if berr != nil {
-				r.emit("experiment", "experiment", "EXPERIMENTING", fmt.Sprintf("实验失败：%v", berr))
+				r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("实验失败：%v", berr))
 				continue
 			}
 			c := cm.Add(cfg, "")
 			ev := optimizer.Evaluate(res, baseline, goal)
 			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
-			r.emit("evaluator", "evaluation", "EVALUATING",
+			r.emit("evaluator", "evaluation", "EVALUATING", round,
 				fmt.Sprintf("候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
 		}
 	}
 
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。
 	if err := r.runSourceOptimization(ctx, goal, baseline, actx, cm, &evals); err != nil {
-		r.emit("optimizer", "status", "OPTIMIZING", "源码优化跳过: "+err.Error())
+		r.emit("optimizer", "status", "OPTIMIZING", 0, "源码优化跳过: "+err.Error())
 	}
 
 	// 6. Pareto 排序（Evaluator 层）。
@@ -286,7 +296,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		sort.SliceStable(front, func(i, j int) bool {
 			return front[i].Evaluation.Metrics[m] < front[j].Evaluation.Metrics[m]
 		})
-		r.emit("evaluator", "status", "EVALUATING", fmt.Sprintf("已加载 ACTIVE candidate_ranking 策略：按 %s 排序", m))
+		r.emit("evaluator", "status", "EVALUATING", 0, fmt.Sprintf("已加载 ACTIVE candidate_ranking 策略：按 %s 排序", m))
 	}
 	for _, f := range front {
 		f.Evaluation.Classification = optimizer.ClassParetoOptimal
@@ -594,7 +604,7 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		hotspots = []string{"parallelSum"}
 	}
 
-	r.emit("optimizer", "status", "OPTIMIZING", fmt.Sprintf("进入源码优化阶段（热点：%s，worktree 隔离执行）", strings.Join(hotspots, ", ")))
+	r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf("进入源码优化阶段（热点：%s，worktree 隔离执行）", strings.Join(hotspots, ", ")))
 
 	// 编码环节：优先委托本地 coding agent 在 worktree 副本上自主改码；
 	// 无 agent 时回退「直接调 DeepSeek 生成函数级 patch + 平台 ApplyPatch」。
@@ -602,12 +612,12 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	var agentSummary, sourceDiff string
 	if r.codingAgent != nil {
 		task := buildSourceTask(goal, baseline, hotspots, model, file)
-		r.emit("optimizer", "status", "OPTIMIZING", "委托本地 coding agent 在 worktree 副本上自主优化源码…")
+		r.emit("optimizer", "status", "OPTIMIZING", 0, "委托本地 coding agent 在 worktree 副本上自主优化源码…")
 		summary, err := r.codingAgent.OptimizeSource(ctx, root, task)
 		if err != nil {
 			return fmt.Errorf("coding agent 优化失败: %w", err)
 		}
-		r.emit("optimizer", "hypothesis", "OPTIMIZING", "coding agent 完成改码："+truncate(summary, 200))
+		r.emit("optimizer", "hypothesis", "OPTIMIZING", 0, "coding agent 完成改码："+truncate(summary, 200))
 		agentSummary = summary
 		// 计算 worktree 副本 vs 原源码的 diff，随候选持久化（D03 §6.2 Step 10 归档源码 Patch）。
 		if newBytes, err := os.ReadFile(filepath.Join(root, file)); err == nil {
@@ -618,7 +628,7 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		if err != nil {
 			return err
 		}
-		r.emit("optimizer", "hypothesis", "OPTIMIZING", fmt.Sprintf("生成源码 Patch：%s（%s）", patch.Function, patch.Rationale))
+		r.emit("optimizer", "hypothesis", "OPTIMIZING", 0, fmt.Sprintf("生成源码 Patch：%s（%s）", patch.Function, patch.Rationale))
 		if _, err := sa.ApplyPatch(&wtCtx, map[string]interface{}{"function": patch.Function, "code": patch.Code}); err != nil {
 			return fmt.Errorf("应用 Patch 失败: %w", err)
 		}
@@ -636,11 +646,11 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 			br.Dependencies = append(br.Dependencies, d.Name)
 		}
 	}
-	r.emit("experiment", "experiment", "EXPERIMENTING", formatBuildResult(br))
+	r.emit("experiment", "experiment", "EXPERIMENTING", 0, formatBuildResult(br))
 	if strings.TrimSpace(br.StaticCheck) != "" {
-		r.emit("experiment", "experiment", "EXPERIMENTING", "静态检查："+truncate(br.StaticCheck, 200))
+		r.emit("experiment", "experiment", "EXPERIMENTING", 0, "静态检查："+truncate(br.StaticCheck, 200))
 	}
-	r.emit("experiment", "experiment", "EXPERIMENTING", "源码已编译（worktree 副本），运行正确性验证…")
+	r.emit("experiment", "experiment", "EXPERIMENTING", 0, "源码已编译（worktree 副本），运行正确性验证…")
 	if res, err := sa.RunTests(&wtCtx); err != nil || res.Status != adapter.StatusSuccess {
 		return fmt.Errorf("正确性验证失败: %s", resultError(res, err))
 	}
@@ -662,7 +672,7 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	r.archiveBuildArtifacts(c.ID, br, sourceDiff)
 	ev := optimizer.Evaluate(res, baseline, goal)
 	*evals = append(*evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
-	r.emit("evaluator", "evaluation", "EVALUATING",
+	r.emit("evaluator", "evaluation", "EVALUATING", 0,
 		fmt.Sprintf("源码候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
 	return nil
 }

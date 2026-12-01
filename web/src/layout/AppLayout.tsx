@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import { Layout, Menu, Button, Space, Tag, Tooltip, Dropdown } from 'antd';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { can } from '../auth/permissions';
+import PageLoading from '../components/PageLoading';
 import {
   DashboardOutlined,
   ProjectOutlined,
@@ -23,6 +24,7 @@ import type { MenuProps } from 'antd';
 
 const { Sider, Header, Content } = Layout;
 
+// 导航分组。「大屏监控」已合并进「总览 Overview」（进化星图区块），不再单独占一个菜单项。
 const NAV_GROUPS: MenuProps['items'] = [
   {
     key: '/',
@@ -278,7 +280,10 @@ export default function AppLayout() {
           </Space>
         </Header>
         <Content style={{ overflow: 'auto', height: 'calc(100vh - 56px)' }}>
-          <Outlet />
+          {/* 路由级懒加载兜底：切换页面时保留 Sider/Header 不闪烁，只有内容区显示加载态 */}
+          <Suspense fallback={<PageLoading />}>
+            <Outlet />
+          </Suspense>
         </Content>
       </Layout>
     </Layout>
