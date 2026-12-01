@@ -32,6 +32,7 @@ import (
 	"rsi-platform/internal/adapter/bootstrap"
 	"rsi-platform/internal/adapter/remote"
 	"rsi-platform/internal/artifact"
+	"rsi-platform/internal/auth"
 	"rsi-platform/internal/codingagent"
 	"rsi-platform/internal/controlplane"
 	"rsi-platform/internal/gateway"
@@ -159,6 +160,19 @@ func isValidRole(role string) bool {
 	return false
 }
 
+// tokenTTL 读取 RSI_TOKEN_TTL（Go duration 字符串），默认 24h。
+func tokenTTL() time.Duration {
+	ttl := auth.DefaultTTL
+	if v := os.Getenv("RSI_TOKEN_TTL"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			ttl = d
+		} else {
+			log.Printf("警告：RSI_TOKEN_TTL 非法（%s），使用默认 %s", v, ttl)
+		}
+	}
+	return ttl
+}
+
 // setAdapterStatus 统一处理 Adapter 启停：落库 + 改内存 → 失效 Resolve 缓存 → 审计。
 //
 // 错误映射：不存在 → 404；DB 不可用 → 503；非法状态 → 400。
@@ -193,6 +207,16 @@ func main() {
 	repo, gw, mgw := initData()
 	if gw == nil || !gw.Enabled() {
 		log.Printf("未配置任何模型，使用规则化搜索兜底")
+	}
+
+	// 登录 token 签名器（复用 RSI_SECRET_KEY，域分离派生；production 缺 key 会启动 Fatal）。
+	signer := auth.SignerFromEnv(tokenTTL())
+
+	// 幂等 seed demo 管理员（org_demo + admin + organization_admin）。
+	if repo != nil {
+		if err := controlplane.SeedDemoAdmin(repo); err != nil {
+			log.Printf("demo 管理员 seed 失败: %v", err)
+		}
 	}
 
 	var persister *controlplane.Persister
@@ -367,10 +391,18 @@ func main() {
 		log.Printf("提示：未找到 %s，请先在 web/ 下执行 npm run build（或使用 Vite dev server）。", distIndex)
 	}
 
-	api := r.Group("/api/v1")
+	public := r.Group("/api/v1")
+
+	// 登录：唯一匿名业务端点。
+	authSvc := controlplane.NewAuthService(repo, signer)
+	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
 
 	// worker 控制协议（register/heartbeat/claim/result + 只读 jobs/workers 视图）。
-	controlplane.NewWorkerHandler(workerManager, dispatcher, os.Getenv("RSI_WORKER_TOKEN")).Register(api)
+	// worker 使用独立 X-Worker-Token 鉴权，保持挂公开组、不受业务 Bearer token 影响。
+	controlplane.NewWorkerHandler(workerManager, dispatcher, os.Getenv("RSI_WORKER_TOKEN")).Register(public)
+
+	// 业务路由：统一 Bearer token 鉴权（不再信任 X-User-ID/X-User-Role）。
+	api := r.Group("/api/v1", controlplane.RequireAuth(signer))
 
 	// 平台配置（LLM 模式与各角色模型，不含密钥）。
 	api.GET("/config", func(c *gin.Context) {
@@ -397,7 +429,7 @@ func main() {
 	})
 
 	// 新增/更新某角色模型配置（auth_token 加密存储；需管理员权限，§8.5 模型调用权限）。
-	api.PUT("/model-profiles/:role", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageModels), func(c *gin.Context) {
+	api.PUT("/model-profiles/:role", controlplane.RequirePermission(rbac.ActionManageModels), func(c *gin.Context) {
 		if mgw == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "模型配置未持久化（数据库不可用）"})
 			return
@@ -671,10 +703,11 @@ func main() {
 			return
 		}
 		var req struct {
-			Name  string `json:"name"`
-			Email string `json:"email"`
-			OrgID string `json:"org_id"`
-			Role  string `json:"role"`
+			Name     string `json:"name"`
+			Email    string `json:"email"`
+			OrgID    string `json:"org_id"`
+			Role     string `json:"role"`
+			Password string `json:"password"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -684,8 +717,8 @@ func main() {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "用户名不能为空"})
 			return
 		}
-		u, err := adminSvc.CreateUser(strings.TrimSpace(req.Name), strings.TrimSpace(req.Email),
-			strings.TrimSpace(req.OrgID), strings.TrimSpace(req.Role))
+		u, err := adminSvc.CreateUserWithPassword(strings.TrimSpace(req.Name), strings.TrimSpace(req.Email),
+			strings.TrimSpace(req.OrgID), strings.TrimSpace(req.Role), req.Password)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -731,7 +764,7 @@ func main() {
 	api.GET("/adapters/:id", controlplane.GetAdapterHandler(adapterSvc))
 
 	// 上传外部插件制品（tar.gz）→ 存受控本地路径 + 返回 sha256 + 大小（P2）。
-	api.POST("/adapters/upload", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
+	api.POST("/adapters/upload", controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
 		file, err := c.FormFile("file")
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少上传文件（multipart 字段 file）"})
@@ -789,7 +822,7 @@ func main() {
 	})
 
 	// 注册外部插件（P2）：静态失败 400 不落库；动态失败 201 + error 状态 + error_reason 可重试。
-	api.POST("/adapters", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
+	api.POST("/adapters", controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
 		var req controlplane.RegisterAdapterRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -830,7 +863,7 @@ func main() {
 	})
 
 	// 启用/停用 Adapter（P1-4：先落库再改内存 + 失效 Resolve 缓存 + 审计；P2：外部分支走 remote）。
-	api.POST("/adapters/:id/enable", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
+	api.POST("/adapters/:id/enable", controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
 		id := c.Param("id")
 		if remoteMgr.IsManaged(id) {
 			// 外部插件：重新拉起 + healthz + 重算兼容性。
@@ -847,7 +880,7 @@ func main() {
 		}
 		setAdapterStatus(c, adapterSvc, reg, adminSvc, id, adapter.StatusEnabled, "adapter.enable")
 	})
-	api.POST("/adapters/:id/disable", controlplane.RequireAuth(), controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
+	api.POST("/adapters/:id/disable", controlplane.RequirePermission(rbac.ActionManageAdapters), func(c *gin.Context) {
 		id := c.Param("id")
 		if remoteMgr.IsManaged(id) {
 			// 外部插件：先终止子进程，再落库 + 内存 disabled。

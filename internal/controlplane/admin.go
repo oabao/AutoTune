@@ -1,6 +1,8 @@
 package controlplane
 
 import (
+	"golang.org/x/crypto/bcrypt"
+
 	"rsi-platform/internal/model"
 	"rsi-platform/internal/rbac"
 	"rsi-platform/internal/store"
@@ -50,8 +52,21 @@ func (s *AdminService) CreateOrganization(name string) (*model.Organization, err
 // CreateUser 创建用户（docs 17 节权限模型）。model.NewUser 仅接受 name，email 随后补填。
 // orgID 非空时同步创建该用户在组织中的 Membership（role 为空默认 viewer）。
 func (s *AdminService) CreateUser(name, email, orgID, role string) (*model.User, error) {
+	return s.CreateUserWithPassword(name, email, orgID, role, "")
+}
+
+// CreateUserWithPassword 创建用户，并在 password 非空时用 bcrypt 存储其哈希。
+// 密码为空则创建无密码用户（存量兼容，无法登录）。
+func (s *AdminService) CreateUserWithPassword(name, email, orgID, role, password string) (*model.User, error) {
 	u := model.NewUser(name)
 	u.Email = email
+	if password != "" {
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, err
+		}
+		u.PasswordHash = string(hash)
+	}
 	if err := s.repo.Create(u); err != nil {
 		return nil, err
 	}
