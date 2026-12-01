@@ -285,6 +285,108 @@ func (r *Repository) ListAllTasks() ([]model.OptimizationTask, error) {
 	return list, err
 }
 
+// SaveTask 幂等 upsert 任务行（含状态/预算/基线/假设/改善率/错误等可变列）。
+//
+// 冲突(id)时只覆盖可变列，不覆盖 created_at，避免重复写入把创建时间刷新成「刚创建」。
+// 用于「任务快照整体落库」场景（启动恢复、手动重跑、外部补偿）。
+func (r *Repository) SaveTask(t *model.OptimizationTask) error {
+	if t == nil || t.ID == "" {
+		return errors.New("SaveTask: 任务 ID 不能为空")
+	}
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"status", "execution_mode", "strategy_version_id", "search_budget",
+			"budget_consumed", "baseline_metrics", "hypothesis", "improvement",
+			"last_error", "started_at", "completed_at", "updated_at", "version",
+		}),
+	}).Create(t).Error
+}
+
+// ListRunningTasks 返回全部非终态任务（进程重启后需要被标记为 INTERRUPTED 的候选集）。
+//
+// 终态集合见 model.TerminalTaskStatuses；用 NOT IN 而非等值匹配，避免新增中间态时漏过滤。
+func (r *Repository) ListRunningTasks() ([]*model.OptimizationTask, error) {
+	var list []model.OptimizationTask
+	err := r.db.Where("status NOT IN ?", model.TerminalTaskStatuses).
+		Order("created_at").Find(&list).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*model.OptimizationTask, 0, len(list))
+	for i := range list {
+		out = append(out, &list[i])
+	}
+	return out, nil
+}
+
+// SaveTaskProgress 更新任务的进度计数（budget_consumed），单列轻量更新。
+//
+// 仅用于「候选/实验产出」这类高频但字段少的进度落库，避免每次都写整行任务。
+func (r *Repository) SaveTaskProgress(taskID string, consumed map[string]interface{}) error {
+	if consumed == nil {
+		consumed = map[string]interface{}{}
+	}
+	return r.db.Model(&model.OptimizationTask{}).
+		Where("id = ?", taskID).
+		Updates(map[string]interface{}{
+			"budget_consumed": consumed,
+			"updated_at":      gorm.Expr("now()"),
+		}).Error
+}
+
+// MarkTaskInterrupted 把任务标记为 INTERRUPTED 并记录中断原因（写 last_error）。
+func (r *Repository) MarkTaskInterrupted(taskID, reason string) error {
+	return r.db.Model(&model.OptimizationTask{}).
+		Where("id = ?", taskID).
+		Updates(map[string]interface{}{
+			"status":       "INTERRUPTED",
+			"last_error":   reason,
+			"completed_at": time.Now().UTC(),
+			"updated_at":   gorm.Expr("now()"),
+		}).Error
+}
+
+// UpsertCandidate 幂等 upsert 候选行（冲突 id 时覆盖可变列，保留 created_at）。
+//
+// 相比 Create 更稳：任务重跑/重试时同一候选不会因主键冲突失败，也不会产生重复行。
+func (r *Repository) UpsertCandidate(c *model.Candidate) error {
+	if c == nil || c.ID == "" {
+		return errors.New("UpsertCandidate: 候选 ID 不能为空")
+	}
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"task_id", "hypothesis_id", "parent_candidate_id", "candidate_type",
+			"candidate_name", "source_revision", "source_patch_hash", "configuration",
+			"dependency_changes", "build_changes", "strategy_version_id", "status", "version",
+		}),
+	}).Create(c).Error
+}
+
+// UpsertExperiment 幂等 upsert 实验行（冲突 id 时覆盖状态与执行摘要）。
+func (r *Repository) UpsertExperiment(e *model.Experiment) error {
+	if e == nil || e.ID == "" {
+		return errors.New("UpsertExperiment: 实验 ID 不能为空")
+	}
+	if e.EnvironmentFingerprint == nil {
+		e.EnvironmentFingerprint = map[string]interface{}{}
+	}
+	if e.BenchmarkConfig == nil {
+		e.BenchmarkConfig = map[string]interface{}{}
+	}
+	if e.ExecutionSummary == nil {
+		e.ExecutionSummary = map[string]interface{}{}
+	}
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"status", "worker_pool", "environment_fingerprint", "benchmark_config",
+			"execution_summary", "started_at", "completed_at",
+		}),
+	}).Create(e).Error
+}
+
 // UpdateCandidateStatus 带乐观锁地更新候选状态。
 func (r *Repository) UpdateCandidateStatus(candidateID string, expectedVersion int64, status string) error {
 	res := r.db.Model(&model.Candidate{}).

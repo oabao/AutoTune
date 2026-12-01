@@ -1,5 +1,7 @@
 package adapter
 
+import "time"
+
 // Context 是 Adapter 调用的结构化输入（D03 §3.3 原则一：接口输入必须是结构化数据）。
 type Context struct {
 	// ProgramID 是目标程序在 RSI 中的唯一标识。
@@ -16,6 +18,50 @@ type Context struct {
 	// 用户为复杂开源项目声明「怎么编译、怎么测试、怎么验证、怎么部署」；
 	// 为 nil 时 Adapter 使用内置默认（如 demo 的 g++/javac 单文件编译）。
 	Build *BuildSpec `json:"build,omitempty"`
+	// Environments 是程序的三类执行环境（编译 / 运行 / 压测客户端，可选）。
+	// 为 nil 或对应角色为 nil 时，该角色在平台本机进程执行（6 个内置 demo 的默认路径）。
+	Environments *ProgramEnvironments `json:"environments,omitempty"`
+}
+
+// BuildEnvironment 返回编译环境（未配置返回 nil，表示本地执行）。
+func (c *Context) BuildEnvironment() *Environment {
+	if c == nil {
+		return nil
+	}
+	if c.Build != nil && c.Build.Env != nil {
+		return c.Build.Env
+	}
+	if c.Environments != nil {
+		return c.Environments.Build
+	}
+	return nil
+}
+
+// RuntimeEnvironment 返回被测程序的运行环境（未配置返回 nil，表示本地执行）。
+func (c *Context) RuntimeEnvironment() *Environment {
+	if c == nil || c.Environments == nil {
+		return nil
+	}
+	return c.Environments.Runtime
+}
+
+// ClientEnvironment 返回压测客户端环境（未配置返回 nil，表示本地执行）。
+func (c *Context) ClientEnvironment() *Environment {
+	if c == nil || c.Environments == nil {
+		return nil
+	}
+	return c.Environments.Client
+}
+
+// ValidationEnvironment 返回执行「正确性验证命令」的环境。
+//
+// 优先使用 runtime 环境（验证命令通常要运行编译产物），回退到编译环境；
+// 两者都未配置时返回 nil（本地执行）。
+func (c *Context) ValidationEnvironment() *Environment {
+	if env := c.RuntimeEnvironment(); env != nil {
+		return env
+	}
+	return c.BuildEnvironment()
 }
 
 // CorrectnessChecks 返回契约中的正确性检查项（无则返回空切片）。
@@ -43,6 +89,60 @@ type BuildSpec struct {
 	StaticCheckCmd string `json:"static_check_command,omitempty"` // 静态检查命令（shell，如 "go vet ./..." / "clang-tidy"，D03 §6.2 Step 5）
 	DeployType     string `json:"deploy_type,omitempty"`          // docker / binary / cluster
 	DeploySpec     string `json:"deploy_spec,omitempty"`          // 部署配置（JSON，如 docker-compose）
+
+	// Env 是编译环境（nil = 平台本地执行）。
+	// 复杂开源项目（如 StarRocks/Pulsar）编译依赖重，通常需要独立容器，
+	// 避免污染平台进程所在机器；编译产物落在挂载的宿主机工作目录里，可被后续步骤直接使用。
+	Env *Environment `json:"env,omitempty"`
+
+	// 以下为各类命令的执行超时（秒）；0 表示使用默认值（600s）。
+	BuildTimeoutSeconds      int `json:"build_timeout_seconds,omitempty"`
+	TestTimeoutSeconds       int `json:"test_timeout_seconds,omitempty"`
+	ValidationTimeoutSeconds int `json:"validation_timeout_seconds,omitempty"`
+
 	// Checks 是正确的多检查项契约（D06 §4.6）：每项含类型/命令/成功条件/强制门禁/失败策略。
 	Checks []CorrectnessCheck `json:"checks,omitempty"`
+}
+
+// TimeoutOrDefault 返回指定超时字段的生效值（秒），<= 0 时返回默认的 600。
+func TimeoutOrDefault(seconds int) int {
+	if seconds > 0 {
+		return seconds
+	}
+	return int(shellTimeout / time.Second)
+}
+
+// BuildTimeout 返回构建命令的生效超时（秒）。
+func (b *BuildSpec) BuildTimeout() int {
+	if b == nil {
+		return TimeoutOrDefault(0)
+	}
+	return TimeoutOrDefault(b.BuildTimeoutSeconds)
+}
+
+// TestTimeout 返回测试命令的生效超时（秒）。
+func (b *BuildSpec) TestTimeout() int {
+	if b == nil {
+		return TimeoutOrDefault(0)
+	}
+	return TimeoutOrDefault(b.TestTimeoutSeconds)
+}
+
+// ValidationTimeout 返回正确性验证命令的生效超时（秒）。
+func (b *BuildSpec) ValidationTimeout() int {
+	if b == nil {
+		return TimeoutOrDefault(0)
+	}
+	return TimeoutOrDefault(b.ValidationTimeoutSeconds)
+}
+
+// EffectiveBuildTimeout 返回 ctx 中编译命令的生效超时（秒）；ctx 或 Build 为 nil 时返回默认 600。
+//
+// 之所以需要这个函数：Adapter 允许传入 nil Context（内置 demo 路径），
+// 直接写 ctx.Build.BuildTimeout() 会因解引用 nil 指针而 panic。
+func EffectiveBuildTimeout(ctx *Context) int {
+	if ctx == nil || ctx.Build == nil {
+		return TimeoutOrDefault(0)
+	}
+	return ctx.Build.BuildTimeout()
 }

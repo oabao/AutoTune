@@ -30,6 +30,24 @@ type eventStore interface {
 	CreateTaskEvent(row *model.TaskEvent) error
 }
 
+// taskStore 是任务状态 / 进度 / 恢复的持久化 seam（*Persister 满足，测试可注入假实现）。
+//
+// 与 eventStore 分开是为了让「事件落库」与「任务台账落库」各自演进：
+// 任务台账只写状态机跃迁与候选/实验产出，事件写每一条 stream，两者频率差一个量级。
+type taskStore interface {
+	// SetTaskStatus 更新任务状态（单列轻量 UPDATE）。
+	SetTaskStatus(taskID, status string) error
+	// SaveTaskProgress 更新进度计数（budget_consumed，单列 jsonb UPDATE）。
+	SaveTaskProgress(taskID string, consumed map[string]interface{}) error
+	// ListRunningTasks 返回全部非终态任务（启动恢复用）。
+	ListRunningTasks() ([]*model.OptimizationTask, error)
+	// MarkTaskInterrupted 标记任务为 INTERRUPTED 并记录原因。
+	MarkTaskInterrupted(taskID, reason string) error
+}
+
+// interruptedReason 是服务重启后对遗留运行中任务的中断原因（写 last_error 与事件流）。
+const interruptedReason = "服务重启中断：进程退出时任务仍在运行，执行器已丢失，需要手动重跑"
+
 // eventBroker 是单任务的 Agent 事件广播（用于 SSE 实时推送）。
 type eventBroker struct {
 	mu   sync.Mutex
@@ -80,19 +98,24 @@ type Runner struct {
 	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化编码环节委托）
 	recorder    *replay.Recorder    // 可选：可回放工件采集（nil 时 no-op，不阻断在线主链路）
 	eventStore  eventStore          // 可选：Agent 事件落库（nil 时仅内存态，回放 API 依赖它）
+	taskStore   taskStore           // 可选：任务台账落库（nil 时仅内存态，启动恢复依赖它）
 	mu          sync.RWMutex
 	tasks       map[string]*Task
 	brokers     map[string]*eventBroker
+	progress    map[string]map[string]int // 任务的候选/实验/评价进度计数（按事件累加）
 	seq         int
 }
 
 // NewRunner 创建任务编排器。resolver 为 nil 或未启用时使用规则化搜索兜底；persister 为 nil 时仅内存态。
 //
-// persister 非 nil 时同时作为事件落库通道（两者是同一个 DB），保证「创建任务即有事件回放」。
+// persister 非 nil 时同时作为事件落库通道与任务台账落库通道（两者是同一个 DB），
+// 保证「创建任务即有事件回放」与「进程重启后能识别遗留运行中任务」。
 func NewRunner(reg *Registry, resolver llm.Resolver, persister *Persister, strategies *meta.Registry) *Runner {
 	var es eventStore
+	var ts taskStore
 	if persister != nil {
 		es = persister
+		ts = persister
 	}
 	return &Runner{
 		reg:        reg,
@@ -100,14 +123,20 @@ func NewRunner(reg *Registry, resolver llm.Resolver, persister *Persister, strat
 		persister:  persister,
 		strategies: strategies,
 		eventStore: es,
+		taskStore:  ts,
 		tasks:      make(map[string]*Task),
 		brokers:    make(map[string]*eventBroker),
+		progress:   make(map[string]map[string]int),
 	}
 }
 
 // SetEventStore 覆盖事件落库通道（nil = 关闭落库，仅内存态）。
 // 供 composition root 显式接线与测试注入（含故意报错的实现）使用。
 func (r *Runner) SetEventStore(s eventStore) { r.eventStore = s }
+
+// SetTaskStore 覆盖任务台账落库通道（nil = 仅内存态，启动恢复将 no-op）。
+// 供测试注入假实现与未来替换存储实现使用。
+func (r *Runner) SetTaskStore(s taskStore) { r.taskStore = s }
 
 // LLMEnabled 报告当前是否启用 LLM Agent 模式。
 func (r *Runner) LLMEnabled() bool { return r.resolver != nil && r.resolver.Enabled() }
@@ -222,17 +251,23 @@ func (r *Runner) List() []Task {
 }
 
 // Cancel 取消一个运行中的任务（尽力而为，引擎当前为同步执行，取消在下一次检查点生效）。
+//
+// 取消也必须写库：否则进程重启后该任务仍是非终态，会被恢复流程误判为「中断」。
 func (r *Runner) Cancel(id string) bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	t, ok := r.tasks[id]
 	if !ok {
+		r.mu.Unlock()
 		return false
 	}
 	if t.Status == "COMPLETED" || t.Status == "FAILED" || t.Status == "CANCELLED" {
+		r.mu.Unlock()
 		return false
 	}
 	t.Status = "CANCELLED"
+	r.mu.Unlock()
+
+	r.persistStatus(id, "CANCELLED")
 	return true
 }
 
@@ -255,9 +290,12 @@ func (r *Runner) Subscribe(id string) ([]AgentEvent, <-chan AgentEvent, func(), 
 
 // emit 记录事件到任务历史并广播（供引擎 observer 回调与 runner 自身使用）。
 //
-// 顺序固定为「内存态 → 落库 → SSE 广播」：
+// 顺序固定为「内存态 → 事件落库 → 状态/进度落库 → SSE 广播」：
 //   - 落库在广播之前，保证前端一旦看到某事件，回放 API 一定能读到它；
-//   - 落库是 best-effort（见 persistEvent），失败只记日志，不影响优化主流程。
+//   - 落库是 best-effort（见 persistEvent / persistStatus / persistProgress），
+//     失败只记日志，不影响优化主流程；
+//   - 只有「状态机跃迁」与「候选/实验/评价产出」两类事件才写任务台账，
+//     避免每条事件都写整行任务（事件量级是岗位数的十倍以上）。
 func (r *Runner) emit(taskID string, e AgentEvent) {
 	r.mu.Lock()
 	t := r.tasks[taskID]
@@ -265,6 +303,7 @@ func (r *Runner) emit(taskID string, e AgentEvent) {
 		r.mu.Unlock()
 		return
 	}
+	prevStatus := t.Status
 	e.Seq = len(t.Events) + 1
 	if e.At == "" {
 		e.At = time.Now().Format(time.RFC3339)
@@ -273,10 +312,19 @@ func (r *Runner) emit(taskID string, e AgentEvent) {
 		t.Status = e.Stage
 	}
 	t.Events = append(t.Events, e)
+	statusChanged := e.Stage != "" && e.Stage != prevStatus
+	newStatus := t.Status
+	progress := r.bumpProgressLocked(taskID, e)
 	r.mu.Unlock()
 
 	// 落库放在锁外：DB 写不占据 Runner 的全局锁，避免拖慢并发任务的 SSE 推送。
 	r.persistEvent(taskID, e)
+	if statusChanged {
+		r.persistStatus(taskID, newStatus)
+	}
+	if progress != nil {
+		r.persistProgress(taskID, progress)
+	}
 
 	if b, ok := func() (*eventBroker, bool) {
 		r.mu.RLock()
@@ -286,6 +334,67 @@ func (r *Runner) emit(taskID string, e AgentEvent) {
 	}(); ok {
 		b.publish(e)
 	}
+}
+
+// bumpProgressLocked 累加候选/实验/评价事件计数，返回待落库的进度快照。
+//
+// 调用方必须持有 r.mu 写锁。仅这三类事件返回非 nil，其余事件不产生写库。
+func (r *Runner) bumpProgressLocked(taskID string, e AgentEvent) map[string]interface{} {
+	if r.taskStore == nil {
+		return nil
+	}
+	var key string
+	switch e.Type {
+	case "candidate":
+		key = "candidate_events"
+	case "experiment":
+		key = "experiment_events"
+	case "evaluation":
+		key = "evaluation_events"
+	default:
+		return nil
+	}
+	if r.progress == nil {
+		r.progress = make(map[string]map[string]int)
+	}
+	counter := r.progress[taskID]
+	if counter == nil {
+		counter = make(map[string]int, 3)
+		r.progress[taskID] = counter
+	}
+	counter[key]++
+	out := make(map[string]interface{}, len(counter))
+	for k, v := range counter {
+		out[k] = v
+	}
+	return out
+}
+
+// persistStatus 把状态机跃迁写入任务台账（best-effort，失败只记日志）。
+func (r *Runner) persistStatus(taskID, status string) {
+	if r.taskStore == nil {
+		return
+	}
+	if err := r.taskStore.SetTaskStatus(taskID, status); err != nil {
+		log.Printf("警告：任务 %s 状态 %s 落库失败（不影响优化主流程）: %v", taskID, status, err)
+	}
+}
+
+// persistProgress 把候选/实验/评价进度计数写入任务台账（best-effort，失败只记日志）。
+func (r *Runner) persistProgress(taskID string, consumed map[string]interface{}) {
+	if r.taskStore == nil {
+		return
+	}
+	if err := r.taskStore.SaveTaskProgress(taskID, consumed); err != nil {
+		log.Printf("警告：任务 %s 进度落库失败（不影响优化主流程）: %v", taskID, err)
+	}
+}
+
+// clearProgress 释放任务的进度计数（终态后不再需要，避免长时间运行累积内存）。
+func (r *Runner) clearProgress(taskID string) {
+	r.mu.Lock()
+	delete(r.progress, taskID)
+	r.mu.Unlock()
 }
 
 // persistEvent 把一条事件写入事件表（best-effort）。
@@ -439,6 +548,7 @@ func (r *Runner) run(task *Task, req CreateTaskRequest) {
 
 	r.emit(task.TaskID, AgentEvent{Role: "evaluator", Type: "status", Stage: "COMPLETED",
 		Message: fmt.Sprintf("优化完成：%d 个候选，%d 个 Pareto 最优", len(dto.Candidates), len(dto.ParetoFront))})
+	r.clearProgress(task.TaskID)
 }
 
 // benchRunnerFunc 把闭包适配为 optimizer.BenchRunner 接口。
@@ -618,8 +728,82 @@ func (r *Runner) finish(taskID, status, errMsg string) {
 		t.FinishedAt = time.Now().Format(time.RFC3339)
 	}
 	r.mu.Unlock()
+
 	if r.persister != nil {
 		_ = r.persister.FinishTask(taskID, status)
+	} else if r.taskStore != nil {
+		// 无 Persister（仅注入 taskStore 的场景）也要保证终态落库。
+		if err := r.taskStore.SetTaskStatus(taskID, status); err != nil {
+			log.Printf("警告：任务 %s 终态 %s 落库失败（不影响优化主流程）: %v", taskID, status, err)
+		}
 	}
+	r.clearProgress(taskID)
 	r.emit(taskID, AgentEvent{Role: "planner", Type: "status", Stage: status, Message: errMsg})
+}
+
+// Recover 在进程启动时处理「上次进程退出时仍在运行」的任务。
+//
+// 背景：执行器（optimizer.Engine / agent.Runner）跑在进程内，进程退出后 goroutine 立即消失，
+// 但 DB 里的任务状态会永久停留在中间态（前端看到「永远在跑」）。因此启动时必须把
+// 全部非终态任务标记为 INTERRUPTED，并记录中断原因 + 追加一条系统事件（回放可见）。
+//
+// 本轮策略是「标记中断 + 可手动重跑」（见 Rerun）。真正的「续跑」（从 DB 恢复候选/实验、
+// 接着未完成的轮次继续）需要执行器支持检查点，属于后续增强，此处不实现。
+//
+// 单任务失败不影响其他任务：逐个尽力标记，返回首个错误供调用方告警（不阻断启动）。
+func (r *Runner) Recover(ctx context.Context) error {
+	if r.taskStore == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	list, err := r.taskStore.ListRunningTasks()
+	if err != nil {
+		return fmt.Errorf("读取未完成任务失败: %w", err)
+	}
+	if len(list) == 0 {
+		return nil
+	}
+
+	var firstErr error
+	for _, row := range list {
+		if row == nil {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := r.taskStore.MarkTaskInterrupted(row.ID, interruptedReason); err != nil {
+			log.Printf("警告：任务 %s 标记 INTERRUPTED 失败（继续处理其余任务）: %v", row.ID, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		log.Printf("任务 %s（状态 %s）已标记为 INTERRUPTED：服务重启中断", row.ID, row.Status)
+	}
+	return firstErr
+}
+
+// Rerun 用已存在任务的目标（程序 + 优化目标）重新发起一次同参数的新任务。
+//
+// 供「服务重启中断」或「任务失败」后人工一键重跑：不修改原任务行，而是创建新任务，
+// 保证原任务的事件流与结论不被覆盖（审计可追溯）。
+// 注意：Rounds / SearchStrategy 未落库，重跑使用默认轮次与策略。
+func (r *Runner) Rerun(id string) (*Task, error) {
+	old, ok := r.Get(id)
+	if !ok {
+		return nil, fmt.Errorf("未知任务: %s", id)
+	}
+	if old.ProgramID == "" {
+		return nil, fmt.Errorf("任务 %s 缺少程序信息，无法重跑", id)
+	}
+	if !r.reg.Exists(old.ProgramID) {
+		return nil, fmt.Errorf("任务 %s 的程序 %s 已不可用，无法重跑", id, old.ProgramID)
+	}
+	return r.Create(CreateTaskRequest{ProgramID: old.ProgramID, Goal: old.Goal})
 }

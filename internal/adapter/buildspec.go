@@ -2,9 +2,6 @@ package adapter
 
 import (
 	"context"
-	"fmt"
-	"os/exec"
-	"strings"
 	"time"
 )
 
@@ -20,6 +17,9 @@ const shellTimeout = 600 * time.Second
 // 用于执行用户在 BuildSpec 中声明的构建/测试/验证命令（D03 §3.3），
 // 以及正确性契约中用户声明的校验命令（D06 §4.6）。
 // 默认超时为 shellTimeout（600s），超时后强制终止子进程并返回含「超时」字样的错误。
+//
+// 该函数固定走本地执行（LocalExecutor），保持历史行为不变；
+// 需要指定程序环境（如独立容器）时请使用 RunInEnvironment / RunSpecified。
 func RunShellCommand(workDir, command string) ([]byte, error) {
 	return RunShellCommandTimeout(workDir, command, shellTimeout)
 }
@@ -29,19 +29,18 @@ func RunShellCommand(workDir, command string) ([]byte, error) {
 // timeout <= 0 时回退到默认的 shellTimeout，避免误传导致命令被立即取消。
 // workDir 为空白时使用当前进程工作目录；输出为 stdout 与 stderr 的合并结果。
 // 超时后返回 `命令执行超时（<timeout>）` 形式的错误，调用方可用字符串包含「超时」判断。
+//
+// 实现委托给 LocalExecutor，因此：
+//   - 命令非零退出时仍返回原始 *exec.ExitError（contract.go 依赖该类型断言）；
+//   - 输出仍为 stdout+stderr 合并结果。
 func RunShellCommandTimeout(workDir, command string, timeout time.Duration) ([]byte, error) {
-	if timeout <= 0 {
-		timeout = shellTimeout
+	res, err := LocalExecutor{}.Exec(context.Background(), ExecRequest{
+		WorkDir: workDir,
+		Command: command,
+		Timeout: timeout,
+	})
+	if res == nil {
+		return nil, err
 	}
-	cctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, "sh", "-c", command)
-	if strings.TrimSpace(workDir) != "" {
-		cmd.Dir = workDir
-	}
-	out, err := cmd.CombinedOutput()
-	if cctx.Err() == context.DeadlineExceeded {
-		return out, fmt.Errorf("命令执行超时（%s）: %s", timeout, strings.TrimSpace(command))
-	}
-	return out, err
+	return res.Output, err
 }

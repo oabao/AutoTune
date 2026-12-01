@@ -289,6 +289,13 @@ func main() {
 	strategies := meta.NewRegistry()
 	runner := controlplane.NewRunner(reg, gw, persister, strategies)
 
+	// 启动恢复：执行器在进程内，重启后遗留的「运行中」任务不可能自愈，
+	// 统一标记为 INTERRUPTED（并写中断原因），避免前端永久显示「运行中」。
+	// 失败仅告警、不阻断启动；用户可对中断任务手动重跑。
+	if err := runner.Recover(context.Background()); err != nil {
+		log.Printf("中断任务恢复失败（不影响启动）: %v", err)
+	}
+
 	// 本地 coding agent（源码优化「编码」环节委托 claude CLI 自主改码）。
 	// 复用 optimizer_source 角色的模型配置（DeepSeek 后端，token 已解密）。
 	if gw != nil {
