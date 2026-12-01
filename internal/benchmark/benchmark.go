@@ -88,6 +88,14 @@ func NewEngineWithRounds(rounds int) *Engine {
 	return &Engine{rounds: rounds}
 }
 
+// Rounds 返回引擎配置的采集轮次（供分布式分发 JobSpec 组装复用）。
+func (e *Engine) Rounds() int {
+	if e == nil || e.rounds <= 0 {
+		return 3
+	}
+	return e.rounds
+}
+
 // RunBenchmark 执行多轮 Benchmark，包含正确性前后检查（D04 §9.5、§11.1）。
 //
 // error 仅在基础设施错误（采集执行失败）时返回；正确性失败通过结果状态表达，不返回 error。

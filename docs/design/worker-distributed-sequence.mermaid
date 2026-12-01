@@ -1,0 +1,44 @@
+sequenceDiagram
+    autonumber
+    participant W as rsi-worker(独立进程)
+    participant S as Gin /api/v1
+    participant D as Dispatcher
+    participant M as Manager
+    participant E as Executor(sandbox+benchmark)
+    participant R as Runner(等待方)
+
+    W->>S: POST /workers/register
+    S->>M: Register(w)
+    M-->>S: OK(快照落 worker_registry)
+    S-->>W: {status:OK, lease_ttl_seconds}
+
+    loop 每 heartbeat_interval
+        W->>S: POST /workers/{id}/heartbeat
+        S->>M: Heartbeat + RenewLease(活跃lease)
+        S-->>W: {status:OK, renewed_lease_ids}
+    end
+
+    R->>D: DispatchAndWait(JobSpec) [候选评价入队]
+    D->>D: Enqueue -> PENDING 入队
+    D-->>R: 挂起等待 JobID 终端态
+
+    W->>S: POST /workers/{id}/claim
+    S->>D: Claim(worker_id)
+    D->>M: Assign(worker_id, job_id, requirements)
+    M-->>D: Lease(lease_id, expires_at)
+    D-->>S: {assigned:true, spec, lease}
+    S-->>W: spec + lease
+
+    W->>E: Executor.Run(spec)
+    E->>E: resolve adapter -> ApplyConfiguration -> RunBenchmark(sandbox)
+    E-->>W: BenchmarkResult
+
+    W->>S: POST /workers/{id}/jobs/{job_id}/result
+    S->>D: Complete(report)
+    D->>D: 校验 lease 归属 + 幂等去重
+    D->>M: ReleaseLease(lease_id)
+    D-->>R: 唤醒等待方(返回 BenchmarkResult)
+    D-->>S: {acknowledged:true}
+    S-->>W: ack
+
+    R->>R: Evaluate -> BuildReport -> SaveOutcome（既有链路）
