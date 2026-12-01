@@ -1,0 +1,47 @@
+sequenceDiagram
+    autonumber
+    participant U as User/API
+    participant R as controlplane.Runner
+    participant RC as replay.Recorder
+    participant AM as artifact.Manager
+    participant MS as controlplane.MetaService
+    participant LLM as meta.LLMStrategyOptimizer
+    participant RG as meta.Registry(共享)
+    participant EX as replay.ReplayExecutor
+    participant SE as replay.ShadowEvaluator
+
+    Note over R,AM: ① 在线优化任务完成时采集可回放工件（Runner.run 内）
+    R->>RC: Capture(CaptureSpec{初始Config深拷贝+BuildSpec+Workload+Goal+Baseline+StrategyContext})
+    RC->>AM: Save(TaskID, ArtifactReplay, payload)
+    AM-->>RC: Artifact{Hash(sha256),URI}
+    RC-->>R: *ReplayArtifact
+
+    Note over U,SE: ② 一轮 Meta 优化（影子评估 gate）
+    U->>MS: RunIteration(ctx)
+    MS->>MS: collectHistory() → []meta.TaskOutcome
+    MS->>LLM: ProposeImprovement(ctx, history)
+    LLM-->>MS: StrategyImprovement{Type,Config,Rationale}
+    MS->>RG: Register(candidate) → CANDIDATE(version=N+1)
+    alt candidate.Type == search_algorithm（P0 规则化回放）
+        MS->>RC: List() → 回放任务集（按 SourceType==binary 过滤）
+        Note over MS: P0 同步串联回放（任务集小）；P1 再异步
+        MS->>RG: Clone() → currentScope
+        MS->>RG: Clone() → candidateScope；candidateScope.Promote(candidate) 仅作用域内 ACTIVE
+        loop 每个 ReplayArtifact
+            MS->>EX: Execute(art, currentScope, adapter)
+            Note over EX: 重建Context(深拷贝+独立WorkDir) → 读ACTIVE search_algorithm → 构造searcher(grid/random+固定seed) → optimizer.Engine.Run
+            EX-->>MS: ReplayResult(curr)
+            MS->>EX: Execute(art, candidateScope, adapter)
+            EX-->>MS: ReplayResult(cand)
+        end
+        MS->>SE: Compare(currResults, candResults)
+        SE-->>MS: ComparisonResult{Passed,Reason,RegressionRate}
+        alt Passed
+            MS->>RG: Promote(id, candidate.Version)（共享注册表真正晋级）
+        else Rejected / 回放硬错误 / 剩余任务 < MinReplayTasks
+            MS->>MS: 保守不晋级：保持 CANDIDATE + 记录错误日志（不中断主流程）
+        end
+    else prompt/budget_allocation/candidate_ranking 等 LLM 类
+        MS->>MS: Promoted=false, Reason="LLM 回放未启用，需人工审批"
+    end
+    MS-->>U: MetaIterationResult
