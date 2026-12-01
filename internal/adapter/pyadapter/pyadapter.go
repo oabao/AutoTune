@@ -7,7 +7,6 @@ package pyadapter
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -88,7 +87,8 @@ func (a *Adapter) CollectProfile(ctx *adapter.Context) (*adapter.Result, error) 
 	if err != nil {
 		return adapter.NewFailedResult(err.Error()), nil
 	}
-	out, err := exec.Command(pythonBin(), "-m", "cProfile", "-s", "tottime", path, "--size", "5000000").CombinedOutput()
+	// cProfile 采集：带超时，避免采集进程 hang（toolTimeout = 120s）。
+	out, err := runTool("", nil, pythonBin(), "-m", "cProfile", "-s", "tottime", path, "--size", "5000000")
 	if err != nil {
 		return adapter.NewFailedResult("cProfile 采集失败: " + err.Error()), nil
 	}
@@ -176,7 +176,8 @@ func (a *Adapter) Build(ctx *adapter.Context) (*adapter.Result, error) {
 		return adapter.NewFailedResult(err.Error()), nil
 	}
 	start := time.Now()
-	out, berr := exec.Command(pythonBin(), "-m", "py_compile", path).CombinedOutput()
+	// 语法检查：带超时，避免 py_compile hang（toolTimeout = 120s）。
+	out, berr := runTool("", nil, pythonBin(), "-m", "py_compile", path)
 	if berr != nil {
 		return adapter.NewFailedResult("语法检查失败: " + berr.Error() + "\n" + strings.TrimSpace(string(out))), nil
 	}

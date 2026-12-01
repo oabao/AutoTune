@@ -113,20 +113,22 @@ func (a *Adapter) CollectProfile(ctx *adapter.Context) (*adapter.Result, error) 
 	}
 	dir := filepath.Dir(path)
 	bin := filepath.Join(dir, "cpp-demo-bin")
-	// -O0 编译，避免热点循环被编译器优化掉。
-	if out, err := exec.Command("g++", "-O0", "-o", bin, path).CombinedOutput(); err != nil {
+	// -O0 编译，避免热点循环被编译器优化掉（带超时，toolTimeout = 120s）。
+	if out, err := runTool("", nil, "g++", "-O0", "-o", bin, path); err != nil {
 		return adapter.NewFailedResult("编译失败: " + err.Error() + "\n" + strings.TrimSpace(string(out))), nil
 	}
 	// 后台启动（大负载让程序运行足够久，供采样）。
-	cmd := exec.Command(bin, "--rounds=200000000", "--size=100000000")
-	if err := cmd.Start(); err != nil {
+	// 保留 `cmd.Start()` 的后台语义，同时附加最长存活时间保护（programTimeout = 300s）。
+	cmd, stop, err := startTool("", nil, programTimeout, bin, "--rounds=200000000", "--size=100000000")
+	if err != nil {
 		return adapter.NewFailedResult("启动失败: " + err.Error()), nil
 	}
-	defer func() { _ = cmd.Process.Kill() }()
+	defer stop()
 
 	sampleFile := filepath.Join(dir, "sample.txt")
 	defer os.Remove(sampleFile)
-	_ = exec.Command("sample", strconv.Itoa(cmd.Process.Pid), "4", "-file", sampleFile).Run()
+	// sample 采样：带超时（toolTimeout = 120s）。
+	_, _ = runTool("", nil, "sample", strconv.Itoa(cmd.Process.Pid), "4", "-file", sampleFile)
 
 	b, err := os.ReadFile(sampleFile)
 	if err != nil {
@@ -221,8 +223,8 @@ func (a *Adapter) Build(ctx *adapter.Context) (*adapter.Result, error) {
 			return adapter.NewFailedResult(err.Error()), nil
 		}
 		bin := filepath.Join(filepath.Dir(path), "cpp-demo-bin")
-		// -Wall -Wextra 开启编译期静态告警（D03 §6.2 Step 5）。
-		out, berr := exec.Command("g++", "-O2", "-Wall", "-Wextra", "-o", bin, path).CombinedOutput()
+		// -Wall -Wextra 开启编译期静态告警（D03 §6.2 Step 5）；带超时（toolTimeout = 120s）。
+		out, berr := runTool("", nil, "g++", "-O2", "-Wall", "-Wextra", "-o", bin, path)
 		if berr != nil {
 			return adapter.NewFailedResult("编译失败: " + berr.Error() + "\n" + strings.TrimSpace(string(out))), nil
 		}
@@ -391,8 +393,8 @@ func runCppDemo(ctx *adapter.Context) (*cppResult, error) {
 		return nil, err
 	}
 	bin := filepath.Join(filepath.Dir(path), "cpp-demo-bin")
-	// 编译后运行。
-	if out, err := exec.Command("g++", "-O2", "-o", bin, path).CombinedOutput(); err != nil {
+	// 编译后运行（编译带超时，toolTimeout = 120s）。
+	if out, err := runTool("", nil, "g++", "-O2", "-o", bin, path); err != nil {
 		return nil, fmt.Errorf("编译失败: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
 	args := []string{"--rounds=5"}
@@ -401,7 +403,8 @@ func runCppDemo(ctx *adapter.Context) (*cppResult, error) {
 			args = append(args, fmt.Sprintf("--size=%v", v))
 		}
 	}
-	out, err := exec.Command(bin, args...).CombinedOutput()
+	// 运行被优化的目标程序：带超时（programTimeout = 300s），避免目标 hang 永久阻塞。
+	out, err := runToolTimeout("", nil, programTimeout, bin, args...)
 	if err != nil {
 		return nil, fmt.Errorf("运行失败: %w", err)
 	}

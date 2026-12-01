@@ -7,7 +7,6 @@ package pulsar
 
 import (
 	"fmt"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
@@ -249,7 +248,8 @@ func sequencesComplete(seqs []int, n int) bool {
 
 // restartBroker 重启 Pulsar 容器（故障注入）。
 func (a *Adapter) restartBroker() error {
-	out, err := exec.Command("docker", "restart", "pulsar").CombinedOutput()
+	// docker restart：带超时兜底（dockerTimeout = 300s），避免容器无响应时永久阻塞。
+	out, err := runTool("", nil, "docker", "restart", "pulsar")
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}

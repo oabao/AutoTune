@@ -1,6 +1,7 @@
 package goadapter
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,29 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/sourceutil"
 )
+
+// toolTimeout 是构建/分析类外部工具的默认超时（编译、pprof、vet 等）。
+// 防止工具链 hang（如 go build 阻塞在网络/编译死循环）导致永久阻塞。
+const toolTimeout = 120 * time.Second
+
+// runTool 带超时执行外部工具并返回合并输出（替代裸 exec.Command，避免永久阻塞）。
+// 超时后 ctx 取消会终止子进程；返回 err 包含超时原因。
+func runTool(dir string, env []string, name string, args ...string) ([]byte, error) {
+	cctx, cancel := context.WithTimeout(context.Background(), toolTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, name, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if env != nil {
+		cmd.Env = env
+	}
+	out, err := cmd.CombinedOutput()
+	if cctx.Err() == context.DeadlineExceeded {
+		return out, fmt.Errorf("工具 %s 执行超时（%s）", name, toolTimeout)
+	}
+	return out, err
+}
 
 // 本文件实现 SourceOptimizationAdapter（D03 §3.2，L3 源码优化能力）。
 // Go 的 L3 能力针对 examples/go-demo 源码：解析、热点定位、函数级 Patch、构建、测试。
@@ -117,18 +141,18 @@ func (g *GoAdapter) CollectProfile(ctx *adapter.Context) (*adapter.Result, error
 	_ = tmp.Close()
 	defer os.Remove(profilePath)
 
-	// 运行目标程序 benchmark 并采集 CPU profile。
-	cmd := exec.Command(commandOf(ctx), "-profile="+profilePath, "-mode=bench")
-	cmd.Env = envOf(ctx)
+	// 运行目标程序 benchmark 并采集 CPU profile（带超时，防止目标程序 hang）。
+	cmdEnv := envOf(ctx)
+	cmdDir := ""
 	if ctx != nil && strings.TrimSpace(ctx.WorkDir) != "" {
-		cmd.Dir = ctx.WorkDir
+		cmdDir = ctx.WorkDir
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := runTool(cmdDir, cmdEnv, commandOf(ctx), "-profile="+profilePath, "-mode=bench"); err != nil {
 		return adapter.NewFailedResult("profile 采集失败: " + err.Error() + "\n" + strings.TrimSpace(string(out))), nil
 	}
 
-	// 用 go tool pprof 解析 top 热点函数。
-	topOut, err := exec.Command(goBin(), "tool", "pprof", "-top", "-nodecount=10", profilePath).CombinedOutput()
+	// 用 go tool pprof 解析 top 热点函数（带超时）。
+	topOut, err := runTool("", nil, goBin(), "tool", "pprof", "-top", "-nodecount=10", profilePath)
 	if err != nil {
 		return adapter.NewFailedResult("profile 解析失败: " + err.Error()), nil
 	}
@@ -194,10 +218,7 @@ func (g *GoAdapter) Build(ctx *adapter.Context) (*adapter.Result, error) {
 	}
 	bin := filepath.Join(dir, "go-demo")
 	start := time.Now()
-	cmd := exec.Command(goBin(), "build", "-o", bin, "./examples/go-demo")
-	cmd.Dir = ctx.WorkDir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOPROXY=https://goproxy.cn,direct")
-	out, berr := cmd.CombinedOutput()
+	out, berr := runTool(ctx.WorkDir, append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOPROXY=https://goproxy.cn,direct"), goBin(), "build", "-o", bin, "./examples/go-demo")
 	if berr != nil {
 		return adapter.NewFailedResult(fmt.Sprintf("编译失败: %v\n%s", berr, strings.TrimSpace(string(out)))), nil
 	}
@@ -210,10 +231,7 @@ func (g *GoAdapter) Build(ctx *adapter.Context) (*adapter.Result, error) {
 	if ctx.Build != nil && strings.TrimSpace(ctx.Build.StaticCheckCmd) != "" {
 		scCmd = ctx.Build.StaticCheckCmd
 	}
-	vetCmd := exec.Command("sh", "-c", scCmd)
-	vetCmd.Dir = ctx.WorkDir
-	vetCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local")
-	vetOut, _ := vetCmd.CombinedOutput()
+	vetOut, _ := runTool(ctx.WorkDir, append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local"), "sh", "-c", scCmd)
 	staticCheck := strings.TrimSpace(string(vetOut))
 	// 结构化构建产物（D03 §6.2 Step 4）：制品路径 + 哈希 + 时长 + 日志 + 静态检查。
 	return &adapter.Result{

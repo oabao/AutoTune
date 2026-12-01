@@ -191,7 +191,8 @@ func runPyDemo(ctx *adapter.Context, args ...string) (*pyResult, error) {
 			cmdArgs = append(cmdArgs, "--size", fmt.Sprint(v))
 		}
 	}
-	out, err := exec.Command(pythonBin(), cmdArgs...).CombinedOutput()
+	// 运行被优化的目标程序（py-demo）：带超时，避免目标程序 hang（programTimeout = 300s）。
+	out, err := runToolTimeout("", nil, programTimeout, pythonBin(), cmdArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("执行 py-demo 失败: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
