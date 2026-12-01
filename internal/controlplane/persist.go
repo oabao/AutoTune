@@ -549,3 +549,20 @@ func metricsToAny(m map[string]float64) map[string]interface{} {
 func nowID() string {
 	return fmt.Sprintf("%d", time.Now().UnixNano())
 }
+
+// ---- MetaIteration（Meta 自动进化迭代历史）----
+
+// CreateMetaIteration 落库一条 Meta 迭代记录（供 MetaService 每轮结束时写入）。
+func (p *Persister) CreateMetaIteration(row *model.MetaIteration) error {
+	return p.repo.CreateMetaIteration(row)
+}
+
+// ListMetaIterations 返回最近的 Meta 迭代记录（按开始时间倒序，limit<=0 时取默认 20 条）。
+func (p *Persister) ListMetaIterations(limit int) ([]model.MetaIteration, error) {
+	return p.repo.ListMetaIterations(limit)
+}
+
+// GetLatestMetaIteration 返回最近一条 Meta 迭代记录（无记录返回 store.ErrNotFound）。
+func (p *Persister) GetLatestMetaIteration() (*model.MetaIteration, error) {
+	return p.repo.GetLatestMetaIteration()
+}

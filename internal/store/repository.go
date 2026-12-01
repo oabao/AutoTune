@@ -741,3 +741,32 @@ func (r *Repository) DeleteRegistryProgram(id string) error {
 	}
 	return nil
 }
+
+// ---- MetaIteration（Meta 自动进化迭代历史）----
+
+// CreateMetaIteration 新增一条 Meta 迭代记录。
+func (r *Repository) CreateMetaIteration(row *model.MetaIteration) error {
+	return r.db.Create(row).Error
+}
+
+// ListMetaIterations 返回最近的 Meta 迭代记录（按开始时间倒序，limit<=0 时取默认 20 条）。
+func (r *Repository) ListMetaIterations(limit int) ([]model.MetaIteration, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	var list []model.MetaIteration
+	err := r.db.Order("started_at DESC").Limit(limit).Find(&list).Error
+	return list, err
+}
+
+// GetLatestMetaIteration 返回最近一条 Meta 迭代记录；无记录返回 ErrNotFound。
+func (r *Repository) GetLatestMetaIteration() (*model.MetaIteration, error) {
+	var row model.MetaIteration
+	if err := r.db.Order("started_at DESC").First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &row, nil
+}

@@ -3,10 +3,13 @@ package controlplane
 import (
 	"context"
 	"fmt"
+	"log"
+	"time"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/meta"
+	"rsi-platform/internal/model"
 	"rsi-platform/internal/replay"
 )
 
@@ -59,7 +62,16 @@ type MetaIterationResult struct {
 }
 
 // RunIteration 执行一轮 Meta 优化，返回结果。
-func (s *MetaService) RunIteration(ctx context.Context) (*MetaIterationResult, error) {
+//
+// 无论成功还是失败，都会在末尾落库一条 MetaIteration 记录（trigger 由 ctx 携带，
+// 默认 manual）。写库失败只记日志，不影响主流程。
+func (s *MetaService) RunIteration(ctx context.Context) (result *MetaIterationResult, err error) {
+	startedAt := time.Now().UTC()
+	trigger := metaTriggerFromContext(ctx)
+	defer func() {
+		s.recordIteration(startedAt, trigger, result, err)
+	}()
+
 	history, err := s.collectHistory()
 	if err != nil {
 		return nil, err
@@ -73,7 +85,7 @@ func (s *MetaService) RunIteration(ctx context.Context) (*MetaIterationResult, e
 	id := string(imp.Type)
 	candidate := s.optimizer.ProposeStrategy(id, imp.Type, imp.Config)
 
-	result := &MetaIterationResult{
+	result = &MetaIterationResult{
 		HistoryCount: len(history),
 		StrategyType: string(imp.Type),
 		Rationale:    imp.Rationale,
@@ -110,6 +122,58 @@ func (s *MetaService) RunIteration(ctx context.Context) (*MetaIterationResult, e
 		result.Promoted = true
 	}
 	return result, nil
+}
+
+// HistoryCount 返回当前可用于 Meta 优化的历史任务数（供调度器做样本门禁）。
+//
+// 与 RunIteration 内部 collectHistory 同源，保证「调度器看到的样本量」与
+// 「本轮真正使用的样本量」一致。
+func (s *MetaService) HistoryCount() (int, error) {
+	history, err := s.collectHistory()
+	if err != nil {
+		return 0, err
+	}
+	return len(history), nil
+}
+
+// recordIteration 将一轮迭代结果落库（成功与失败都写；写库失败不影响主流程）。
+//
+// 这是「迭代历史可观测」的唯一写入点：仅当 persister 已装配时才写，
+// 未装配 DB 时静默跳过（保持原有纯内存行为）。
+func (s *MetaService) recordIteration(startedAt time.Time, trigger string, result *MetaIterationResult, runErr error) {
+	if s.persister == nil {
+		return
+	}
+	row := model.NewMetaIteration(trigger, startedAt)
+	row.FinishedAt = time.Now().UTC()
+	if result != nil {
+		row.HistoryCount = result.HistoryCount
+		row.StrategyType = result.StrategyType
+		row.StrategyID = result.StrategyType
+		row.Version = result.Version
+		row.ShadowPassed = result.ShadowPassed
+		row.ShadowReason = result.ShadowReason
+		row.Promoted = result.Promoted
+		row.ReplayCount = result.ReplayCount
+		row.Skipped = result.Skipped
+		row.Rationale = result.Rationale
+		row.Config = result.Config
+	}
+	if runErr != nil {
+		row.Failed = true
+		row.Error = runErr.Error()
+	}
+	if err := s.persister.CreateMetaIteration(row); err != nil {
+		log.Printf("警告：Meta 迭代记录落库失败（不影响主流程）: %v", err)
+	}
+}
+
+// ListIterations 返回最近的 Meta 迭代记录（按开始时间倒序，供前端展示历史）。
+func (s *MetaService) ListIterations(limit int) ([]model.MetaIteration, error) {
+	if s.persister == nil {
+		return []model.MetaIteration{}, nil
+	}
+	return s.persister.ListMetaIterations(limit)
 }
 
 // runShadowReplay 在历史工件集上回放候选 vs 当前，返回对比结论与实际参与回放的任务数。
