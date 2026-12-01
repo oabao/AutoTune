@@ -5,6 +5,7 @@
 package starrocks
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"sort"
@@ -262,8 +263,22 @@ func (a *Adapter) CollectMetrics(ctx *adapter.Context) (*adapter.Result, error) 
 	return &adapter.Result{Status: adapter.StatusSuccess, Metrics: out}, nil
 }
 
-// Benchmark 执行领域 Benchmark（建表 + 聚合查询，MVP）。
+// Benchmark 执行领域 Benchmark。
+//
+// 按 ctx.Configuration["bench_mode"] 选择模式：
+//   - 未配置 / "static"（默认）：建表 + 单批大写入 + 聚合查询（保持历史行为）；
+//   - "compaction"：多批小写入触发 BE Compaction，并在 Compaction 压力下测查询延迟
+//     （见 compaction_bench.go，D03 §12.2）。
 func (a *Adapter) Benchmark(ctx *adapter.Context) (*adapter.Result, error) {
+	cfg := parseBenchConfig(ctx)
+	if cfg.Mode == benchModeCompaction {
+		return a.benchmarkCompaction(ctx, cfg)
+	}
+	return a.benchmarkStatic(ctx)
+}
+
+// benchmarkStatic 是默认（静态）Benchmark：建表 + 单批 100 万行写入 + 聚合查询。
+func (a *Adapter) benchmarkStatic(ctx *adapter.Context) (*adapter.Result, error) {
 	db, err := a.connect()
 	if err != nil {
 		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
@@ -288,38 +303,57 @@ func (a *Adapter) Benchmark(ctx *adapter.Context) (*adapter.Result, error) {
 	return &adapter.Result{
 		Status:  adapter.StatusSuccess,
 		Metrics: metrics,
-		Data:    map[string]interface{}{"checksum": sum},
+		Data:    map[string]interface{}{"checksum": sum, "bench_mode": benchModeStatic},
 	}, nil
 }
 
 // ValidateCorrectness 验证查询结果正确性（sum 与解析解一致），自包含（自动准备基准数据）。
+//
+// 与 Benchmark 共用同一套数据准备口径：静态模式校验 100 万行解析解；
+// Compaction 模式校验「基础数据 + 全部分批写入」的解析解，保证 sum 与行数一致。
 func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, error) {
 	db, err := a.connect()
 	if err != nil {
 		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
 	}
-	if err := ensureBenchData(db); err != nil {
-		return adapter.NewFailedResult("准备基准数据失败: " + err.Error()), nil
+	cfg := parseBenchConfig(ctx)
+	var expectedRows int64
+	if cfg.Mode == benchModeCompaction {
+		checkCtx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+		defer cancel()
+		stats, perr := prepareCompactionBenchData(checkCtx, db, cfg)
+		if perr != nil {
+			return adapter.NewFailedResult("准备基准数据失败: " + perr.Error()), nil
+		}
+		expectedRows = stats.TotalRows
+	} else {
+		if err := ensureBenchData(db); err != nil {
+			return adapter.NewFailedResult("准备基准数据失败: " + err.Error()), nil
+		}
+		expectedRows = staticBenchRows
 	}
 	var sum int64
 	var cnt int64
 	if err := db.QueryRow("select sum(val), count(*) from rsi_bench.t").Scan(&sum, &cnt); err != nil {
 		return adapter.NewFailedResult("查询失败: " + err.Error()), nil
 	}
-	// val = id % 1000，1..1000000 的 sum(val) 为 999 * 500 * 1000 = 499500000（每 1000 个一组 sum=499500，共 1000 组）。
-	expected := int64(499500) * 1000
-	if sum == expected && cnt == 1000000 {
-		return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"passed": true, "checksum": sum}}, nil
+	// val = id % 1000：每 1000 行一组 sum=499500，故 1..N 的解析解为 expectedBenchSum(N)。
+	expected := expectedBenchSum(expectedRows)
+	if sum == expected && cnt == expectedRows {
+		return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{
+			"passed":     true,
+			"checksum":   sum,
+			"rows":       cnt,
+			"bench_mode": cfg.Mode,
+		}}, nil
 	}
-	return adapter.NewFailedResult(fmt.Sprintf("正确性失败: sum=%d expected=%d cnt=%d", sum, expected, cnt)), nil
+	return adapter.NewFailedResult(fmt.Sprintf("正确性失败: sum=%d expected=%d cnt=%d expected_cnt=%d mode=%s",
+		sum, expected, cnt, expectedRows, cfg.Mode)), nil
 }
 
-// ensureBenchData 准备基准数据（建表 + 插入 100 万行，幂等）。
+// ensureBenchData 准备静态基准数据（建表 + 插入 100 万行，幂等）。
 func ensureBenchData(db *sql.DB) error {
-	if _, err := db.Exec("create database if not exists rsi_bench"); err != nil {
-		return err
-	}
-	if _, err := db.Exec("create table if not exists rsi_bench.t (id bigint, val int) distributed by hash(id) buckets 4"); err != nil {
+	if err := ensureBenchSchema(context.Background(), db); err != nil {
 		return err
 	}
 	if _, err := db.Exec("truncate table rsi_bench.t"); err != nil {
@@ -526,6 +560,12 @@ func defaultManifest() *adapter.Manifest {
 			{Name: "cpu_used_pct", Type: "gauge", Unit: "percent", Description: "BE CPU 使用率", LowerIsBetter: true},
 			{Name: "mem_used_pct", Type: "gauge", Unit: "percent", Description: "BE 内存使用率", LowerIsBetter: true},
 			{Name: "query_latency_ms", Type: "gauge", Unit: "ms", Description: "查询延迟", LowerIsBetter: true},
+			// Compaction 模式（bench_mode=compaction）指标。
+			{Name: "query_latency_p95_ms", Type: "gauge", Unit: "ms", Description: "Compaction 压力下查询 P95 延迟", LowerIsBetter: true},
+			{Name: "write_throughput_rows_per_sec", Type: "gauge", Unit: "rows/sec", Description: "分批写入吞吐", LowerIsBetter: false},
+			{Name: "compaction_cpu_proxy_ms", Type: "gauge", Unit: "ms", Description: "Compaction CPU 时间代理（任务耗时增量）", LowerIsBetter: true},
+			{Name: "compaction_bytes_per_write", Type: "gauge", Unit: "bytes/row", Description: "每写入一行引发的 Compaction 字节数", LowerIsBetter: true},
+			{Name: "compaction_requests", Type: "counter", Unit: "count", Description: "Compaction 引擎请求数增量", LowerIsBetter: true},
 		},
 		RuntimeRequirements: adapter.RuntimeRequirements{
 			SupportedOS:            []string{"linux"},

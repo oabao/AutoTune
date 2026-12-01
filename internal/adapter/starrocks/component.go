@@ -6,6 +6,7 @@ package starrocks
 // 领域能力聚焦：BE 配置读取、Compaction 指标、查询 Profile、BE 配置安全变更与回滚、数据正确性验证。
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -202,7 +203,7 @@ func (a *Adapter) setBEConfig(ctx *adapter.Context, key, value string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := beHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -276,6 +277,12 @@ func parseCompactionMetrics(text string) map[string]float64 {
 			out["base_compaction_byte_per_second"] = val
 		case name == "starrocks_be_cumulative_compaction_task_cost_time_ms":
 			out["cumulative_compaction_cost_time_ms"] = val
+		case name == "starrocks_be_compaction_execute_time_ns_total":
+			// Compaction 任务执行的累计耗时（ns），比「最后一次任务耗时」更适合做增量。
+			out["compaction_execute_time_ns"] = val
+		case name == "starrocks_be_compaction_control_execute_time_ns_total":
+			// Compaction 调度线程池的累计执行耗时（ns）。
+			out["compaction_control_execute_time_ns"] = val
 		case name == "starrocks_be_compaction_bytes_total":
 			out["compaction_bytes_"+labelVal(labels, "type")] = val
 		case name == "starrocks_be_compaction_deltas_total":
@@ -347,23 +354,9 @@ func mergeCompactionMetrics(ctx *adapter.Context, dst map[string]adapter.MetricV
 	}
 }
 
+// httpGet 访问 BE HTTP 接口并返回响应体。
+//
+// 统一走 beHTTPClient（带 15s 超时），避免 BE 无响应时请求永久挂死。
 func httpGet(url string) (string, error) {
-	resp, err := http.Get(url)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	var b strings.Builder
-	buf := make([]byte, 4096)
-	for {
-		n, err := resp.Body.Read(buf)
-		b.Write(buf[:n])
-		if err != nil {
-			break
-		}
-	}
-	return b.String(), nil
+	return httpGetContext(context.Background(), url)
 }
