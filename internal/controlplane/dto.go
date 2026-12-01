@@ -46,10 +46,12 @@ type Parameter struct {
 
 // FunctionInfo 是统一程序模型中的函数摘要（D03 §3.3.1）。
 type FunctionInfo struct {
-	Name      string   `json:"name"`
-	LineStart int      `json:"line_start,omitempty"`
-	LineEnd   int      `json:"line_end,omitempty"`
-	Calls     []string `json:"calls,omitempty"`
+	Name          string   `json:"name"`
+	QualifiedName string   `json:"qualified_name,omitempty"` // 新增：如 math::sum / A::sum / Main.sum
+	Owner         string   `json:"owner,omitempty"`          // 新增：直接归属作用域，如 A / math / Main
+	LineStart     int      `json:"line_start,omitempty"`
+	LineEnd       int      `json:"line_end,omitempty"`
+	Calls         []string `json:"calls,omitempty"`
 }
 
 // DomainCapability 是领域能力摘要（D03 §3.5 Component Adapter）。
@@ -65,6 +67,7 @@ type DiscoveryReport struct {
 	ProgramID          string             `json:"program_id"`
 	Language           string             `json:"language"`
 	Module             string             `json:"module"`
+	ParseEngine        string             `json:"parse_engine,omitempty"` // 新增：ast | regex
 	GoVersion          string             `json:"go_version,omitempty"`
 	Parameters         []Parameter        `json:"parameters"`
 	Capabilities       []string           `json:"capabilities"`

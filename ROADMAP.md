@@ -16,6 +16,20 @@
 | P8 | Multi-Program Global Optimizer | ACCEPTED | P7 |
 | P9 | Meta-Optimizer 与 RSI 自我进化 | ACCEPTED | P8 |
 
+## 深度补强（MVP 已跑通，但仍有欠深度项）
+
+> P0~P9 均已达成「MVP 可运行」的 ACCEPTED 标准（核心链路端到端跑通）。但下列项是「逻辑已齐、待做深/做真」，按 feature 分支逐个补齐（详见 `docs/develop/branch-and-pr-workflow.md`）。
+
+| 待办项 | 所属阶段 | 现状 | 分支 |
+|---|---|---|---|
+| C++ / Java 源码 AST 精确解析 | P2/P6 | 仅 demo 级 | `feature/cpp-java-ast` |
+| Shadow Evaluation 离线重放 | P9-04 | 仅占位接口 | `feature/shadow-replay` |
+| Worker 真正分布式执行 | P3-01 | 进程内内存态 | `feature/worker-distributed` |
+| 知识库 / 产物 / Worker 状态持久化 | P5/P3 | 内存态 | `feature/persist-knowledge` |
+| 前端真实登录 | P1-05 | header 模拟 | `feature/frontend-login` |
+| benchmark exec.Command 加 context | P3/P4 | 超时中止不彻底 | `feature/benchmark-ctx` |
+| 触发 Compaction 的领域 Benchmark | P6 | 后台任务无法触发调优 | `feature/compaction-benchmark` |
+
 ## 里程碑
 
 1. **P4 ACCEPTED** = 通用程序自动调优 MVP 达成（项目最重要里程碑）。

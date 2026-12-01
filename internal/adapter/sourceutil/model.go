@@ -11,11 +11,13 @@ import (
 
 // Function 统一程序模型中的函数。
 type Function struct {
-	Name      string   `json:"name"`
-	File      string   `json:"file,omitempty"`
-	LineStart int      `json:"line_start,omitempty"`
-	LineEnd   int      `json:"line_end,omitempty"`
-	Calls     []string `json:"calls,omitempty"`
+	Name          string   `json:"name"`
+	QualifiedName string   `json:"qualified_name,omitempty"` // 新增：如 math::sum / A::sum / Main.sum
+	Owner         string   `json:"owner,omitempty"`          // 新增：直接归属作用域，如 A / math / Main
+	File          string   `json:"file,omitempty"`
+	LineStart     int      `json:"line_start,omitempty"`
+	LineEnd       int      `json:"line_end,omitempty"`
+	Calls         []string `json:"calls,omitempty"`
 }
 
 // Dependency 统一程序模型中的依赖（Go import / Python import / C++ include / Java import）。
@@ -30,27 +32,113 @@ type Module struct {
 	Functions []Function `json:"functions"`
 }
 
+// Class 统一程序模型中的类/结构体/接口/枚举（新增维度，P0-6）。
+type Class struct {
+	Name          string `json:"name"`
+	QualifiedName string `json:"qualified_name,omitempty"`
+	Kind          string `json:"kind,omitempty"` // class / struct / interface / enum / union
+	LineStart     int    `json:"line_start,omitempty"`
+	LineEnd       int    `json:"line_end,omitempty"`
+}
+
 // ProgramModel 统一源码分析结果（D03 §3.3.1）。
 type ProgramModel struct {
 	ProgramID    string       `json:"program_id,omitempty"`
 	Language     string       `json:"language,omitempty"`
+	ParseEngine  string       `json:"parse_engine,omitempty"` // 新增：ast | regex
 	Modules      []Module     `json:"modules,omitempty"`
+	Classes      []Class      `json:"classes,omitempty"`    // 新增
+	Namespaces   []string     `json:"namespaces,omitempty"` // 新增
 	Dependencies []Dependency `json:"dependencies,omitempty"`
 }
 
 // ParseModel 从源码解析统一程序模型（函数 + 位置 + 调用关系 + 依赖）。
+//
+// C++/Java 走 AST 精确解析（失败/语法错误/疑似漏提取时降级正则）；go/python 保持正则路径不变。
 // file 用于标注函数所在文件；module 名由 file 推导。
 func ParseModel(src string, lang Language, programID, file string) ProgramModel {
+	if m, ok := parseModelAST(src, lang, programID, file); ok {
+		return m
+	}
+	return parseModelRegex(src, lang, programID, file)
+}
+
+// parseModelRegex 是原有正则解析路径（go/python 与 cpp/java 降级共用）。
+func parseModelRegex(src string, lang Language, programID, file string) ProgramModel {
 	funcs := parseFunctions(src, lang, file)
 	model := ProgramModel{
 		ProgramID:    programID,
 		Language:     lang.Name,
+		ParseEngine:  "regex",
 		Dependencies: parseDependencies(src, lang),
 	}
 	if len(funcs) > 0 {
 		model.Modules = []Module{{Name: moduleName(file), Functions: funcs}}
 	}
 	return model
+}
+
+// parseModelAST 尝试用 AST 解析 cpp/java；返回 ok=false 时由 ParseModel 降级正则。
+func parseModelAST(src string, lang Language, programID, file string) (ProgramModel, bool) {
+	if lang.Name != "cpp" && lang.Name != "java" {
+		return ProgramModel{}, false
+	}
+	sp := newSymbolParser(lang.Name)
+	if sp == nil {
+		return ProgramModel{}, false
+	}
+	st, err := sp.Parse(src)
+	if err != nil || st == nil {
+		return ProgramModel{}, false
+	}
+	// 疑似漏提取：AST 未找到任何函数但正则能找到，说明 AST 覆盖有缺口，降级正则兜底。
+	if len(st.Functions) == 0 && len(parseFunctions(src, lang, file)) > 0 {
+		return ProgramModel{}, false
+	}
+	return symbolTableToModel(st, programID, lang.Name, file), true
+}
+
+// symbolTableToModel 将 AST 中间符号表映射回扩展版 ProgramModel。
+func symbolTableToModel(st *SymbolTable, programID, langName, file string) ProgramModel {
+	model := ProgramModel{
+		ProgramID:    programID,
+		Language:     langName,
+		ParseEngine:  "ast",
+		Classes:      classesFromSyms(st.Classes),
+		Namespaces:   st.Namespaces,
+		Dependencies: st.Dependencies,
+	}
+	if len(st.Functions) > 0 {
+		funcs := make([]Function, 0, len(st.Functions))
+		for _, f := range st.Functions {
+			funcs = append(funcs, Function{
+				Name:          f.Name,
+				QualifiedName: f.QualifiedName,
+				Owner:         f.Owner,
+				File:          file,
+				LineStart:     f.LineStart,
+				LineEnd:       f.LineEnd,
+				Calls:         f.Calls,
+			})
+		}
+		model.Modules = []Module{{Name: moduleName(file), Functions: funcs}}
+	}
+	return model
+}
+
+// classesFromSyms 将 ClassSym 切片转换为 Class 切片。
+func classesFromSyms(syms []ClassSym) []Class {
+	out := make([]Class, 0, len(syms))
+	for _, c := range syms {
+		out = append(out, Class{
+			Name:          c.Name,
+			QualifiedName: c.QualifiedName,
+			Kind:          c.Kind,
+			LineStart:     c.LineStart,
+			LineEnd:       c.LineEnd,
+		})
+	}
+	return out
 }
 
 // moduleName 从文件路径推导模块名（去目录与扩展名；空则用 "<main>"）。

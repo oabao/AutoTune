@@ -252,13 +252,16 @@ func (r *Registry) Discover(programID string) (*DiscoveryReport, error) {
 	if sa, ok := a.(adapter.SourceOptimizationAdapter); ok {
 		if res, err := sa.ParseSource(actx); err == nil && res.Status == adapter.StatusSuccess {
 			if model, ok := res.Data["model"].(sourceutil.ProgramModel); ok {
+				report.ParseEngine = model.ParseEngine
 				for _, mod := range model.Modules {
 					for _, f := range mod.Functions {
 						report.Functions = append(report.Functions, FunctionInfo{
-							Name:      f.Name,
-							LineStart: f.LineStart,
-							LineEnd:   f.LineEnd,
-							Calls:     f.Calls,
+							Name:          f.Name,
+							QualifiedName: f.QualifiedName,
+							Owner:         f.Owner,
+							LineStart:     f.LineStart,
+							LineEnd:       f.LineEnd,
+							Calls:         f.Calls,
 						})
 					}
 				}
