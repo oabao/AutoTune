@@ -12,11 +12,11 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
 	"rsi-platform/internal/llm"
+	"rsi-platform/internal/timeparse"
 )
 
 // EnvTimeout 是 coding agent 单次改码的超时配置环境变量。
@@ -84,44 +84,11 @@ func TimeoutFromEnv() time.Duration {
 //   - 天语法："2d" / "1.5d"（= N × 24h，允许小数天）。
 //
 // 解析失败或为负数时返回 (defaultTimeout, error)，调用方据此回退默认值。
+//
+// 语法解析统一委托 internal/timeparse（与 RSI_BUILD_TIMEOUT 等配置共用一套规则），
+// 本函数只负责提供 coding agent 自己的默认值（5 分钟）。
 func ParseTimeout(raw string) (time.Duration, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return defaultTimeout, nil
-	}
-	if s == "0" || s == "+0" || s == "-0" {
-		return 0, nil
-	}
-	if d, ok := parseDayDuration(s); ok {
-		if d < 0 {
-			return defaultTimeout, fmt.Errorf("超时不能为负数: %q", raw)
-		}
-		return d, nil
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return defaultTimeout, fmt.Errorf("无法解析时长 %q: %w", raw, err)
-	}
-	if d < 0 {
-		return defaultTimeout, fmt.Errorf("超时不能为负数: %q", raw)
-	}
-	return d, nil
-}
-
-// parseDayDuration 解析「Nd」天语法（N 可为小数）。非 d 后缀时返回 ok=false。
-func parseDayDuration(s string) (time.Duration, bool) {
-	if !strings.HasSuffix(s, "d") {
-		return 0, false
-	}
-	num := strings.TrimSuffix(s, "d")
-	if num == "" {
-		return 0, false
-	}
-	days, err := strconv.ParseFloat(num, 64)
-	if err != nil {
-		return 0, false
-	}
-	return time.Duration(days * float64(24*time.Hour)), true
+	return timeparse.Parse(raw, defaultTimeout)
 }
 
 // SetTimeout 覆盖单次调用的超时（<=0 表示不设超时）。

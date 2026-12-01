@@ -677,3 +677,67 @@ func (r *Repository) ListTaskEvents(taskID string) ([]model.TaskEvent, error) {
 	err := r.db.Where("task_id = ?", taskID).Order("seq ASC").Find(&list).Error
 	return list, err
 }
+
+// ---- ProgramRegistry（可优化程序注册表：内置 demo + 用户注册程序）----
+//
+// 方法名统一带 Registry 前缀，避免与既有的项目级 Program 方法
+// （GetProgram / ListPrograms 操作 model.Program，表 programs）混淆。
+
+// CreateRegistryProgram 新增一条程序注册记录（ID 冲突时返回错误）。
+func (r *Repository) CreateRegistryProgram(row *model.ProgramRegistry) error {
+	return r.db.Create(row).Error
+}
+
+// EnsureRegistryProgram 幂等插入程序注册记录（已存在则不覆盖）。
+//
+// 用于内置程序启动同步：内置声明以代码为唯一事实源，绝不能因为
+// 「启动时同步」把用户在内置程序上配置过的 environments/build_spec 抹掉。
+func (r *Repository) EnsureRegistryProgram(row *model.ProgramRegistry) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoNothing: true,
+	}).Create(row).Error
+}
+
+// SaveRegistryProgram 全量 upsert 程序注册记录（用户程序创建/更新走这里）。
+func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"name", "language", "adapter_id", "minimize", "workers", "warmup_seconds",
+			"program_type", "source_type", "domain_adapter", "context_config",
+			"environments", "build_spec", "builtin", "status", "updated_at",
+		}),
+	}).Create(row).Error
+}
+
+// GetRegistryProgram 按程序 ID 读取注册记录。
+func (r *Repository) GetRegistryProgram(id string) (*model.ProgramRegistry, error) {
+	var row model.ProgramRegistry
+	if err := r.db.First(&row, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+// ListRegistryPrograms 返回全量程序注册记录（内置在前，其余按创建时间）。
+func (r *Repository) ListRegistryPrograms() ([]model.ProgramRegistry, error) {
+	var list []model.ProgramRegistry
+	err := r.db.Order("builtin DESC, created_at ASC").Find(&list).Error
+	return list, err
+}
+
+// DeleteRegistryProgram 删除程序注册记录（内置程序由上层拒绝，不在此处判定）。
+func (r *Repository) DeleteRegistryProgram(id string) error {
+	res := r.db.Delete(&model.ProgramRegistry{}, "id = ?", id)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

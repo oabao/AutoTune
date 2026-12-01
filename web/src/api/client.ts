@@ -29,6 +29,7 @@ import type {
   RoleInfo,
   StrategyInfo,
   UploadResult,
+  UpsertProgramRequest,
   User,
   WorkerInfo,
 } from './types';
@@ -118,6 +119,27 @@ function filenameFrom(disposition: string | null, fallback: string): string {
   return plain?.[1]?.trim() || fallback;
 }
 
+/**
+ * 无响应体的请求（DELETE / 204）：只校验状态码，不解析 JSON。
+ */
+async function requestVoid(path: string, init?: RequestInit): Promise<void> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const token = getToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+
+  const res = await fetch(`${BASE}${path}`, { ...init, headers });
+  if (res.status === 401) {
+    handleUnauthorized();
+    throw new Error(await errorMessage(res));
+  }
+  if (!res.ok) {
+    throw new Error(await errorMessage(res));
+  }
+}
+
 /** 触发浏览器保存文件（Blob → 临时 URL → a.click）。 */
 export function saveFile(file: File): void {
   const url = URL.createObjectURL(file);
@@ -156,6 +178,27 @@ export const api = {
     }),
 
   listPrograms: () => request<{ programs: Program[] }>('/programs'),
+
+  /** 单个程序详情（含 environments / build_spec），编辑抽屉回填用。 */
+  getProgram: (id: string) => request<Program>(`/programs/${encodeURIComponent(id)}`),
+
+  /** 新增程序（接入自有程序） */
+  createProgram: (body: UpsertProgramRequest) =>
+    request<Program>('/programs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 编辑程序 */
+  updateProgram: (id: string, body: UpsertProgramRequest) =>
+    request<Program>(`/programs/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  /** 删除程序（内置程序后端会拒绝） */
+  deleteProgram: (id: string) =>
+    requestVoid(`/programs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getDiscovery: (programId: string) =>
     request<DiscoveryReport>(`/programs/${programId}/discovery-report`),

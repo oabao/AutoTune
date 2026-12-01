@@ -5,6 +5,7 @@
 package controlplane
 
 import (
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/optimizer"
 )
 
@@ -24,6 +25,9 @@ type Goal struct {
 }
 
 // Program 是前端展示的程序元数据。
+//
+// 前 6 个字段是历史契约（前端列表/任务页已依赖），不得改名或删除；
+// 其余为「程序注册」能力新增的字段（omitempty，内置 demo 不配置时为缺省）。
 type Program struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
@@ -31,6 +35,28 @@ type Program struct {
 	Minimize []string `json:"minimize"`
 	Status   string   `json:"status"`
 	Adapter  string   `json:"adapter"`
+
+	// AdapterID 是解析该程序使用的 Adapter ID（内置 demo 为空，展示用 Adapter 字段）。
+	AdapterID string `json:"adapter_id,omitempty"`
+	// Workers / WarmupSeconds 是程序声明的并行度与预热时长。
+	Workers       int `json:"workers,omitempty"`
+	WarmupSeconds int `json:"warmup_seconds,omitempty"`
+	// ProgramType / SourceType 是资源链与组合所需的分类（service/cli/distributed、binary/docker/source）。
+	ProgramType string `json:"program_type,omitempty"`
+	SourceType  string `json:"source_type,omitempty"`
+	// DomainAdapter 是可选的领域适配器 ID。
+	DomainAdapter string `json:"domain_adapter,omitempty"`
+	// ContextConfig 是程序上下文默认配置（已解析 $demoBin / $workDir 模板）。
+	ContextConfig map[string]interface{} `json:"context_config,omitempty"`
+	// Environments 是编译/运行/压测客户端三类环境（nil = 全部本机执行）。
+	Environments *adapter.ProgramEnvironments `json:"environments,omitempty"`
+	// BuildSpec 是构建/测试/验证契约（用户声明）。
+	BuildSpec *adapter.BuildSpec `json:"build_spec,omitempty"`
+	// Builtin 标记内置程序（内置程序不可删除）。
+	Builtin bool `json:"builtin"`
+	// CreatedAt / UpdatedAt 是注册/更新时间（RFC3339）。
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 // Parameter 是统一参数模型（D07 §3.1）。

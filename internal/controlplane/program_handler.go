@@ -1,0 +1,606 @@
+package controlplane
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/model"
+	"rsi-platform/internal/store"
+)
+
+// 本文件实现「程序注册」能力：用户通过 API 把自己的程序接入平台，
+// 而不是只能从写死的 6 个 demo 里选一个。
+//
+// 端点（挂载于 /api/v1）：
+//
+//	POST   /programs        创建程序（可选带三类环境 + 构建契约）
+//	GET    /programs/:id    单个程序详情（含 environments / build_spec）
+//	PUT    /programs/:id    全量更新（内置程序的 Builtin 标记不可变）
+//	DELETE /programs/:id    删除（内置程序不可删）
+//
+// 持久化策略：内置程序以代码为唯一事实源（启动时 EnsureRegistryProgram 幂等插入，
+// 绝不覆盖用户在内置程序上配置的 environments / build_spec）；用户程序全量写库，
+// 启动时由 SyncPrograms 回载。DB 不可用（repo == nil）时退化为纯内存态，
+// 响应头 X-RSI-Persisted: false 告知调用方重启后会丢失。
+
+// 合法程序类型 / 来源类型（与 programDef 的声明式取值一致）。
+var (
+	validProgramTypes = map[string]bool{"service": true, "cli": true, "distributed": true}
+	validSourceTypes  = map[string]bool{"binary": true, "docker": true, "source": true}
+	validEnvKinds     = map[string]bool{"": true, "local": true, "docker": true, "remote": true}
+)
+
+// programIDPattern 约束程序 ID：字母数字开头，允许 . _ –，最长 64（用于 URL 路径与日志）。
+var programIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ProgramRequest 是创建/更新程序的请求体。
+//
+// 字段与 programDef 一一对应；environments / build_spec 复用 adapter 的线上结构，
+// 避免再定义一层 DTO（字段名即前端/API 契约）。
+type ProgramRequest struct {
+	// ID 可选：不填则自动生成（slug + 去重后缀）。
+	ID string `json:"id"`
+	// Name 程序展示名（必填）。
+	Name string `json:"name"`
+	// Language 主语言（可省略；省略时从 Adapter Manifest 推断）。
+	Language string `json:"language"`
+	// AdapterID 解析该程序使用的 Adapter（必须是已注册的 Adapter）。
+	AdapterID string `json:"adapter_id"`
+	// Minimize 默认优化目标指标（必填，不能为空）。
+	Minimize []string `json:"minimize"`
+	// Workers 并行度（<=0 视为 1）。
+	Workers int `json:"workers"`
+	// WarmupSeconds 预热时长（<0 视为 0）。
+	WarmupSeconds int `json:"warmup_seconds"`
+	// ProgramType service/cli/distributed（省略视为 service）。
+	ProgramType string `json:"program_type"`
+	// SourceType binary/docker/source（省略视为 source）。
+	SourceType string `json:"source_type"`
+	// DomainAdapter 可选领域适配器 ID。
+	DomainAdapter string `json:"domain_adapter"`
+	// ContextConfig 程序上下文默认配置。
+	ContextConfig map[string]interface{} `json:"context_config"`
+	// Environments 三类执行环境（编译/运行/压测客户端）。
+	Environments *adapter.ProgramEnvironments `json:"environments"`
+	// BuildSpec 构建/测试/验证契约。
+	BuildSpec *adapter.BuildSpec `json:"build_spec"`
+}
+
+// ProgramHandler 处理程序注册的 CRUD HTTP 请求。
+type ProgramHandler struct {
+	reg  *Registry
+	repo *store.Repository
+}
+
+// NewProgramHandler 构造程序注册处理器（repo 可为 nil：DB 不可用时退化为内存态）。
+func NewProgramHandler(reg *Registry, repo *store.Repository) *ProgramHandler {
+	return &ProgramHandler{reg: reg, repo: repo}
+}
+
+// Register 注册程序 CRUD 路由（不含权限中间件，便于单测直接挂载）。
+//
+// 生产路径（cmd/rsi-web/main.go）显式逐条注册，以便对写操作叠加 RBAC 中间件。
+func (h *ProgramHandler) Register(r gin.IRouter) {
+	r.POST("/programs", h.Create)
+	r.GET("/programs/:id", h.Get)
+	r.PUT("/programs/:id", h.Update)
+	r.DELETE("/programs/:id", h.Delete)
+}
+
+// Create 处理 POST /programs。
+func (h *ProgramHandler) Create(c *gin.Context) {
+	var req ProgramRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体解析失败: " + err.Error()})
+		return
+	}
+
+	id, err := h.resolveNewProgramID(req.ID, req.Name)
+	if err != nil {
+		writeProgramError(c, err)
+		return
+	}
+	def, spec, err := h.buildDef(req, id, nil)
+	if err != nil {
+		writeProgramError(c, err)
+		return
+	}
+	if err := h.reg.RegisterProgram(def); err != nil {
+		writeProgramError(c, err)
+		return
+	}
+	if spec != nil {
+		h.reg.SetBuildSpec(def.ID, spec)
+	}
+
+	persisted := h.persist(def, spec, false)
+	if !persisted {
+		c.Header("X-RSI-Persisted", "false")
+	}
+	info, ok := h.reg.ProgramInfo(def.ID)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "程序注册后读取失败: " + def.ID})
+		return
+	}
+	c.JSON(http.StatusCreated, info)
+}
+
+// Get 处理 GET /programs/:id。
+func (h *ProgramHandler) Get(c *gin.Context) {
+	id := c.Param("id")
+	info, ok := h.reg.ProgramInfo(id)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "未知程序: " + id})
+		return
+	}
+	c.JSON(http.StatusOK, info)
+}
+
+// Update 处理 PUT /programs/:id（全量替换，Builtin 标记与创建时间保持不变）。
+func (h *ProgramHandler) Update(c *gin.Context) {
+	id := c.Param("id")
+	existing := h.reg.find(id)
+	if existing == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "未知程序: " + id})
+		return
+	}
+	var req ProgramRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体解析失败: " + err.Error()})
+		return
+	}
+	if req.ID != "" && req.ID != id {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体 id 与路径 id 不一致: " + req.ID + " != " + id})
+		return
+	}
+	def, spec, err := h.buildDef(req, id, existing)
+	if err != nil {
+		writeProgramError(c, err)
+		return
+	}
+	if err := h.reg.UpdateProgram(id, def); err != nil {
+		writeProgramError(c, err)
+		return
+	}
+	// spec 为 nil 表示请求显式清空构建契约。
+	h.reg.SetBuildSpec(id, spec)
+
+	persisted := h.persist(def, spec, true)
+	if !persisted {
+		c.Header("X-RSI-Persisted", "false")
+	}
+	info, ok := h.reg.ProgramInfo(id)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "程序更新后读取失败: " + id})
+		return
+	}
+	c.JSON(http.StatusOK, info)
+}
+
+// Delete 处理 DELETE /programs/:id（内置程序不可删除）。
+func (h *ProgramHandler) Delete(c *gin.Context) {
+	id := c.Param("id")
+	if err := h.reg.DeleteProgram(id); err != nil {
+		writeProgramError(c, err)
+		return
+	}
+	if h.repo != nil {
+		if err := h.repo.DeleteRegistryProgram(id); err != nil && !errors.Is(err, store.ErrNotFound) {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "程序已从内存移除，但数据库删除失败: " + err.Error()})
+			return
+		}
+	}
+	// 204 No Content：与前端 requestVoid（DELETE 无响应体）契约一致。
+	c.Status(http.StatusNoContent)
+}
+
+// resolveNewProgramID 校验或生成新程序 ID（不能与内置程序或已有程序冲突）。
+func (h *ProgramHandler) resolveNewProgramID(requested, name string) (string, error) {
+	if id := strings.TrimSpace(requested); id != "" {
+		if !programIDPattern.MatchString(id) {
+			return "", newValidationError("非法程序 id: " + id + "（允许字母数字开头，含 . _ -，最长 64）")
+		}
+		if h.reg.Exists(id) {
+			return "", fmt.Errorf("%w: %s", ErrProgramExists, id)
+		}
+		return id, nil
+	}
+	base := slugifyASCII(name)
+	if base == "" {
+		base = "program"
+	}
+	for i := 0; i < 8; i++ {
+		candidate := base
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d", base, i+1)
+		}
+		if !h.reg.Exists(candidate) {
+			return candidate, nil
+		}
+	}
+	return fmt.Sprintf("%s-%s", base, randomHex(4)), nil
+}
+
+// buildDef 校验请求并组装 programDef（existing 为 nil 表示创建）。
+func (h *ProgramHandler) buildDef(req ProgramRequest, id string, existing *programDef) (programDef, *adapter.BuildSpec, error) {
+	def := programDef{ID: id}
+	if existing != nil {
+		def.Builtin = existing.Builtin
+		def.CreatedAt = existing.CreatedAt
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return def, nil, newValidationError("name 不能为空")
+	}
+	def.Name = name
+
+	adapterID := strings.TrimSpace(req.AdapterID)
+	switch {
+	case adapterID != "":
+		manifest := h.reg.AdapterManifest(adapterID)
+		if manifest == nil {
+			return def, nil, newValidationError("adapter_id 未注册: " + adapterID + "（可用 GET /api/v1/adapters 查看已注册适配器）")
+		}
+		def.AdapterID = adapterID
+		if def.Language = strings.TrimSpace(req.Language); def.Language == "" {
+			def.Language = manifest.Language
+			if def.Language == "" && len(manifest.SupportedLanguages) > 0 {
+				def.Language = manifest.SupportedLanguages[0]
+			}
+		}
+	case existing != nil && existing.Builtin:
+		// 内置程序按 Language / DomainAdapter 解析（历史路径），允许不填 adapter_id。
+		def.AdapterID = existing.AdapterID
+		def.Language = firstNonEmpty(strings.TrimSpace(req.Language), existing.Language)
+	default:
+		return def, nil, newValidationError("adapter_id 不能为空（必须使用已注册的 Adapter）")
+	}
+
+	def.Minimize = normalizeStringList(req.Minimize)
+	if len(def.Minimize) == 0 {
+		return def, nil, newValidationError("minimize 不能为空（至少声明一个优化目标指标，如 cpu_seconds）")
+	}
+
+	def.ProgramType = strings.ToLower(firstNonEmpty(strings.TrimSpace(req.ProgramType), "service"))
+	if !validProgramTypes[def.ProgramType] {
+		return def, nil, newValidationError("非法 program_type: " + def.ProgramType + "（支持 service / cli / distributed）")
+	}
+	def.SourceType = strings.ToLower(firstNonEmpty(strings.TrimSpace(req.SourceType), "source"))
+	if !validSourceTypes[def.SourceType] {
+		return def, nil, newValidationError("非法 source_type: " + def.SourceType + "（支持 binary / docker / source）")
+	}
+
+	def.Workers = req.Workers
+	if def.Workers <= 0 {
+		def.Workers = 1
+	}
+	def.WarmupSeconds = req.WarmupSeconds
+	if def.WarmupSeconds < 0 {
+		def.WarmupSeconds = 0
+	}
+	def.DomainAdapter = strings.TrimSpace(req.DomainAdapter)
+	if def.DomainAdapter == "" && existing != nil {
+		def.DomainAdapter = existing.DomainAdapter
+	}
+	if def.DomainAdapter != "" && h.reg.AdapterManifest(def.DomainAdapter) == nil {
+		return def, nil, newValidationError("domain_adapter 未注册: " + def.DomainAdapter)
+	}
+	def.ContextConfig = req.ContextConfig
+	if def.ContextConfig == nil && existing != nil {
+		def.ContextConfig = copyConfig(existing.ContextConfig)
+	}
+
+	if err := validateEnvironments(req.Environments); err != nil {
+		return def, nil, err
+	}
+	def.Environments = req.Environments
+
+	if err := validateBuildSpec(req.BuildSpec); err != nil {
+		return def, nil, err
+	}
+	return def, req.BuildSpec, nil
+}
+
+// persist 将程序写入 DB（repo 为 nil 时返回 false：内存态，重启丢失）。
+func (h *ProgramHandler) persist(def programDef, spec *adapter.BuildSpec, update bool) bool {
+	if h.repo == nil {
+		return false
+	}
+	rec := programRecordFromDef(def, spec, time.Now().UTC())
+	var err error
+	if update {
+		err = h.repo.SaveRegistryProgram(rec)
+	} else {
+		err = h.repo.CreateRegistryProgram(rec)
+	}
+	return err == nil
+}
+
+// validateEnvironments 校验三类环境配置。
+func validateEnvironments(envs *adapter.ProgramEnvironments) error {
+	if envs == nil {
+		return nil
+	}
+	roles := map[adapter.EnvRole]*adapter.Environment{
+		adapter.RoleBuild:   envs.Build,
+		adapter.RoleRuntime: envs.Runtime,
+		adapter.RoleClient:  envs.Client,
+	}
+	for role, env := range roles {
+		if env == nil {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(string(env.Kind)))
+		if !validEnvKinds[kind] {
+			return newValidationError(fmt.Sprintf("非法环境类型 environments.%s.kind=%q（支持 local / docker / remote）", role, env.Kind))
+		}
+		if kind == string(adapter.EnvDocker) && strings.TrimSpace(env.Image) == "" {
+			return newValidationError(fmt.Sprintf("environments.%s 为 docker 时必须指定 image", role))
+		}
+		if env.CPULimit < 0 || env.MemLimitMB < 0 {
+			return newValidationError(fmt.Sprintf("environments.%s 的 cpu_limit / mem_limit_mb 不能为负", role))
+		}
+	}
+	return nil
+}
+
+// validateBuildSpec 校验构建契约（超时不能为负）。
+func validateBuildSpec(spec *adapter.BuildSpec) error {
+	if spec == nil {
+		return nil
+	}
+	if spec.BuildTimeoutSeconds < 0 || spec.TestTimeoutSeconds < 0 || spec.ValidationTimeoutSeconds < 0 {
+		return newValidationError("build_spec 的超时（秒）不能为负")
+	}
+	return nil
+}
+
+// writeProgramError 把内部错误映射为 HTTP 状态码。
+func writeProgramError(c *gin.Context, err error) {
+	switch {
+	case err == nil:
+		return
+	case errors.Is(err, ErrProgramNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	case errors.Is(err, ErrBuiltinProgram):
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+	case errors.Is(err, ErrProgramExists):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	default:
+		var ve *validationError
+		if errors.As(err, &ve) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": ve.Error()})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	}
+}
+
+// validationError 表示请求参数不合法（映射 400）。
+type validationError struct{ msg string }
+
+func newValidationError(msg string) *validationError { return &validationError{msg: msg} }
+
+// Error 实现 error。
+func (e *validationError) Error() string { return e.msg }
+
+// normalizeStringList 去空白、去空项、去重（保持输入顺序）。
+func normalizeStringList(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, s := range in {
+		v := strings.TrimSpace(s)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+// firstNonEmpty 返回第一个非空白字符串。
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// slugifyASCII 把程序名转为全小写 ASCII slug（中文等非 ASCII 字符被丢弃）。
+func slugifyASCII(name string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			prevDash = false
+		case r == ' ' || r == '_' || r == '-' || r == '.':
+			if b.Len() > 0 && !prevDash {
+				b.WriteRune('-')
+				prevDash = true
+			}
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+// randomHex 返回 n 字节随机数的十六进制串（用于 auto id 后缀）。
+func randomHex(n int) string {
+	if n <= 0 {
+		n = 4
+	}
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		// crypto/rand 失败极罕见；退化为时间戳后缀，仍保证 ID 唯一性足够。
+		return fmt.Sprintf("%x", time.Now().UnixNano())[:n*2]
+	}
+	return hex.EncodeToString(buf)
+}
+
+// ---- 持久化转换（programDef ↔ model.ProgramRegistry）----
+
+// programRecordFromDef 组装持久化实体（environments / build_spec 序列化为 JSON map）。
+func programRecordFromDef(def programDef, spec *adapter.BuildSpec, now time.Time) *model.ProgramRegistry {
+	rec := model.NewProgramRegistry(def.ID, def.Name)
+	rec.Language = def.Language
+	rec.AdapterID = def.AdapterID
+	rec.Minimize = def.Minimize
+	if rec.Minimize == nil {
+		rec.Minimize = []string{}
+	}
+	rec.Workers = def.Workers
+	rec.WarmupSeconds = def.WarmupSeconds
+	rec.ProgramType = def.ProgramType
+	rec.SourceType = def.SourceType
+	rec.DomainAdapter = def.DomainAdapter
+	rec.ContextConfig = def.ContextConfig
+	if rec.ContextConfig == nil {
+		rec.ContextConfig = map[string]interface{}{}
+	}
+	rec.Environments = environmentsToMap(def.Environments)
+	rec.BuildSpec = buildSpecToAny(spec)
+	rec.Builtin = def.Builtin
+	if !def.CreatedAt.IsZero() {
+		rec.CreatedAt = def.CreatedAt
+	}
+	rec.UpdatedAt = now
+	return rec
+}
+
+// programDefFromRecord 把持久化实体还原为内存 programDef + 构建契约。
+func programDefFromRecord(rec *model.ProgramRegistry) (programDef, *adapter.BuildSpec) {
+	def := programDef{
+		ID:            rec.ID,
+		Name:          rec.Name,
+		Language:      rec.Language,
+		AdapterID:     rec.AdapterID,
+		Minimize:      rec.Minimize,
+		Workers:       rec.Workers,
+		WarmupSeconds: rec.WarmupSeconds,
+		ProgramType:   rec.ProgramType,
+		SourceType:    rec.SourceType,
+		DomainAdapter: rec.DomainAdapter,
+		ContextConfig: rec.ContextConfig,
+		Environments:  environmentsFromMap(rec.Environments),
+		Builtin:       rec.Builtin,
+		CreatedAt:     rec.CreatedAt,
+		UpdatedAt:     rec.UpdatedAt,
+	}
+	if def.ProgramType == "" {
+		def.ProgramType = "service"
+	}
+	if def.SourceType == "" {
+		def.SourceType = "source"
+	}
+	return def, buildSpecFromAnyOrNil(rec.BuildSpec)
+}
+
+// environmentsToMap 将环境配置序列化为 JSONB 友好的 map（nil 保持 nil）。
+func environmentsToMap(envs *adapter.ProgramEnvironments) map[string]interface{} {
+	if envs == nil {
+		return nil
+	}
+	b, err := json.Marshal(envs)
+	if err != nil {
+		return nil
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+// environmentsFromMap 从 JSONB map 还原环境配置（空 map 视为未配置）。
+func environmentsFromMap(m map[string]interface{}) *adapter.ProgramEnvironments {
+	if len(m) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	var envs adapter.ProgramEnvironments
+	if err := json.Unmarshal(b, &envs); err != nil {
+		return nil
+	}
+	if envs.Build == nil && envs.Runtime == nil && envs.Client == nil {
+		return nil
+	}
+	return &envs
+}
+
+// buildSpecFromAnyOrNil 把 JSONB map 还原为构建契约（空 map 返回 nil）。
+func buildSpecFromAnyOrNil(m map[string]interface{}) *adapter.BuildSpec {
+	if len(m) == 0 {
+		return nil
+	}
+	return buildSpecFromAny(m)
+}
+
+// SyncPrograms 启动时同步程序注册表（Composition Root 调用）。
+//
+// 语义：
+//  1. 内置程序以代码为唯一事实源 —— 幂等插入（已存在不动），绝不覆盖用户配置；
+//  2. 从 DB 回读全部记录：内置记录里的 environments / build_spec 回填到内存
+//     （用户可以为内置 demo 配容器环境），用户记录整体加载为程序定义；
+//  3. 用户记录与内置程序重名时跳过（内置优先，保证 6 个 demo 零回归）。
+//
+// repo 为 nil（DB 不可用）时直接返回 nil：保持内置程序可用。
+func SyncPrograms(reg *Registry, repo *store.Repository) error {
+	if reg == nil || repo == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	for _, def := range builtinPrograms() {
+		def.Builtin = true
+		def.CreatedAt = now
+		rec := programRecordFromDef(def, nil, now)
+		if err := repo.EnsureRegistryProgram(rec); err != nil {
+			return fmt.Errorf("内置程序 %s 落库失败: %w", def.ID, err)
+		}
+	}
+
+	records, err := repo.ListRegistryPrograms()
+	if err != nil {
+		return fmt.Errorf("读取程序注册表失败: %w", err)
+	}
+	users := make([]programDef, 0, len(records))
+	userSpecs := make(map[string]*adapter.BuildSpec, len(records))
+	for i := range records {
+		def, spec := programDefFromRecord(&records[i])
+		if def.Builtin {
+			if def.Environments != nil {
+				reg.SetProgramEnvironments(def.ID, def.Environments)
+			}
+			if spec != nil {
+				reg.SetBuildSpec(def.ID, spec)
+			}
+			continue
+		}
+		users = append(users, def)
+		if spec != nil {
+			userSpecs[def.ID] = spec
+		}
+	}
+	reg.LoadUserPrograms(users)
+	for id, spec := range userSpecs {
+		reg.SetBuildSpec(id, spec)
+	}
+	return nil
+}

@@ -26,6 +26,63 @@ export interface Goal {
   max_experiments: number;
 }
 
+/** 程序类型：常驻服务 / 命令行工具 / 分布式集群。 */
+export type ProgramType = 'service' | 'cli' | 'distributed';
+
+/** 源码交付形态：预编译二进制 / 镜像 / 源码。 */
+export type SourceType = 'binary' | 'docker' | 'source';
+
+/** 执行环境类型：本机 / docker 容器 / 远程（暂未支持）。 */
+export type EnvironmentKind = 'local' | 'docker' | 'remote';
+
+/** docker 网络模式。 */
+export type EnvironmentNetwork = 'bridge' | 'host';
+
+/**
+ * 单个执行环境的配置。
+ * `local` / `remote` 只使用 `env`；`docker` 额外使用镜像、工作目录、资源限制与网络。
+ */
+export interface ProgramEnvironment {
+  kind: EnvironmentKind;
+  /** docker 镜像（如 golang:1.22） */
+  image?: string;
+  /** 容器内工作目录（默认 /rsi/work，后端字段为 work_dir） */
+  work_dir?: string;
+  /** CPU 核数限制 */
+  cpu_limit?: number;
+  /** 内存限制（MB） */
+  mem_limit_mb?: number;
+  /** 网络模式 */
+  network?: EnvironmentNetwork;
+  /** 环境变量 */
+  env?: Record<string, string>;
+}
+
+/** 三类环境：编译 build / 运行 runtime / 压测客户端 client。 */
+export interface ProgramEnvironments {
+  build?: ProgramEnvironment;
+  runtime?: ProgramEnvironment;
+  client?: ProgramEnvironment;
+}
+
+/** 新增 / 编辑程序的请求体（POST /programs、PUT /programs/:id）。 */
+export interface UpsertProgramRequest {
+  /** 留空由后端自动生成；编辑时忽略 */
+  id?: string;
+  name: string;
+  language: string;
+  /** 适配器 ID（adapter.adapter_id） */
+  adapter_id: string;
+  /** 可优化指标，至少 1 个 */
+  minimize: string[];
+  workers: number;
+  warmup_seconds: number;
+  program_type: ProgramType;
+  source_type: SourceType;
+  environments: ProgramEnvironments;
+  build_spec: BuildSpec;
+}
+
 export interface Program {
   id: string;
   name: string;
@@ -33,6 +90,18 @@ export interface Program {
   minimize: string[];
   status: string;
   adapter: string;
+  /** 适配器 ID（与 `adapter` 展示名并存，老数据可能缺失） */
+  adapter_id?: string;
+  program_type?: ProgramType | string;
+  source_type?: SourceType | string;
+  workers?: number;
+  warmup_seconds?: number;
+  /** 三类执行环境配置 */
+  environments?: ProgramEnvironments;
+  /** 构建 / 测试 / 验证契约 */
+  build_spec?: BuildSpec;
+  /** 内置程序：不可删除 */
+  builtin?: boolean;
 }
 
 export interface FunctionInfo {
@@ -91,6 +160,8 @@ export interface BuildSpec {
   source_dir?: string;
   build_system?: string;
   build_command?: string;
+  /** 构建超时秒数（大型项目编译可能需要 30 分钟以上，默认 1800） */
+  build_timeout_seconds?: number;
   test_command?: string;
   validation_command?: string;
   static_check_command?: string;
