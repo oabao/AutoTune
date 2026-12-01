@@ -1,5 +1,8 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
+import RequireAuth from './auth/RequireAuth';
 import AppLayout from './layout/AppLayout';
+import LoginPage from './pages/LoginPage';
+import ForbiddenPage from './pages/ForbiddenPage';
 import OverviewPage from './pages/overview/OverviewPage';
 import ProjectsPage from './pages/projects/ProjectsPage';
 import ProgramPage from './pages/projects/ProgramPage';
@@ -28,7 +31,15 @@ import PluginRegistryPage from './pages/governance/PluginRegistryPage';
 export default function App() {
   return (
     <Routes>
-      <Route element={<AppLayout />}>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/forbidden" element={<ForbiddenPage />} />
+      <Route
+        element={
+          <RequireAuth>
+            <AppLayout />
+          </RequireAuth>
+        }
+      >
         <Route path="/" element={<OverviewPage />} />
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/projects/:projectId/programs/:programId" element={<ProgramPage />} />

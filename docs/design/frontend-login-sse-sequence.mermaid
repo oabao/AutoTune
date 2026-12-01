@@ -1,0 +1,18 @@
+sequenceDiagram
+    participant FE as React 前端
+    participant API as Gin /api/v1
+    participant R as Runner
+
+    FE->>FE: 取 token = getToken()
+    FE->>API: fetch(GET /optimization/tasks/:id/events, {headers:{Authorization: Bearer}})
+    API->>API: RequireAuth: Verify(token) 通过
+    API->>R: Subscribe(id)
+    R-->>API: hist + ch + cancel
+    API-->>FE: 200 text/event-stream
+    loop 事件帧
+        R->>API: AgentEvent
+        API-->>FE: "data: {...}\n\n" / ": ping\n\n"
+        FE->>FE: ReadableStream.getReader() 读字节 → 按 \n\n 切帧 → 解析 "data:" → onEvent
+    end
+    FE->>API: 组件卸载 → AbortController.abort()
+    API->>R: cancel()

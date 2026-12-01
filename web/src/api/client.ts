@@ -1,6 +1,7 @@
 /**
  * 轻量 API 客户端：REST fetch + SSE 事件订阅。
  * dev 下经 Vite 代理到 Go 后端，生产由 Gin 直接托管。
+ * 所有请求自动携带 Authorization: Bearer <token>（来自 localStorage 凭证）。
  */
 
 import type {
@@ -14,6 +15,7 @@ import type {
   CreateTaskRequest,
   DiscoveryReport,
   KnowledgeItem,
+  LoginResponse,
   Membership,
   MetaIterationResult,
   ModelRoleInfo,
@@ -29,28 +31,68 @@ import type {
   User,
   WorkerInfo,
 } from './types';
+import { getToken } from '../auth/auth';
 
 const BASE = '/api/v1';
 
+let unauthorizedHandler: (() => void) | null = null;
+
+/**
+ * 注册全局 401 处理（由 AuthProvider 调用：清凭证 + 跳登录）。
+ */
+export function setUnauthorizedHandler(fn: () => void): void {
+  unauthorizedHandler = fn;
+}
+
+function handleUnauthorized(): void {
+  unauthorizedHandler?.();
+}
+
+/** 解析后端统一错误体 `{"error":"..."}`，回退到 HTTP 状态文案。 */
+async function errorMessage(res: Response): Promise<string> {
+  const body = await res.text().catch(() => '');
+  try {
+    const parsed = JSON.parse(body) as { error?: string };
+    if (parsed?.error) return parsed.error;
+  } catch {
+    // 非 JSON 响应，使用原始文本。
+  }
+  return body || `${res.status} ${res.statusText}`;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      // MVP 单用户：默认以组织管理员身份访问（§8.5 模型调用权限，生产接登录/OIDC）。
-      'X-User-ID': 'usr-demo-admin',
-      'X-User-Role': 'organization_admin',
-      ...(init?.headers ?? {}),
-    },
-  });
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const token = getToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+
+  const res = await fetch(`${BASE}${path}`, { ...init, headers });
+  if (res.status === 401) {
+    handleUnauthorized();
+    throw new Error(await errorMessage(res));
+  }
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(body || `${res.status} ${res.statusText}`);
+    throw new Error(await errorMessage(res));
   }
   return res.json() as Promise<T>;
 }
 
 export const api = {
+  /** 登录（独立请求，不触发全局 401 跳转，避免登录失败死循环）。 */
+  login: async (username: string, password: string): Promise<LoginResponse> => {
+    const res = await fetch(`${BASE}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    if (!res.ok) {
+      throw new Error(await errorMessage(res));
+    }
+    return res.json() as Promise<LoginResponse>;
+  },
+
   getConfig: () => request<{ llm_mode: string; roles: ModelRoleInfo[] }>('/config'),
 
   listModelProfiles: () => request<{ profiles: ModelRoleInfo[] }>('/model-profiles'),
@@ -113,7 +155,7 @@ export const api = {
 
   listUsers: () => request<{ users: User[] }>('/users'),
 
-  createUser: (body: { name: string; email?: string; org_id?: string; role?: string }) =>
+  createUser: (body: { name: string; email?: string; org_id?: string; role?: string; password?: string }) =>
     request<User>('/users', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -153,17 +195,21 @@ export const api = {
   uploadAdapterArtifact: async (file: File): Promise<UploadResult> => {
     const form = new FormData();
     form.append('file', file);
+    const headers = new Headers();
+    const token = getToken();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+
     const res = await fetch(`${BASE}/adapters/upload`, {
       method: 'POST',
-      headers: {
-        'X-User-ID': 'usr-demo-admin',
-        'X-User-Role': 'organization_admin',
-      },
+      headers,
       body: form,
     });
+    if (res.status === 401) {
+      handleUnauthorized();
+      throw new Error(await errorMessage(res));
+    }
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new Error(body || `${res.status} ${res.statusText}`);
+      throw new Error(await errorMessage(res));
     }
     return res.json() as Promise<UploadResult>;
   },
@@ -188,23 +234,79 @@ export const api = {
 
 /**
  * 订阅某任务的 Agent 事件流（SSE）。
- * 返回关闭函数，组件卸载时调用以断开连接。
+ * 使用 fetch + ReadableStream（可携带 Authorization），返回关闭函数（AbortController 断开）。
  */
 export function subscribeTaskEvents(
   taskId: string,
   onEvent: (e: AgentEvent) => void,
-  onError?: (err: Event) => void,
+  onError?: (err: unknown) => void,
 ): () => void {
-  const es = new EventSource(`${BASE}/optimization/tasks/${taskId}/events`);
-  es.onmessage = (ev) => {
-    try {
-      onEvent(JSON.parse(ev.data) as AgentEvent);
-    } catch {
-      // 忽略无法解析的帧
+  const controller = new AbortController();
+  const headers: Record<string, string> = { Accept: 'text/event-stream' };
+  const token = getToken();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  fetch(`${BASE}/optimization/tasks/${taskId}/events`, {
+    method: 'GET',
+    headers,
+    signal: controller.signal,
+  })
+    .then((res) => {
+      if (!res.ok) {
+        if (res.status === 401) {
+          handleUnauthorized();
+        }
+        void errorMessage(res).then((msg) => onError?.(new Error(msg)));
+        return;
+      }
+      if (!res.body) {
+        onError?.(new Error('响应无流'));
+        return;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      const pump = async (): Promise<void> => {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx = buffer.indexOf('\n\n');
+          while (idx >= 0) {
+            const frame = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            parseSSEFrame(frame, onEvent);
+            idx = buffer.indexOf('\n\n');
+          }
+        }
+      };
+      pump().catch((err) => {
+        if ((err as Error)?.name !== 'AbortError') onError?.(err);
+      });
+    })
+    .catch((err) => {
+      if ((err as Error)?.name !== 'AbortError') onError?.(err);
+    });
+
+  return () => controller.abort();
+}
+
+/**
+ * 解析单个 SSE 帧：取以 "data:" 开头的行拼接后 JSON.parse；忽略 ": ping" 注释帧。
+ */
+function parseSSEFrame(frame: string, onEvent: (e: AgentEvent) => void): void {
+  const dataLines: string[] = [];
+  for (const line of frame.split('\n')) {
+    if (line.startsWith(':')) continue;
+    if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).replace(/^ /, ''));
     }
-  };
-  es.onerror = (err) => {
-    onError?.(err);
-  };
-  return () => es.close();
+  }
+  if (dataLines.length === 0) return;
+  try {
+    onEvent(JSON.parse(dataLines.join('\n')) as AgentEvent);
+  } catch {
+    // 忽略无法解析的帧
+  }
 }

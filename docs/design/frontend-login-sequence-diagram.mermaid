@@ -1,0 +1,45 @@
+sequenceDiagram
+    participant U as 浏览器
+    participant FE as React 前端
+    participant API as Gin /api/v1
+    participant AS as AuthService
+    participant R as Repository(DB)
+    participant SG as auth.Signer
+
+    Note over FE,API: ① 登录
+    U->>FE: 提交账号密码
+    FE->>API: POST /auth/login {username,password}
+    API->>AS: Login(username,password)
+    AS->>R: GetUserByName(username)
+    alt 用户不存在或 PasswordHash 为空
+        R-->>AS: ErrNotFound / 无密码
+        AS-->>API: ErrInvalidCredentials
+        API-->>FE: 401 {"error":"用户名或密码错误"}
+    else 用户存在
+        R-->>AS: User{PasswordHash}
+        AS->>AS: bcrypt.CompareHashAndPassword
+        alt 密码不匹配
+            AS-->>API: ErrInvalidCredentials
+            API-->>FE: 401 {"error":"用户名或密码错误"}
+        else 密码正确
+            AS->>R: ListMembershipsByUser(user.ID)
+            R-->>AS: [Membership] → 解析 role/org
+            AS->>SG: Issue(sub,role,org)
+            SG-->>AS: token + expires_at
+            AS-->>API: LoginResponse
+            API-->>FE: 200 {token,expires_at,user}
+            FE->>FE: saveAuth({token,user}) → localStorage
+            FE->>FE: 跳转 from 或 /
+        end
+    end
+
+    Note over FE,API: ② 受保护请求
+    FE->>API: GET /programs (Authorization: Bearer <token>)
+    API->>API: RequireAuth: Verify(token) → c.Set(user_id/role/org)
+    API-->>FE: 200 数据
+
+    Note over FE,API: ③ 401 兜底
+    FE->>API: 任意请求（token 过期/被篡改）
+    API->>API: Verify 失败 → 401
+    API-->>FE: 401
+    FE->>FE: clearAuth() + 跳转 /login?from=...
