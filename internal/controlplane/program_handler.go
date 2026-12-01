@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/model"
 	"rsi-platform/internal/store"
 )
@@ -74,6 +75,11 @@ type ProgramRequest struct {
 	Environments *adapter.ProgramEnvironments `json:"environments"`
 	// BuildSpec 构建/测试/验证契约。
 	BuildSpec *adapter.BuildSpec `json:"build_spec"`
+	// LoadMatrix 是负载矩阵配置（可选；nil/省略 = 单场景 Benchmark 历史路径）。
+	//
+	// 矩阵的 cases 由用户显式给出，或按 strategy + Adapter 声明的维度自动生成
+	// （strategy 只影响校验期的可行性；落库保存的是用户提交的矩阵）。
+	LoadMatrix *benchmark.LoadMatrix `json:"load_matrix"`
 }
 
 // ProgramHandler 处理程序注册的 CRUD HTTP 请求。
@@ -309,7 +315,62 @@ func (h *ProgramHandler) buildDef(req ProgramRequest, id string, existing *progr
 	if err := validateBuildSpec(req.BuildSpec); err != nil {
 		return def, nil, err
 	}
+	matrix, err := h.normalizeLoadMatrix(req.LoadMatrix, def)
+	if err != nil {
+		return def, nil, err
+	}
+	def.LoadMatrix = matrix
 	return def, req.BuildSpec, nil
+}
+
+// loadDimensionsFor 返回程序对应 Adapter 声明的负载维度。
+//
+// 优先看 AdapterID（用户注册程序的主 Adapter），回退到 DomainAdapter（领域程序）；
+// 两者都没有声明维度时返回 nil —— 此时不允许配置负载矩阵。
+func (h *ProgramHandler) loadDimensionsFor(def programDef) []adapter.LoadDimension {
+	for _, id := range []string{def.AdapterID, def.DomainAdapter} {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		if m := h.reg.AdapterManifest(id); m != nil && len(m.LoadDimensions) > 0 {
+			return m.LoadDimensions
+		}
+	}
+	return nil
+}
+
+// normalizeLoadMatrix 校验并落定负载矩阵（nil 表示未配置，原样返回 nil）。
+//
+// 规则（与 benchmark.LoadMatrix 语义一致）：
+//   - 用户已显式给出 cases：以 cases 为准，strategy 只作为元信息保留；
+//   - cases 为空：按 strategy + Adapter 声明的维度现场生成并保存（避免前端重复算组合）。
+//
+// 校验事实源是「该程序 Adapter 声明的维度」，因此不会接受平台上不存在的参数名。
+func (h *ProgramHandler) normalizeLoadMatrix(m *benchmark.LoadMatrix, def programDef) (*benchmark.LoadMatrix, error) {
+	if m == nil {
+		return nil, nil
+	}
+	dims := h.loadDimensionsFor(def)
+	out := *m
+	out.Cases = m.Cases
+
+	plan := out
+	if len(m.Cases) > 0 {
+		// 显式用例优先：把策略降级为 explicit，保证生成逻辑原样保留用户输入。
+		plan.Strategy = benchmark.StrategyExplicit
+	} else if strings.TrimSpace(string(m.Strategy)) == "" || m.Strategy == benchmark.StrategyExplicit {
+		return nil, newValidationError("load_matrix 未给出 cases 时必须声明 strategy=cartesian 或 sampling（由平台按维度生成用例）")
+	}
+	cases, err := benchmark.GenerateCases(plan, dims)
+	if err != nil {
+		return nil, newValidationError("load_matrix 无法生成用例: " + err.Error())
+	}
+	out.Cases = cases
+
+	if err := out.Validate(dims); err != nil {
+		return nil, newValidationError("load_matrix 不合法: " + err.Error())
+	}
+	return &out, nil
 }
 
 // persist 将程序写入 DB（repo 为 nil 时返回 false：内存态，重启丢失）。
@@ -474,6 +535,7 @@ func programRecordFromDef(def programDef, spec *adapter.BuildSpec, now time.Time
 	}
 	rec.Environments = environmentsToMap(def.Environments)
 	rec.BuildSpec = buildSpecToAny(spec)
+	rec.LoadMatrix = loadMatrixToMap(def.LoadMatrix)
 	rec.Builtin = def.Builtin
 	if !def.CreatedAt.IsZero() {
 		rec.CreatedAt = def.CreatedAt
@@ -497,6 +559,7 @@ func programDefFromRecord(rec *model.ProgramRegistry) (programDef, *adapter.Buil
 		DomainAdapter: rec.DomainAdapter,
 		ContextConfig: rec.ContextConfig,
 		Environments:  environmentsFromMap(rec.Environments),
+		LoadMatrix:    loadMatrixFromMap(rec.LoadMatrix),
 		Builtin:       rec.Builtin,
 		CreatedAt:     rec.CreatedAt,
 		UpdatedAt:     rec.UpdatedAt,
@@ -551,6 +614,41 @@ func buildSpecFromAnyOrNil(m map[string]interface{}) *adapter.BuildSpec {
 		return nil
 	}
 	return buildSpecFromAny(m)
+}
+
+// loadMatrixToMap 将负载矩阵序列化为 JSONB 友好的 map（nil 保持 nil）。
+func loadMatrixToMap(m *benchmark.LoadMatrix) map[string]interface{} {
+	if m == nil {
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// loadMatrixFromMap 从 JSONB map 还原负载矩阵（空 map 视为未配置）。
+func loadMatrixFromMap(m map[string]interface{}) *benchmark.LoadMatrix {
+	if len(m) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	var matrix benchmark.LoadMatrix
+	if err := json.Unmarshal(b, &matrix); err != nil {
+		return nil
+	}
+	if len(matrix.Cases) == 0 {
+		return nil
+	}
+	return &matrix
 }
 
 // SyncPrograms 启动时同步程序注册表（Composition Root 调用）。

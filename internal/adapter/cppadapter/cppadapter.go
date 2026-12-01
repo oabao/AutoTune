@@ -48,6 +48,11 @@ func (a *Adapter) Describe() *adapter.Manifest {
 		},
 		SupportedProgramTypes: []string{"cli", "service"},
 		SupportedLanguages:    []string{"cpp"},
+		// 负载维度声明（领域无关的参数化容器）：只声明本 Adapter 的 Benchmark
+		// 运行路径上真正读取的配置键，取值均落在 ParameterSchemas 声明的合法区间内。
+		LoadDimensions: []adapter.LoadDimension{
+			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
+		},
 		MetricSchemas: []adapter.MetricSchema{
 			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
 			{Name: "cpu_seconds", Type: "gauge", Unit: "s", Description: "CPU 时间", LowerIsBetter: true},

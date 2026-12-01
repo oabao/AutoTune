@@ -22,27 +22,29 @@ type AdapterFilter struct {
 
 // AdapterInfo 是治理层对外暴露的 Adapter DTO（统一数据源 = 内存 manifest + 内存 status）。
 type AdapterInfo struct {
-	AdapterID             string                       `json:"adapter_id"`
-	Name                  string                       `json:"name"`
-	Type                  string                       `json:"type"`
-	Version               string                       `json:"version"`
-	SDKVersion            string                       `json:"sdk_version"`
-	Language              string                       `json:"language"`
-	CapabilityLevel       string                       `json:"capability_level"`
-	Capabilities          []string                     `json:"capabilities"`
-	SupportedLanguages    []string                     `json:"supported_languages"`
-	SupportedProgramTypes []string                     `json:"supported_program_types"`
-	DomainOperations      []adapter.DomainOperation    `json:"domain_operations,omitempty"`
-	ParameterSchemas      []adapter.ParameterSchema    `json:"parameter_schemas,omitempty"`
-	MetricSchemas         []adapter.MetricSchema       `json:"metric_schemas,omitempty"`
-	RuntimeRequirements   adapter.RuntimeRequirements  `json:"runtime_requirements,omitempty"`
-	Status                string                       `json:"status"`
-	Permissions           string                       `json:"permissions"`
-	PermissionManifest    map[string]interface{}       `json:"permission_manifest,omitempty"`
-	Source                string                       `json:"source"`                 // builtin | external
-	ArtifactURI           string                       `json:"artifact_uri,omitempty"` // 外部插件制品地址
-	ErrorReason           string                       `json:"error_reason,omitempty"` // 外部插件运行时错误
-	Compatibility         *adapter.CompatibilityResult `json:"compatibility,omitempty"`
+	AdapterID             string                    `json:"adapter_id"`
+	Name                  string                    `json:"name"`
+	Type                  string                    `json:"type"`
+	Version               string                    `json:"version"`
+	SDKVersion            string                    `json:"sdk_version"`
+	Language              string                    `json:"language"`
+	CapabilityLevel       string                    `json:"capability_level"`
+	Capabilities          []string                  `json:"capabilities"`
+	SupportedLanguages    []string                  `json:"supported_languages"`
+	SupportedProgramTypes []string                  `json:"supported_program_types"`
+	DomainOperations      []adapter.DomainOperation `json:"domain_operations,omitempty"`
+	// LoadDimensions 是该 Adapter 声明的负载维度（前端「新增程序」据此动态渲染矩阵表单）。
+	LoadDimensions      []adapter.LoadDimension      `json:"load_dimensions,omitempty"`
+	ParameterSchemas    []adapter.ParameterSchema    `json:"parameter_schemas,omitempty"`
+	MetricSchemas       []adapter.MetricSchema       `json:"metric_schemas,omitempty"`
+	RuntimeRequirements adapter.RuntimeRequirements  `json:"runtime_requirements,omitempty"`
+	Status              string                       `json:"status"`
+	Permissions         string                       `json:"permissions"`
+	PermissionManifest  map[string]interface{}       `json:"permission_manifest,omitempty"`
+	Source              string                       `json:"source"`                 // builtin | external
+	ArtifactURI         string                       `json:"artifact_uri,omitempty"` // 外部插件制品地址
+	ErrorReason         string                       `json:"error_reason,omitempty"` // 外部插件运行时错误
+	Compatibility       *adapter.CompatibilityResult `json:"compatibility,omitempty"`
 }
 
 // AdapterService 是插件治理的统一数据源服务：
@@ -167,6 +169,7 @@ func manifestToInfo(m *adapter.Manifest, status adapter.AdapterStatus, uri, erro
 		SupportedLanguages:    m.SupportedLanguages,
 		SupportedProgramTypes: m.SupportedProgramTypes,
 		DomainOperations:      m.DomainOperations,
+		LoadDimensions:        m.LoadDimensions,
 		ParameterSchemas:      m.ParameterSchemas,
 		MetricSchemas:         m.MetricSchemas,
 		RuntimeRequirements:   m.RuntimeRequirements,

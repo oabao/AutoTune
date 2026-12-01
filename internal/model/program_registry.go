@@ -42,6 +42,8 @@ type ProgramRegistry struct {
 	Environments map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"environments"`
 	// BuildSpec 是构建/测试/验证契约的 JSON 快照（adapter.BuildSpec）。
 	BuildSpec map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"build_spec"`
+	// LoadMatrix 是负载矩阵的 JSON 快照（benchmark.LoadMatrix；空表示未配置）。
+	LoadMatrix map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"load_matrix"`
 	// Builtin 标记内置程序（每次启动按代码声明同步；不可删除）。
 	Builtin bool `gorm:"not null;default:false;index" json:"builtin"`
 	// Status 是注册状态（READY 表示可被选为优化目标）。

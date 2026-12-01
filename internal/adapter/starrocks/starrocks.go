@@ -548,6 +548,13 @@ func defaultManifest() *adapter.Manifest {
 			{Name: "validate_data", Capability: adapter.CapDomainDataValidation, Label: "数据正确性验证", Description: "校验基准表 sum(val) 与解析解一致"},
 			{Name: "rollback_config", Capability: adapter.CapDomainConfigRollback, Label: "配置回滚", Description: "回滚 BE 配置到上次变更前"},
 		},
+		// 负载维度声明：平台据此生成/校验负载矩阵，取值语义由本 Adapter 翻译。
+		// 取值与 parseBenchConfig 读取的配置键一一对应（见 compaction_bench.go）。
+		LoadDimensions: []adapter.LoadDimension{
+			{Name: "bench_mode", Label: "压测模式", Values: []string{"static", "compaction"}, Default: "static", Required: true, Full: true, Description: "static=单批大写入 + 静态聚合；compaction=多批小写入制造多版本以触发 BE Compaction"},
+			{Name: "compaction_batches", Label: "写入批数", Unit: "批", Values: []string{"10", "20", "40"}, Default: "20", Full: true, Description: "compaction 模式的分批写入批数（批数越多 tablet 版本越多）"},
+			{Name: "compaction_batch_rows", Label: "每批行数", Unit: "行", Values: []string{"2000", "5000"}, Default: "5000", Full: true, Description: "compaction 模式每批写入的行数"},
+		},
 		SupportedProgramTypes: []string{"database", "olap"},
 		SupportedLanguages:    []string{"cpp", "java"},
 		SupportedOperations: []string{

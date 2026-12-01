@@ -65,6 +65,55 @@ export interface ProgramEnvironments {
   client?: ProgramEnvironment;
 }
 
+/* -------------------------------- 负载矩阵 -------------------------------- */
+
+/** 用例生成策略：显式指定 / 笛卡尔积穷举 / 均匀采样。 */
+export type LoadMatrixStrategy = 'explicit' | 'cartesian' | 'sampling';
+
+/** 多用例结果的聚合方式：加权平均 / 最差场景。 */
+export type LoadEvalMethod = 'weighted_mean' | 'worst_case';
+
+/**
+ * 负载维度：由 Adapter Manifest 声明，平台不理解业务语义。
+ *
+ * 注意 `full` 在后端为 omitempty：**false 时该字段不出现**，前端必须按「缺省 = false」处理。
+ */
+export interface LoadDimension {
+  /** 维度标识（用例 params 的 key） */
+  name: string;
+  /** 可读名称 */
+  label?: string;
+  /** 单位（纯展示） */
+  unit?: string;
+  /** 候选取值（字符串） */
+  values: string[];
+  /** 默认取值，必须落在 values 内 */
+  default?: string;
+  /** 是否必须由用户显式指定 */
+  required?: boolean;
+  /** 是否参与穷举；缺省视为 false */
+  full?: boolean;
+  /** 维度说明（纯展示） */
+  description?: string;
+}
+
+/** 一个具体负载场景：维度取值 + 权重。 */
+export interface LoadCase {
+  name: string;
+  params: Record<string, string>;
+  weight: number;
+}
+
+/** 负载矩阵配置（承载多负载场景）。 */
+export interface LoadMatrix {
+  /** 用例清单；省略时由后端按 strategy + 维度自动生成 */
+  cases?: LoadCase[];
+  strategy?: LoadMatrixStrategy;
+  /** 自动生成时的用例上限 */
+  max_cases?: number;
+  evaluation?: LoadEvalMethod;
+}
+
 /** 新增 / 编辑程序的请求体（POST /programs、PUT /programs/:id）。 */
 export interface UpsertProgramRequest {
   /** 留空由后端自动生成；编辑时忽略 */
@@ -81,6 +130,8 @@ export interface UpsertProgramRequest {
   source_type: SourceType;
   environments: ProgramEnvironments;
   build_spec: BuildSpec;
+  /** 负载矩阵（未配置时省略该字段，后端保持单场景历史路径） */
+  load_matrix?: LoadMatrix;
 }
 
 export interface Program {
@@ -100,6 +151,10 @@ export interface Program {
   environments?: ProgramEnvironments;
   /** 构建 / 测试 / 验证契约 */
   build_spec?: BuildSpec;
+  /** 用户配置的负载矩阵（未配置时字段省略） */
+  load_matrix?: LoadMatrix;
+  /** 该程序 Adapter 声明的负载维度（未声明时字段省略） */
+  load_dimensions?: LoadDimension[];
   /** 内置程序：不可删除 */
   builtin?: boolean;
 }
@@ -397,6 +452,8 @@ export interface AdapterInfo {
   supported_languages: string[];
   supported_program_types: string[];
   domain_operations?: DomainOperationInfo[];
+  /** 该 Adapter 声明的负载维度（新增程序时据此动态渲染矩阵表单） */
+  load_dimensions?: LoadDimension[];
   parameter_schemas?: ParameterSchemaInfo[];
   metric_schemas?: MetricSchemaInfo[];
   runtime_requirements?: RuntimeRequirementsInfo;
