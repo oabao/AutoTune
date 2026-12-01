@@ -7,11 +7,15 @@ import (
 	"rsi-platform/internal/adapter"
 )
 
+// TestBuiltinsHasSixAdapters 校验内置 Adapter 集合：数量与 Instances() 一致，且每类都有关键 Adapter。
+//
+// 说明：数量断言不再写死数字——内置 Adapter 会随语言支持持续增加（如 C#/.NET、JavaScript），
+// 写死数字会让「新增一个语言适配器」必然打破无关用例。这里改为「与 Instances() 一致 + 关键 ID 齐备」。
 func TestBuiltinsHasSixAdapters(t *testing.T) {
 	r := Builtins()
 	manifests := r.List()
-	if len(manifests) != 6 {
-		t.Fatalf("期望 6 个内置 Adapter，实际 %d", len(manifests))
+	if want := len(Instances()); len(manifests) != want {
+		t.Fatalf("期望 %d 个内置 Adapter，实际 %d", want, len(manifests))
 	}
 
 	types := map[string]adapter.AdapterType{}
@@ -23,6 +27,8 @@ func TestBuiltinsHasSixAdapters(t *testing.T) {
 		"python-adapter":    adapter.AdapterTypeLanguage,
 		"cpp-adapter":       adapter.AdapterTypeLanguage,
 		"java-adapter":      adapter.AdapterTypeLanguage,
+		"js-adapter":        adapter.AdapterTypeLanguage,
+		"csharp-adapter":    adapter.AdapterTypeLanguage,
 		"starrocks-adapter": adapter.AdapterTypeDomain,
 		"pulsar-adapter":    adapter.AdapterTypeDomain,
 	}
@@ -62,8 +68,8 @@ func TestRegisterAllIdempotent(t *testing.T) {
 	r := adapter.NewRegistry()
 	RegisterAll(r)
 	RegisterAll(r) // 重复注册应被幂等忽略，不 panic、不改变数量
-	if got := len(r.List()); got != 6 {
-		t.Errorf("重复注册后应仍为 6 个，实际 %d", got)
+	if got, want := len(r.List()), len(Instances()); got != want {
+		t.Errorf("重复注册后应仍为 %d 个，实际 %d", want, got)
 	}
 }
 

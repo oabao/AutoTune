@@ -29,7 +29,7 @@ func newPluginE2ERepo(t *testing.T) *store.Repository {
 func TestPluginRegistryE2E(t *testing.T) {
 	repo := newPluginE2ERepo(t)
 
-	// 启动：内置 6 Adapter → upsert 落库 + DB status 覆盖内存态。
+	// 启动：内置 Adapter（数量随语言支持增长）→ upsert 落库 + DB status 覆盖内存态。
 	areg := bootstrap.Builtins()
 	svc := NewAdapterService(areg, repo)
 	if err := svc.SyncFromRegistry(); err != nil {
@@ -40,8 +40,8 @@ func TestPluginRegistryE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAdapterStatuses 失败: %v", err)
 	}
-	if len(statuses) != 6 {
-		t.Fatalf("应落库 6 个 Adapter，实际 %d", len(statuses))
+	if want := len(bootstrap.Instances()); len(statuses) != want {
+		t.Fatalf("应落库 %d 个 Adapter，实际 %d", want, len(statuses))
 	}
 	for id, st := range statuses {
 		if st != string(adapter.StatusEnabled) {
