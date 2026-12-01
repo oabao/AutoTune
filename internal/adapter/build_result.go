@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -40,11 +41,26 @@ func ComputeArtifact(path string) BuildArtifact {
 }
 
 // RunStaticCheck 执行静态检查命令（D03 §6.2 Step 5），返回输出；空命令返回空串。
+//
+// 固定走本地执行，保持历史行为；需要指定编译环境时使用 RunStaticCheckIn。
 func RunStaticCheck(workDir, command string) string {
+	return runStaticCheckInEnv(nil, workDir, command, 0)
+}
+
+// RunStaticCheckIn 在指定环境中执行静态检查命令（D03 §6.2 Step 5），返回输出；空命令返回空串。
+//
+// env 为 nil 时本地执行；timeoutSeconds <= 0 时使用默认超时（600s）。
+// 静态检查失败不会中断构建，只在结果中记录（静态检查是告警级信息）。
+func RunStaticCheckIn(env *Environment, workDir, command string, timeoutSeconds int) string {
+	return runStaticCheckInEnv(env, workDir, command, timeoutSeconds)
+}
+
+// runStaticCheckInEnv 是 RunStaticCheck / RunStaticCheckIn 的共同实现。
+func runStaticCheckInEnv(env *Environment, workDir, command string, timeoutSeconds int) string {
 	if strings.TrimSpace(command) == "" {
 		return ""
 	}
-	out, err := RunShellCommand(workDir, command)
+	out, err := RunSpecified(context.Background(), env, workDir, command, timeoutSeconds)
 	s := strings.TrimSpace(string(out))
 	if err != nil {
 		s = "静态检查失败: " + err.Error() + "\n" + s

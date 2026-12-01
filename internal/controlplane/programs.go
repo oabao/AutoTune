@@ -1,25 +1,57 @@
 package controlplane
 
 import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
 	"sync"
+	"time"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/sourceutil"
 )
 
 // programDef 是可优化程序的声明式元数据（唯一事实源，非逻辑硬编码）。
+//
+// 「内置程序」由 builtinPrograms() 提供（Builtin=true，每次启动按代码同步）；
+// 「用户程序」由 POST /api/v1/programs 注册并落库（Builtin=false，启动时从 DB 回载）。
+// 两者在 Registry 里同构（同一份 programDef 切片），解析/执行链路完全一致。
 type programDef struct {
 	ID            string
 	Name          string
 	Language      string // 主语言（展示值："Go"/"Python"/"C++"/"Java"）
+	AdapterID     string // 可选：解析该程序使用的 Adapter ID（空 = 按语言解析，内置 demo 的路径）
 	Minimize      []string
 	Workers       int
-	WarmupSeconds int                    // 预热时长（D04 §10.1，由程序声明；0 = 不预热）
-	ProgramType   string                 // service/cli/distributed（供资源链 + 组合）
-	SourceType    string                 // binary/docker/source
-	DomainAdapter string                 // 可选：领域 Adapter ID（如 "starrocks-adapter"）
-	ContextConfig map[string]interface{} // 程序上下文默认配置（声明化）
+	WarmupSeconds int                          // 预热时长（D04 §10.1，由程序声明；0 = 不预热）
+	ProgramType   string                       // service/cli/distributed（供资源链 + 组合）
+	SourceType    string                       // binary/docker/source
+	DomainAdapter string                       // 可选：领域 Adapter ID（如 "starrocks-adapter"）
+	ContextConfig map[string]interface{}       // 程序上下文默认配置（声明化）
+	Environments  *adapter.ProgramEnvironments // 编译/运行/压测客户端三类环境（nil = 全部本机执行）
+	Builtin       bool                         // 是否内置程序（内置不可删除）
+	CreatedAt     time.Time                    // 注册时间（展示用；内置程序为进程启动时间）
+	UpdatedAt     time.Time                    // 最后更新时间（展示用）
 }
+
+// 程序注册相关错误（供 HTTP 层映射状态码）。
+var (
+	// ErrProgramNotFound 程序不存在。
+	ErrProgramNotFound = errors.New("程序不存在")
+	// ErrBuiltinProgram 内置程序不允许该操作（当前语义：不可删除）。
+	ErrBuiltinProgram = errors.New("内置程序不允许该操作")
+	// ErrProgramExists 程序 ID 已被占用。
+	ErrProgramExists = errors.New("程序 ID 已存在")
+	// ErrEmptyProgramID 程序 ID 为空。
+	ErrEmptyProgramID = errors.New("程序 ID 不能为空")
+	// ErrEnvNotIsolated 保留给未来的「强制隔离」开关（当前只告警不阻断）。
+	ErrEnvNotIsolated = errors.New("程序环境未隔离")
+)
+
+// defaultIsolationWarning 是用户程序完全没配置环境时的告警文案。
+const defaultIsolationWarning = "该程序未配置执行环境：被测程序与压测客户端都在平台同机进程执行，" +
+	"平台自身负载会干扰吞吐/延迟测量；建议为该程序配置 runtime/client 独立环境。"
 
 // capabilityLabel 将 Cap* 常量映射为可读标签。
 var capabilityLabel = map[string]string{
@@ -45,9 +77,16 @@ var capabilityLabel = map[string]string{
 }
 
 // Registry 管理可优化程序与 Adapter 组合解析。
+//
+// 并发约定：
+//   - programs / buildSpecs 由 mu 保护（HTTP 层可并发增删改查程序）；
+//   - resolutions 由 resolveMu 保护（Resolve 内部使用），两者不嵌套持有，
+//     故不存在锁序反转。
 type Registry struct {
-	demoBin    string
-	workDir    string
+	demoBin string
+	workDir string
+
+	mu         sync.RWMutex
 	programs   []programDef
 	buildSpecs map[string]*adapter.BuildSpec // 程序 → 构建/测试/验证契约（用户输入，D03 §3.3 + D06 §4.6）
 
@@ -61,13 +100,20 @@ func NewRegistryWithAdapters(workDir, demoBin string, areg *adapter.Registry) *R
 	if areg == nil {
 		areg = adapter.NewRegistry()
 	}
+	now := time.Now().UTC()
+	builtins := builtinPrograms()
+	for i := range builtins {
+		builtins[i].Builtin = true
+		builtins[i].CreatedAt = now
+		builtins[i].UpdatedAt = now
+	}
 	return &Registry{
 		demoBin:     demoBin,
 		workDir:     workDir,
 		buildSpecs:  make(map[string]*adapter.BuildSpec),
 		registry:    areg,
 		resolutions: make(map[string]*Resolution),
-		programs:    builtinPrograms(),
+		programs:    builtins,
 	}
 }
 
@@ -79,6 +125,8 @@ func NewRegistry(workDir, demoBin string) *Registry {
 // builtinPrograms 是内置程序的声明式数据源（唯一事实源，非逻辑硬编码）。
 //
 // 新增程序 = 加 1 条数据 + 注册 1 个 Adapter + 1 份能力声明，无需改核心逻辑。
+// 注意：内置程序的语言/领域 Adapter 由 Language / DomainAdapter 字段驱动，
+// AdapterID 留空（保持历史解析路径，零回归）。
 func builtinPrograms() []programDef {
 	return []programDef{
 		{ID: "go-demo", Name: "Go 示例程序（并行求和负载）", Language: "Go", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 32, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"command": "$demoBin", "size": 1000000, "workers": 32}},
@@ -90,29 +138,96 @@ func builtinPrograms() []programDef {
 	}
 }
 
-// Programs 返回前端程序列表。
+// Programs 返回前端程序列表（内置在前，用户注册的在后）。
 func (r *Registry) Programs() []Program {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	out := make([]Program, 0, len(r.programs))
-	for _, p := range r.programs {
-		out = append(out, Program{
-			ID:       p.ID,
-			Name:     p.Name,
-			Language: p.Language,
-			Minimize: p.Minimize,
-			Status:   "READY",
-			Adapter:  p.ID + "-adapter",
-		})
+	for i := range r.programs {
+		out = append(out, r.programDTO(&r.programs[i]))
 	}
 	return out
 }
 
-func (r *Registry) find(id string) *programDef {
+// ProgramInfo 返回单个程序的详情（含环境配置与构建契约）；不存在时 ok=false。
+func (r *Registry) ProgramInfo(id string) (Program, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	for i := range r.programs {
 		if r.programs[i].ID == id {
-			return &r.programs[i]
+			return r.programDTO(&r.programs[i]), true
+		}
+	}
+	return Program{}, false
+}
+
+// programDTO 将 programDef 转为前端 DTO（调用方必须已持有 mu 读锁或写锁）。
+func (r *Registry) programDTO(p *programDef) Program {
+	adapterID := p.AdapterID
+	if adapterID == "" {
+		// 内置 demo 的历史约定：adapter 字段展示为 <id>-adapter。
+		adapterID = p.ID + "-adapter"
+	}
+	createdAt, updatedAt := "", ""
+	if !p.CreatedAt.IsZero() {
+		createdAt = p.CreatedAt.UTC().Format(time.RFC3339)
+	}
+	if !p.UpdatedAt.IsZero() {
+		updatedAt = p.UpdatedAt.UTC().Format(time.RFC3339)
+	}
+	return Program{
+		ID:            p.ID,
+		Name:          p.Name,
+		Language:      p.Language,
+		Minimize:      p.Minimize,
+		Status:        "READY",
+		Adapter:       adapterID,
+		AdapterID:     p.AdapterID,
+		Workers:       p.Workers,
+		WarmupSeconds: p.WarmupSeconds,
+		ProgramType:   p.ProgramType,
+		SourceType:    p.SourceType,
+		DomainAdapter: p.DomainAdapter,
+		ContextConfig: copyConfig(p.ContextConfig),
+		Environments:  p.Environments,
+		BuildSpec:     r.buildSpecs[p.ID],
+		Builtin:       p.Builtin,
+		CreatedAt:     createdAt,
+		UpdatedAt:     updatedAt,
+	}
+}
+
+// copyConfig 深拷贝 ContextConfig（避免调用方修改 DTO 时污染 Registry 内部状态）。
+func copyConfig(cfg map[string]interface{}) map[string]interface{} {
+	if cfg == nil {
+		return nil
+	}
+	out := make(map[string]interface{}, len(cfg))
+	for k, v := range cfg {
+		out[k] = v
+	}
+	return out
+}
+
+// findLocked 返回程序定义的副本（调用方必须已持有 mu）。
+//
+// 返回副本而非切片元素指针：程序切片会因注册/删除而重新分配，
+// 直接返回元素指针会让调用方读到失效内存或被并发写入撕裂。
+func (r *Registry) findLocked(id string) *programDef {
+	for i := range r.programs {
+		if r.programs[i].ID == id {
+			cp := r.programs[i]
+			return &cp
 		}
 	}
 	return nil
+}
+
+// find 返回程序定义的副本（不存在返回 nil）。
+func (r *Registry) find(id string) *programDef {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.findLocked(id)
 }
 
 // Exists 判断程序是否存在。
@@ -158,18 +273,129 @@ func (r *Registry) ProgramType(id string) string {
 	return ""
 }
 
-// programMeta 由 programDef 字段驱动（去硬编码分支）。
-func programMeta(programID string) (programType, sourceType string) {
-	for _, p := range builtinPrograms() {
-		if p.ID == programID {
-			return p.ProgramType, p.SourceType
+// Builtin 判断程序是否内置（内置程序不可删除）。
+func (r *Registry) Builtin(id string) bool {
+	if p := r.find(id); p != nil {
+		return p.Builtin
+	}
+	return false
+}
+
+// RegisterProgram 注册一个用户程序（内存态；持久化由 HTTP 层负责）。
+//
+// 调用方必须已完成 Adapter 存在性 / minimize 非空等业务校验；
+// 本方法只负责 ID 唯一性与写入，错误可用 errors.Is 判定。
+func (r *Registry) RegisterProgram(def programDef) error {
+	if strings.TrimSpace(def.ID) == "" {
+		return ErrEmptyProgramID
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.findLocked(def.ID) != nil {
+		return fmt.Errorf("%w: %s", ErrProgramExists, def.ID)
+	}
+	now := time.Now().UTC()
+	if def.CreatedAt.IsZero() {
+		def.CreatedAt = now
+	}
+	def.UpdatedAt = now
+	def.Builtin = false
+	r.programs = append(r.programs, def)
+	return nil
+}
+
+// UpdateProgram 全量更新已有程序（内置程序的 Builtin 标记与 ID 不可变）。
+//
+// 更新后清空组合解析缓存：language / adapter 可能已变化，旧 Resolution 已失效。
+func (r *Registry) UpdateProgram(id string, def programDef) error {
+	r.mu.Lock()
+	idx := -1
+	for i := range r.programs {
+		if r.programs[i].ID == id {
+			idx = i
+			break
 		}
 	}
-	return "", ""
+	if idx < 0 {
+		r.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrProgramNotFound, id)
+	}
+	def.ID = id
+	def.Builtin = r.programs[idx].Builtin
+	def.CreatedAt = r.programs[idx].CreatedAt
+	def.UpdatedAt = time.Now().UTC()
+	r.programs[idx] = def
+	r.mu.Unlock()
+
+	r.InvalidateResolutions()
+	return nil
+}
+
+// DeleteProgram 删除一个用户程序（内置程序返回 ErrBuiltinProgram）。
+func (r *Registry) DeleteProgram(id string) error {
+	r.mu.Lock()
+	idx := -1
+	for i := range r.programs {
+		if r.programs[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		r.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrProgramNotFound, id)
+	}
+	if r.programs[idx].Builtin {
+		r.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrBuiltinProgram, id)
+	}
+	r.programs = append(r.programs[:idx], r.programs[idx+1:]...)
+	delete(r.buildSpecs, id)
+	r.mu.Unlock()
+
+	r.InvalidateResolutions()
+	return nil
+}
+
+// LoadUserPrograms 用 DB 里的用户程序覆盖内存态（保留全部内置程序）。
+//
+// 与内置程序 / 互相重名的用户程序会被忽略（内置优先，先到先得），
+// 保证 DB 里的脏数据不会把 6 个内置 demo 挤掉（零回归铁律）。
+func (r *Registry) LoadUserPrograms(defs []programDef) {
+	r.mu.Lock()
+	kept := make([]programDef, 0, len(r.programs)+len(defs))
+	seen := make(map[string]bool, len(r.programs)+len(defs))
+	for _, p := range r.programs {
+		if !p.Builtin {
+			continue
+		}
+		kept = append(kept, p)
+		seen[p.ID] = true
+	}
+	for _, d := range defs {
+		if strings.TrimSpace(d.ID) == "" || seen[d.ID] {
+			continue // 与内置/已加载程序重名 → 跳过（内置优先）
+		}
+		d.Builtin = false
+		if d.CreatedAt.IsZero() {
+			d.CreatedAt = time.Now().UTC()
+		}
+		if d.UpdatedAt.IsZero() {
+			d.UpdatedAt = d.CreatedAt
+		}
+		kept = append(kept, d)
+		seen[d.ID] = true
+	}
+	r.programs = kept
+	r.mu.Unlock()
+
+	r.InvalidateResolutions()
 }
 
 // SetBuildSpec 设置程序的构建/测试/验证契约（用户输入，D03 §3.3 + D06 §4.6）。
 func (r *Registry) SetBuildSpec(programID string, spec *adapter.BuildSpec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if spec == nil {
 		delete(r.buildSpecs, programID)
 		return
@@ -179,25 +405,114 @@ func (r *Registry) SetBuildSpec(programID string, spec *adapter.BuildSpec) {
 
 // GetBuildSpec 返回程序的构建/测试/验证契约（无则 nil）。
 func (r *Registry) GetBuildSpec(programID string) *adapter.BuildSpec {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.buildSpecs[programID]
 }
 
-// Context 由 programDef.ContextConfig + WorkDir 声明合成（声明式，去硬编码分支）。
-func (r *Registry) Context(programID string) *adapter.Context {
-	p := r.find(programID)
-	build := r.GetBuildSpec(programID)
-	var cfg map[string]interface{}
-	if p != nil && p.ContextConfig != nil {
-		cfg = make(map[string]interface{}, len(p.ContextConfig))
-		for k, v := range p.ContextConfig {
-			cfg[k] = resolveContextTemplate(v, r.demoBin, r.workDir)
+// SetProgramEnvironments 设置程序的三类执行环境（nil = 全部本机执行）。
+func (r *Registry) SetProgramEnvironments(programID string, envs *adapter.ProgramEnvironments) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.programs {
+		if r.programs[i].ID == programID {
+			r.programs[i].Environments = envs
+			r.programs[i].UpdatedAt = time.Now().UTC()
+			return
 		}
 	}
+}
+
+// ProgramEnvironments 返回程序的执行环境配置（未配置返回 nil）。
+//
+// nil 的语义：编译/运行/压测三件事都在平台本机进程执行（6 个内置 demo 的历史路径）。
+func (r *Registry) ProgramEnvironments(programID string) *adapter.ProgramEnvironments {
+	if p := r.find(programID); p != nil {
+		return p.Environments
+	}
+	return nil
+}
+
+// EnvironmentWarnings 返回创建任务时应回传给前端的「环境隔离」告警（无告警返回空切片）。
+//
+// 判定规则：
+//   - 内置 demo 且未配置环境 → 不告警（历史行为，本机执行是设计上的默认路径）；
+//   - 用户程序未配置环境 → 告警（用户自己接入的程序，压测数据可信度必须提示）；
+//   - 已配置环境但 runtime/client 未隔离（Isolated()==false）→ 告警（不阻断创建）。
+func (r *Registry) EnvironmentWarnings(programID string) []string {
+	p := r.find(programID)
+	if p == nil {
+		return []string{}
+	}
+	if p.Environments == nil {
+		if p.Builtin {
+			return []string{}
+		}
+		return []string{defaultIsolationWarning}
+	}
+	if w := p.Environments.IsolationWarning(); w != "" {
+		return []string{w}
+	}
+	return []string{}
+}
+
+// AdapterExists 判断 Adapter 是否已注册（程序注册的前置校验）。
+func (r *Registry) AdapterExists(adapterID string) bool {
+	if strings.TrimSpace(adapterID) == "" {
+		return false
+	}
+	_, err := r.registry.Get(adapterID)
+	return err == nil
+}
+
+// AdapterManifest 返回指定 Adapter 的 Manifest（不存在返回 nil）。
+func (r *Registry) AdapterManifest(adapterID string) *adapter.Manifest {
+	m, err := r.registry.GetManifest(adapterID)
+	if err != nil {
+		return nil
+	}
+	return m
+}
+
+// programMeta 由 programDef 字段驱动（去硬编码分支）。
+//
+// 只查内置程序：用户程序的 program_type / source_type 在注册时已结构化声明，
+// 需要时直接读 Registry.ProgramType / SourceType。
+func programMeta(programID string) (programType, sourceType string) {
+	for _, p := range builtinPrograms() {
+		if p.ID == programID {
+			return p.ProgramType, p.SourceType
+		}
+	}
+	return "", ""
+}
+
+// Context 由 programDef.ContextConfig + WorkDir 声明合成（声明式，去硬编码分支）。
+//
+// 同时把程序的环境配置（编译/运行/压测客户端）填进 ctx.Environments，
+// 使 Adapter / 执行器在解析与执行时能拿到「在哪里跑」的事实。
+func (r *Registry) Context(programID string) *adapter.Context {
+	r.mu.RLock()
+	p := r.findLocked(programID)
+	build := r.buildSpecs[programID]
+	var envs *adapter.ProgramEnvironments
+	var cfg map[string]interface{}
+	if p != nil {
+		envs = p.Environments
+		if p.ContextConfig != nil {
+			cfg = make(map[string]interface{}, len(p.ContextConfig))
+			for k, v := range p.ContextConfig {
+				cfg[k] = resolveContextTemplate(v, r.demoBin, r.workDir)
+			}
+		}
+	}
+	r.mu.RUnlock()
 	return &adapter.Context{
 		ProgramID:     programID,
 		WorkDir:       r.workDir,
 		Configuration: cfg,
 		Build:         build,
+		Environments:  envs,
 	}
 }
 
@@ -329,4 +644,16 @@ func toFloat(v interface{}) float64 {
 	default:
 		return 0
 	}
+}
+
+// sortedProgramIDs 返回当前全部程序 ID（字典序），供诊断/测试断言使用。
+func (r *Registry) sortedProgramIDs() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.programs))
+	for _, p := range r.programs {
+		ids = append(ids, p.ID)
+	}
+	sort.Strings(ids)
+	return ids
 }

@@ -16,8 +16,9 @@ func newBuiltinAdapterService() *AdapterService {
 func TestAdapterServiceListAll(t *testing.T) {
 	svc := newBuiltinAdapterService()
 	list := svc.List(AdapterFilter{})
-	if len(list) != 6 {
-		t.Fatalf("应返回 6 个 Adapter，实际 %d", len(list))
+	// 数量随内置 Adapter 增加而变化：以 bootstrap.Instances() 为准，避免每新增语言都要改断言。
+	if want := len(bootstrap.Instances()); len(list) != want {
+		t.Fatalf("应返回 %d 个 Adapter，实际 %d", want, len(list))
 	}
 }
 
@@ -31,8 +32,8 @@ func TestAdapterServiceListFilters(t *testing.T) {
 	if got := svc.List(AdapterFilter{Language: "cpp"}); len(got) != 2 {
 		t.Errorf("language=cpp 应返回 2 个，实际 %d", len(got))
 	}
-	if got := svc.List(AdapterFilter{Status: string(adapter.StatusEnabled)}); len(got) != 6 {
-		t.Errorf("status=enabled 应返回 6 个，实际 %d", len(got))
+	if got := svc.List(AdapterFilter{Status: string(adapter.StatusEnabled)}); len(got) != len(bootstrap.Instances()) {
+		t.Errorf("status=enabled 应返回 %d 个，实际 %d", len(bootstrap.Instances()), len(got))
 	}
 	if got := svc.List(AdapterFilter{Status: string(adapter.StatusDisabled)}); len(got) != 0 {
 		t.Errorf("status=disabled 应返回 0 个，实际 %d", len(got))

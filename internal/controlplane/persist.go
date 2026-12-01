@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"rsi-platform/internal/adapter"
@@ -97,6 +98,63 @@ func (p *Persister) SetTaskStatus(taskID, status string) error {
 	return p.repo.SetTaskStatus(taskID, status)
 }
 
+// SaveTask 整体 upsert 任务快照（启动恢复 / 手动重跑 / 外部补偿用）。
+func (p *Persister) SaveTask(t *model.OptimizationTask) error {
+	return p.repo.SaveTask(t)
+}
+
+// GetTaskRow 读取任务行（恢复流程需要原始 DB 字段，而非 DTO）。
+func (p *Persister) GetTaskRow(taskID string) (*model.OptimizationTask, error) {
+	return p.repo.GetTask(taskID)
+}
+
+// ListRunningTasks 返回全部非终态任务（进程重启后需要标记 INTERRUPTED 的候选集）。
+func (p *Persister) ListRunningTasks() ([]*model.OptimizationTask, error) {
+	return p.repo.ListRunningTasks()
+}
+
+// SaveTaskProgress 更新任务进度计数（budget_consumed），单列轻量更新。
+func (p *Persister) SaveTaskProgress(taskID string, consumed map[string]interface{}) error {
+	return p.repo.SaveTaskProgress(taskID, consumed)
+}
+
+// MarkTaskInterrupted 把任务标记为 INTERRUPTED + 记录原因，并在事件流尾部追加一条系统事件。
+//
+// 追加事件是 best-effort：回放 API 依赖事件表，重启后用户需要看到「为什么被中断」；
+// 但事件写失败不能让恢复流程失败（只记日志）。
+func (p *Persister) MarkTaskInterrupted(taskID, reason string) error {
+	if err := p.repo.MarkTaskInterrupted(taskID, reason); err != nil {
+		return err
+	}
+	p.appendSystemEvent(taskID, "INTERRUPTED", reason)
+	return nil
+}
+
+// UpsertCandidate 幂等写入候选（SaveOutcome 与增量落库共用）。
+func (p *Persister) UpsertCandidate(c *model.Candidate) error {
+	return p.repo.UpsertCandidate(c)
+}
+
+// UpsertExperiment 幂等写入实验（SaveOutcome 与增量落库共用）。
+func (p *Persister) UpsertExperiment(e *model.Experiment) error {
+	return p.repo.UpsertExperiment(e)
+}
+
+// appendSystemEvent 在任务事件流尾部追加一条 planner/status 事件（best-effort）。
+//
+// seq 取「当前事件数 + 1」，保证与运行时 emit 分配的 seq 单调不冲突。
+func (p *Persister) appendSystemEvent(taskID, stage, msg string) {
+	seq := 1
+	if rows, err := p.repo.ListTaskEvents(taskID); err == nil {
+		seq = len(rows) + 1
+	}
+	row := model.NewTaskEvent(taskID, seq, 0, "planner", "status", stage, msg,
+		time.Now().UTC().Format(time.RFC3339))
+	if err := p.repo.CreateTaskEvent(row); err != nil {
+		log.Printf("警告：任务 %s 恢复事件落库失败（不影响恢复流程）: %v", taskID, err)
+	}
+}
+
 // FinishTask 将任务置为终态并记录完成时间。
 func (p *Persister) FinishTask(taskID, status string) error {
 	return p.repo.FinishTask(taskID, status, time.Now().UTC())
@@ -115,9 +173,19 @@ func (p *Persister) CreateTaskEvent(row *model.TaskEvent) error {
 	return p.repo.CreateTaskEvent(row)
 }
 
-// SaveOutcome 落库任务产物：每个候选 → Candidate + Evaluation（对齐《核心数据模型》§4.4/§5.3）。
+// SaveOutcome 落库任务产物：每个候选 → Candidate + Evaluation + Experiment
+// （对齐《核心数据模型》§4.4 / §5.1 / §5.3）。
+//
+// 全部走 upsert：任务重跑或补偿重写时不会因主键冲突失败，也不会产生重复行。
+// 实验行用确定性 ID（"exp_"+候选ID）保证「一个候选一次实验」幂等。
 func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
+	if report == nil {
+		return nil
+	}
 	for _, ec := range report.Candidates {
+		if ec == nil || ec.Candidate == nil || ec.Evaluation == nil {
+			continue
+		}
 		cType := "parameter"
 		if _, ok := ec.Candidate.Config["source_patch"]; ok {
 			cType = "source"
@@ -126,7 +194,7 @@ func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
 		c.ID = ec.Candidate.ID
 		c.ParentCandidateID = ec.Candidate.ParentID
 		c.Status = ec.Evaluation.Classification
-		if err := p.repo.Create(c); err != nil {
+		if err := p.repo.UpsertCandidate(c); err != nil {
 			return fmt.Errorf("候选落库失败: %w", err)
 		}
 
@@ -138,8 +206,31 @@ func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
 		if err := p.repo.Create(ev); err != nil {
 			return fmt.Errorf("评价落库失败: %w", err)
 		}
+
+		if err := p.repo.UpsertExperiment(experimentFromEvaluation(taskID, ec)); err != nil {
+			return fmt.Errorf("实验落库失败: %w", err)
+		}
 	}
 	return nil
+}
+
+// experimentFromEvaluation 由「候选 + 评价」构造一次实验记录（一个候选 → 一次实验）。
+//
+// 运行期 runner 只拿到最终 report（observer 事件是纯文本，不含结构化候选），
+// 故实验行的 started_at/completed_at 都以任务完成时刻为准，execution_summary 存指标摘要。
+func experimentFromEvaluation(taskID string, ec *optimizer.EvaluatedCandidate) *model.Experiment {
+	exp := model.NewExperiment(taskID, ec.Candidate.ID, nil, nil)
+	exp.ID = "exp_" + ec.Candidate.ID
+	exp.Status = ec.Evaluation.Classification
+	now := time.Now().UTC()
+	exp.StartedAt = &now
+	exp.CompletedAt = &now
+	exp.ExecutionSummary = map[string]interface{}{
+		"metrics":     metricsToAny(ec.Evaluation.Metrics),
+		"correctness": ec.Evaluation.Correctness,
+		"config":      ec.Candidate.Config,
+	}
+	return exp
 }
 
 // ---- 幂等 ensure 方法（固定 ID，先查后建）----

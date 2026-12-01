@@ -278,6 +278,13 @@ func main() {
 		}
 	}
 
+	// 程序注册表同步：内置程序按代码幂等落库（不覆盖用户配置），用户注册的程序从 DB 回载。
+	// 失败仅告警（DB 不可用时降级为纯内置程序，不影响启动）。
+	if err := controlplane.SyncPrograms(reg, repo); err != nil {
+		log.Printf("程序注册表同步失败（降级为内置程序）: %v", err)
+	}
+	log.Printf("shell 命令默认超时: %s（环境变量 RSI_BUILD_TIMEOUT）", adapter.DescribeShellTimeout())
+
 	// P1：Adapter 插件化注册中心（统一数据源 = 内存 manifest + 内存 status）。
 	// 启动时 upsert 元数据快照 + seed capability + 用 DB status 覆盖内存态；
 	// repo 为 nil（DB 不可用）时降级为纯内存态，GET 仍可返回。
@@ -288,6 +295,13 @@ func main() {
 
 	strategies := meta.NewRegistry()
 	runner := controlplane.NewRunner(reg, gw, persister, strategies)
+
+	// 启动恢复：执行器在进程内，重启后遗留的「运行中」任务不可能自愈，
+	// 统一标记为 INTERRUPTED（并写中断原因），避免前端永久显示「运行中」。
+	// 失败仅告警、不阻断启动；用户可对中断任务手动重跑。
+	if err := runner.Recover(context.Background()); err != nil {
+		log.Printf("中断任务恢复失败（不影响启动）: %v", err)
+	}
 
 	// 本地 coding agent（源码优化「编码」环节委托 claude CLI 自主改码）。
 	// 复用 optimizer_source 角色的模型配置（DeepSeek 后端，token 已解密）。
@@ -586,6 +600,17 @@ func main() {
 	api.GET("/programs", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"programs": reg.Programs()})
 	})
+
+	// 程序注册（用户接入自己的程序，而不是只能用内置 demo）：
+	//   POST   /programs      创建（含 environments / build_spec）
+	//   GET    /programs/:id  详情
+	//   PUT    /programs/:id  全量更新
+	//   DELETE /programs/:id  删除（内置程序不可删）
+	programHandler := controlplane.NewProgramHandler(reg, repo)
+	api.POST("/programs", controlplane.RequirePermission(rbac.ActionCreateProgram), programHandler.Create)
+	api.GET("/programs/:id", programHandler.Get)
+	api.PUT("/programs/:id", controlplane.RequirePermission(rbac.ActionCreateProgram), programHandler.Update)
+	api.DELETE("/programs/:id", controlplane.RequirePermission(rbac.ActionCreateProgram), programHandler.Delete)
 
 	// 程序发现报告（ControlPlane §13.3 discovery-report）。
 	api.GET("/programs/:id/discovery-report", func(c *gin.Context) {
@@ -1049,7 +1074,12 @@ func main() {
 		if adminSvc != nil {
 			_ = adminSvc.Audit("system", "optimization.task.create", task.TaskID, "OK", "")
 		}
-		c.JSON(http.StatusAccepted, gin.H{"task_id": task.TaskID})
+		// 环境隔离告警（不阻断创建）：runtime/client 同环境时压测数据会被资源竞争污染。
+		// 无告警时返回空数组，前端可按 warnings 长度决定是否提示。
+		c.JSON(http.StatusAccepted, gin.H{
+			"task_id":  task.TaskID,
+			"warnings": reg.EnvironmentWarnings(req.ProgramID),
+		})
 	})
 
 	// 任务详情。

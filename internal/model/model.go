@@ -196,11 +196,29 @@ type OptimizationTask struct {
 	BaselineMetrics       map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"baseline_metrics"`
 	Hypothesis            string                 `gorm:"type:text" json:"hypothesis"`
 	Improvement           map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"improvement"`
-	StartedAt             *time.Time             `json:"started_at"`
-	CompletedAt           *time.Time             `json:"completed_at"`
-	CreatedAt             time.Time              `json:"created_at"`
-	UpdatedAt             time.Time              `json:"updated_at"`
-	Version               int64                  `gorm:"not null;default:1" json:"version"`
+	// LastError 记录任务失败/中断原因（如「服务重启中断，需要手动重跑」），供页面与运维排查。
+	LastError   string     `gorm:"type:text" json:"last_error"`
+	StartedAt   *time.Time `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	Version     int64      `gorm:"not null;default:1" json:"version"`
+}
+
+// TerminalTaskStatuses 是优化任务的终态集合。
+//
+// 非终态（CREATED/DISCOVERING/BASELINING/.../EVALUATING 等）表示任务「应该在跑」，
+// 进程重启后这些任务不可能继续（执行器在进程内），必须被标记为 INTERRUPTED。
+var TerminalTaskStatuses = []string{"COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED"}
+
+// IsTerminalTaskStatus 判断任务状态是否终态。
+func IsTerminalTaskStatus(status string) bool {
+	for _, s := range TerminalTaskStatuses {
+		if s == status {
+			return true
+		}
+	}
+	return false
 }
 
 func NewTask(orgID, prjID, prgID, pvrID, goalID, wlID, ccID, name string) *OptimizationTask {

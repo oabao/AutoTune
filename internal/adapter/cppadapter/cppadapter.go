@@ -4,6 +4,7 @@
 package cppadapter
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -212,7 +213,8 @@ func (a *Adapter) Build(ctx *adapter.Context) (*adapter.Result, error) {
 
 	if ctx != nil && ctx.Build != nil && strings.TrimSpace(ctx.Build.BuildCommand) != "" {
 		dir := buildDir(ctx)
-		out, err := adapter.RunShellCommand(dir, ctx.Build.BuildCommand)
+		// 走 BuildSpec.Env 声明的编译环境（nil = 本地执行，行为与历史一致）。
+		out, err := adapter.RunSpecified(context.Background(), ctx.BuildEnvironment(), dir, ctx.Build.BuildCommand, ctx.Build.BuildTimeout())
 		if err != nil {
 			return adapter.NewFailedResult("构建失败: " + err.Error() + "\n" + strings.TrimSpace(string(out))), nil
 		}
@@ -237,7 +239,8 @@ func (a *Adapter) Build(ctx *adapter.Context) (*adapter.Result, error) {
 	if ctx != nil && ctx.Build != nil {
 		scCmd = ctx.Build.StaticCheckCmd
 	}
-	staticCheck := adapter.RunStaticCheck(buildDir(ctx), scCmd)
+	// 静态检查（用户声明命令优先，D03 §6.2 Step 5），在编译环境中执行。
+	staticCheck := adapter.RunStaticCheckIn(ctx.BuildEnvironment(), buildDir(ctx), scCmd, adapter.EffectiveBuildTimeout(ctx))
 
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
@@ -270,7 +273,8 @@ func (a *Adapter) RunTests(ctx *adapter.Context) (*adapter.Result, error) {
 		return adapter.RunCorrectnessContract(buildDir(ctx), checks), nil
 	}
 	if ctx != nil && ctx.Build != nil && strings.TrimSpace(ctx.Build.ValidationCmd) != "" {
-		out, err := adapter.RunShellCommand(buildDir(ctx), ctx.Build.ValidationCmd)
+		// 验证命令通常要运行编译产物，因此在 runtime 环境（回退编译环境）中执行。
+		out, err := adapter.RunSpecified(context.Background(), ctx.ValidationEnvironment(), buildDir(ctx), ctx.Build.ValidationCmd, ctx.Build.ValidationTimeout())
 		if err != nil {
 			return adapter.NewFailedResult("验证失败: " + err.Error() + "\n" + strings.TrimSpace(string(out))), nil
 		}

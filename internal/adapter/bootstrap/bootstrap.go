@@ -8,10 +8,14 @@ package bootstrap
 import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/cppadapter"
+	"rsi-platform/internal/adapter/csharpadapter"
 	"rsi-platform/internal/adapter/goadapter"
 	"rsi-platform/internal/adapter/javaadapter"
+	"rsi-platform/internal/adapter/jsadapter"
+	"rsi-platform/internal/adapter/phpadapter"
 	"rsi-platform/internal/adapter/pulsar"
 	"rsi-platform/internal/adapter/pyadapter"
+	"rsi-platform/internal/adapter/rustadapter"
 	"rsi-platform/internal/adapter/starrocks"
 )
 
@@ -22,6 +26,10 @@ func Instances() []adapter.Adapter {
 		pyadapter.New(),
 		cppadapter.New(),
 		javaadapter.New(),
+		jsadapter.New(),
+		csharpadapter.New(),
+		phpadapter.New(),
+		rustadapter.New(),
 		starrocks.New("root@tcp(127.0.0.1:9030)/"),
 		pulsar.New("http://127.0.0.1:8080", "pulsar://127.0.0.1:6650"),
 	}
