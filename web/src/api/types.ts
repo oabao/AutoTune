@@ -398,3 +398,23 @@ export interface ArtifactInfo {
   storage_uri: string;
   created_at: string;
 }
+
+// ---- 认证（前端真实登录）----
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  role: string;
+  org_id: string;
+}
+
+export interface LoginResponse {
+  token: string;
+  expires_at: string;
+  user: AuthUser;
+}

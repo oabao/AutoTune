@@ -19,6 +19,7 @@
 # 前端构建产物与依赖
 /web/node_modules/
 /web/dist/
+/web/*.tsbuildinfo
 
 # IDE / 系统
 .DS_Store

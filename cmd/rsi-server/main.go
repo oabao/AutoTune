@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 
+	"rsi-platform/internal/auth"
 	"rsi-platform/internal/controlplane"
 	"rsi-platform/internal/store"
 )
@@ -21,7 +22,8 @@ func main() {
 	repo := store.NewRepository(db)
 	svc := controlplane.NewService(repo)
 	handler := controlplane.NewHandler(svc, repo)
-	router := controlplane.SetupRouter(handler, repo)
+	signer := auth.SignerFromEnv(auth.DefaultTTL)
+	router := controlplane.SetupRouter(handler, repo, signer)
 
 	addr := ":8080"
 	fmt.Printf("rsi-server 启动于 %s\n", addr)

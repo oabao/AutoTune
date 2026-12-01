@@ -1,0 +1,78 @@
+classDiagram
+    class Claims {
+        +string Sub
+        +string Role
+        +string Org
+        +int64 Iat
+        +int64 Exp
+    }
+
+    class Signer {
+        -[]byte key
+        -time.Duration ttl
+        +NewSigner(key []byte, ttl time.Duration) *Signer
+        +SignerFromEnv(ttl time.Duration) *Signer
+        +Issue(sub string, role string, org string) (string, time.Time, error)
+        +Verify(token string) (*Claims, error)
+    }
+
+    class LoginRequest {
+        +string Username
+        +string Password
+    }
+    class LoginUser {
+        +string ID
+        +string Name
+        +string Role
+        +string OrgID
+    }
+    class LoginResponse {
+        +string Token
+        +time.Time ExpiresAt
+        +LoginUser User
+    }
+
+    class AuthService {
+        -repo *store.Repository
+        -signer *auth.Signer
+        +NewAuthService(repo *store.Repository, signer *auth.Signer) *AuthService
+        +Login(username string, password string) (*LoginResponse, error)
+    }
+
+    class User {
+        +string ID
+        +string Name
+        +string Email
+        +string PasswordHash
+        +time.Time CreatedAt
+    }
+
+    class Membership {
+        +string ID
+        +string UserID
+        +string OrganizationID
+        +string Role
+        +time.Time CreatedAt
+    }
+
+    class Repository {
+        +GetUserByName(name string) (*model.User, error)
+        +GetUserByID(id string) (*model.User, error)
+        +ListMembershipsByUser(userID string) ([]model.Membership, error)
+    }
+
+    class RequireAuth {
+        +RequireAuth(signer *auth.Signer) gin.HandlerFunc
+    }
+    class RequirePermission {
+        +RequirePermission(action string) gin.HandlerFunc
+    }
+
+    AuthService --> Repository : 查询用户/成员关系
+    AuthService --> Signer : 签发 token
+    AuthService --> LoginResponse : 返回
+    LoginResponse --> LoginUser
+    Signer --> Claims : 编解码
+    User "1" --> "*" Membership : 拥有
+    RequireAuth --> Signer : 校验并写 context
+    RequirePermission ..> RequireAuth : 读取 context 角色

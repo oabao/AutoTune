@@ -357,10 +357,11 @@ func NewAdapter(name, adapterType, version, sdkVersion string) *Adapter {
 
 // User 用户（docs《核心数据模型》17 节权限模型）。
 type User struct {
-	ID        string    `gorm:"primaryKey" json:"id"`
-	Name      string    `gorm:"size:128;not null;uniqueIndex" json:"name"`
-	Email     string    `gorm:"size:256" json:"email"`
-	CreatedAt time.Time `json:"created_at"`
+	ID           string    `gorm:"primaryKey" json:"id"`
+	Name         string    `gorm:"size:128;not null;uniqueIndex" json:"name"`
+	Email        string    `gorm:"size:256" json:"email"`
+	PasswordHash string    `gorm:"size:256" json:"-"` // bcrypt 哈希，绝不明文存储，不序列化到任何响应
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 func NewUser(name string) *User {

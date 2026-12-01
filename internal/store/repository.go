@@ -350,11 +350,42 @@ func (r *Repository) ListUsers() ([]model.User, error) {
 	return list, err
 }
 
+// GetUserByName 按登录名查询用户；不存在返回 ErrNotFound。
+func (r *Repository) GetUserByName(name string) (*model.User, error) {
+	var u model.User
+	if err := r.db.First(&u, "name = ?", name).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &u, nil
+}
+
+// GetUserByID 按 ID 查询用户；不存在返回 ErrNotFound。
+func (r *Repository) GetUserByID(id string) (*model.User, error) {
+	var u model.User
+	if err := r.db.First(&u, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &u, nil
+}
+
 // ---- Membership ----
 
 func (r *Repository) ListMemberships(orgID string) ([]model.Membership, error) {
 	var list []model.Membership
 	err := r.db.Where("organization_id = ?", orgID).Find(&list).Error
+	return list, err
+}
+
+// ListMembershipsByUser 返回某用户的全部成员关系（按 created_at 升序，供登录解析角色/组织）。
+func (r *Repository) ListMembershipsByUser(userID string) ([]model.Membership, error) {
+	var list []model.Membership
+	err := r.db.Where("user_id = ?", userID).Order("created_at").Find(&list).Error
 	return list, err
 }
 

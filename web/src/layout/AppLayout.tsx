@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
-import { Layout, Menu, Button, Space, Tag, Tooltip } from 'antd';
+import { Layout, Menu, Button, Space, Tag, Tooltip, Dropdown } from 'antd';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
+import { can } from '../auth/permissions';
 import {
   DashboardOutlined,
   ProjectOutlined,
@@ -14,6 +16,8 @@ import {
   PlusOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  UserOutlined,
+  LogoutOutlined,
 } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 
@@ -94,6 +98,16 @@ const NAV_GROUPS: MenuProps['items'] = [
   },
 ];
 
+const ROLE_LABELS: Record<string, string> = {
+  organization_admin: '组织管理员',
+  project_owner: '项目负责人',
+  developer: '开发者',
+  performance_engineer: '性能工程师',
+  approver: '审批人',
+  auditor: '审计员',
+  viewer: '访客',
+};
+
 // 路由 → 展开的父菜单 key（用于高亮/展开当前分组）。
 function parentKeyOf(pathname: string): string {
   if (pathname.startsWith('/projects')) return 'projects';
@@ -105,14 +119,33 @@ function parentKeyOf(pathname: string): string {
   return '/';
 }
 
+// 按角色过滤菜单：管理组仅对可管理模型/插件的角色可见（后端 RequirePermission 仍兜底）。
+function filterNavGroups(role: string): MenuProps['items'] {
+  if (!role) return NAV_GROUPS;
+  return (NAV_GROUPS ?? []).filter((g) => {
+    if (!g) return false;
+    const key = (g as { key?: string }).key;
+    return key !== 'admin' || can(role, 'manage_models');
+  });
+}
+
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  const { user, logout } = useAuth();
+  const role = user?.role ?? '';
 
   const { data: cfg } = useQuery({ queryKey: ['config'], queryFn: api.getConfig });
   const llmActive = cfg?.llm_mode === 'llm';
   const defaultModel = cfg?.roles?.find((r) => r.role === 'default')?.model;
+
+  const navGroups = useMemo(() => filterNavGroups(role), [role]);
+
+  const userMenuItems: MenuProps['items'] = useMemo(
+    () => [{ key: 'logout', icon: <LogoutOutlined />, label: '退出登录' }],
+    [],
+  );
 
   const selectedKey = useMemo(() => {
     if (location.pathname.startsWith('/optimization/tasks')) return '/optimization/tasks';
@@ -168,7 +201,7 @@ export default function AppLayout() {
         <Menu
           theme="dark"
           mode="inline"
-          items={NAV_GROUPS}
+          items={navGroups}
           selectedKeys={[selectedKey]}
           defaultOpenKeys={[parentKeyOf(location.pathname)]}
           onClick={({ key }) => {
@@ -194,22 +227,54 @@ export default function AppLayout() {
             icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             onClick={() => setCollapsed((c) => !c)}
           />
-          <Space>
-            <Tooltip title={llmActive ? `LLM 多 Agent 模式（${defaultModel ?? '多角色路由'}）` : '未配置 LLM，使用规则化搜索兜底'}>
+          <Space size={12}>
+            <Tooltip
+              title={
+                llmActive
+                  ? `LLM 多 Agent 模式（${defaultModel ?? '多角色路由'}）`
+                  : '未配置 LLM，使用规则化搜索兜底'
+              }
+            >
               <Tag color={llmActive ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
                 {llmActive ? 'LLM Agent' : '规则化搜索'}
               </Tag>
             </Tooltip>
-            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-              控制面 · MVP
-            </Tag>
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => navigate('/optimization/tasks?new=1')}
-            >
-              新建优化任务
-            </Button>
+            {user && (
+              <Dropdown
+                menu={{
+                  items: userMenuItems,
+                  onClick: ({ key }) => {
+                    if (key === 'logout') logout();
+                  },
+                }}
+                placement="bottomRight"
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    cursor: 'pointer',
+                  }}
+                  title={user.org_id}
+                >
+                  <UserOutlined style={{ color: '#93a3bd' }} />
+                  <span style={{ color: '#e6edf7' }}>{user.name}</span>
+                  <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                    {ROLE_LABELS[user.role] ?? user.role}
+                  </Tag>
+                </span>
+              </Dropdown>
+            )}
+            {can(role, 'create_task') && (
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => navigate('/optimization/tasks?new=1')}
+              >
+                新建优化任务
+              </Button>
+            )}
           </Space>
         </Header>
         <Content style={{ overflow: 'auto', height: 'calc(100vh - 56px)' }}>
