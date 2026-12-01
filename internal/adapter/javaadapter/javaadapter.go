@@ -113,16 +113,19 @@ func (a *Adapter) CollectProfile(ctx *adapter.Context) (*adapter.Result, error) 
 		return adapter.NewFailedResult(err.Error()), nil
 	}
 	dir := filepath.Dir(path)
-	if out, err := exec.Command("javac", "-d", dir, path).CombinedOutput(); err != nil {
+	// javac 编译：带超时（toolTimeout = 120s）。
+	if out, err := runTool("", nil, "javac", "-d", dir, path); err != nil {
 		return adapter.NewFailedResult("编译失败: " + err.Error() + "\n" + strings.TrimSpace(string(out))), nil
 	}
 	jfrFile := filepath.Join(dir, "rec.jfr")
 	defer os.Remove(jfrFile)
 	// JFR 方法采样（settings=profile），大负载让热点方法成为主导。
-	_ = exec.Command("java",
+	// 直接运行目标程序，必须带超时（programTimeout = 300s），否则目标 hang 会永久阻塞。
+	_, _ = runToolTimeout("", nil, programTimeout, "java",
 		"-XX:StartFlightRecording=filename="+jfrFile+",settings=profile,duration=8s",
-		"-cp", dir, "Main", "--size=300000000", "--rounds=8").Run()
-	out, err := exec.Command("jfr", "print", jfrFile).CombinedOutput()
+		"-cp", dir, "Main", "--size=300000000", "--rounds=8")
+	// jfr print 解析：带超时（toolTimeout = 120s）。
+	out, err := runTool("", nil, "jfr", "print", jfrFile)
 	if err != nil {
 		return adapter.NewFailedResult("JFR 解析失败: " + err.Error()), nil
 	}
@@ -207,7 +210,8 @@ func (a *Adapter) Build(ctx *adapter.Context) (*adapter.Result, error) {
 			return adapter.NewFailedResult(err.Error()), nil
 		}
 		dir := filepath.Dir(path)
-		out, berr := exec.Command("javac", "-d", dir, path).CombinedOutput()
+		// javac 编译：带超时（toolTimeout = 120s）。
+		out, berr := runTool("", nil, "javac", "-d", dir, path)
 		if berr != nil {
 			return adapter.NewFailedResult("编译失败: " + berr.Error() + "\n" + strings.TrimSpace(string(out))), nil
 		}
@@ -377,7 +381,8 @@ func runJavaDemo(ctx *adapter.Context) (*javaResult, error) {
 		return nil, err
 	}
 	dir := filepath.Dir(path)
-	if out, err := exec.Command("javac", "-d", dir, path).CombinedOutput(); err != nil {
+	// javac 编译：带超时（toolTimeout = 120s）。
+	if out, err := runTool("", nil, "javac", "-d", dir, path); err != nil {
 		return nil, fmt.Errorf("编译失败: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
 	args := []string{"-cp", dir, "Main", "--rounds=5"}
@@ -386,7 +391,8 @@ func runJavaDemo(ctx *adapter.Context) (*javaResult, error) {
 			args = append(args, fmt.Sprintf("--size=%v", v))
 		}
 	}
-	out, err := exec.Command("java", args...).CombinedOutput()
+	// 运行被优化的目标程序：带超时（programTimeout = 300s），避免目标 hang 永久阻塞。
+	out, err := runToolTimeout("", nil, programTimeout, "java", args...)
 	if err != nil {
 		return nil, fmt.Errorf("运行失败: %w", err)
 	}

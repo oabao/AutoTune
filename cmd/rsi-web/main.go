@@ -47,6 +47,9 @@ import (
 	"rsi-platform/internal/worker"
 )
 
+// demoBuildTimeout 是启动时构建 go-demo 的超时上限（防止编译卡死拖住 web 启动）。
+const demoBuildTimeout = 120 * time.Second
+
 // buildDemo 构建 go-demo 二进制到临时目录。
 func buildDemo() (string, error) {
 	dir, err := os.MkdirTemp("", "rsi-demo-")
@@ -54,13 +57,18 @@ func buildDemo() (string, error) {
 		return "", err
 	}
 	bin := filepath.Join(dir, "go-demo")
-	cmd := exec.Command(goBin(), "build", "-o", bin, "rsi-platform/examples/go-demo")
+	cctx, cancel := context.WithTimeout(context.Background(), demoBuildTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, goBin(), "build", "-o", bin, "rsi-platform/examples/go-demo")
 	cmd.Env = append(os.Environ(),
 		"CGO_ENABLED=0",
 		"GOTOOLCHAIN=local",
 		"GOPROXY=https://goproxy.cn,direct",
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
+		if cctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("构建 go-demo 超时（%s）", demoBuildTimeout)
+		}
 		return "", fmt.Errorf("构建 go-demo 失败: %v\n%s", err, out)
 	}
 	return bin, nil
@@ -82,7 +90,9 @@ func goBin() string {
 
 // projectRoot 定位项目根目录（含 go.mod），用于 Adapter 的源码发现。
 func projectRoot() string {
-	if out, err := exec.Command(goBin(), "env", "GOMOD").Output(); err == nil {
+	cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(cctx, goBin(), "env", "GOMOD").Output(); err == nil {
 		mod := strings.TrimSpace(string(out))
 		if mod != "" && mod != os.DevNull && mod != "NUL" {
 			return filepath.Dir(mod)

@@ -732,7 +732,9 @@ func diffSource(oldSrc, newSrc, fileName string) string {
 	}
 	_ = newFile.Close()
 
-	out, _ := exec.Command("git", "diff", "--no-index", "--no-color", oldFile.Name(), newFile.Name()).CombinedOutput()
+	diffCtx, diffCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer diffCancel()
+	out, _ := exec.CommandContext(diffCtx, "git", "diff", "--no-index", "--no-color", oldFile.Name(), newFile.Name()).CombinedOutput()
 	diff := string(out)
 	diff = strings.ReplaceAll(diff, oldFile.Name(), "a/"+fileName)
 	diff = strings.ReplaceAll(diff, newFile.Name(), "b/"+fileName)

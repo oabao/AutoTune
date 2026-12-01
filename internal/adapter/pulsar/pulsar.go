@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -239,7 +238,8 @@ func (a *Adapter) runPulsarClient(args ...string) error {
 
 func (a *Adapter) runPulsarClientOut(args ...string) (string, error) {
 	full := append([]string{"exec", "pulsar", "bin/pulsar-client"}, args...)
-	out, err := exec.Command("docker", full...).CombinedOutput()
+	// docker exec：带超时兜底（dockerTimeout = 300s），避免容器内命令 hang 永久阻塞。
+	out, err := runTool("", nil, "docker", full...)
 	if err != nil {
 		return string(out), fmt.Errorf("%v: %s", err, string(out))
 	}
