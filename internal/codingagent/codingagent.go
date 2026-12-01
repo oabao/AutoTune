@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"rsi-platform/internal/codeindex"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/timeparse"
 )
@@ -33,6 +34,11 @@ type Client struct {
 	bin     string
 	env     []string
 	timeout time.Duration
+
+	// index / hotspots 是可选的代码索引接入（默认 nil，行为与未接入时完全一致）。
+	// 见 SetIndex：非 nil 时 OptimizeSource 会在 prompt 前附带跨文件上下文。
+	index    *codeindex.Index
+	hotspots []string
 }
 
 // NewFromConfig 从模型配置构造 coding agent 客户端（DeepSeek 后端经 ANTHROPIC_* 环境变量）。
@@ -126,6 +132,7 @@ func (c *Client) OptimizeSource(ctx context.Context, workDir, task string) (stri
 		ctx, cancel = context.WithTimeout(ctx, c.timeout)
 		defer cancel()
 	}
+	task = c.withIndexContext(task) // 有索引时附带跨文件上下文；无索引时原样返回
 	args := []string{"-p", task, "--dangerously-skip-permissions", "--output-format", "text"}
 	cmd := exec.CommandContext(ctx, c.bin, args...)
 	cmd.Dir = workDir

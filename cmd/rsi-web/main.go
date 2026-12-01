@@ -33,6 +33,7 @@ import (
 	"rsi-platform/internal/adapter/remote"
 	"rsi-platform/internal/artifact"
 	"rsi-platform/internal/auth"
+	"rsi-platform/internal/codeindex"
 	"rsi-platform/internal/codingagent"
 	"rsi-platform/internal/controlplane"
 	"rsi-platform/internal/gateway"
@@ -775,6 +776,11 @@ func main() {
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "OK", "program_id": id})
 	})
+
+	// 跨文件代码索引（检索增强）：让 AI 在几十万行项目里定位「该改哪里」。
+	// 索引按 programID 缓存在内存中，重建时整体替换（旧索引条目被替换，检索无半成品）。
+	codeIndexStore := codeindex.NewStore()
+	mountCodeIndexRoutes(api, codeIndexStore, reg.Exists)
 
 	// ---- 治理与管理工作台（组织/用户/角色/适配器/审计，docs ControlPlane §8/§16）----
 
