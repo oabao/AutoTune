@@ -57,7 +57,11 @@ func (h *TaskEventHandler) Register(api *gin.RouterGroup) {
 //
 //	{"task_id":"...","source":"db|memory","count":N,"events":[AgentEvent...]}
 //
-// source 说明这条时间线的来源，便于前端在 DB 不可用时提示「仅内存态」。
+// 数据源优先级（source 字段说明来源，便于前端在 DB 不可用时提示「仅内存态」）：
+//  1. DB 有事件 → 返回 DB 时间线（source=db）。**不校验任务是否仍在内存**——
+//     历史任务的事件已落库就是权威事实，内存里没有不代表任务不存在；
+//  2. DB 无事件、内存有 → 返回内存态时间线（source=memory）；
+//  3. 两处都无事件 → 任务存在则返回 200 + 空数组，任务不存在才 404。
 func (h *TaskEventHandler) ListEvents(c *gin.Context) {
 	taskID := c.Param("id")
 	if taskID == "" {
@@ -77,38 +81,67 @@ func (h *TaskEventHandler) ListEvents(c *gin.Context) {
 
 	inMemoryEvents, inMemory := h.memorySnapshot(taskID)
 
-	// 任务是否存在：DB 有任务行，或内存里有该任务。
-	exists := inMemory
-	if dbErr == nil && h.store != nil {
-		if _, err := h.store.GetTask(taskID); err == nil {
-			exists = true
-		} else if !errors.Is(err, store.ErrNotFound) {
-			log.Printf("警告：任务 %s 元数据读取失败: %v", taskID, err)
-		}
+	// ① DB 有事件 → 直接返回「权威事实」。
+	//
+	// 历史任务的运行态早已从内存释放（进程重启 / 任务结束后被回收），但事件已落库。
+	// 早期实现把「内存里没有该任务」当成「任务不存在」直接 404，导致前端对任意
+	// 非活跃任务轮询 `/tasks/{id}/events` 时必然拿到 404，界面上报
+	// 「事件通道异常，正在重试」。事件存在本身就已经证明任务存在，不必再校验元数据。
+	if len(dbEvents) > 0 {
+		h.respond(c, taskID, "db", filterSinceSeq(dbEvents, since))
+		return
 	}
-	if !exists {
+
+	// ② DB 无事件但内存有 → 返回内存态时间线（落库闭环前的兜底）。
+	if len(inMemoryEvents) > 0 {
+		h.respond(c, taskID, "memory", filterSinceSeq(inMemoryEvents, since))
+		return
+	}
+
+	// ③ 两处都没有事件：只有任务确实不存在才 404（存在但尚无事件 → 200 + 空数组）。
+	if !h.taskExists(taskID, inMemory, dbErr) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在", "code": "TASK_NOT_FOUND"})
 		return
 	}
 
-	events := dbEvents
 	source := "db"
-	if len(events) == 0 && inMemory {
-		// 落库闭环前的兜底（DB 不可用 / 事件尚未写穿）：仍返回内存态时间线。
-		events = inMemoryEvents
+	if inMemory {
+		// 与旧行为保持一致：内存里有该任务但一条事件都没有时，来源标注为 memory。
 		source = "memory"
 	}
-	events = filterSinceSeq(events, since)
+	h.respond(c, taskID, source, nil)
+}
+
+// respond 统一输出回放响应体（events 为 nil 时序列化成 `[]` 而不是 `null`）。
+func (h *TaskEventHandler) respond(c *gin.Context, taskID, source string, events []AgentEvent) {
 	if events == nil {
 		events = []AgentEvent{}
 	}
-
 	c.JSON(http.StatusOK, gin.H{
 		"task_id": taskID,
 		"source":  source,
 		"count":   len(events),
 		"events":  events,
 	})
+}
+
+// taskExists 判断任务是否真实存在：内存态有，或 DB 任务表有。
+//
+// dbErr 非 nil 表示事件查询本身失败（DB 不可用），此时不做元数据查询以免二次报错。
+func (h *TaskEventHandler) taskExists(taskID string, inMemory bool, dbErr error) bool {
+	if inMemory {
+		return true
+	}
+	if dbErr != nil || h.store == nil {
+		return false
+	}
+	if _, err := h.store.GetTask(taskID); err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			log.Printf("警告：任务 %s 元数据读取失败: %v", taskID, err)
+		}
+		return false
+	}
+	return true
 }
 
 // listFromStore 走 DB 读取事件时间线（store 为 nil 时返回空）。

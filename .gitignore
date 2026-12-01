@@ -34,3 +34,4 @@
 # 可再生的合成数据集（generate_dataset.py / 脚本生成，不入库）
 mvp/dataset/*.csv
 mvp/dataset/__pycache__/
+demo-threejs/

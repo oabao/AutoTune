@@ -136,8 +136,12 @@ export interface AgentEvent {
   seq: number;
   role: string;
   type: 'status' | 'finding' | 'hypothesis' | 'candidate' | 'experiment' | 'evaluation';
+  /** 流程阶段（DISCOVERING/PLANNING/BASELINING/ANALYZING/OPTIMIZING/EXPERIMENTING/EVALUATING 等）。 */
+  stage?: string;
   message: string;
   at: string;
+  /** 迭代轮次；0 或缺省表示不属于任何轮次阶段。 */
+  round?: number;
 }
 
 export type TaskStatus =

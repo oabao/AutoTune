@@ -297,24 +297,170 @@ export const api = {
 };
 
 /**
- * 订阅某任务的 Agent 事件流（SSE）。
+ * 聚合事件流的握手信息（后端 `stream:"hello"` 帧）。
+ *
+ * `live` 里的任务能收到实时推送；`unavailable` 里的任务不在后端运行态
+ * （已结束 / 进程重启），调用方应改走 `api.getTask()` 的历史事件补齐时间线。
+ */
+export interface TasksStreamInfo {
+  /** 本次请求的任务列表（后端去重后，保持请求顺序）。 */
+  tasks: string[];
+  /** 成功建立实时订阅的任务。 */
+  live: string[];
+  /** 后端无运行态的任务，需要前端走历史回放。 */
+  unavailable: string[];
+  /** 服务端心跳间隔（秒），便于前端做超时判定。 */
+  heartbeatSeconds: number;
+}
+
+/** 聚合流的可选回调（不传也能正常工作）。 */
+export interface TasksStreamHandlers {
+  /** 握手帧到达（连接建立成功）。 */
+  onOpen?: (info: TasksStreamInfo) => void;
+  /** 某任务的实时通道已关闭（任务结束）；其余任务不受影响。 */
+  onTaskClosed?: (taskId: string) => void;
+  /** 流自然结束（服务端关闭 / 网络断开）。 */
+  onEnd?: () => void;
+}
+
+/**
+ * 订阅单个任务的 Agent 事件流（SSE）。
+ *
  * 使用 fetch + ReadableStream（可携带 Authorization），返回关闭函数（AbortController 断开）。
+ * 保留此函数是为了向后兼容：任务详情页等单任务场景仍在用它。
+ * 大屏多任务场景请用 {@link subscribeTasksEvents}（一条连接订阅多个任务）。
  */
 export function subscribeTaskEvents(
   taskId: string,
   onEvent: (e: AgentEvent) => void,
   onError?: (err: unknown) => void,
 ): () => void {
+  return openEventStream(
+    `${BASE}/optimization/tasks/${taskId}/events`,
+    (payload) => {
+      const event = safeParseJSON(payload);
+      if (event) onEvent(event as unknown as AgentEvent);
+    },
+    onError,
+  );
+}
+
+/**
+ * 订阅多个任务的 Agent 事件流（SSE 聚合端点）。
+ *
+ * 一条 HTTP 连接订阅整批任务，取代「N 个任务循环调用 subscribeTaskEvents → N 条连接」
+ * 的旧做法（HTTP/1.1 同域并发上限 6，任务一多就会被浏览器排队）。
+ *
+ * 帧格式（后端 `/optimization/events/stream`）：
+ *   - 控制帧：`{"stream":"hello"|"task-closed", ...}` → 交给 handlers，不当作事件；
+ *   - 事件帧：`{"task_id":"xxx","seq":1,"role":"...",...}` → 回调 `onEvent(taskId, event)`。
+ *
+ * @param taskIds  要订阅的任务 ID 列表（空数组时直接返回空关闭函数，不发请求）。
+ * @param onEvent  收到事件时回调，第一个参数是所属任务 ID。
+ * @param onError  连接/解析错误回调（AbortError 已内部过滤）。
+ * @param handlers 可选：握手、任务结束、流结束回调。
+ * @returns 关闭函数（重复调用安全）。
+ */
+export function subscribeTasksEvents(
+  taskIds: string[],
+  onEvent: (taskId: string, e: AgentEvent) => void,
+  onError?: (err: unknown) => void,
+  handlers: TasksStreamHandlers = {},
+): () => void {
+  const ids = Array.from(new Set(taskIds.filter((id) => typeof id === 'string' && id.length > 0)));
+  if (ids.length === 0) return () => undefined;
+
+  const url = `${BASE}/optimization/events/stream?tasks=${encodeURIComponent(ids.join(','))}`;
+  return openEventStream(
+    url,
+    (payload) => {
+      const parsed = safeParseJSON(payload);
+      if (!parsed) return;
+      const record = parsed as Record<string, unknown>;
+
+      // 控制帧：带 stream 字段
+      const stream = record['stream'];
+      if (typeof stream === 'string') {
+        if (stream === 'hello') {
+          handlers.onOpen?.({
+            tasks: asStringArray(record['tasks']),
+            live: asStringArray(record['live']),
+            unavailable: asStringArray(record['unavailable']),
+            heartbeatSeconds:
+              typeof record['heartbeat_seconds'] === 'number' ? record['heartbeat_seconds'] : 15,
+          });
+        } else if (stream === 'task-closed') {
+          const closedId = record['task_id'];
+          if (typeof closedId === 'string' && closedId) handlers.onTaskClosed?.(closedId);
+        }
+        return;
+      }
+
+      // 事件帧：必须带 task_id（聚合端点独有字段），据此分流到对应任务
+      const taskId = record['task_id'];
+      if (typeof taskId !== 'string' || !taskId) return;
+      onEvent(taskId, toAgentEvent(record));
+    },
+    onError,
+    handlers.onEnd,
+  );
+}
+
+/** 宽松地取字符串数组（缺字段 / 类型不符 → 空数组）。 */
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string');
+}
+
+/** JSON 解析（失败返回 null，调用方静默忽略该帧）。 */
+function safeParseJSON(payload: string): unknown | null {
+  try {
+    return JSON.parse(payload) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 把后端帧（扁平化的 AgentEvent + 额外字段）收敛成前端的 AgentEvent。
+ *
+ * 做显式字段搬运而不是直接 `as AgentEvent`：SSE 帧里的 `type` 可能超出联合类型
+ * （后端允许自由字符串），直接断言会让下游 switch 走到未定义分支。
+ */
+function toAgentEvent(record: Record<string, unknown>): AgentEvent {
+  const rawType = record['type'];
+  const event: AgentEvent = {
+    seq: typeof record['seq'] === 'number' ? record['seq'] : 0,
+    role: typeof record['role'] === 'string' ? record['role'] : 'system',
+    type: (typeof rawType === 'string' ? rawType : 'status') as AgentEvent['type'],
+    message: typeof record['message'] === 'string' ? record['message'] : '',
+    at: typeof record['at'] === 'string' ? record['at'] : '',
+  };
+  const stage = record['stage'];
+  if (typeof stage === 'string' && stage) event.stage = stage;
+  const round = record['round'];
+  if (typeof round === 'number') event.round = round;
+  return event;
+}
+
+/**
+ * 打开一条 SSE 连接，把每个 `data:` 帧的原始 payload 交给 onPayload。
+ *
+ * 这是两个订阅函数（单任务 / 多任务）唯一的底层实现：鉴权头、401 处理、
+ * 帧切分（`\n\n`）、AbortError 过滤都在这里做一次，避免两份容易走偏的副本。
+ */
+function openEventStream(
+  url: string,
+  onPayload: (payload: string) => void,
+  onError?: (err: unknown) => void,
+  onEnd?: () => void,
+): () => void {
   const controller = new AbortController();
   const headers: Record<string, string> = { Accept: 'text/event-stream' };
   const token = getToken();
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
-  fetch(`${BASE}/optimization/tasks/${taskId}/events`, {
-    method: 'GET',
-    headers,
-    signal: controller.signal,
-  })
+  fetch(url, { method: 'GET', headers, signal: controller.signal })
     .then((res) => {
       if (!res.ok) {
         if (res.status === 401) {
@@ -340,26 +486,37 @@ export function subscribeTaskEvents(
           while (idx >= 0) {
             const frame = buffer.slice(0, idx);
             buffer = buffer.slice(idx + 2);
-            parseSSEFrame(frame, onEvent);
+            const payload = extractDataPayload(frame);
+            if (payload !== null) onPayload(payload);
             idx = buffer.indexOf('\n\n');
           }
         }
+        // 处理最后一个没有以空行结尾的帧（部分代理会丢掉末尾空行）
+        const tail = extractDataPayload(buffer);
+        if (tail !== null) onPayload(tail);
+        onEnd?.();
       };
       pump().catch((err) => {
-        if ((err as Error)?.name !== 'AbortError') onError?.(err);
+        if ((err as Error)?.name !== 'AbortError') {
+          onError?.(err);
+          onEnd?.();
+        }
       });
     })
     .catch((err) => {
-      if ((err as Error)?.name !== 'AbortError') onError?.(err);
+      if ((err as Error)?.name !== 'AbortError') {
+        onError?.(err);
+        onEnd?.();
+      }
     });
 
   return () => controller.abort();
 }
 
 /**
- * 解析单个 SSE 帧：取以 "data:" 开头的行拼接后 JSON.parse；忽略 ": ping" 注释帧。
+ * 解析单个 SSE 帧：取以 "data:" 开头的行拼接后返回 payload；注释帧（": ping"）返回 null。
  */
-function parseSSEFrame(frame: string, onEvent: (e: AgentEvent) => void): void {
+function extractDataPayload(frame: string): string | null {
   const dataLines: string[] = [];
   for (const line of frame.split('\n')) {
     if (line.startsWith(':')) continue;
@@ -367,10 +524,6 @@ function parseSSEFrame(frame: string, onEvent: (e: AgentEvent) => void): void {
       dataLines.push(line.slice(5).replace(/^ /, ''));
     }
   }
-  if (dataLines.length === 0) return;
-  try {
-    onEvent(JSON.parse(dataLines.join('\n')) as AgentEvent);
-  } catch {
-    // 忽略无法解析的帧
-  }
+  if (dataLines.length === 0) return null;
+  return dataLines.join('\n');
 }

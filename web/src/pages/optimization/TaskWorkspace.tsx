@@ -10,7 +10,7 @@ import {
   List,
   Row,
   Space,
-  Steps,
+  Switch,
   Table,
   Tag,
   Tooltip,
@@ -18,29 +18,24 @@ import {
   Collapse,
   message,
 } from 'antd';
-import { DownloadOutlined } from '@ant-design/icons';
+import { DownloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import type { BarSeriesOption, EChartsOption, ScatterSeriesOption } from 'echarts';
-import { api, saveFile, subscribeTaskEvents } from '../../api/client';
-import type { AgentEvent, Candidate, FinalCandidate, OptimizationTask } from '../../api/types';
+import type {
+  BarSeriesOption,
+  EChartsOption,
+  LineSeriesOption,
+  ScatterSeriesOption,
+} from '../../components/echartsSetup';
+import { api, saveFile } from '../../api/client';
+import type { Candidate, FinalCandidate, OptimizationTask } from '../../api/types';
 import EChart from '../../components/EChart';
+import EvolutionRing, { ReplayBar } from '../../components/EvolutionRing';
 import StatusTag from '../../components/StatusTag';
+import MarkdownSummary from '../../components/MarkdownSummary';
+import { useAnimatePreference, useTaskEvents } from '../../hooks/useTaskEvents';
 import { chartColors } from '../../theme';
 
 const { Text, Title } = Typography;
-
-const FLOW_STATES = [
-  'CREATED',
-  'DISCOVERING',
-  'BASELINING',
-  'ANALYZING',
-  'PLANNING',
-  'OPTIMIZING',
-  'EXPERIMENTING',
-  'EVALUATING',
-  'ITERATING',
-  'COMPLETED',
-];
 
 const ROLE_LABEL: Record<string, string> = {
   planner: '规划',
@@ -52,49 +47,65 @@ const ROLE_LABEL: Record<string, string> = {
   meta_optimizer: '元优化',
 };
 
+/** 任务终态：到达终态后不再订阅 SSE，只做历史回放。 */
+const TERMINAL_STATUS = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
+
 export default function TaskWorkspace() {
   const { taskId = '' } = useParams();
-  const [events, setEvents] = useState<AgentEvent[]>([]);
   const eventsEndRef = useRef<HTMLDivElement>(null);
+  const eventsBoxRef = useRef<HTMLDivElement>(null);
+  /** 实时动画开关（性能开关），持久化在 localStorage。 */
+  const [animate, setAnimate] = useAnimatePreference();
 
   const { data: task, isFetching } = useQuery({
     queryKey: ['task', taskId],
     queryFn: () => api.getTask(taskId),
     refetchInterval: (q) => {
       const s = q.state.data?.status;
-      const running = s && s !== 'COMPLETED' && s !== 'FAILED' && s !== 'CANCELLED';
+      const running = s && !TERMINAL_STATUS.has(s);
       return running ? 2000 : false;
     },
   });
 
+  const status = task?.status ?? 'CREATED';
+  const isTerminal = TERMINAL_STATUS.has(status);
+
+  // 事件时间线：历史 API（落库事实）+ SSE（运行中实时增量）+ Task.events 兜底。
+  const timeline = useTaskEvents(taskId, {
+    live: Boolean(taskId) && !isTerminal,
+    fallbackEvents: task?.events,
+  });
+
+  const { visibleEvents, atEnd, live } = timeline;
+
+  // 事件列表自动跟随最新：只滚动「事件卡片自身」的滚动容器（scrollTop），
+  // 绝不调用 scrollIntoView —— 那会连带滚动整个页面，把用户看圆环/图表的视线抢走。
+  // 且仅当用户本来就贴在底部时才跟随；用户向上翻阅历史时不打扰。
   useEffect(() => {
-    if (!taskId) return;
-    const close = subscribeTaskEvents(taskId, (e) => {
-      setEvents((prev) => [...prev, e]);
-    });
-    return close;
-  }, [taskId]);
+    const box = eventsBoxRef.current;
+    const end = eventsEndRef.current;
+    if (!box || !end) return;
+    const distanceToBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
+    // 首次渲染 scrollTop=0 时也算「在底部」（内容不满一屏的情况）
+    if (distanceToBottom > 80 && box.scrollTop > 0) return;
+    box.scrollTop = box.scrollHeight;
+  }, [visibleEvents]);
 
-  useEffect(() => {
-    eventsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [events]);
+  /**
+   * 回放期间圆环不参与「任务终态」收尾着色 —— 否则回放到中途时会被强制显示全部完成。
+   * 只有在跟随时间线末尾时才把真实状态交给圆环。
+   */
+  const ringStatus = atEnd ? status : '';
 
-  const currentStep = useMemo(() => {
-    const s = task?.status ?? 'CREATED';
-    const idx = FLOW_STATES.indexOf(s);
-    return idx >= 0 ? idx : FLOW_STATES.indexOf('COMPLETED');
-  }, [task?.status]);
-
-  const stepStatus = useMemo(() => {
-    if (!task) return 'process';
-    if (task.status === 'FAILED' || task.status === 'CANCELLED') return 'error';
-    if (task.status === 'COMPLETED') return 'finish';
-    return 'process';
-  }, [task]);
+  /** 进化曲线的候选上限：回放中只展示「已评价过」的候选，跟随末尾时展示全部。 */
+  const replayLimit = useMemo(() => {
+    if (atEnd) return Number.POSITIVE_INFINITY;
+    return visibleEvents.filter((e) => e.type === 'evaluation').length;
+  }, [atEnd, visibleEvents]);
 
   return (
     <div className="page">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16 }}>
         <div>
           <Space align="center" size={12}>
             <Title level={4} style={{ margin: 0 }}>
@@ -111,7 +122,117 @@ export default function TaskWorkspace() {
             <span>模式：实验环境（不直接改生产）</span>
           </div>
         </div>
+
+        {/* 性能开关：关闭后圆环静态展示最终状态，无脉冲 / 流动动画。 */}
+        <Tooltip title="关闭后圆环静态展示最终状态（无脉冲 / 流动光效），偏好保存在本地">
+          <Space size={8} align="center" style={{ paddingTop: 4 }}>
+            <ThunderboltOutlined style={{ color: animate ? '#f59e0b' : '#64748b', fontSize: 14 }} />
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              实时动画
+            </Text>
+            <Switch size="small" checked={animate} onChange={setAnimate} />
+          </Space>
+        </Tooltip>
       </div>
+
+      {/* 失败/取消原因（原先在「优化进度」卡片里，卡片移除后移到这里，保证错误信息不丢） */}
+      {task?.error && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginTop: 12 }}
+          message="任务异常"
+          description={
+            <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{task.error}</span>
+          }
+        />
+      )}
+
+      {/* 进化圆环（主视觉）+ 回放控制条 */}
+      <Card
+        size="small"
+        title="RSI 进化圆环 Evolution Ring"
+        style={{ marginTop: 16 }}
+        extra={
+          <Space size={6}>
+            <Tag color={live ? 'cyan' : 'default'} style={{ marginInlineEnd: 0 }}>
+              {live ? '实时' : '历史'}
+            </Tag>
+            <Tag color={atEnd ? 'green' : 'orange'} style={{ marginInlineEnd: 0 }}>
+              {atEnd ? '已到末尾' : '回放中'}
+            </Tag>
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              数据源 {timeline.source}
+            </Text>
+          </Space>
+        }
+      >
+        <EvolutionRing
+          events={visibleEvents}
+          status={ringStatus}
+          animate={animate}
+          atEnd={atEnd}
+          live={live}
+        />
+        <ReplayBar timeline={timeline} />
+        {timeline.error && (
+          <Alert
+            style={{ marginTop: 10 }}
+            type="warning"
+            showIcon
+            message="历史事件加载失败，回放可能不完整"
+            description={timeline.error}
+          />
+        )}
+      </Card>
+
+      {/* 进化曲线 + 事件流（左右分栏） */}
+      <Row gutter={16} style={{ marginTop: 16 }}>
+        <Col span={12}>
+          <Card size="small" title="进化曲线 Evolution">
+            <EvolutionCurve task={task} limit={replayLimit} />
+          </Card>
+        </Col>
+        <Col span={12}>
+          <Card
+            size="small"
+            title="Agent 事件流 Activity"
+            extra={
+              <Text type="secondary" style={{ fontSize: 11.5 }}>
+                {`回放 ${visibleEvents.length} / ${timeline.total}`}
+              </Text>
+            }
+            styles={{ body: { padding: 0 } }}
+          >
+            <div ref={eventsBoxRef} style={{ maxHeight: 300, overflow: 'auto', padding: 12 }}>
+              {visibleEvents.length === 0 ? (
+              <Empty
+                description={timeline.loading ? '读取历史事件…' : '暂无事件（等待实验推进）'}
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+              />
+            ) : (
+              <div>
+                {visibleEvents.map((e, i) => (
+                  <div className="agent-event" key={`${e.seq}-${i}`}>
+                    <Tag color="blue" style={{ height: 'fit-content', marginTop: 2 }}>
+                      {ROLE_LABEL[e.role] ?? e.role}
+                    </Tag>
+                    <div style={{ flex: 1, fontSize: 12.5 }}>
+                      <div style={{ color: '#e6edf7' }}>{e.message}</div>
+                      <div style={{ color: '#64748b' }}>
+                        {e.round ? `第 ${e.round} 轮 · ` : ''}
+                        {new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                <div ref={eventsEndRef} />
+              </div>
+            )}
+            </div>
+          </Card>
+        </Col>
+      </Row>
 
       {/* 最终方案（采纳候选 + 导出） */}
       <FinalPlanCard taskId={taskId} task={task} />
@@ -148,61 +269,21 @@ export default function TaskWorkspace() {
         </Col>
       </Row>
 
-      {/* 状态机进度 */}
-      <Card size="small" title="优化进度 Progress" style={{ marginTop: 16 }}>
-        <Steps
-          size="small"
-          current={currentStep}
-          status={stepStatus as 'process' | 'error' | 'finish' | 'wait'}
-          items={FLOW_STATES.map((s) => ({ title: s }))}
-          responsive
-        />
-        {task?.error && (
-          <Text type="danger" style={{ display: 'block', marginTop: 12 }}>
-            {task.error}
-          </Text>
-        )}
-      </Card>
+      {/* 优化进度 Steps 已移除：与顶部圆环流水线信息重复，且占地大。错误信息改在页头展示。 */}
 
       {/* AI 分析 + 当前假设 */}
-      <Row gutter={16} style={{ marginTop: 16 }}>
-        <Col span={12}>
-          <Card size="small" title="AI 分析 Analysis" styles={{ body: { maxHeight: 300, overflow: 'auto' } }}>
-            {task?.hypothesis ? (
-              <div>
-                <Text type="secondary">当前假设（Current Hypothesis）</Text>
-                <div style={{ marginTop: 8, padding: 12, background: '#0f172a', borderRadius: 8 }}>
-                  {task.hypothesis}
-                </div>
-              </div>
-            ) : (
-              <Empty description="等待 AI 分析产出假设" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-            )}
-          </Card>
-        </Col>
-        <Col span={12}>
-          <Card size="small" title="Agent 事件流 Activity" styles={{ body: { maxHeight: 300, overflow: 'auto' } }}>
-            {events.length === 0 ? (
-              <Empty description="暂无事件（等待实验推进）" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-            ) : (
-              <div>
-                {events.map((e, i) => (
-                  <div className="agent-event" key={`${e.seq}-${i}`}>
-                    <Tag color="blue" style={{ height: 'fit-content', marginTop: 2 }}>
-                      {ROLE_LABEL[e.role] ?? e.role}
-                    </Tag>
-                    <div style={{ flex: 1, fontSize: 12.5 }}>
-                      <div style={{ color: '#e6edf7' }}>{e.message}</div>
-                      <div style={{ color: '#64748b' }}>{new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })}</div>
-                    </div>
-                  </div>
-                ))}
-                <div ref={eventsEndRef} />
-              </div>
-            )}
-          </Card>
-        </Col>
-      </Row>
+      <Card size="small" title="AI 分析 Analysis" style={{ marginTop: 16 }} styles={{ body: { maxHeight: 300, overflow: 'auto' } }}>
+        {task?.hypothesis ? (
+          <div>
+            <Text type="secondary">当前假设（Current Hypothesis）</Text>
+            <div style={{ marginTop: 8, padding: 12, background: '#0f172a', borderRadius: 8 }}>
+              <MarkdownSummary text={task.hypothesis} expandLabel="展开完整假设" summaryLines={4} />
+            </div>
+          </div>
+        ) : (
+          <Empty description="等待 AI 分析产出假设" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+        )}
+      </Card>
 
       {/* 候选 + 实验 */}
       <Row gutter={16} style={{ marginTop: 16 }}>
@@ -220,6 +301,93 @@ export default function TaskWorkspace() {
       </Card>
     </div>
   );
+}
+
+/**
+ * 进化曲线：候选指标随「进化推进」的变化 + 历史最优包络 + 基线参考线。
+ *
+ * 回放期间（limit 有限）只画已经评价过的候选，让曲线与圆环回放进度保持一致。
+ */
+function EvolutionCurve({ task, limit }: { task?: OptimizationTask; limit: number }) {
+  const option = useMemo<EChartsOption>(() => {
+    const primary = task?.goal.minimize?.[0] ?? '';
+    const all = task?.candidates ?? [];
+    const baseline = task?.baseline ?? {};
+    const shown = Number.isFinite(limit) ? all.slice(0, Math.max(0, limit)) : all;
+
+    const values: (number | null)[] = shown.map((c) => c.metrics?.[primary] ?? null);
+    let best = Number.POSITIVE_INFINITY;
+    const bestSoFar: (number | null)[] = values.map((v) => {
+      if (typeof v === 'number' && Number.isFinite(v)) best = Math.min(best, v);
+      return Number.isFinite(best) ? Number(best.toFixed(4)) : null;
+    });
+
+    const series: LineSeriesOption[] = [
+      {
+        name: '候选指标',
+        type: 'line',
+        data: values,
+        symbolSize: 5,
+        smooth: true,
+        itemStyle: { color: chartColors.primary },
+        lineStyle: { width: 1.5, color: chartColors.primary, opacity: 0.85 },
+      },
+      {
+        name: '历史最优',
+        type: 'line',
+        data: bestSoFar,
+        step: 'end',
+        symbol: 'none',
+        itemStyle: { color: chartColors.green },
+        lineStyle: { width: 2, color: chartColors.green, type: 'dashed' },
+      },
+    ];
+
+    const baseValue = baseline[primary];
+    if (primary && baseValue !== undefined && baseValue !== null) {
+      series[1].markLine = {
+        silent: true,
+        symbol: 'none',
+        data: [{ yAxis: baseValue, name: '基线' }],
+        lineStyle: { color: chartColors.orange, type: 'dotted' },
+        label: { color: chartColors.orange, formatter: '基线', position: 'insideEndTop' },
+      };
+    }
+
+    return {
+      backgroundColor: 'transparent',
+      grid: { left: 56, right: 24, top: 34, bottom: 34 },
+      tooltip: { trigger: 'axis' },
+      legend: { textStyle: { color: chartColors.axis }, top: 0, right: 0 },
+      xAxis: {
+        type: 'category',
+        data: shown.map((_, i) => `#${i + 1}`),
+        axisLabel: { color: chartColors.axis },
+        axisLine: { lineStyle: { color: chartColors.splitLine } },
+      },
+      yAxis: {
+        type: 'value',
+        name: primary,
+        nameTextStyle: { color: chartColors.axis },
+        axisLabel: { color: chartColors.axis },
+        splitLine: { lineStyle: { color: chartColors.splitLine } },
+      },
+      series,
+    };
+  }, [task, limit]);
+
+  const candidates = task?.candidates ?? [];
+  const shownCount = Number.isFinite(limit) ? Math.min(limit, candidates.length) : candidates.length;
+
+  if (shownCount === 0) {
+    return (
+      <Empty
+        description={candidates.length > 0 ? '回放尚未推进到候选评价阶段' : '实验完成后展示进化曲线'}
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+      />
+    );
+  }
+  return <EChart option={option} height={300} />;
 }
 
 /** 卡片中最多展示的参数行数（配置可能很长，超出部分给出计数提示）。 */
@@ -340,8 +508,11 @@ function FinalPlanCard({ taskId, task }: { taskId: string; task?: OptimizationTa
         </Space>
 
         {sourceSummary && (
-          <div style={{ marginTop: 10, padding: 10, background: '#0f172a', borderRadius: 8, fontSize: 12.5 }}>
-            {sourceSummary}
+          <div style={{ marginTop: 10, padding: 10, background: '#0f172a', borderRadius: 8 }}>
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              改码说明
+            </Text>
+            <MarkdownSummary text={sourceSummary} expandLabel="展开完整说明" summaryLines={3} />
           </div>
         )}
 
@@ -476,9 +647,7 @@ function CandidatePanel({ task }: { task?: OptimizationTask }) {
                         </div>
                       )}
                       {summaryText && (
-                        <div style={{ color: '#cbd5e1', marginTop: 4, whiteSpace: 'pre-wrap' }}>
-                          {summaryText}
-                        </div>
+                        <MarkdownSummary text={summaryText} expandLabel="展开改码说明" />
                       )}
                       {diffText && (
                         <div style={{ marginTop: 8 }}>

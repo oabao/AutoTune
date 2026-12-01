@@ -238,6 +238,77 @@ func TestTaskEventHandlerEmptyEvents(t *testing.T) {
 	}
 }
 
+// TestTaskEventHandlerDBEventsWithoutMemoryTask 验证「DB 有事件、但任务既不在内存也
+// 不在 DB 任务表」时仍能回放（200 + source=db）。
+//
+// 这是前端「事件通道异常，正在重试」告警的根因：任务跑完/进程重启后运行态被回收，
+// 早期实现据此判定「任务不存在」返回 404，前端轮询必然失败。事件已落库即证明任务
+// 存在，必须优先于元数据校验。
+func TestTaskEventHandlerDBEventsWithoutMemoryTask(t *testing.T) {
+	reader := &fakeTaskReader{
+		// 任务表里查不到该任务（模拟元数据被归档 / 只剩事件表数据）。
+		tasks:  map[string]*model.OptimizationTask{},
+		events: map[string][]model.TaskEvent{"t-hist": sampleTaskEvents()},
+	}
+	// 内存态里也没有这个任务。
+	memory := func(string) ([]AgentEvent, bool) { return nil, false }
+
+	rec := doGET(t, NewTaskEventHandler(reader, memory), "/api/v1/tasks/t-hist/events")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DB 有事件时不应 404，期望 200，实际 %d，body=%s", rec.Code, rec.Body.String())
+	}
+	body := decodeJSON(t, rec.Body.Bytes())
+	if body["source"] != "db" {
+		t.Errorf("source 应为 db，实际 %v", body["source"])
+	}
+	if count, _ := body["count"].(float64); count != 3 {
+		t.Errorf("count 应为 3，实际 %v", body["count"])
+	}
+	events, _ := body["events"].([]interface{})
+	if len(events) != 3 {
+		t.Fatalf("应返回 3 条 DB 事件，实际 %d", len(events))
+	}
+}
+
+// TestTaskEventHandlerDBEventsWithoutMemoryTaskSince 验证上述场景下增量轮询（since）
+// 同样正常工作（前端重连时会带 since 续传）。
+func TestTaskEventHandlerDBEventsWithoutMemoryTaskSince(t *testing.T) {
+	reader := &fakeTaskReader{
+		tasks:  map[string]*model.OptimizationTask{},
+		events: map[string][]model.TaskEvent{"t-hist": sampleTaskEvents()},
+	}
+	rec := doGET(t, NewTaskEventHandler(reader, nil), "/api/v1/tasks/t-hist/events?since=2")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d，body=%s", rec.Code, rec.Body.String())
+	}
+	body := decodeJSON(t, rec.Body.Bytes())
+	events, _ := body["events"].([]interface{})
+	if len(events) != 1 {
+		t.Fatalf("since=2 应返回 1 条事件，实际 %d", len(events))
+	}
+	first, _ := events[0].(map[string]interface{})
+	if first["seq"].(float64) != 3 {
+		t.Errorf("唯一一条应为 seq=3，实际 %v", first["seq"])
+	}
+}
+
+// TestTaskEventHandlerUnknownTaskStill404 验证「DB 无事件 + 内存无任务 + 任务表无记录」
+// 依然返回 404（放宽 404 条件不等于取消 404）。
+func TestTaskEventHandlerUnknownTaskStill404(t *testing.T) {
+	reader := &fakeTaskReader{
+		tasks:  map[string]*model.OptimizationTask{},
+		events: map[string][]model.TaskEvent{},
+	}
+	memory := func(string) ([]AgentEvent, bool) { return nil, false }
+	rec := doGET(t, NewTaskEventHandler(reader, memory), "/api/v1/tasks/nobody/events")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("期望 404，实际 %d，body=%s", rec.Code, rec.Body.String())
+	}
+	if decodeJSON(t, rec.Body.Bytes())["code"] != "TASK_NOT_FOUND" {
+		t.Error("错误码应为 TASK_NOT_FOUND")
+	}
+}
+
 // TestReplayRouteCoexistsWithOtherTaskRoutes 验证回放路由与「最终方案」路由、SSE 路由
 // 在 /tasks/:id/ 同一前缀下共存（gin 路由冲突会在注册时 panic，构建成功即证明无冲突）。
 func TestReplayRouteCoexistsWithOtherTaskRoutes(t *testing.T) {
