@@ -71,6 +71,14 @@ func defaultManifest() *adapter.Manifest {
 			"health_check", "collect_metrics", "benchmark", "validate_correctness",
 		},
 		ParameterSchemas: parameterSchemas(),
+		// 负载维度声明（领域无关的参数化容器）：只声明本 Adapter 的 Benchmark
+		// 运行路径上真正读取的配置键，取值均落在 ParameterSchemas 声明的合法区间内。
+		LoadDimensions: []adapter.LoadDimension{
+			{Name: "workers", Label: "并发度", Unit: "worker", Values: []string{"1", "4", "8", "16"}, Default: "4", Full: true, Description: "worker 数（注入 WORKERS / WEB_CONCURRENCY 环境变量；合法区间 1-128，默认 4）"},
+			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
+			{Name: "uv_threadpool_size", Label: "IO 线程池", Unit: "线程", Values: []string{"1", "4", "8", "16"}, Default: "4", Description: "libuv 线程池大小（注入 UV_THREADPOOL_SIZE，影响 fs/dns/crypto 等 IO 密集路径；合法区间 1-1024，默认 4）"},
+			{Name: "rounds", Label: "负载轮数", Unit: "轮", Values: []string{"1", "5", "10"}, Default: "5", Description: "负载轮数（以 --rounds=N 传给被测程序；合法区间 1-1000，默认 5）"},
+		},
 		MetricSchemas: []adapter.MetricSchema{
 			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
 			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "单次延迟", LowerIsBetter: true},

@@ -344,8 +344,16 @@ func TestBuiltinProgramProtected(t *testing.T) {
 	if !info.Builtin {
 		t.Fatalf("go-demo 应标记 builtin")
 	}
-	if info.Adapter != "go-demo-adapter" {
-		t.Fatalf("内置程序 adapter 展示值应保持历史约定，实际 %s", info.Adapter)
+	// 历史约定曾回退成 <程序ID>-adapter（该 ID 并不存在，导致负载维度查不到）；
+	// 现在内置程序必须暴露「真实已注册」的 Adapter ID。
+	if info.Adapter != "go-adapter" {
+		t.Fatalf("内置程序 adapter 应是真实已注册的 Adapter，实际 %s", info.Adapter)
+	}
+	if info.AdapterID != "go-adapter" {
+		t.Fatalf("内置程序 adapter_id 应是真实已注册的 Adapter，实际 %q", info.AdapterID)
+	}
+	if !reg.AdapterExists(info.Adapter) {
+		t.Fatalf("内置程序 adapter 必须是已注册 Adapter: %s", info.Adapter)
 	}
 
 	code, body = doProgramJSON(t, r, http.MethodDelete, "/programs/go-demo", nil)

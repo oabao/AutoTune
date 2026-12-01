@@ -86,3 +86,37 @@ func TestDuplicateRegisterReturnsErrAdapterExists(t *testing.T) {
 		t.Errorf("重复注册应返回 ErrAdapterExists，实际: %v", err)
 	}
 }
+
+// TestBuiltinsLoadDimensionsSelfConsistent 校验全部内置 Adapter 声明的负载维度自洽。
+//
+// 断言：每个声明了 load_dimensions 的 Adapter，其维度都能通过 adapter.ValidateDimensions
+// （name 非空、values 非空、default 落在 values 内、name 不重复）。
+// 该用例是「Adapter 侧声明维度」的安全网：新增/修改维度时不会悄悄写出非法声明。
+func TestBuiltinsLoadDimensionsSelfConsistent(t *testing.T) {
+	r := Builtins()
+	withDims := 0
+	for _, m := range r.List() {
+		if len(m.LoadDimensions) == 0 {
+			continue
+		}
+		withDims++
+		if err := adapter.ValidateDimensions(m.LoadDimensions); err != nil {
+			t.Errorf("%s 的负载维度声明不合法: %v", m.AdapterID, err)
+		}
+		for _, d := range m.LoadDimensions {
+			if len(d.EffectiveValues()) == 0 {
+				t.Errorf("%s 的维度 %s 没有有效取值", m.AdapterID, d.Name)
+			}
+			if d.Label == "" {
+				t.Errorf("%s 的维度 %s 缺少 Label（前端需要展示名）", m.AdapterID, d.Name)
+			}
+			if d.Description == "" {
+				t.Errorf("%s 的维度 %s 缺少 Description（前端需要说明）", m.AdapterID, d.Name)
+			}
+		}
+	}
+	// 语言 Adapter 全部声明了维度（cpp/java 至少声明 size），Pulsar 不读配置故不声明。
+	if withDims < 9 {
+		t.Fatalf("应有至少 9 个内置 Adapter 声明负载维度，实际 %d", withDims)
+	}
+}

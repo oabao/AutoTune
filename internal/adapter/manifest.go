@@ -133,6 +133,11 @@ type Manifest struct {
 	Interfaces []string `json:"interfaces,omitempty"`
 	// DomainOperations 是领域能力操作清单（Domain Adapter 声明，P0-5）。
 	DomainOperations []DomainOperation `json:"domain_operations,omitempty"`
+	// LoadDimensions 是 Adapter 声明的可变负载维度（领域无关的参数化容器）。
+	//
+	// 平台只负责「组合维度取值 + 编排执行 + 聚合结果」，取值语义完全由 Adapter 翻译；
+	// 因此 RSI Core 不需要认识任何具体程序的参数名。
+	LoadDimensions []LoadDimension `json:"load_dimensions,omitempty"`
 
 	// PermissionManifest 是外部插件权限清单（P2 权限强制，§13.4）。
 	// 内置插件恒为 nil；非 nil 即「外部」判别位，走远程加载路径。

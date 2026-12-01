@@ -102,6 +102,16 @@ func defaultManifest() *adapter.Manifest {
 			"build", "run_tests",
 		},
 		ParameterSchemas: parameterSchemas(),
+		// 负载维度声明（领域无关的参数化容器）：只声明本 Adapter 的 Benchmark
+		// 运行路径上真正读取的配置键，取值均落在 ParameterSchemas 声明的合法区间内。
+		LoadDimensions: []adapter.LoadDimension{
+			{Name: "workers", Label: "并发度", Unit: "线程", Values: []string{"1", "4", "8", "16"}, Default: "4", Full: true, Description: "工作负载并发度（以 --workers=N 传给被测程序，同时注入 RUST_DEMO_WORKERS；合法区间 1-256，默认 4）"},
+			{Name: "rayon_threads", Label: "并行池线程", Unit: "线程", Values: []string{"1", "4", "8", "16"}, Default: "4", Full: true, Description: "rayon 线程池大小（注入 RAYON_NUM_THREADS，决定数据并行度；合法区间 0-1024，默认 0=按核数）"},
+			{Name: "tokio_worker_threads", Label: "异步 worker", Unit: "线程", Values: []string{"1", "4", "8"}, Default: "", Full: false, Description: "tokio worker 线程数（注入 TOKIO_WORKER_THREADS；留空=由 tokio 按核数决定；合法区间 0-1024）"},
+			{Name: "malloc_arena_max", Label: "malloc arena 上限", Unit: "个", Values: []string{"2", "8", "16"}, Default: "", Full: false, Description: "glibc malloc arena 上限（注入 MALLOC_ARENA_MAX；留空=系统默认；多线程小对象场景影响碎片与锁竞争）"},
+			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
+			{Name: "iterations", Label: "迭代轮数", Unit: "轮", Values: []string{"1", "5", "10"}, Default: "5", Description: "工作负载迭代轮数（以 --iterations=N 传给被测程序；合法区间 1-1000，默认 5）"},
+		},
 		MetricSchemas: []adapter.MetricSchema{
 			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
 			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "延迟", LowerIsBetter: true},

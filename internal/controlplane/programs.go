@@ -10,6 +10,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/sourceutil"
+	"rsi-platform/internal/benchmark"
 )
 
 // programDef 是可优化程序的声明式元数据（唯一事实源，非逻辑硬编码）。
@@ -30,6 +31,7 @@ type programDef struct {
 	DomainAdapter string                       // 可选：领域 Adapter ID（如 "starrocks-adapter"）
 	ContextConfig map[string]interface{}       // 程序上下文默认配置（声明化）
 	Environments  *adapter.ProgramEnvironments // 编译/运行/压测客户端三类环境（nil = 全部本机执行）
+	LoadMatrix    *benchmark.LoadMatrix        // 负载矩阵（nil = 走单场景 Benchmark 历史路径）
 	Builtin       bool                         // 是否内置程序（内置不可删除）
 	CreatedAt     time.Time                    // 注册时间（展示用；内置程序为进程启动时间）
 	UpdatedAt     time.Time                    // 最后更新时间（展示用）
@@ -125,16 +127,19 @@ func NewRegistry(workDir, demoBin string) *Registry {
 // builtinPrograms 是内置程序的声明式数据源（唯一事实源，非逻辑硬编码）。
 //
 // 新增程序 = 加 1 条数据 + 注册 1 个 Adapter + 1 份能力声明，无需改核心逻辑。
-// 注意：内置程序的语言/领域 Adapter 由 Language / DomainAdapter 字段驱动，
-// AdapterID 留空（保持历史解析路径，零回归）。
+// 注意：
+//   - 解析（Resolve）只看 Language / DomainAdapter，不看 AdapterID，因此填真实 AdapterID
+//     不会改变执行路径（零回归）；
+//   - AdapterID 必须填「真实已注册」的 ID，供前端展示与「负载维度」查找使用
+//     （历史上有过回退成 <程序ID>-adapter 的做法，那个 ID 并不存在，会让维度查不到）。
 func builtinPrograms() []programDef {
 	return []programDef{
-		{ID: "go-demo", Name: "Go 示例程序（并行求和负载）", Language: "Go", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 32, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"command": "$demoBin", "size": 1000000, "workers": 32}},
-		{ID: "py-demo", Name: "Python 示例程序（求和负载）", Language: "Python", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 4, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 4}},
-		{ID: "cpp-demo", Name: "C++ 示例程序（求和负载）", Language: "C++", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary"},
-		{ID: "java-demo", Name: "Java 示例程序（求和负载）", Language: "Java", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary"},
-		{ID: "starrocks", Name: "StarRocks 4.0.11（OLAP 数据库）", Language: "C++", Minimize: []string{"query_latency_ms", "base_compaction_cost_time_ms"}, ProgramType: "distributed", SourceType: "docker", DomainAdapter: "starrocks-adapter"},
-		{ID: "pulsar", Name: "Pulsar 4.0.2（消息队列）", Language: "Java", Minimize: []string{"latency_ms", "msg_backlog"}, ProgramType: "distributed", SourceType: "docker", DomainAdapter: "pulsar-adapter"},
+		{ID: "go-demo", Name: "Go 示例程序（并行求和负载）", Language: "Go", AdapterID: "go-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 32, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"command": "$demoBin", "size": 1000000, "workers": 32}},
+		{ID: "py-demo", Name: "Python 示例程序（求和负载）", Language: "Python", AdapterID: "python-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 4, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 4}},
+		{ID: "cpp-demo", Name: "C++ 示例程序（求和负载）", Language: "C++", AdapterID: "cpp-adapter", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary"},
+		{ID: "java-demo", Name: "Java 示例程序（求和负载）", Language: "Java", AdapterID: "java-adapter", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary"},
+		{ID: "starrocks", Name: "StarRocks 4.0.11（OLAP 数据库）", Language: "C++", AdapterID: "starrocks-adapter", Minimize: []string{"query_latency_ms", "base_compaction_cost_time_ms"}, ProgramType: "distributed", SourceType: "docker", DomainAdapter: "starrocks-adapter"},
+		{ID: "pulsar", Name: "Pulsar 4.0.2（消息队列）", Language: "Java", AdapterID: "pulsar-adapter", Minimize: []string{"latency_ms", "msg_backlog"}, ProgramType: "distributed", SourceType: "docker", DomainAdapter: "pulsar-adapter"},
 	}
 }
 
@@ -176,24 +181,26 @@ func (r *Registry) programDTO(p *programDef) Program {
 		updatedAt = p.UpdatedAt.UTC().Format(time.RFC3339)
 	}
 	return Program{
-		ID:            p.ID,
-		Name:          p.Name,
-		Language:      p.Language,
-		Minimize:      p.Minimize,
-		Status:        "READY",
-		Adapter:       adapterID,
-		AdapterID:     p.AdapterID,
-		Workers:       p.Workers,
-		WarmupSeconds: p.WarmupSeconds,
-		ProgramType:   p.ProgramType,
-		SourceType:    p.SourceType,
-		DomainAdapter: p.DomainAdapter,
-		ContextConfig: copyConfig(p.ContextConfig),
-		Environments:  p.Environments,
-		BuildSpec:     r.buildSpecs[p.ID],
-		Builtin:       p.Builtin,
-		CreatedAt:     createdAt,
-		UpdatedAt:     updatedAt,
+		ID:             p.ID,
+		Name:           p.Name,
+		Language:       p.Language,
+		Minimize:       p.Minimize,
+		Status:         "READY",
+		Adapter:        adapterID,
+		AdapterID:      p.AdapterID,
+		Workers:        p.Workers,
+		WarmupSeconds:  p.WarmupSeconds,
+		ProgramType:    p.ProgramType,
+		SourceType:     p.SourceType,
+		DomainAdapter:  p.DomainAdapter,
+		ContextConfig:  copyConfig(p.ContextConfig),
+		Environments:   p.Environments,
+		BuildSpec:      r.buildSpecs[p.ID],
+		LoadMatrix:     p.LoadMatrix,
+		LoadDimensions: loadDimensionsOf(r.registry, p.AdapterID, p.DomainAdapter, adapterID, p.ID+"-adapter"),
+		Builtin:        p.Builtin,
+		CreatedAt:      createdAt,
+		UpdatedAt:      updatedAt,
 	}
 }
 
@@ -408,6 +415,41 @@ func (r *Registry) GetBuildSpec(programID string) *adapter.BuildSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.buildSpecs[programID]
+}
+
+// LoadMatrix 返回程序声明的负载矩阵（未配置返回 nil，调用方应回退到单场景路径）。
+func (r *Registry) LoadMatrix(programID string) *benchmark.LoadMatrix {
+	if p := r.find(programID); p != nil {
+		return p.LoadMatrix
+	}
+	return nil
+}
+
+// loadDimensionsOf 依次尝试候选 Adapter ID，返回第一个「已注册且声明了负载维度」的维度列表。
+//
+// 调用方按优先级传入：AdapterID → DomainAdapter → 展示用 adapter 字段 → <程序ID>-adapter。
+// 这样既支持新数据（AdapterID 真实存在），也兼容历史数据（adapter_id 为空的旧记录、
+// 或早期内置程序回退成的 <程序ID>-adapter 约定）。
+//
+// 前端据此动态渲染负载表单：平台不认识维度语义，只把 Manifest 的声明原样透出。
+func loadDimensionsOf(areg *adapter.Registry, candidates ...string) []adapter.LoadDimension {
+	if areg == nil {
+		return nil
+	}
+	tried := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates {
+		id := strings.TrimSpace(candidate)
+		if id == "" || tried[id] {
+			continue
+		}
+		tried[id] = true
+		m, err := areg.GetManifest(id)
+		if err != nil || m == nil || len(m.LoadDimensions) == 0 {
+			continue
+		}
+		return m.LoadDimensions
+	}
+	return nil
 }
 
 // SetProgramEnvironments 设置程序的三类执行环境（nil = 全部本机执行）。

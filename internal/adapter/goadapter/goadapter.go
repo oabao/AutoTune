@@ -353,6 +353,13 @@ func defaultManifest() *adapter.Manifest {
 			{Name: "workers", Type: "integer", Description: "worker 线程数", Default: 4, Minimum: 1, Maximum: 64, Scope: "runtime", Mutability: "dynamic", Risk: "low", RestartRequired: false},
 			{Name: "buffer_size", Type: "integer", Description: "channel 缓冲大小", Default: 0, Minimum: 0, Maximum: 1024, Scope: "runtime", Mutability: "dynamic", Risk: "low", RestartRequired: false},
 		},
+		// 负载维度声明（领域无关的参数化容器）：只声明本 Adapter 的 Benchmark
+		// 运行路径上真正读取的配置键，取值均落在 ParameterSchemas 声明的合法区间内。
+		LoadDimensions: []adapter.LoadDimension{
+			{Name: "workers", Label: "并发度", Unit: "线程", Values: []string{"1", "4", "8", "16", "32"}, Default: "4", Full: true, Description: "worker 线程数（注入 GODEMO_WORKERS；合法区间 1-64，默认 4）"},
+			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
+			{Name: "buffer_size", Label: "缓冲大小", Unit: "个", Values: []string{"0", "64", "1024"}, Default: "0", Description: "channel 缓冲大小（注入 GODEMO_BUFFER；合法区间 0-1024，默认 0=无缓冲）"},
+		},
 		MetricSchemas: []adapter.MetricSchema{
 			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
 			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "延迟", LowerIsBetter: true},
