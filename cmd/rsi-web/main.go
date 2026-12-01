@@ -404,6 +404,20 @@ func main() {
 			replayRecorder, replayExecutor, shadowEvaluator)
 	}
 
+	// Meta 自动进化调度器：定期自己跑、自己晋级（默认关闭，RSI_META_ENABLED=true 开启）。
+	// 未启用时不启动后台 goroutine，行为与「纯人工触发」完全一致。
+	var metaScheduler *controlplane.MetaScheduler
+	if metaSvc != nil {
+		metaCfg := controlplane.MetaSchedulerConfigFromEnv()
+		metaScheduler = controlplane.NewMetaScheduler(metaSvc, metaCfg)
+		if metaCfg.Enabled {
+			metaScheduler.Start(context.Background())
+			log.Printf("Meta 自动进化已启用，间隔 %s，最少历史 %d", metaCfg.Interval, metaCfg.MinHistory)
+		} else {
+			log.Printf("Meta 自动进化未启用（设置 RSI_META_ENABLED=true 开启）")
+		}
+	}
+
 	var adminSvc *controlplane.AdminService
 	if repo != nil {
 		adminSvc = controlplane.NewAdminService(repo)
@@ -546,6 +560,58 @@ func main() {
 			return
 		}
 		c.JSON(http.StatusOK, res)
+	})
+
+	// Meta 自动进化调度器状态（是否启用、间隔、上次/下次执行、最近错误）。
+	api.GET("/meta/scheduler", func(c *gin.Context) {
+		if metaScheduler == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Meta 自动进化需要数据库"})
+			return
+		}
+		c.JSON(http.StatusOK, metaScheduler.Status())
+	})
+
+	// 手动触发一轮自动进化（与定时触发同一路径，含并发保护：上一轮未结束返回 409）。
+	api.POST("/meta/scheduler/run", func(c *gin.Context) {
+		if metaScheduler == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Meta 自动进化需要数据库"})
+			return
+		}
+		res, err := metaScheduler.RunOnce(c.Request.Context())
+		if errors.Is(err, controlplane.ErrMetaIterationRunning) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if res == nil {
+			// 历史任务不足时本轮被跳过（不算失败）。
+			c.JSON(http.StatusOK, gin.H{"status": "SKIPPED", "reason": "历史任务不足，本轮跳过"})
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	})
+
+	// Meta 迭代历史记录（按开始时间倒序，limit 默认 20）。
+	api.GET("/meta/iterations", func(c *gin.Context) {
+		if metaSvc == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Meta 优化需要数据库"})
+			return
+		}
+		limit := 20
+		if v := c.Query("limit"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				limit = n
+			}
+		}
+		rows, err := metaSvc.ListIterations(limit)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"iterations": rows})
 	})
 
 	// 策略列表（版本/状态）。
@@ -1187,9 +1253,15 @@ func main() {
 	select {
 	case err := <-errCh:
 		log.Printf("启动失败: %v", err)
+		if metaScheduler != nil {
+			metaScheduler.Stop()
+		}
 		remoteMgr.StopAll()
 	case <-stop:
 		log.Printf("收到关停信号，正在停止外部插件…")
+		if metaScheduler != nil {
+			metaScheduler.Stop()
+		}
 		remoteMgr.StopAll()
 		_ = srv.Shutdown(context.Background())
 	}
