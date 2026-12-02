@@ -24,6 +24,28 @@
 
 declare(strict_types=1);
 
+/*
+ * —— 非 CLI SAPI（`php -S` 的 cli-server）兼容 ——
+ *
+ * 平台把「serve」定义为「可在容器里被 HTTP 探活的长驻服务」，php 的内置服务器
+ * （`php -S 0.0.0.0:<port> -t ./`）对每个请求重新执行本脚本。cli-server 与 CLI 的差别
+ * 会让本脚本在 HTTP 请求下直接致命错误，而且**HTTP 状态码仍是 200**（只有响应体是
+ * Fatal error 文本），探活完全察觉不到：
+ *
+ *   1. `STDOUT` / `STDERR` 常量只在 CLI SAPI 定义；缺失时 `fwrite('STDOUT', ...)` 会抛
+ *      「fwrite() expects parameter 1 to be resource, string given」。
+ *   2. `$argv` 在 cli-server 下不存在；`main(array $argv)` 收到 null 会抛 TypeError。
+ *
+ * 这里把 STDOUT 映射到 SAPI 的输出流（web 下即响应体）、$argv 归一为空数组，
+ * 使 GET / 返回一次完整负载结果（字段与 once 模式完全一致）；CLI 行为逐字节不变。
+ */
+if (!defined('STDOUT')) {
+    define('STDOUT', fopen('php://output', 'wb'));
+}
+if (!defined('STDERR')) {
+    define('STDERR', fopen('php://stderr', 'wb'));
+}
+
 /** 程序版本（供 Adapter 做版本识别）。 */
 const DEMO_VERSION = '1.0.0';
 
@@ -327,4 +349,11 @@ function main(array $argv): int
     return $result['status'] === 'ok' ? 0 : 1;
 }
 
+// cli-server（`php -S`）下没有 $argv：归一为空数组 → 走默认 once 分支，
+// 每个 HTTP 请求返回一次完整负载结果（正是 serve 模式下 GET / 的契约）。
+$argv = isset($argv) && is_array($argv) ? $argv : array();
+if (PHP_SAPI === 'cli-server') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+}
 exit(main($argv));

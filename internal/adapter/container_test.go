@@ -1078,3 +1078,30 @@ func TestServeResultData(t *testing.T) {
 		t.Fatalf("nil 句柄应返回 serve_mode=none，实际 %v", data["serve_mode"])
 	}
 }
+
+// TestContainerIDFrom 校验 `docker run -d` 输出的容器 ID 提取。
+//
+// 回归背景（真机验证发现）：arm64 宿主跑 amd64-only 镜像时，docker 会把
+// 「platform does not match」告警写到 stderr，合并输出后首行是告警而不是 ID；
+// 若直接取首行，Result.Data["container_id"] 就是那句告警。
+func TestContainerIDFrom(t *testing.T) {
+	const id = "5b5a04c3447993148b3bbe3916d6135952944f30a0d0bbedd7f2ce62f1027612"
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "纯 ID", in: id + "\n", want: id},
+		{name: "带平台告警", in: "WARNING: The requested image's platform (linux/amd64) does not match the detected host platform (linux/arm64/v8) and no specific platform was requested\n" + id + "\n", want: id},
+		{name: "短 ID", in: "5b5a04c34479\n", want: "5b5a04c34479"},
+		{name: "空输出", in: "", want: ""},
+		{name: "非 ID 首行且无告警前缀", in: "some note\nabc\n", want: "some note"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := containerIDFrom(c.in); got != c.want {
+				t.Fatalf("containerIDFrom(%q) = %q，期望 %q", c.in, got, c.want)
+			}
+		})
+	}
+}

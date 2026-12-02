@@ -376,7 +376,7 @@ func (DockerContainerRuntime) StartServe(ctx context.Context, spec ServeContaine
 
 	h := &ContainerHandle{
 		Name:      spec.name,
-		ID:        firstLine(out),
+		ID:        containerIDFrom(out),
 		CreatedAt: time.Now(),
 		ReadOnly:  serveMountReadOnly(mounts, cwd),
 		done:      make(chan struct{}),
@@ -773,6 +773,50 @@ func dockerServeArgs(spec ServeContainerSpec, cwd string) []string {
 	}
 	args = append(args, image, "sh", "-c", spec.Command)
 	return args
+}
+
+// containerIDFrom 从 `docker run -d` 的输出里取容器 ID。
+//
+// ★ 不能直接用首行：runDocker 抓的是 stdout+stderr 的合并输出，而 docker 会把
+// 「镜像平台与宿主不一致」这类告警写到 stderr，其顺序在 ID 之前。真机验证时
+// （arm64 宿主 + amd64-only 镜像）首行就是：
+//
+//	WARNING: The requested image's platform (linux/amd64) does not match the detected host platform ...
+//
+// 直接把首行当 ID 会让 Result.Data["container_id"] 变成这句告警（前端与排障脚本
+// 都无法定位容器）。因此优先返回「整行都是 12~64 位十六进制」的行，其次返回
+// 第一条非告警行，最后退回首行。
+func containerIDFrom(out string) string {
+	fallback := ""
+	for _, line := range nonEmptyLines(out) {
+		if isContainerIDLine(line) {
+			return line
+		}
+		if fallback == "" && !strings.HasPrefix(strings.ToUpper(line), "WARNING") {
+			fallback = line
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return firstLine(out)
+}
+
+// isContainerIDLine 判断整行是否形如容器 ID（12~64 位十六进制，不含空格）。
+func isContainerIDLine(line string) bool {
+	if len(line) < 12 || len(line) > 64 {
+		return false
+	}
+	for _, r := range line {
+		switch {
+		case r >= '0' && r <= '9':
+		case r >= 'a' && r <= 'f':
+		case r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // parseDockerPort 解析 `docker port <name> <cport>/tcp` 的输出，取宿主端口。
