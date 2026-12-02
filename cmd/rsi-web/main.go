@@ -150,7 +150,14 @@ func serveTaskEventBacklog(c *gin.Context, repo *store.Repository, taskID string
 //
 // 返回 repo（用于任务/产物落库，DB 不可用时为 nil）、gw（模型路由，DB 不可用时回退内存态）、mgw（管理接口，DB 不可用时为 nil）。
 func initData() (*store.Repository, llm.Resolver, *gateway.Gateway) {
-	db, err := store.Open(store.DefaultDSN)
+	// 连接串可用 RSI_DB_DSN 覆盖（默认走开发库）。用途：
+	//   - 验证/CI 时指向独立库，避免污染开发库里的模型配置与任务数据；
+	//   - 生产按部署环境注入，不再依赖代码里的常量。
+	dsn := strings.TrimSpace(os.Getenv("RSI_DB_DSN"))
+	if dsn == "" {
+		dsn = store.DefaultDSN
+	}
+	db, err := store.Open(dsn)
 	if err != nil {
 		log.Printf("PostgreSQL 不可用，仅内存态: %v", err)
 		return nil, envGateway(), nil
@@ -1241,7 +1248,13 @@ func main() {
 	// 原有单任务端点 /optimization/tasks/:id/events 保持不变（任务详情页仍在用）。
 	controlplane.NewAggregateEventHandler(runner).Register(api)
 
+	// 监听地址可用 RSI_WEB_ADDR 覆盖（默认 :8088）。
+	// 为什么需要：本机/CI 上常已有实例占用 8088，能用环境变量另起一个实例做验证
+	// （例如 RSI_WEB_ADDR=:8099），而不必先杀掉正在跑的开发服务。
 	addr := ":8088"
+	if v := strings.TrimSpace(os.Getenv("RSI_WEB_ADDR")); v != "" {
+		addr = v
+	}
 	log.Printf("rsi-web 工作台启动于 http://127.0.0.1%s", addr)
 
 	// 优雅关停：收到 SIGINT/SIGTERM 或监听失败时，显式终止全部外部插件子进程，避免孤儿。

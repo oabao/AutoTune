@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    C# 示例程序（验证 csharp-adapter 端到端接入）。
+    - OutputType=Exe：可 dotnet run / dotnet publish，adapter 依赖 *.runtimeconfig.json 定位产物；
+    - TargetFramework=net8.0：与 adapter 的 defaultTargetFramework 一致（SDK 缺失时的兜底值）；
+    - 不引用任何 NuGet 包：保证离线（无 nuget.org）也能 restore + build + publish。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>CSharpDemo</AssemblyName>
+    <RootNamespace>CSharpDemo</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <!-- 确定性构建：同一源码产出一致的程序集，便于实验对比。 -->
+    <Deterministic>true</Deterministic>
+    <!-- 容器 / CI 里没有 ICU 时不因全球化数据缺失而崩。 -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- 保留 apphost（原生启动器），adapter 会优先使用它而不是 dotnet xxx.dll。 -->
+    <UseAppHost>true</UseAppHost>
+  </PropertyGroup>
+
+</Project>

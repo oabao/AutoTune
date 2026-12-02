@@ -1,0 +1,356 @@
+#!/usr/bin/env node
+/**
+ * js-demo —— RSI 平台的 JavaScript 示例程序（验证 js-adapter 端到端接入）。
+ *
+ * 目标：作为一个「可重复、可配置、可验证」的被优化程序，覆盖 js-adapter 的运行链路：
+ *   - 参数配置：workers（WORKERS / UV_THREADPOOL_SIZE 环境变量）、size（--size=N）、
+ *     rounds（--rounds=N，对应其它语言的 iterations 语义）、mode（--mode=once|bench|serve）。
+ *   - 可重复工作负载：把 [0, size) 的整数求和按 worker 数分片并行执行（worker_threads
+ *     真并行，不是伪并发），输出确定性 checksum。
+ *   - 正确性验证：并行求和结果必须等于解析解 size*(size-1)/2，输出 correctness 布尔。
+ *   - 运行指标：throughput（ops/sec）、latency_ms、cpu_seconds（process.cpuUsage，含所有
+ *     线程的 CPU 时间）、memory_bytes（峰值 RSS）。
+ *   - 版本识别：--version。
+ *
+ * 标准输出协议（与 examples/go-demo 完全一致，供 js-adapter 解析）：
+ *   {"status","throughput","latency_ms","cpu_seconds","memory_bytes","checksum",
+ *    "correctness","workers","size","rounds"}
+ *
+ * 注意：除上述 JSON 之外**不要**向 stdout 打印任何内容（日志一律走 stderr），
+ * 否则适配器解析指标时需要额外的容错。
+ */
+
+'use strict';
+
+const { Worker } = require('worker_threads');
+const crypto = require('crypto');
+
+/** 程序版本（供 Adapter 做版本识别）。 */
+const VERSION = '1.0.0';
+
+/** 默认参数（与 adapter 的 LoadDimensions 默认值保持一致）。 */
+const DEFAULT_SIZE = 1000000;
+const DEFAULT_ROUNDS = 3;
+const DEFAULT_WORKERS = 4;
+
+/** 合法规模上限：解析解 size*(size-1)/2 必须落在 IEEE-754 安全整数内。 */
+const MAX_SIZE = 100000000;
+
+/** 分片求和的 worker 代码（eval 模式执行，避免额外的 worker 文件）。 */
+const WORKER_CODE = `
+'use strict';
+const { parentPort, workerData } = require('worker_threads');
+let sum = 0;
+for (let i = workerData.start; i < workerData.end; i += 1) {
+  sum += i;
+}
+parentPort.postMessage(sum);
+`;
+
+/**
+ * 解析 `--key=value` / `--flag` 形式的命令行参数。
+ * @param {string[]} argv 命令行参数（不含 node 可执行文件与脚本路径）
+ * @returns {{flags: Object<string, string|boolean>, positionals: string[]}}
+ */
+function parseArgs(argv) {
+  const flags = {};
+  const positionals = [];
+  for (const raw of argv) {
+    if (!raw.startsWith('--')) {
+      positionals.push(raw);
+      continue;
+    }
+    const body = raw.slice(2);
+    const eq = body.indexOf('=');
+    if (eq < 0) {
+      flags[body] = true;
+    } else {
+      flags[body.slice(0, eq)] = body.slice(eq + 1);
+    }
+  }
+  return { flags, positionals };
+}
+
+/**
+ * 从多处来源依次读取一个正整数参数：命令行 > 环境变量 > 默认值。
+ * 非法值（非数字 / <=0）一律回退到默认值，保证程序不会因脏参数崩溃。
+ * @param {Object<string, string|boolean>} flags 命令行参数
+ * @param {string[]} names 候选命令行键名（支持同义键，如 rounds / iterations）
+ * @param {number} fallback 默认值
+ * @returns {number}
+ */
+function positiveInt(flags, names, fallback) {
+  for (const name of names) {
+    const raw = flags[name];
+    if (raw === undefined || raw === true) {
+      continue;
+    }
+    const n = Number.parseInt(String(raw), 10);
+    if (Number.isFinite(n) && n > 0) {
+      return n;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * 读取环境变量中的正整数（缺失或非法返回 0）。
+ * @param {string} key 环境变量名
+ * @returns {number} 解析结果（0 表示未设置）
+ */
+function envPositiveInt(key) {
+  const raw = process.env[key];
+  if (raw === undefined || raw === '') {
+    return 0;
+  }
+  const n = Number.parseInt(String(raw).trim(), 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * 把 [0, size) 划分为 workers 个不重叠区间（确定性划分：与调度顺序无关）。
+ * @param {number} size 元素个数
+ * @param {number} workers 期望的并行度
+ * @returns {Array<{start: number, end: number}>} 分片列表
+ */
+function planChunks(size, workers) {
+  const effective = Math.max(1, Math.min(workers, size));
+  const chunk = Math.floor(size / effective);
+  const chunks = [];
+  for (let w = 0; w < effective; w += 1) {
+    const start = w * chunk;
+    const end = w === effective - 1 ? size : start + chunk;
+    chunks.push({ start, end });
+  }
+  return chunks;
+}
+
+/**
+ * 单分片求和（同步实现，作为 worker 不可用时的降级路径）。
+ * @param {{start: number, end: number}} chunk 分片区间
+ * @returns {number} 分片和
+ */
+function sumChunkSync(chunk) {
+  let sum = 0;
+  for (let i = chunk.start; i < chunk.end; i += 1) {
+    sum += i;
+  }
+  return sum;
+}
+
+/**
+ * 并行求和：每个分片交给一个 worker_thread 计算，主线程汇总。
+ *
+ * 为什么用真正的 worker_threads 而不是 Promise 伪并发：js-adapter 的调优维度是
+ * 「worker 数」，只有真并行时该参数才会实际影响 cpu_seconds 与 latency_ms，
+ * 否则参数调优实验会得到全零收益的假结论。
+ *
+ * @param {number} size 元素个数
+ * @param {number} workers 并行度
+ * @returns {Promise<number>} 求和结果
+ */
+async function parallelSum(size, workers) {
+  const chunks = planChunks(size, workers);
+  if (chunks.length === 1) {
+    return sumChunkSync(chunks[0]);
+  }
+  let results;
+  try {
+    results = await Promise.all(
+      chunks.map(
+        (chunk) =>
+          new Promise((resolve, reject) => {
+            const worker = new Worker(WORKER_CODE, { eval: true, workerData: chunk });
+            worker.once('message', (value) => resolve(Number(value)));
+            worker.once('error', reject);
+            worker.once('exit', (code) => {
+              if (code !== 0) {
+                reject(new Error(`worker 退出码非 0: ${code}`));
+              }
+            });
+          })
+      )
+    );
+  } catch (err) {
+    // worker_threads 不可用（极端裁剪的 Node 构建）时降级为同步求和：
+    // 正确性校验仍然有效，只是失去并行加速。
+    process.stderr.write(`js-demo: worker_threads 不可用，降级为同步求和: ${err.message}\n`);
+    return chunks.reduce((acc, chunk) => acc + sumChunkSync(chunk), 0);
+  }
+  return results.reduce((acc, value) => acc + value, 0);
+}
+
+/**
+ * 计算结果的确定性哈希（sha256 前 16 个十六进制字符）。
+ * @param {number} sum 求和结果
+ * @returns {string} checksum
+ */
+function checksumOf(sum) {
+  return crypto.createHash('sha256').update(String(sum), 'utf8').digest('hex').slice(0, 16);
+}
+
+/**
+ * 当前进程的累计 CPU 时间（微秒），含所有线程。
+ * @returns {number} 微秒
+ */
+function cpuMicros() {
+  const usage = process.cpuUsage();
+  return usage.user + usage.system;
+}
+
+/**
+ * 执行一轮负载并返回本轮指标。
+ * @param {number} size 负载规模
+ * @param {number} workers 并行度
+ * @returns {Promise<Object>} 单轮结果
+ */
+async function runRound(size, workers) {
+  const cpuBefore = cpuMicros();
+  const startedAt = process.hrtime.bigint();
+  const sum = await parallelSum(size, workers);
+  const elapsedNs = Number(process.hrtime.bigint() - startedAt);
+  const cpuMicrosUsed = cpuMicros() - cpuBefore;
+  const expected = (size * (size - 1)) / 2;
+  return {
+    sum,
+    latencyMs: elapsedNs / 1e6,
+    cpuSeconds: cpuMicrosUsed / 1e6,
+    correct: sum === expected && Number.isFinite(expected),
+  };
+}
+
+/**
+ * 执行一次完整负载（rounds 轮）并汇总为协议的 JSON 结果。
+ * @param {number} size 负载规模
+ * @param {number} workers 并行度
+ * @param {number} rounds 轮数
+ * @returns {Promise<Object>} 结果对象
+ */
+async function runWorkload(size, workers, rounds) {
+  if (size <= 0 || size > MAX_SIZE) {
+    return {
+      status: 'error',
+      throughput: 0,
+      latency_ms: 0,
+      cpu_seconds: 0,
+      memory_bytes: 0,
+      checksum: '',
+      correctness: false,
+      workers,
+      size,
+      rounds,
+      error: `size 必须在 1..${MAX_SIZE} 之间，实际 ${size}`,
+    };
+  }
+
+  const before = process.memoryUsage();
+  let totalLatencyMs = 0;
+  let totalCpuSeconds = 0;
+  let allCorrect = true;
+  let lastSum = 0;
+  let peakRss = before.rss;
+
+  for (let round = 0; round < rounds; round += 1) {
+    const r = await runRound(size, workers);
+    totalLatencyMs += r.latencyMs;
+    totalCpuSeconds += r.cpuSeconds;
+    allCorrect = allCorrect && r.correct;
+    lastSum = r.sum;
+    const after = process.memoryUsage();
+    peakRss = Math.max(peakRss, after.rss);
+  }
+
+  const totalSeconds = totalLatencyMs / 1000;
+  return {
+    status: 'ok',
+    throughput: totalSeconds > 0 ? (size * rounds) / totalSeconds : 0,
+    latency_ms: totalLatencyMs,
+    cpu_seconds: totalCpuSeconds,
+    // memory_bytes 取「峰值 RSS」口径：Node 的堆分配会被 GC 回收，
+    // 用 heapUsed 增量会和 --max-old-space-size 调优方向相反，RSS 更可解释。
+    memory_bytes: peakRss,
+    checksum: checksumOf(lastSum),
+    correctness: allCorrect,
+    workers,
+    size,
+    rounds,
+    heap_used_bytes: process.memoryUsage().heapUsed,
+  };
+}
+
+/**
+ * 常驻模式：周期性输出心跳指标，直到收到 SIGINT / SIGTERM。
+ * @param {number} workers 并行度
+ * @returns {Promise<void>}
+ */
+function serve(workers) {
+  process.stderr.write(`js-demo ${VERSION} serving with workers=${workers}\n`);
+  const timer = setInterval(() => {
+    process.stdout.write(`${JSON.stringify({ status: 'running', workers })}\n`);
+  }, 1000);
+  return new Promise((resolve) => {
+    const shutdown = () => {
+      clearInterval(timer);
+      resolve();
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
+  });
+}
+
+/**
+ * 输出单行 JSON 结果（协议唯一输出通道）。
+ * @param {Object} result 结果对象
+ */
+function emit(result) {
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
+/**
+ * 程序入口。
+ * @returns {Promise<void>}
+ */
+async function main() {
+  const { flags } = parseArgs(process.argv.slice(2));
+
+  if (flags.version === true || flags.version === 'true') {
+    process.stdout.write(`js-demo ${VERSION}\n`);
+    return;
+  }
+
+  const mode = typeof flags.mode === 'string' ? flags.mode : 'once';
+  const size = positiveInt(flags, ['size'], DEFAULT_SIZE);
+  const rounds = positiveInt(flags, ['rounds', 'iterations'], DEFAULT_ROUNDS);
+  // workers 优先命令行，其次 WORKERS（js-adapter 注入的约定变量），
+  // 再次 UV_THREADPOOL_SIZE（libuv 线程池，同一并发语义），最后默认值。
+  const workers =
+    positiveInt(flags, ['workers'], 0) ||
+    envPositiveInt('WORKERS') ||
+    envPositiveInt('UV_THREADPOOL_SIZE') ||
+    DEFAULT_WORKERS;
+
+  if (mode === 'serve') {
+    await serve(workers);
+    return;
+  }
+
+  emit(await runWorkload(size, workers, rounds));
+}
+
+main().catch((err) => {
+  process.stderr.write(`js-demo 运行失败: ${err && err.stack ? err.stack : err}\n`);
+  emit({
+    status: 'error',
+    throughput: 0,
+    latency_ms: 0,
+    cpu_seconds: 0,
+    memory_bytes: 0,
+    checksum: '',
+    correctness: false,
+    workers: 0,
+    size: 0,
+    rounds: 0,
+    error: String(err && err.message ? err.message : err),
+  });
+  process.exitCode = 1;
+});

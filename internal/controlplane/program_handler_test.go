@@ -329,12 +329,12 @@ func TestProgramCreateDuplicateID(t *testing.T) {
 	}
 }
 
-// TestBuiltinProgramProtected 验证 6 个内置 demo 仍可用、标记 builtin、且不可删除。
+// TestBuiltinProgramProtected 验证内置 demo 仍可用、标记 builtin、且不可删除。
 func TestBuiltinProgramProtected(t *testing.T) {
 	reg, r := newProgramTestEnv(t)
 
-	if got := len(reg.Programs()); got != 6 {
-		t.Fatalf("内置程序应保持 6 个，实际 %d", got)
+	if got, want := len(reg.Programs()), len(builtinPrograms()); got != want {
+		t.Fatalf("内置程序应保持 %d 个，实际 %d", want, got)
 	}
 	code, body := doProgramJSON(t, r, http.MethodGet, "/programs/go-demo", nil)
 	if code != http.StatusOK {
@@ -383,8 +383,8 @@ func TestBuiltinProgramProtected(t *testing.T) {
 	if reg.ProgramEnvironments("go-demo") == nil {
 		t.Fatalf("内置程序环境配置未生效")
 	}
-	if got := len(reg.Programs()); got != 6 {
-		t.Fatalf("更新内置程序后程序数量应仍为 6，实际 %d", got)
+	if got, want := len(reg.Programs()), len(builtinPrograms()); got != want {
+		t.Fatalf("更新内置程序后程序数量应仍为 %d，实际 %d", want, got)
 	}
 }
 
@@ -457,8 +457,8 @@ func TestSyncProgramsWithoutDB(t *testing.T) {
 	if err := SyncPrograms(reg, nil); err != nil {
 		t.Fatalf("repo 为 nil 时应静默降级，实际错误: %v", err)
 	}
-	if got := len(reg.Programs()); got != 6 {
-		t.Fatalf("降级后内置程序应仍为 6 个，实际 %d", got)
+	if got, want := len(reg.Programs()), len(builtinPrograms()); got != want {
+		t.Fatalf("降级后内置程序应仍为 %d 个，实际 %d", want, got)
 	}
 }
 
@@ -497,8 +497,8 @@ func TestProgramPersistenceRoundTrip(t *testing.T) {
 	if !reg2.Exists("persisted-svc") {
 		t.Fatalf("重启后用户程序丢失")
 	}
-	if got := len(reg2.Programs()); got != 7 {
-		t.Fatalf("重启后应有 6 内置 + 1 用户程序，实际 %d", got)
+	if got, want := len(reg2.Programs()), len(builtinPrograms())+1; got != want {
+		t.Fatalf("重启后应有 %d 内置 + 1 用户程序，实际 %d", want-1, got)
 	}
 	envs := reg2.ProgramEnvironments("persisted-svc")
 	if envs == nil || envs.Build == nil || envs.Build.Image != "golang:1.22" || envs.Build.MemLimitMB != 4096 {
@@ -528,8 +528,8 @@ func TestProgramPersistenceRoundTrip(t *testing.T) {
 	if reg3.Exists("persisted-svc") {
 		t.Fatalf("删除后重启仍加载到该程序")
 	}
-	if got := len(reg3.Programs()); got != 6 {
-		t.Fatalf("删除后应回到 6 个内置程序，实际 %d", got)
+	if got, want := len(reg3.Programs()), len(builtinPrograms()); got != want {
+		t.Fatalf("删除后应回到 %d 个内置程序，实际 %d", want, got)
 	}
 }
 
@@ -584,7 +584,7 @@ func TestBuiltinEnvironmentSurvivesRestart(t *testing.T) {
 	if got := reg2.Language("go-demo"); got != "Go" {
 		t.Fatalf("内置程序语言被 DB 覆盖，实际 %q", got)
 	}
-	if got := len(reg2.Programs()); got != 6 {
-		t.Fatalf("内置程序数量应仍为 6，实际 %d", got)
+	if got, want := len(reg2.Programs()), len(builtinPrograms()); got != want {
+		t.Fatalf("内置程序数量应仍为 %d，实际 %d", want, got)
 	}
 }

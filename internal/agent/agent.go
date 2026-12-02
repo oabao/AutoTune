@@ -381,6 +381,9 @@ func (r *Runner) runBaseline(actx *adapter.Context) (map[string]float64, error) 
 		return nil, fmt.Errorf("基线采集失败: %w", err)
 	}
 	if !res.Correctness.Passed {
+		if reason := strings.TrimSpace(res.Correctness.Reason); reason != "" {
+			return nil, fmt.Errorf("基线正确性校验失败: %s", reason)
+		}
 		return nil, fmt.Errorf("基线正确性校验失败")
 	}
 	out := make(map[string]float64, len(res.Metrics))
