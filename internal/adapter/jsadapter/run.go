@@ -248,9 +248,14 @@ func entryOf(ctx *adapter.Context, proj *project) string {
 }
 
 // runExtras 返回追加在入口文件之后的参数（模式 flag、自由参数、负载规模、轮数）。
+//
+// 模式 flag 对 once / bench / serve 三种模式**都要传**：常驻服务的入口程序通常只在
+// 「模式 == serve」时才启动监听，缺这个参数会静默退化为 once（跑完一轮负载立刻退出，
+// 容器化后表现为「容器 1 秒内 Exited(0)」）。rust / csharp 适配器的 workloadArgs 同样
+// 显式传 --mode=serve，此处与之对齐。
 func runExtras(ctx *adapter.Context, mode string) []string {
 	var out []string
-	if flag := configString(ctx, paramModeFlag); flag != "" && mode != "" && mode != runModeServe {
+	if flag := configString(ctx, paramModeFlag); flag != "" && mode != "" {
 		out = append(out, flag+"="+mode)
 	}
 	if s := configString(ctx, paramRunArgs); s != "" {

@@ -289,9 +289,10 @@ func TestRunExtrasModeAndNumbers(t *testing.T) {
 			t.Errorf("bench 参数缺少 %s，实际 %v", want, extras)
 		}
 	}
-	// serve 模式不注入 mode flag（常驻服务没有 once/bench 语义）。
-	if joined := strings.Join(runExtras(ctx, runModeServe), " "); strings.Contains(joined, "--mode=") {
-		t.Errorf("serve 模式不应注入 mode flag，实际 %v", joined)
+	// serve 模式同样必须注入 --mode=serve：demo 只在 mode==serve 时才启动监听，
+	// 缺这个参数会静默退化为 once（容器表现为启动即 Exited(0)）。见 run_serve_test.go。
+	if joined := strings.Join(runExtras(ctx, runModeServe), " "); !strings.Contains(joined, "--mode=serve") {
+		t.Errorf("serve 模式必须注入 --mode=serve，实际 %v", joined)
 	}
 	// 未配置 size/rounds 时不注入，避免破坏不认识这些参数的普通工程。
 	if extras := runExtras(&adapter.Context{}, runModeOnce); len(extras) != 0 {
