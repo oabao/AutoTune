@@ -41,6 +41,11 @@ type loadgenDriver struct {
 	verifyErr error
 	// badCommand 非空时用它替代真实命令（验证「窗口全失败」路径）。
 	badCommand string
+	// planExtra 原样写进 LoadPlan.Extra（模拟驱动侧的执行事实，如并发收敛留痕）。
+	//
+	// 刻意**不**在这个驱动里做任何并发 clamp：T02 的职责就是「原值透传」，
+	// clamp 与留痕归驱动（见 adapter.HTTPLoadDriver 的 LoadExtraConcurrencyClampedFrom）。
+	planExtra map[string]float64
 	// plans 记录每次 BuildLoadPlan 收到的规格（断言窗口时长 / 并发真的传到了驱动）。
 	plans []adapter.LoadSpec
 }
@@ -72,7 +77,14 @@ func (d *loadgenDriver) BuildLoadPlan(ctx *adapter.Context, spec adapter.LoadSpe
 	}
 	command := fmt.Sprintf("{{loadgen}} -url {{target}} -path %s -duration %d -concurrency %d -quiet",
 		path, duration, concurrency)
-	return &adapter.LoadPlan{Command: command, Protocol: adapter.LoadProtocolV1}, nil
+	plan := &adapter.LoadPlan{Command: command, Protocol: adapter.LoadProtocolV1}
+	if len(d.planExtra) > 0 {
+		plan.Extra = make(map[string]float64, len(d.planExtra))
+		for key, value := range d.planExtra {
+			plan.Extra[key] = value
+		}
+	}
+	return plan, nil
 }
 
 func (d *loadgenDriver) ProbePath(ctx *adapter.Context) string { return d.probePath }
@@ -537,6 +549,122 @@ func TestResolveServeWarmupSecondsHonoursFloor(t *testing.T) {
 	if got := resolveServeWarmupSeconds(0); got != 1 {
 		t.Fatalf("环境变量应可显式覆盖（开发调试调短），实际 %d", got)
 	}
+}
+
+// TestRunServePassesRawConcurrencyToDriver 验证平台**不**自己 clamp 并发度。
+//
+// 为什么这条必须存在：并发 clamp 的留痕做在驱动里（HTTPLoadDriver 会写
+// LoadExtraConcurrencyClampedFrom）。若平台在组装 LoadSpec 时先 clamp，驱动的留痕就
+// 永远不触发——用户看到「并发调到 9000 但吞吐不涨」时，报告里没有任何线索说明
+// 参数其实被收敛到了 4096。
+func TestRunServePassesRawConcurrencyToDriver(t *testing.T) {
+	const rawConcurrency = 9000
+	driver := &loadgenDriver{badCommand: "exit 3"} // 窗口注定失败，本用例只看驱动收到的规格
+	srv := deterministicServer(t)
+	workDir := t.TempDir()
+	spec := baseServeSpec(workDir)
+	spec.Load.Concurrency = rawConcurrency
+	actx := &adapter.Context{ProgramID: "prog-1", WorkDir: workDir}
+
+	// 窗口失败会返回 error（候选不产出可比数据），这里不关心；只看驱动收到的规格。
+	_, _ = NewServeEngine().RunServe(context.Background(), serveTestAdapter(driver), actx, serveHandleFor(t, srv.URL), spec)
+	if len(driver.plans) == 0 {
+		t.Fatal("驱动没有收到任何 BuildLoadPlan 调用")
+	}
+	for i, plan := range driver.plans {
+		if plan.Concurrency != rawConcurrency {
+			t.Fatalf("第 %d 次 BuildLoadPlan 收到的并发度应为原始值 %d（clamp 归驱动），实际 %d",
+				i+1, rawConcurrency, plan.Concurrency)
+		}
+	}
+}
+
+// TestRunServeTreatsClampedConcurrencyAsNoteNotMetric 验证「执行事实」不会被当成指标。
+//
+// LoadPlan.Extra 里的 concurrency_clamped_from 由平台并入 LoadReport.Extra；
+// 若采样引擎原样搬进 Metrics，它会变成一个「看起来像测量值」的假指标
+// （concurrency_clamped_from=9000），甚至会出现在 Pareto/前端指标表里。
+func TestRunServeTreatsClampedConcurrencyAsNoteNotMetric(t *testing.T) {
+	prepareRealLoadgen(t)
+	const rawConcurrency = 9000
+	driver := &loadgenDriver{
+		probePath: "/",
+		loadPath:  "/",
+		planExtra: map[string]float64{adapter.LoadExtraConcurrencyClampedFrom: rawConcurrency},
+	}
+	srv := deterministicServer(t)
+	workDir := t.TempDir()
+	spec := baseServeSpec(workDir)
+	actx := &adapter.Context{ProgramID: "prog-1", WorkDir: workDir}
+
+	summary, err := NewServeEngine().RunServe(context.Background(), serveTestAdapter(driver), actx, serveHandleFor(t, srv.URL), spec)
+	if err != nil {
+		t.Fatalf("真跑 serve 评测失败: %v", err)
+	}
+	if _, ok := summary.Benchmark.Metrics[adapter.LoadExtraConcurrencyClampedFrom]; ok {
+		t.Fatalf("%q 是执行事实，不得作为指标产出，实际指标：%v",
+			adapter.LoadExtraConcurrencyClampedFrom, metricNames(summary.Benchmark.Metrics))
+	}
+	found := ""
+	for _, msg := range summary.Degraded {
+		if strings.Contains(msg, "已被驱动收敛") {
+			found = msg
+		}
+	}
+	if found == "" {
+		t.Fatalf("并发被收敛必须在 Degraded 里留痕（否则用户看不出参数没生效），实际：%v", summary.Degraded)
+	}
+	if !strings.Contains(found, "9000") || !strings.Contains(found, strconv.Itoa(adapter.MaxLoadConcurrency)) {
+		t.Fatalf("留痕应同时给出原始并发度与上限，实际：%s", found)
+	}
+	// 同一条提示不应按窗口重复 3 次。
+	count := 0
+	for _, msg := range summary.Degraded {
+		if strings.Contains(msg, "已被驱动收敛") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("同一条收敛提示应去重为 1 条，实际 %d 条", count)
+	}
+}
+
+// TestRunServeWithBuiltinHTTPLoadDriver 用 T04 的生产驱动跑一遍（两层组合的正确性）。
+//
+// 意义：内嵌驱动（adapter.NewHTTPLoadDriver）与采样引擎是两个人写的两层，
+// 这里断言「驱动的命令拼装 + 平台的窗口执行 + 指标映射」能真的串起来，
+// 而不是各自单测都绿、拼起来打错地址。
+func TestRunServeWithBuiltinHTTPLoadDriver(t *testing.T) {
+	prepareRealLoadgen(t)
+	srv := deterministicServer(t)
+	workDir := t.TempDir()
+	driver := adapter.NewHTTPLoadDriver(adapter.HTTPLoadOptions{
+		Method:          "GET",
+		Path:            "/",
+		DeclaredMetrics: []string{metricThroughput, "latency_p99_ms", metricCPUSeconds},
+	})
+	spec := baseServeSpec(workDir)
+	actx := &adapter.Context{ProgramID: "prog-1", WorkDir: workDir}
+
+	summary, err := NewServeEngine().RunServe(context.Background(), serveTestAdapter(driver), actx, serveHandleFor(t, srv.URL), spec)
+	if err != nil {
+		t.Fatalf("用内置 HTTP 驱动跑 serve 评测失败: %v", err)
+	}
+	result := summary.Benchmark
+	if result.Status != StatusCompleted {
+		t.Fatalf("Status 应为 %s，实际 %s（正确性原因：%s）", StatusCompleted, result.Status, result.Correctness.Reason)
+	}
+	if result.Rounds != spec.Rounds {
+		t.Fatalf("Rounds 应为 %d，实际 %d", spec.Rounds, result.Rounds)
+	}
+	if mean := result.Metrics[metricThroughput].Mean; mean <= 0 {
+		t.Fatalf("throughput 均值应 > 0，实际 %v（指标：%v）", mean, metricNames(result.Metrics))
+	}
+	if _, ok := result.Metrics["latency_p99_ms"]; !ok {
+		t.Fatalf("内置驱动的延迟指标应被映射为 latency_p99_ms，实际指标：%v", metricNames(result.Metrics))
+	}
+	t.Logf("内置驱动链路：windows=%d throughput=%.2f ops/s p99=%.3fms",
+		summary.Windows, result.Metrics[metricThroughput].Mean, result.Metrics["latency_p99_ms"].Mean)
 }
 
 // metricNames 返回指标名集合（排序后再返回，便于断言信息可读）。

@@ -516,7 +516,10 @@ func (e *Engine) sampleServeWindows(ctx context.Context, h *adapter.ServeHandle,
 		consecutive = 0
 
 		out.valid++
-		values := loadWindowMetrics(load.report)
+		values, meta := loadWindowMetrics(load.report)
+		if meta.concurrencyClampedFrom > 0 {
+			out.degraded = appendDegraded(out.degraded, clampNote(meta.concurrencyClampedFrom))
+		}
 		mergeResourceSample(values, res, out)
 		for name, value := range values {
 			series[name] = append(series[name], value)
@@ -549,11 +552,26 @@ func windowFailureReason(load loadWindowOutcome) string {
 	return ""
 }
 
-// loadWindowMetrics 把一个窗口的客户端报告转成指标取值（key = 指标名）。
-func loadWindowMetrics(report *adapter.LoadReport) map[string]float64 {
+// windowMeta 是一个窗口里「关于本次执行的事实」，**不是**测量结果。
+//
+// 为什么要和指标分开：LoadReport.Extra 有两条来源——客户端上报的补充指标（真指标），
+// 以及 LoadPlan.Extra 由平台/驱动侧并入的执行事实（如并发被收敛）。前者该进 Metrics
+// 参与打分，后者进了 Metrics 就会变成一个「看起来像测量值」的假指标
+// （例如 concurrency_clamped_from=9000 会被展示成「某项指标 9000」）。
+type windowMeta struct {
+	// concurrencyClampedFrom 非 0 表示本次压测的并发度被驱动收敛，值为**原始**并发度。
+	concurrencyClampedFrom float64
+}
+
+// loadWindowMetrics 把一个窗口的客户端报告转成（指标取值, 执行事实）。
+//
+// 指标 key 的取值规则：`throughput` / `error_rate` / `latency_<分位>_ms` /
+// 客户端 Extra 的补充指标原样并入（key 由 Adapter 保证与 Manifest.MetricSchemas 对齐）。
+func loadWindowMetrics(report *adapter.LoadReport) (map[string]float64, windowMeta) {
 	values := make(map[string]float64, 10)
+	meta := windowMeta{}
 	if report == nil {
-		return values
+		return values, meta
 	}
 	values[metricThroughput] = report.Throughput
 	values[metricErrorRate] = report.ErrorRate
@@ -565,15 +583,28 @@ func loadWindowMetrics(report *adapter.LoadReport) map[string]float64 {
 		}
 		values[metricLatencyPrefix+key+metricLatencySuffix] = value
 	}
-	// Extra 是驱动自定义指标，原样并入（key 必须与 Manifest.MetricSchemas[].Name 对齐）。
 	for name, value := range report.Extra {
 		key := strings.TrimSpace(name)
 		if key == "" {
 			continue
 		}
+		// ★ 执行事实不进指标表：并发收敛是「参数没生效」，不是「被测程序的表现」。
+		// 若把它当指标，用户会看到「最小化 concurrency_clamped_from」，而它与程序无关。
+		if key == adapter.LoadExtraConcurrencyClampedFrom {
+			meta.concurrencyClampedFrom = value
+			continue
+		}
 		values[key] = value
 	}
-	return values
+	return values, meta
+}
+
+// clampNote 把「并发被收敛」这条执行事实转成人能直接行动的提示。
+func clampNote(originalConcurrency float64) string {
+	return fmt.Sprintf(
+		"压测并发度 %g 超过压测器上限 %d，已被驱动收敛（压测实际按上限跑）：调大并发不会让吞吐继续上升，"+
+			"这不是被测程序的瓶颈，请以收敛后的并发解释本次结果",
+		originalConcurrency, adapter.MaxLoadConcurrency)
 }
 
 // mergeResourceSample 把平台侧的资源采样并入同一个窗口的指标集合。
@@ -903,9 +934,14 @@ func (r *serveCaseRunner) RunCase(ctx context.Context, c LoadCase) (*CaseResult,
 		consecutive = 0
 		valid++
 		window := &serveWindows{metrics: map[string]*MetricStats{}}
-		values := loadWindowMetrics(load.report)
+		values, meta := loadWindowMetrics(load.report)
+		if meta.concurrencyClampedFrom > 0 {
+			window.degraded = appendDegraded(window.degraded, clampNote(meta.concurrencyClampedFrom))
+		}
 		mergeResourceSample(values, sample, window)
-		r.degraded = append(r.degraded, window.degraded...)
+		for _, msg := range window.degraded {
+			r.degraded = appendDegraded(r.degraded, msg)
+		}
 		for name, value := range values {
 			series[name] = append(series[name], value)
 		}
