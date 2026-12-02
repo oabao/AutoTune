@@ -99,6 +99,10 @@ func (a *LoadgenArtifact) CommandFor(clientEnv *Environment) string {
 // 返回 (nil, nil) 表示「无可用产物」——调用方据此降级到 Adapter 自带命令并 emit 事件，
 // 这不是错误。校验失败（hash 不匹配 / 清单格式异常）必须返回 error（防篡改），
 // 不得静默降级：静默降级会让「产物被换掉」变成「压测悄悄换了客户端」这种无痕事故。
+//
+// 已知无产物平台：`darwin/amd64`（Makefile 的 build-loadgen 只构建
+// linux_amd64 / linux_arm64 / darwin_arm64）。Intel Mac 上跑 local serve 评测会降级到
+// Adapter 自带命令，这是**预期行为，不是缺陷**；容器内（linux）评测不受影响。
 func ResolveLoadgen(clientEnv *Environment) (*LoadgenArtifact, error) {
 	goos, goarch := loadgenPlatform(clientEnv)
 	return resolveLoadgenArtifact(goos, goarch, loadgenRoots())

@@ -114,6 +114,12 @@ type LoadPlan struct {
 	Timeout time.Duration
 	// Protocol 声明的输出协议版本，当前只支持 "rsi.load.v1"。
 	Protocol string
+	// Extra 是**驱动侧**产生的补充指标，窗口结束后由平台并入 LoadReport.Extra。
+	//
+	// 与 LoadReport.Extra 的分工：后者来自客户端上报（需要压测器支持），
+	// 前者是平台/驱动侧观测到的事实（如并发被收敛，见 LoadExtraConcurrencyClampedFrom）。
+	// 合并时以客户端上报为准（不覆盖同名键）。
+	Extra map[string]float64
 }
 
 // LoadReport 是一个采样窗口的指标（由平台解析客户端 stdout 得到）。

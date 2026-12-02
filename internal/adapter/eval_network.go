@@ -545,7 +545,27 @@ func RunLoadWindow(ctx context.Context, req LoadWindowRequest) (*LoadReport, err
 		return nil, fmt.Errorf("%w：%v；stdout 末尾 %d 字节：%s",
 			ErrLoadProtocol, perr, loadResultTailBytes, protocolTail(output, nil))
 	}
+	mergePlanExtra(report, req.Plan.Extra)
 	return report, nil
+}
+
+// mergePlanExtra 把驱动侧产生的补充指标并入报告（不覆盖客户端上报的同名键）。
+//
+// 典型用途：并发被 MaxLoadConcurrency 收敛时记 concurrency_clamped_from，
+// 让「参数没生效」在指标里可见，而不是表现为「调大并发吞吐不涨」。
+func mergePlanExtra(report *LoadReport, extra map[string]float64) {
+	if report == nil || len(extra) == 0 {
+		return
+	}
+	if report.Extra == nil {
+		report.Extra = make(map[string]float64, len(extra))
+	}
+	for key, value := range extra {
+		if _, exists := report.Extra[key]; exists {
+			continue
+		}
+		report.Extra[key] = value
+	}
 }
 
 // clientReportedError 尽力从输出里取出客户端自报的失败原因（取不到返回空串）。
