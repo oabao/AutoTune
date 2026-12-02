@@ -1,0 +1,235 @@
+classDiagram
+    direction LR
+
+    %% ============ 既有（本设计不改语义） ============
+    class Adapter {
+        <<interface>>
+        +Describe() Manifest
+        +ApplyConfiguration(ctx, config) Result
+        +Start(ctx) Result
+        +Stop(ctx) Result
+        +HealthCheck(ctx) Result
+        +Benchmark(ctx) Result
+        +ValidateCorrectness(ctx) Result
+    }
+
+    class ServeExposer {
+        <<interface>>
+        +ServeEndpoint(ctx) ServeEndpoint
+    }
+
+    class ServeHandle {
+        +Kind EnvKind
+        +Key string
+        +Proc Cmd
+        +PID int
+        +Container ContainerHandle
+        +Endpoint ServeEndpoint
+    }
+
+    class ContainerHandle {
+        +Name string
+        +ID string
+        +HostPort int
+        +Endpoint string
+        +ReadOnly bool
+    }
+
+    class ContainerRuntime {
+        <<interface>>
+        +StartServe(ctx, spec) ContainerHandle
+        +StopServe(ctx, h, grace) error
+        +InspectServe(ctx, h) ContainerState
+        +ServeLogs(ctx, h, tail, since) string
+        +ReapServe(ctx, opts) []string
+        +ExecInServe(ctx, h, cmd) string
+    }
+
+    class BenchmarkEngine {
+        -rounds int
+        +RunBenchmark(a, actx, workload, spec) BenchmarkResult
+    }
+
+    class BenchmarkResult {
+        +ID string
+        +Status string
+        +Metrics map~string,MetricStats~
+        +Correctness CorrectnessResult
+        +Rounds int
+    }
+
+    class MetricStats {
+        +Values []float64
+        +Mean float64
+        +Median float64
+        +StdDev float64
+    }
+
+    class OptimizerEngine {
+        +SetBenchRunner(br)
+        +SetServeRunner(sr)
+        +SetEvalMode(mode)
+        +Run(goal, actx) Report
+        -runCandidate(actx) BenchmarkResult
+    }
+
+    class Evaluator {
+        <<package functions>>
+        +Evaluate(res, baseline, goal) Evaluation
+        +extractMeans(res) map~string,float64~
+    }
+
+    class RunMatrix {
+        <<package function>>
+        +RunMatrix(ctx, m, runner, lowerIsBetter) MatrixResult
+    }
+
+    class CaseRunner {
+        <<interface>>
+        +RunCase(ctx, c) CaseResult
+    }
+
+    %% ============ 新增 ============
+    class LoadDriver {
+        <<interface>>
+        +BuildLoadPlan(ctx, spec) LoadPlan
+        +ProbePath(ctx) string
+        +VerifyProbe(ctx, body) error
+    }
+
+    class HTTPLoadDriver {
+        -opt HTTPLoadOptions
+        +BuildLoadPlan(ctx, spec) LoadPlan
+        +ProbePath(ctx) string
+        +VerifyProbe(ctx, body) error
+    }
+
+    class LoadSpec {
+        +DurationSeconds int
+        +Concurrency int
+        +RequestRate int
+        +Target LoadTarget
+        +WorkDir string
+    }
+
+    class LoadTarget {
+        +BaseURL string
+        +Host string
+        +Port int
+        +Mode string
+    }
+
+    class LoadPlan {
+        +Command string
+        +EnvVars []string
+        +Timeout Duration
+        +Protocol string
+    }
+
+    class LoadReport {
+        +Schema string
+        +WindowSeconds float64
+        +Requests int64
+        +Errors int64
+        +Throughput float64
+        +ErrorRate float64
+        +LatencyMS map~string,float64~
+        +Extra map~string,float64~
+        +Error string
+    }
+
+    class EvalNetwork {
+        +Name string
+        +Remove(ctx) error
+    }
+
+    class ServeResourceSample {
+        +CPUSeconds float64
+        +CPUCores float64
+        +MemCurrentBytes int64
+        +MemPeakBytes int64
+        +Source string
+        +End(ctx, h) error
+    }
+
+    class ServeEngine {
+        +RunServe(ctx, a, actx, spec) ServeRun
+    }
+
+    class ServeEvalSpec {
+        +Workload Workload
+        +Spec RunSpec
+        +Rounds int
+        +WindowSeconds int
+        +ReuseServe bool
+        +LoadMatrix LoadMatrix
+        +TaskID string
+    }
+
+    class ServeRun {
+        +Result BenchmarkResult
+        +Matrix MatrixResult
+        +Summary ServeRunSummary
+    }
+
+    class ServeRunSummary {
+        +ServeStarts int
+        +Windows int
+        +FailedWindows int
+        +Network string
+        +Target LoadTarget
+        +ResourceSrc string
+        +Warnings []string
+    }
+
+    class serveCaseRunner {
+        -serve ServeHandle
+        -target LoadTarget
+        -spec ServeEvalSpec
+        +RunCase(ctx, c) CaseResult
+    }
+
+    class EvalMode {
+        <<enumeration>>
+        EvalOnce
+        EvalServe
+    }
+
+    %% ============ 关系 ============
+    Adapter ..|> LoadDriver : 可选实现（不实现 → once 路径）
+    Adapter ..|> ServeExposer : 可选实现（声明端口）
+    HTTPLoadDriver ..|> LoadDriver : 内置通用实现
+
+    ServeEngine --> Adapter : 驱动 Start/Stop/HealthCheck
+    ServeEngine --> LoadDriver : 取压测计划与探针判据
+    ServeEngine --> ServeEvalSpec
+    ServeEngine --> ServeRun
+    ServeEngine ..> RunMatrix : 矩阵模式调用
+    ServeEngine ..> serveCaseRunner : 构造并注入
+    serveCaseRunner --> ServeHandle
+    serveCaseRunner ..> CaseRunner : 实现
+    serveCaseRunner --> LoadSpec
+
+    ServeEngine ..> EvalNetwork : EnsureEvalNetwork
+    ServeEngine ..> LoadReport : RunLoadWindow 产出
+    ServeEngine ..> ServeResourceSample : 窗口边界采样
+    ServeEngine ..> MetricStats : computeStats 复用
+
+    LoadDriver ..> LoadPlan
+    LoadDriver ..> LoadSpec
+    LoadSpec --> LoadTarget
+    LoadReport ..> LoadReport : RSI_LOAD_RESULT 协议
+
+    ServeHandle --> ContainerHandle
+    ContainerRuntime ..> ContainerHandle
+    ContainerRuntime ..> ServeResourceSample : ExecInServe 读 cgroup
+
+    OptimizerEngine --> BenchmarkEngine : once 路径
+    OptimizerEngine --> ServeEngine : serve 路径（互斥）
+    OptimizerEngine ..> Evaluator : 打分
+    Evaluator ..> BenchmarkResult
+    BenchmarkResult --> MetricStats
+    Evaluator ..> EvalMode : 由 ResolveEvalMode 决定
+
+    note for LoadDriver "协议由 Adapter 提供；平台核心层零领域词汇"
+    note for ServeEngine "唯一收口：Start 成功后立刻 defer StopServe"

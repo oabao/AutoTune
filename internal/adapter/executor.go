@@ -26,6 +26,17 @@ type ExecRequest struct {
 	Timeout time.Duration
 	// EnvVars 追加的环境变量，形如 "KEY=VALUE"。
 	EnvVars []string
+	// NetworkOverride 非空时覆盖 Env.Network 的渲染值。
+	//
+	// 为什么需要它：压测客户端必须加入「任务专属」网络（rsi-eval-<task>），
+	// 而网络名由平台在运行时生成，用户无法在 Environment.Network 里预先填写；
+	// 直接改 Env 会污染用户配置对象（且可能被并发复用）。
+	//
+	// 语义边界：
+	//   - 只影响 `docker run` 的 `--network` 渲染，**不影响**任何端口发布
+	//     （一次性执行本来就不发布端口，长驻 serve 的 -p 127.0.0.1::cport 恒存在）；
+	//   - local 执行器忽略该字段（本机没有网络命名空间可切）。
+	NetworkOverride string
 }
 
 // ExecResult 执行结果。

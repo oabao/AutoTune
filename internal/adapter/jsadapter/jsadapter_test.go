@@ -13,13 +13,22 @@ import (
 // ---- 测试助手 ----
 
 // requireNode 无 Node 运行时则跳过需要真实执行的集成测试。
+//
+// 跳过信息里附带一条端口提示：js 的 serve 约定端口是 8080（serveContainerPort，见
+// jsadapter.go 的 ServeEndpoint 注释），而 8080 是宿主上极常见的占用端口
+// （实测本机被一个 Java/Jersey 服务占着，本地起 js-demo 会直接 EADDRINUSE）。
+// 这里刻意**不改代码绕开**（加 serve_port 参数要同时改 manifest / 前端表单 / DB，
+// 收益不抵成本，已记入遗留清单）：docker 用例经 `-p 127.0.0.1::8080` 动态发布，
+// 不碰宿主 8080；只有本地 serve 用例需要先释放该端口。
 func requireNode(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath(nodeBin()); err != nil {
-		t.Skip("未安装 Node.js，跳过 JS/TS 运行类测试")
+		t.Skip("未安装 Node.js，跳过 JS/TS 运行类测试（另注：本地 serve 用例还需要宿主 8080 空闲——" +
+			"该端口常被其它服务占用（实测 Java/Jersey 会占），需先释放端口；docker 用例经动态端口发布不受影响）")
 	}
 	if out, err := exec.Command(nodeBin(), "--version").CombinedOutput(); err != nil || string(out) == "" {
-		t.Skip("Node.js 不可用，跳过 JS/TS 运行类测试")
+		t.Skip("Node.js 不可用，跳过 JS/TS 运行类测试（另注：本地 serve 用例还需要宿主 8080 空闲；" +
+			"docker 用例经动态端口发布不受影响）")
 	}
 }
 

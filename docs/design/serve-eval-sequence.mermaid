@@ -1,0 +1,107 @@
+sequenceDiagram
+    autonumber
+    participant CP as controlplane.Runner
+    participant OPT as optimizer.Engine
+    participant SE as benchmark.ServeEngine
+    participant AD as Adapter(js-serve-demo)
+    participant AN as adapter.EnsureEvalNetwork
+    participant RT as adapter.DockerContainerRuntime
+    participant SH as ServeHandle(serve容器)
+    participant EX as adapter.RunLoadWindow
+    participant CLI as client容器(rsi-loadgen)
+    participant EV as optimizer.Evaluate
+
+    CP->>OPT: Run(goal, actx)
+    Note over CP,OPT: 前置：ResolveEvalMode 三重条件<br/>LoadDriver + ServeEndpoint + docker runtime
+    CP->>OPT: SetServeRunner(NewServeEngine()) / SetEvalMode(serve)
+    OPT->>OPT: LockAdapter(a) + defer Rollback（既有）
+
+    loop 每个候选 cfg
+        OPT->>AD: ApplyConfiguration(actx, cfg)
+        AD-->>OPT: SUCCESS
+        OPT->>SE: RunServe(ctx, a, actx, ServeEvalSpec)
+        Note over SE: ★ 门禁：Rounds < 3 → 直接返回 error<br/>（否则所有候选判 PROMISING、Pareto 全空）
+
+        %% ===== 1. 网络与租约 =====
+        SE->>AN: EnsureEvalNetwork(ctx, taskID)
+        AN-->>SE: EvalNetwork{Name:"rsi-eval-<task>"}
+        SE->>SE: AcquireServeLease(programID, workDir)
+        Note right of SE: 冲突 → 跳过候选（不进打分）
+
+        %% ===== 2. 起 serve =====
+        SE->>AD: Start(ctx)
+        AD->>RT: StartServe(ServeContainerSpec{NetworkOverride})
+        RT->>SH: docker run -d --init --network rsi-eval-x -p 127.0.0.1::8080
+        RT->>SH: waitServeReady（L2 HTTP / L3 日志心跳）
+        Note right of SH: ★ Start 成功后立刻 defer StopServe（唯一收口）
+        RT-->>AD: ContainerHandle{Name, HostPort}
+        AD-->>SE: Result.Data{endpoint, host_port, container_name}
+
+        %% ===== 3. 解析可达地址 =====
+        SE->>SE: ResolveLoadTarget(handle, clientEnv)
+        Note right of SE: client=docker → http://rsi-serve-xxx:8080<br/>client=local → http://127.0.0.1:hostPort<br/>serve=local+client=docker → 可操作错误
+
+        %% ===== 4. 正确性前检 =====
+        SE->>AD: BuildLoadPlan(ctx, LoadSpec) + ProbePath(ctx)
+        AD-->>SE: LoadPlan{protocol:"rsi.load.v1"}
+        SE->>EX: RunLoadWindow(probe ×2)
+        EX->>CLI: Exec(命令)（新容器，--rm）
+        CLI-->>EX: RSI_LOAD_RESULT:{...}
+        EX-->>SE: LoadReport
+        SE->>AD: VerifyProbe(body)
+        Note right of SE: 两次 body 必须字节相同（平台判确定性）<br/>失败 → Status=CORRECTNESS_FAILED（计入打分）
+
+        %% ===== 5. 预热 =====
+        SE->>EX: RunLoadWindow(预热窗口，结果丢弃)
+        EX->>CLI: Exec
+        CLI-->>EX: (丢弃)
+
+        %% ===== 6. 采样 N 窗口（Rounds >= 3）=====
+        loop window = 1..N
+            SE->>RT: BeginServeResourceSample(handle)
+            RT->>SH: ExecInServe cat /sys/fs/cgroup/cpu.stat
+            SE->>EX: RunLoadWindow(窗口 i)
+            EX->>CLI: Exec（每次新容器，零泄漏）
+            CLI-->>EX: RSI_LOAD_RESULT:{latency_ms:{p50,p90,p99},throughput,error_rate}
+            EX-->>SE: LoadReport
+            SE->>RT: Sample.End()（Δusage_usec / memory.peak）
+            Note right of SE: 单窗口失败只记 FailedWindows++，不中断<br/>连续失败或 HealthCheck=UNHEALTHY → 中止本候选
+        end
+
+        %% ===== 7. 正确性后检 =====
+        SE->>EX: RunLoadWindow(probe ×1)
+        SE->>AD: VerifyProbe(body)
+
+        %% ===== 8. 聚合 =====
+        SE->>SE: 每指标 []float64 → computeStats → MetricStats
+        SE-->>OPT: ServeRun{Result:BenchmarkResult(Rounds=N), Matrix, Summary}
+
+        %% ===== 9. 停止 serve（defer）=====
+        SE->>AD: Stop(ctx)
+        AD->>RT: StopServe(handle, grace)
+        RT->>SH: docker stop -t 5 → docker rm -f（幂等）
+        Note right of SE: LIFO：先杀容器、再回滚工程文件<br/>（避免边回滚边被读）
+
+        %% ===== 10. 打分（完全未改）=====
+        OPT->>EV: Evaluate(res, baseline, goal)
+        EV->>EV: extractMeans → 正确性 → 约束 → 退化(>30%) → Rounds>=3
+        EV-->>OPT: Evaluation{Classification, Metrics}
+        OPT->>AD: Rollback（既有 defer）
+    end
+
+    OPT->>OPT: ParetoFront(goal.Minimize) → Report
+
+    alt Start 失败 / 就绪超时
+        RT-->>SE: error（内部 cleanupContainer 已清理）
+        SE-->>OPT: 跳过候选 + 事件（ServeFailureHint）
+    else 采样中 serve 崩溃
+        SE->>SE: HealthCheck=UNHEALTHY → 中止
+        SE->>RT: defer StopServe（幂等）
+        SE-->>OPT: 跳过候选（不可比数据不进 Pareto）
+    else Stop 失败
+        RT-->>SE: warn（stop 失败仍尝试 rm -f）
+        SE-->>OPT: 数据已采完，结果照常进打分
+    else 跨实例 serveKey 冲突
+        AD-->>SE: error(same serveKey)
+        SE-->>OPT: 跳过 + "同一工程目录已有 serve 在运行"
+    end

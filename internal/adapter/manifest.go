@@ -244,3 +244,27 @@ func (m *Manifest) SupportsInterface(name string) bool {
 	}
 	return false
 }
+
+// LowerIsBetterMap 从 Manifest 构造指标方向表（供 RunMatrix 聚合使用）。
+//
+// 这是 LowerIsBetter 的唯一来源（见 MetricSchema.LowerIsBetter），保证矩阵聚合
+// 与前端展示用同一份声明，不各写一份；两处各写一份必然漂移，且漂移后表现为
+// 「聚合值方向反了」，不会报错只会给出错误结论。
+//
+// 只收录 LowerIsBetter == true 的指标名：缺省语义是「越高越好」，
+// 与既有 load_matrix_runner 的取值方式一致（查不到即 false）。
+// m 为 nil 时返回非 nil 的空表，调用方可直接复用不必判空。
+func LowerIsBetterMap(m *Manifest) map[string]bool {
+	out := make(map[string]bool, 8)
+	if m == nil {
+		return out
+	}
+	for _, schema := range m.MetricSchemas {
+		name := strings.TrimSpace(schema.Name)
+		if name == "" || !schema.LowerIsBetter {
+			continue
+		}
+		out[name] = true
+	}
+	return out
+}

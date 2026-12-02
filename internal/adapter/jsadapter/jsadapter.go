@@ -15,7 +15,10 @@
 package jsadapter
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -25,11 +28,14 @@ import (
 	"rsi-platform/internal/adapter"
 )
 
-// 编译期断言：本适配器实现 Adapter / SourceOptimizationAdapter / ServeExposer 三个接口。
+// 编译期断言：本适配器实现 Adapter / SourceOptimizationAdapter / ServeExposer 三个接口，
+// 外加两个「可选能力」接口（压测驱动 / serve 句柄开放）。
 var (
 	_ adapter.Adapter                   = (*Adapter)(nil)
 	_ adapter.SourceOptimizationAdapter = (*Adapter)(nil)
 	_ adapter.ServeExposer              = (*Adapter)(nil)
+	_ adapter.LoadDriverProvider        = (*Adapter)(nil)
+	_ adapter.ServeHandleProvider       = (*Adapter)(nil)
 )
 
 // Adapter 是 JavaScript/TypeScript Language Adapter。
@@ -372,6 +378,13 @@ const (
 	serveContainerPort = 8080
 	// serveHealthPath 是 serve 的探活路径（L2 HTTP 探活命中它即视为就绪）。
 	serveHealthPath = "/healthz"
+	// serveProbePath 是压测入口 / 业务正确性探针路径。
+	//
+	// 与 serveHealthPath 分开的理由：/healthz 只回答「进程还活着」（{"status":"ok"}），
+	// 不含任何业务语义；GET / 才真跑一次完整负载并返回 correctness / checksum。
+	// 用探针判「服务算得对不对」必须打 /，用就绪门禁判「端口能不能接」必须打 /healthz
+	// ——两者是不同的问题，混成一个路径会让其中一个判据失去意义。
+	serveProbePath = "/"
 	// serveRemoteUnsupported 是 runtime=remote 时的拒绝原因。
 	// docker 已由统一启动器支持（容器内跑 + 端口发布），不再拒绝。
 	serveRemoteUnsupported = "serve 模式暂不支持 remote 运行时环境（需远端端口映射与进程托管，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local/docker"
@@ -450,6 +463,125 @@ func taskIDOf(ctx *adapter.Context) string {
 		}
 	}
 	return ""
+}
+
+// ServeHandleOf 实现 adapter.ServeHandleProvider：按 Key 返回已启动的 serve 句柄。
+//
+// 平台层（optimizer / agent）在 serve 评测里必须拿到句柄：RunServe 要用它算客户端可达地址、
+// 读容器 cgroup 计数器、判健康；StopServe 也要它。而句柄一直存在适配器自己的 serves map 里，
+// 因此这里开放一个只读入口（键与 Start / Stop / HealthCheck 完全一致，否则会出现
+// 「Start 成功却取不到句柄」这种最难排的接线缺陷）。
+func (a *Adapter) ServeHandleOf(ctx *adapter.Context) *adapter.ServeHandle {
+	return a.serveOf(serveKey(ctx))
+}
+
+// LoadDriver 实现 adapter.LoadDriverProvider：暴露「怎么在客户端环境发压 + 怎么判业务正确」。
+//
+// 只有一行委托给内置通用 HTTP 驱动，**唯一**的自定义点是把 VerifyProbe 换成 js 的真实
+// 语义校验（见 jsProbeDriver）。这正是 F-补3 要求的形态：能力靠声明，语义判据留在适配器。
+//
+// ★ 这个方法让 js 适配器进入 serve 评测的候选集合（ResolveEvalMode 第一重条件）。
+// 真正是否走 serve 还取决于另两重条件：必须声明 ServeEndpoint（js 恒声明 8080）
+// 且 runtime 环境必须是 docker。因此 6 个内置 demo（Environments 全部为 nil）仍然
+// 走 once 自测量，行为零变化。
+func (a *Adapter) LoadDriver(ctx *adapter.Context) adapter.LoadDriver {
+	_ = ctx
+	return jsProbeDriver{LoadDriver: adapter.NewHTTPLoadDriver(adapter.HTTPLoadOptions{
+		// 压测与探针都打 "/"：examples/js-demo 的 GET / 每次请求都真跑一次完整负载并返回
+		// 自校验字段（correctness / checksum），因此它同时是「负载入口」与「业务探针」。
+		// 不用 /healthz：那里只有 {"status":"ok"}，不含任何业务语义，用它当探针等于
+		// 只判「端口通」，正是 container-serve-design.md 记录的「HTTP 200 + 空壳」事故形态。
+		Method: "GET",
+		Path:   serveProbePath,
+		// 只把「内置压测通路真能产出」的指标声明传下去：Manifest 里 latency_ms /
+		// memory_bytes 是 once 语义下由程序自报的指标，serve 模式下由平台换名产出，
+		// 原样传下去会被内置驱动判成「声明了给不出的补充指标」而拒绝执行。
+		DeclaredMetrics: builtinMetricNamesOf(a.Describe()),
+	})}
+}
+
+// jsProbeDriver 在通用 HTTP 驱动之上加 js 的业务语义校验。
+//
+// 用内嵌接口而不是重新实现整个 LoadDriver：BuildLoadPlan / ProbePath 的通用逻辑一行都不用抄，
+// 只有 VerifyProbe 需要覆盖——这正是「平台管通用、适配器管语义」的分界线。
+type jsProbeDriver struct {
+	// LoadDriver 是内置通用 HTTP 驱动（BuildLoadPlan / ProbePath 由它实现）。
+	adapter.LoadDriver
+}
+
+// jsProbePayload 是 examples/js-demo 的 GET / 响应里与正确性相关的字段。
+//
+// Correctness 用 *bool 而不是 bool：字段缺省（老版本程序 / 占位实现）与显式 false
+// 是两种不同的失败原因，用指针才能分辨并把原因写清楚（「缺少字段」vs「算错了」）。
+type jsProbePayload struct {
+	Status      string  `json:"status"`
+	Correctness *bool   `json:"correctness"`
+	Checksum    string  `json:"checksum"`
+	Workers     float64 `json:"workers"`
+	Size        float64 `json:"size"`
+}
+
+// VerifyProbe 校验一次探针响应（serve 模式下**唯一**的业务正确性判据，见 LoadDriver 的强制契约）。
+//
+// 判据分两层：
+//  1. 平台/内置驱动的通用层（先委托）：响应体非空、非全空白；
+//  2. js 的业务语义层（本函数）：响应必须是 JSON 对象，且
+//     `correctness == true`（并行求和结果等于解析解）**且** `checksum` 非空
+//     （确定性哈希确实算出来了，而不是返回一个空壳 200）。
+//
+// ★ 这里刻意不做「只要状态码 200 就通过」的宽松判定：那会把
+// container-serve-design.md:537-541 记录的真实事故（HTTP 200 + Fatal error 空壳）重新放进来。
+// 也绝不 return nil——那等于整体关掉 serve 模式的正确性门禁，且平台无法察觉。
+func (d jsProbeDriver) VerifyProbe(ctx *adapter.Context, body []byte) error {
+	if err := d.LoadDriver.VerifyProbe(ctx, body); err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(body)
+	var payload jsProbePayload
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return fmt.Errorf("探针响应不是合法的 JSON 对象（serve 模式要求被测程序自报 correctness/checksum）: %v；响应体前 200 字节：%s",
+			err, probeBodyHint(trimmed))
+	}
+	if payload.Correctness == nil {
+		return fmt.Errorf("探针响应缺少 correctness 字段（无法判定长驻实例算得对不对）；响应体前 200 字节：%s", probeBodyHint(trimmed))
+	}
+	if !*payload.Correctness {
+		return fmt.Errorf("探针响应报告 correctness=false：长驻实例的并行求和结果与解析解不一致（程序逻辑本身算错了，不是压测问题）；响应体前 200 字节：%s",
+			probeBodyHint(trimmed))
+	}
+	if strings.TrimSpace(payload.Checksum) == "" {
+		return fmt.Errorf("探针响应 correctness=true 但 checksum 为空：无法确认响应来自真实计算（疑似占位实现）；响应体前 200 字节：%s",
+			probeBodyHint(trimmed))
+	}
+	return nil
+}
+
+// probeBodyHint 把响应体截断成可放进错误信息的片段（排障用，不参与判定）。
+func probeBodyHint(body []byte) string {
+	const maxBytes = 200
+	if len(body) > maxBytes {
+		return string(body[:maxBytes]) + "…"
+	}
+	return string(body)
+}
+
+// builtinMetricNamesOf 从 Manifest 里挑出「内置压测通路真能产出」的指标名。
+//
+// 为什么要筛：Manifest 是「这个程序能产出哪些指标」的声明（once 语义，由程序自报），
+// 而 serve 模式的指标由平台产出（rsi-loadgen + cgroup），两套名字并不重合。
+// 只把交集传给驱动，既保留「声明了内置通路给不出的指标就报错」这条守卫的价值，
+// 又不会因为 once 语义的指标名把整条 serve 链路拒掉。
+func builtinMetricNamesOf(m *adapter.Manifest) []string {
+	if m == nil {
+		return nil
+	}
+	out := make([]string, 0, len(m.MetricSchemas))
+	for _, schema := range m.MetricSchemas {
+		if adapter.IsBuiltinLoadMetric(schema.Name) {
+			out = append(out, schema.Name)
+		}
+	}
+	return out
 }
 
 // buildSystemOf 返回工程使用的构建体系描述。
