@@ -298,6 +298,9 @@ func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
 		ContainerCommand: csharpContainerCommand(ctx, plan),
 		// csharp-demo 无监听端口：Endpoint 留 nil，靠日志心跳判就绪。
 		Endpoint: nil,
+		// 任务专属评测网络：平台在评测入口写入 ctx.EvalNetwork（设计 B3 方案 A），
+		// 适配器只透传，不负责创建 / 回收。
+		NetworkOverride: ctx.EvalNetworkName(),
 	}
 	if a.serveOf(key) != nil {
 		return adapter.NewFailedResult(serveAlreadyRunning), nil

@@ -93,6 +93,30 @@ func evalNetworkName(taskID string) string {
 	return evalNetworkPrefix + cleaned
 }
 
+// EvalNetworkName 返回 taskID 对应的任务专属压测网络名（纯函数，不碰 docker）。
+//
+// 为什么要导出：任务级回收点（controlplane 的 defer，PR-B 接线任务）与进程启动时的
+// 孤儿回收都要**不创建任何资源**地知道名字——它们手上只有 taskID。
+// 让调用方自己拼 "rsi-eval-" + id[:12] 是最糟的做法：归一规则（非法字符 / 截断 / 空值）
+// 会立刻在两处产生分叉，症状是「回收了别人的网络」或「自己的网络越积越多」。
+func EvalNetworkName(taskID string) string {
+	return evalNetworkName(taskID)
+}
+
+// NeedsEvalNetwork 报告「本次 serve 评测是否必须建立任务专属网络」。
+//
+// 只有 **serve 与被测程序都在容器里** 时才需要：
+//   - 客户端在宿主：目标地址是已发布的 127.0.0.1:<HostPort>（不变量 C10-1），
+//     本来就能通，再建一个网络纯属白增一个 docker 资源；
+//   - 两侧都是本机进程：更不需要。
+//
+// 不在本函数处理「客户端在容器 + serve 在本机」：那个组合本来就不可达
+// （B3-E1b 的决定性证据），已由 ResolveLoadTarget 显式拒绝。
+// ★ 调用方不要用本函数判可达性——它只回答「要不要建网络」。
+func NeedsEvalNetwork(runtimeEnv, clientEnv *Environment) bool {
+	return effectiveKind(runtimeEnv) == EnvDocker && effectiveKind(clientEnv) == EnvDocker
+}
+
 // EnsureEvalNetwork 确保 <taskID> 对应的网络存在（幂等）。
 //
 // 命名：rsi-eval-<taskID 前 12 位，非法字符替换为 '-'，空则 'default'>。

@@ -58,6 +58,20 @@ type ServeRequest struct {
 	ReadyTimeout time.Duration
 	// ExtraMounts 是额外挂载（如 php-fpm 的 pool 配置文件，通常 ReadOnly）。
 	ExtraMounts []EnvMount
+
+	// NetworkOverride 非空时让 serve 容器加入该 docker 网络（任务专属评测网络）。
+	//
+	// 为什么是「单独覆盖字段」而不是让适配器改 Env.Network：
+	//   - 网络名由平台在运行时生成（rsi-eval-<taskID>），用户无法预先填写；
+	//   - Env 指针是构建 / 运行 / 压测共用的 DTO，改它会污染用户配置并有并发写风险
+	//     （完整论证见 ServeContainerSpec.NetworkOverride）；
+	//   - 适配器不需要知道网络**怎么命名、怎么创建**，只需要知道「这次要进哪个网络」。
+	//
+	// 与端口发布的关系：本字段**不影响** `-p 127.0.0.1::<cport>`（不变量 C10-1），
+	// 两者真机实测可并存（设计 B3-E3b）。
+	//
+	// 空值 = 不覆盖（走 Env.Network 或默认 bridge），行为与本字段引入前逐字节一致。
+	NetworkOverride string
 }
 
 // ServeHandle 一个已启动的 serve 目标句柄（local 进程或 docker 容器）。
@@ -79,6 +93,12 @@ type ServeHandle struct {
 	// —— docker ——
 	// Container 是容器句柄（docker 分支）。
 	Container *ContainerHandle
+	// Network 是 serve 容器实际加入的网络名（local 分支恒为空）。
+	//
+	// 存在的理由：压测客户端必须加入**同一个**网络才能按容器名直达（设计 B3 方案 A），
+	// 而客户端侧只知道平台给的名字、serve 侧只知道请求里的覆盖值——把实际生效值记在
+	// 句柄上，两者就有一个可对照的事实来源，排障时不必去翻 docker inspect。
+	Network string
 
 	// Endpoint 是该 serve 声明的端口入口（可能为 nil）。
 	Endpoint *ServeEndpoint
@@ -164,6 +184,11 @@ func startServeContainer(ctx context.Context, req ServeRequest) (*ServeHandle, e
 		Labels:       ServeLabels(req.ProgramID, req.TaskID, req.HostWorkDir),
 		UseInit:      true,
 		readyTimeout: req.ReadyTimeout,
+		// 任务专属评测网络（空 = 不覆盖，走 Env.Network / bridge）。
+		// ★ 这一行就是「serve 容器进不进任务网络」的唯一开关：漏传时网络建好了、
+		//   压测客户端也进去了，但 serve 容器仍在默认 bridge 上，表现为客户端容器内
+		//   `bad address <容器名>`——看起来像 DNS 问题，实际是容器没入网。
+		NetworkOverride: strings.TrimSpace(req.NetworkOverride),
 	}
 	if req.Endpoint != nil && req.Endpoint.ContainerPort > 0 {
 		spec.PublishPort = req.Endpoint.ContainerPort
@@ -180,6 +205,7 @@ func startServeContainer(ctx context.Context, req ServeRequest) (*ServeHandle, e
 		// 容器模式没有常驻宿主 PID：Result.ProcessID 必须为 0。
 		PID:      0,
 		Endpoint: req.Endpoint,
+		Network:  spec.NetworkOverride,
 		env:      req.Env,
 	}, nil
 }
