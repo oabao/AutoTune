@@ -500,7 +500,7 @@ graph LR
 | 项 | 原因 |
 |---|---|
 | 把 `Start/Stop/HealthCheck` 接进任务流（controlplane 的 serve 阶段） | 生产路径目前无 serve 阶段（§A1），接进去属于新功能；本轮只保证适配器能力正确 + 真机可验 |
-| client 角色真正执行（压测客户端进程/容器） | `benchmark` 目前是「被测程序自测量」，没有独立 client；端口访问方案已为它留好 A → D 的演进路径 |
+| **client 角色真正执行（压测客户端进程/容器）** | ~~超出本轮范围~~ → **已由 `docs/design/serve-eval-design.md` 承接**（Part B1~B3：客户端跑在 `ProgramEnvironments.Client`，任务专属 docker 网络，`benchmark.ServeEngine` 编排） |
 | 分布式 worker 携带 `Environments` 下发 serve | `internal/worker` 目前不传 Environments（grep 无命中） |
 | remote 环境 serve | 与现有语义一致：仍显式拒绝 |
 | 多容器编排（compose / k8s / 服务发现） | 单容器 serve 已覆盖当前需求 |
@@ -509,7 +509,13 @@ graph LR
 
 ## Part E 尚未明确 / 我方假设（请 team-lead 确认）
 
-1. **serve 是否要参与优化打分？** 假设：不参与。serve 只用于「存活 + 业务正确性 + 外部压测接入」，指标仍来自 `Benchmark`（once/bench 语义）。若要把 serve 纳入打分，需要新的指标采集路径（谁来发压、谁采延迟）。
+1. **serve 是否要参与优化打分？** ~~假设：不参与。serve 只用于「存活 + 业务正确性 + 外部压测接入」，指标仍来自 `Benchmark`（once/bench 语义）。若要把 serve 纳入打分，需要新的指标采集路径（谁来发压、谁采延迟）。~~
+   > **已被 `docs/design/serve-eval-design.md` 推翻**：serve 现已接入打分链路（见该文档 Part B）。
+   > 结论：压测客户端跑在 `ProgramEnvironments.Client`（独立容器，任务专属 docker 网络），
+   > serve 生命周期（Start → 就绪 → 预热 → N 窗口采样 → Stop）收进 `benchmark.ServeEngine`，
+   > 指标仍以 `BenchmarkResult.Metrics` 形态交回 `optimizer.Evaluate`（打分链路零改动）。
+   > **对 Part F 契约的新增影响**：serve 模式下平台**不再调用** `Adapter.ValidateCorrectness`，
+   > Adapter 必须在 `LoadDriver.VerifyProbe` 里承担全部业务正确性校验（详见该文档 F-补3）。
 2. **js-demo 的 serve 端口是否固定 8080？** 假设：固定 8080（容器内），宿主动态。若要可配，建议走 demo 的 `--port` + adapter 常量，不新增 `Environment` 字段。
 3. **php-fpm + docker 是否本轮就要支持？** 假设：**builtin 必做，fpm 允许退化为「明确不支持 + 给出路」**（fpm 在容器里还要 pool 配置文件挂载 + 用户镜像常缺 php-fpm）。
 4. **`ReapServe` 的触发点**：**已定**（team-lead 确认）= 「进程启动」+「任务结束」两个钩子，已接线：
@@ -564,3 +570,13 @@ graph LR
 
 8. **清理有三条路径，程序自己不必处理**：ctx 取消（L1）/ `Stop`（L2）/ `ReapServe`（L3 兜底，
    由「进程启动 + 任务结束」两个钩子触发）。容器不加 `--rm`，以便失败时能取到 `docker logs`。
+
+9. **（serve 参与打分后新增，见 `serve-eval-design.md` F-补3）业务正确性由 Adapter 的
+   `LoadDriver.VerifyProbe` 承担**：serve 评测模式下平台**不再调用** `Adapter.ValidateCorrectness`
+   （它是 once 语义，测的是另一个进程）。平台只保证两件事：探针返回 2xx/3xx；同参数连续两次
+   请求的 body 字节完全相同。其余语义校验（checksum / 字段 / 计数一致性）必须实现在 `VerifyProbe` 里。
+   **`VerifyProbe` 直接 `return nil` 等于关闭正确性门禁**，且平台无法察觉。
+
+10. **（serve 参与打分后新增）端口发布不可省**：即使 serve 容器加入了评测网络（`rsi-eval-<task>`），
+   仍必须保留 `-p 127.0.0.1::<cport>`。就绪门禁的 L2 HTTP 探活唯一依赖它，去掉会退化成日志心跳判据
+   （见 `serve-eval-design.md` C10-1 不变量，已实测两者可并存）。
