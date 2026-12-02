@@ -276,6 +276,36 @@ func reapOrphanServeContainers() {
 	}
 }
 
+// evalNetworkReapTTL 是孤儿压测网络的回收 TTL。
+//
+// 与 serve 容器同一策略（24h）：网络本身极轻量（几乎没有资源占用），而误杀的代价很高
+// （正在跑的任务会立刻失去 serve 与压测客户端之间的连通性，采到的窗口全部作废），
+// 因此宁可多留一天，也不冒误杀的风险。
+const evalNetworkReapTTL = 24 * time.Hour
+
+// reapOrphanEvalNetworks 清一次历史孤儿压测网络（进程启动钩子，L3 兜底）。
+//
+// 为什么需要它：网络是任务级资源，正常路径由任务收口处（controlplane 的 defer）删除，
+// 但进程被 kill -9 / 异常退出时那条 defer 来不及跑，网络就会累积。
+// 判定在 adapter.ReapEvalNetworks：**前缀 + 无容器连接 + 超 TTL 三条同时满足**才删，
+// 宁可漏收也不误杀活跃任务的网络。
+// 非 docker 环境（ContainerRuntimeFor 返回错误）静默跳过：这是正常路径，不该刷日志。
+func reapOrphanEvalNetworks() {
+	if _, err := adapter.ContainerRuntimeFor(adapter.EnvDocker); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), orphanServeReapTimeout)
+	defer cancel()
+	names, err := adapter.ReapEvalNetworks(ctx, evalNetworkReapTTL)
+	if err != nil {
+		log.Printf("清理历史压测网络失败（不影响启动）: %v", err)
+		return
+	}
+	if len(names) > 0 {
+		log.Printf("已清理 %d 个孤儿压测网络: %v", len(names), names)
+	}
+}
+
 func main() {
 	demoBin, err := buildDemo()
 	if err != nil {
@@ -293,6 +323,9 @@ func main() {
 	// 判定交给 adapter.shouldReapServe：owner pid 存活的不动（可能属于另一个还活着的实例），
 	// pid 已死的立即删。失败只告警，不阻断启动（清理是尽力而为）。
 	go reapOrphanServeContainers()
+	// 同理清一次孤儿压测网络：任务结束时 controlplane 会删网络，但强杀进程时那次 defer
+	// 跑不到，没有这一步网络会一直累积（`docker network ls` 里越堆越多）。
+	go reapOrphanEvalNetworks()
 
 	reg := controlplane.NewRegistryWithAdapters(projectRoot(), demoBin, areg)
 	repo, gw, mgw := initData()
