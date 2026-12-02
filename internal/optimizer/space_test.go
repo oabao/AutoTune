@@ -41,3 +41,30 @@ func TestBuildSpaceEmpty(t *testing.T) {
 		t.Errorf("空 schema 应产生空空间")
 	}
 }
+
+// TestBuildSpaceSkipsStringPolicyParams 钉住「string 参数不进搜索空间」。
+//
+// 真实事故（PR-B2 端到端真机验证发现）：js-demo 的 mode_flag 声明在程序配置里
+// （"--mode"），而它是 string 类型。网格搜索按「默认值」提出候选时把 mode_flag 写成空串，
+// ApplyConfiguration 覆盖后 serve 命令不再带 `--mode=serve`，容器立刻 exit=0 退出，
+// **所有候选都被跳过** —— 症状是「serve 判定成立、基线正常、但一个候选都出不来」。
+func TestBuildSpaceSkipsStringPolicyParams(t *testing.T) {
+	schemas := []adapter.ParameterSchema{
+		{Name: "workers", Type: "integer", Default: 4, Minimum: 1, Maximum: 64},
+		{Name: "mode_flag", Type: "string"}, // 程序策略，不可调
+		{Name: "entry", Type: "string"},     // 同上
+		{Name: "jitless", Type: "boolean", Default: false},
+	}
+	space, err := BuildSpace(schemas)
+	if err != nil {
+		t.Fatalf("构建搜索空间失败: %v", err)
+	}
+	if len(space.Parameters) != 2 {
+		t.Fatalf("string 参数不应进入搜索空间（实际留下 %d 个: %+v）", len(space.Parameters), space.Parameters)
+	}
+	for _, p := range space.Parameters {
+		if p.Type == "string" {
+			t.Fatalf("搜索空间里仍有 string 参数 %q（候选会把它写成空串，抹掉程序策略）", p.Name)
+		}
+	}
+}
