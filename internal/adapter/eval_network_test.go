@@ -759,3 +759,93 @@ func TestServeLeaseKey(t *testing.T) {
 		t.Fatalf("相对路径应归一为同一键，实际: %q vs %q", relative, absolute)
 	}
 }
+
+// TestRunLoadWindow_ExitCodeNonZeroKeepsClientError 校验 T04 的退出码契约：
+// exit=1/2 时 stdout 里仍有合法协议行，错误信息必须带上客户端自报的 error，
+// 而不是只留一句「exit code 1」（那是唯一可操作的线索）。
+func TestRunLoadWindow_ExitCodeNonZeroKeepsClientError(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeLoadgen(t, `#!/bin/sh
+printf '%s\n' 'RSI_LOAD_RESULT:{"schema":"rsi.load.v1","window_seconds":10,"requests":0,"errors":0,"throughput":0,"error_rate":1,"latency_ms":{},"error":"dial tcp 127.0.0.1:32796: connect: connection refused"}'
+exit 1
+`)
+	_, err := RunLoadWindow(context.Background(), LoadWindowRequest{
+		WorkDir: dir,
+		Plan:    &LoadPlan{Command: "{{loadgen}} -url {{target}} -duration 10", Protocol: LoadProtocolV1},
+		Target:  LoadTarget{BaseURL: "http://127.0.0.1:32796"},
+	})
+	if err == nil {
+		t.Fatalf("exit=1 应返回错误")
+	}
+	if !errors.Is(err, ErrLoadProtocol) {
+		t.Fatalf("应仍是 ErrLoadProtocol（窗口失败而非基础设施故障），实际: %v", err)
+	}
+	if !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("错误信息必须带上客户端自报的 error，实际: %v", err)
+	}
+	if !strings.Contains(err.Error(), "exit=1") {
+		t.Fatalf("错误信息应保留退出码，实际: %v", err)
+	}
+}
+
+// TestRunLoadWindow_SkipsLoadgenResolveWithoutPlaceholder 校验 F-补5 的降级路径：
+// 命令里没有 {{loadgen}}（Adapter 自带命令）时**不得**调用产物选择器，
+// 否则「本平台没有产物」会误杀本来能跑的窗口。
+func TestRunLoadWindow_SkipsLoadgenResolveWithoutPlaceholder(t *testing.T) {
+	dir := t.TempDir()
+	argsLog := filepath.Join(dir, "own-args.log")
+	script := filepath.Join(dir, "own-loadgen")
+	if err := os.WriteFile(script, []byte(`#!/bin/sh
+printf '%s\n' "$*" > "`+argsLog+`"
+printf '%s\n' 'RSI_LOAD_RESULT:{"schema":"rsi.load.v1","window_seconds":10,"requests":5,"errors":0,"throughput":0.5,"error_rate":0,"latency_ms":{"mean":2}}'
+`), 0o755); err != nil {
+		t.Fatalf("写入自带压测器失败: %v", err)
+	}
+
+	// 注入「无产物」的选择器：本用例证明它根本不会被调用。
+	restore := loadgenCommandResolver
+	loadgenCommandResolver = func(*Environment, string) (string, error) {
+		return "", errors.New("本平台没有可用的压测器产物（模拟没有 darwin_amd64）")
+	}
+	t.Cleanup(func() { loadgenCommandResolver = restore })
+
+	report, err := RunLoadWindow(context.Background(), LoadWindowRequest{
+		WorkDir: dir,
+		// 自带命令用绝对路径（local 环境允许），完全不含 {{loadgen}}。
+		Plan:   &LoadPlan{Command: script + " -url {{target}}", Protocol: LoadProtocolV1},
+		Target: LoadTarget{BaseURL: "http://127.0.0.1:8080"},
+	})
+	if err != nil {
+		t.Fatalf("无占位符时不应调用产物选择器，窗口应成功，实际错误: %v", err)
+	}
+	if report.Requests != 5 {
+		t.Fatalf("应解析出协议载荷，实际: %+v", report)
+	}
+	args, readErr := os.ReadFile(argsLog)
+	if readErr != nil {
+		t.Fatalf("读取参数日志失败: %v", readErr)
+	}
+	if !strings.Contains(string(args), "-url http://127.0.0.1:8080") {
+		t.Fatalf("{{target}} 仍应替换，实际参数: %q", string(args))
+	}
+}
+
+// TestRunLoadWindow_ResolverErrorFailsWhenPlaceholderUsed 校验相反方向：
+// 命令里确实用了 {{loadgen}} 而产物选择器报「无产物」时，窗口必须失败（并保留原因），
+// 不能退化成跑一个不存在的命令。
+func TestRunLoadWindow_ResolverErrorFailsWhenPlaceholderUsed(t *testing.T) {
+	restore := loadgenCommandResolver
+	loadgenCommandResolver = func(*Environment, string) (string, error) {
+		return "", errors.New("本平台没有可用的压测器产物")
+	}
+	t.Cleanup(func() { loadgenCommandResolver = restore })
+
+	_, err := RunLoadWindow(context.Background(), LoadWindowRequest{
+		WorkDir: t.TempDir(),
+		Plan:    &LoadPlan{Command: "{{loadgen}} -url {{target}}", Protocol: LoadProtocolV1},
+		Target:  LoadTarget{BaseURL: "http://127.0.0.1:8080"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "没有可用的压测器产物") {
+		t.Fatalf("应把产物缺失原因透出，实际: %v", err)
+	}
+}

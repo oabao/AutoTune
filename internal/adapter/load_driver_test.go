@@ -323,3 +323,29 @@ func TestLoadSpecCarriesWorkloadFields(t *testing.T) {
 		t.Fatalf("DurationSeconds 的单位是秒")
 	}
 }
+
+// TestClampLoadConcurrency 校验并发度收敛（内置压测器硬编码上限 4096）。
+func TestClampLoadConcurrency(t *testing.T) {
+	cases := []struct {
+		in       int
+		want     int
+		adjusted bool
+	}{
+		{in: 0, want: 0, adjusted: false},
+		{in: 8, want: 8, adjusted: false},
+		{in: MaxLoadConcurrency, want: MaxLoadConcurrency, adjusted: false},
+		{in: MaxLoadConcurrency + 1, want: MaxLoadConcurrency, adjusted: true},
+		{in: 100000, want: MaxLoadConcurrency, adjusted: true},
+		{in: -3, want: 0, adjusted: true},
+	}
+	for _, tc := range cases {
+		got, adjusted := ClampLoadConcurrency(tc.in)
+		if got != tc.want || adjusted != tc.adjusted {
+			t.Fatalf("ClampLoadConcurrency(%d) = (%d,%v)，期望 (%d,%v)",
+				tc.in, got, adjusted, tc.want, tc.adjusted)
+		}
+	}
+	if MaxLoadConcurrency != 4096 {
+		t.Fatalf("上限必须与内置压测器一致（4096），实际: %d", MaxLoadConcurrency)
+	}
+}

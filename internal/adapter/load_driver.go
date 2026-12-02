@@ -69,6 +69,9 @@ type LoadSpec struct {
 	// DurationSeconds 本窗口采样时长。
 	DurationSeconds int
 	// Concurrency 并发度（来自 Workload.Concurrency，0 = 由驱动自决）。
+	//
+	// ★ 上限见 MaxLoadConcurrency：内置压测器硬编码 4096（防打爆宿主 fd），
+	// 驱动在拼命令前必须用 ClampLoadConcurrency 收敛并留痕（增大会静默失败）。
 	Concurrency int
 	// RequestRate 限速（req/s，0 = 不限速，来自 Workload.RequestRate）。
 	RequestRate int
@@ -76,6 +79,27 @@ type LoadSpec struct {
 	Target LoadTarget
 	// WorkDir 是客户端环境可见的工程目录（docker 下由执行层挂到 Env.WorkDir）。
 	WorkDir string
+}
+
+// MaxLoadConcurrency 是内置压测器（cmd/rsi-loadgen）硬编码的并发上限。
+//
+// 为什么是硬上限：每个并发一个连接/协程，宿主 fd 打爆后现象是「连接随机超时」，
+// 看起来像被测程序的问题。放在契约层是为了让所有驱动引用同一个数字，
+// 而不是各自记一个 4096。
+const MaxLoadConcurrency = 4096
+
+// ClampLoadConcurrency 把并发度收敛到 [0, MaxLoadConcurrency]，并返回是否发生了收敛。
+//
+// 返回 adjusted=true 表示原值越界（驱动应把它记进窗口事件 / 结果备注，
+// 否则用户会以为参数生效了）。负值按 0 处理（0 的语义是「由驱动自决」）。
+func ClampLoadConcurrency(n int) (clamped int, adjusted bool) {
+	if n < 0 {
+		return 0, true
+	}
+	if n > MaxLoadConcurrency {
+		return MaxLoadConcurrency, true
+	}
+	return n, false
 }
 
 // LoadPlan 是驱动交给平台的「在客户端环境执行的命令」。

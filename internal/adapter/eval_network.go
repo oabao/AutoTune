@@ -358,15 +358,25 @@ type LoadWindowRequest struct {
 
 // loadgenCommandResolver 解析 {{loadgen}} 占位符的替换值。
 //
-// T04（internal/adapter/loadgen_artifact.go）会在同一包里注入完整实现
-// （按 client 平台选产物 + sha256 完整性校验 + 只读挂载）。为空的这一段是兜底路径，
-// 保证 T01 的单元测试与「用户自备压测器」场景在 T04 落地前就可用。
+// 注入点：T05 的 internal/adapter/loadgen_artifact.go 在同一包里赋值本变量，
+// 实现「按 client 平台挑产物 + sha256 完整性校验 + 只读挂载」。为空的这一段是兜底路径，
+// 保证 T01 的单元测试与「用户自备压测器」场景在产物选择器落地前就可用。
+//
+// 对接 T04 实际产出时**必须**遵守的事实（否则会得到「假失败」或路径不存在）：
+//   - 产物名：bin/rsi-loadgen-linux_amd64 / -linux_arm64 / -darwin_arm64；
+//     **没有 darwin_amd64**，缺失平台必须走「降级到 Adapter 自带命令 + emit 事件」（F-补5）；
+//   - 清单 bin/rsi-loadgen.sha256 是 `shasum -a 256` 格式（`<hash>␠␠bin/xxx`），
+//     路径带 bin/ 前缀，必须按 filepath.Base 或相对路径归一解析，不能直接
+//     os.Open(路径字段)——那取决于进程 CWD；
+//   - bin/ 与清单都**不入库**，所以「文件不存在」是常态而不是异常；
+//   - 返回错误表示「本平台没有可用产物」，此时调用方走降级路径（见 RunLoadWindow：
+//     只有命令里真的出现了 {{loadgen}} 才会调用本函数）。
 var loadgenCommandResolver func(env *Environment, workDir string) (string, error)
 
 // resolveLoadgenCommand 返回命令里 {{loadgen}} 的实际替换值。
 //
 // 取值顺序：
-//  1. T04 注入的产物选择器（按 client 平台挑 bin/rsi-loadgen-<os>_<arch>）；
+//  1. 注入的产物选择器（按 client 平台挑 bin/rsi-loadgen-<os>_<arch> + sha256 校验）；
 //  2. 环境变量 RSI_LOADGEN_BIN（宿主路径经 EnvPath 转成容器内相对路径，
 //     ★ 绝不把宿主绝对路径写进容器命令——见 container-serve-design.md Part F 第 1 条）；
 //  3. 裸名 rsi-loadgen（依赖 client 镜像的 PATH 或本机 PATH）。
@@ -394,7 +404,18 @@ func resolveLoadgenCommand(env *Environment, workDir string) (string, error) {
 //   - 只认最后一行 RSI_LOAD_RESULT: 前缀的 JSON；
 //   - 协议缺失 / JSON 非法 / ExitCode != 0 → 返回 ErrLoadProtocol（带 stdout 末尾 2KB）。
 //
-// 调用方须知：客户端**自报**失败（LoadReport.Error 非空）不属于协议错误，
+// 退出码契约（T04 的 rsi-loadgen 实测，其它客户端应保持一致）：
+//
+//	0 = 产出了合法报告（即使 error_rate=1 也算正常完成）；
+//	1 = 压测器自身失败；2 = 参数错误 —— 这两种情况 stdout 里**仍有**合法协议行，
+//	    所以 ExitCode != 0 时先尝试解析该行，把客户端自报的 error 作为失败原因
+//	    （否则用户只看到「exit code 1」，丢掉唯一可操作的信息）；
+//	其它（如 127）= sh 找不到可执行文件 → 只可能是产物缺失 / PATH 配置错。
+//
+// ★ 不要断言 report.WindowSeconds == 计划时长：它报的是真实墙钟（可能比 -duration
+// 最多多出一个单请求超时，默认 5s），也不要用它当分母做校验。
+//
+// 调用方须知：客户端**自报**失败（LoadReport.Error 非空而 ExitCode == 0）不属于协议错误，
 // 本函数返回 (report, nil)；调用方按 report.Error 判「本窗口失败」并继续下一窗口
 // （与 RunMatrix 的单用例失败语义一致），不要把它当作基础设施错误中止候选。
 func RunLoadWindow(ctx context.Context, req LoadWindowRequest) (*LoadReport, error) {
@@ -408,13 +429,17 @@ func RunLoadWindow(ctx context.Context, req LoadWindowRequest) (*LoadReport, err
 	if command == "" {
 		return nil, fmt.Errorf("%w：压测计划缺少命令（LoadPlan.Command 为空）", ErrLoadProtocol)
 	}
-	loadgen, lerr := resolveLoadgenCommand(req.Env, req.WorkDir)
-	if lerr != nil {
-		return nil, lerr
+	// {{loadgen}} 只在命令真的用到时才解析：
+	// F-补5 的降级路径是「本平台没有产物 → 用 Adapter 自带命令」，那种命令里没有占位符，
+	// 若仍无条件解析，产物选择器的一个「无产物」错误就会把本来能跑的窗口判成失败。
+	if strings.Contains(command, LoadPlaceholderLoadgen) {
+		loadgen, lerr := resolveLoadgenCommand(req.Env, req.WorkDir)
+		if lerr != nil {
+			return nil, lerr
+		}
+		// ★ 替换只引入「容器内相对路径」与「http://host:port」，不会引入宿主绝对路径。
+		command = strings.ReplaceAll(command, LoadPlaceholderLoadgen, loadgen)
 	}
-	// 占位符替换：{{loadgen}} 与 {{target}}。
-	// ★ 替换只引入「容器内相对路径」与「http://host:port」，不会引入宿主绝对路径。
-	command = strings.ReplaceAll(command, LoadPlaceholderLoadgen, loadgen)
 	command = strings.ReplaceAll(command, LoadPlaceholderTarget, req.Target.BaseURL)
 
 	timeout := req.Plan.Timeout
@@ -436,6 +461,11 @@ func RunLoadWindow(ctx context.Context, req LoadWindowRequest) (*LoadReport, err
 		exitCode = res.ExitCode
 	}
 	if execErr != nil || res == nil || exitCode != 0 {
+		// 退出码非零时优先取协议行里的 error 字段（T04 在 exit=1/2 时仍会输出它）。
+		if clientErr := clientReportedError(output, req.Plan.Protocol); clientErr != "" {
+			return nil, fmt.Errorf("%w：压测客户端执行失败（exit=%d），客户端自报 %q；stdout 末尾 %d 字节：%s",
+				ErrLoadProtocol, exitCode, clientErr, loadResultTailBytes, protocolTail(output, execErr))
+		}
 		return nil, fmt.Errorf("%w：压测客户端执行失败（exit=%d）：%s",
 			ErrLoadProtocol, exitCode, protocolTail(output, execErr))
 	}
@@ -445,6 +475,18 @@ func RunLoadWindow(ctx context.Context, req LoadWindowRequest) (*LoadReport, err
 			ErrLoadProtocol, perr, loadResultTailBytes, protocolTail(output, nil))
 	}
 	return report, nil
+}
+
+// clientReportedError 尽力从输出里取出客户端自报的失败原因（取不到返回空串）。
+//
+// 只在「退出码非零」的诊断路径使用：解析失败/协议行缺失都不是这里要报的错，
+// 真正的错因是退出码本身，本函数只是尽量别把可操作信息丢掉。
+func clientReportedError(output, protocol string) string {
+	report, err := parseLoadReportLine(output, protocol)
+	if err != nil || report == nil {
+		return ""
+	}
+	return strings.TrimSpace(report.Error)
 }
 
 // protocolTail 取 stdout 末尾便于排障的一段（无输出时退回错误文本）。
