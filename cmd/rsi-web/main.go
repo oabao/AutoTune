@@ -248,6 +248,34 @@ func setAdapterStatus(c *gin.Context, adapterSvc *controlplane.AdapterService, r
 	c.JSON(http.StatusOK, gin.H{"adapter_id": id, "status": string(status)})
 }
 
+// orphanServeReapTimeout 是启动时全量回收 serve 容器的超时上限。
+//
+// 比任务结束钩子（30s）宽：启动时才需要「全量扫一遍」，容器数量可能较多，且此时
+// 没有任何用户请求在等，慢一点无妨；但必须有上界，避免 daemon 卡死时 goroutine 永久泄漏。
+const orphanServeReapTimeout = 60 * time.Second
+
+// reapOrphanServeContainers 清一次历史孤儿 serve 容器（进程启动钩子，L3 兜底）。
+//
+// 只做「枚举 + 判定 + 删除」，判定逻辑在 adapter.shouldReapServe（owner pid 存活的不动）。
+// 非 docker 环境（ContainerRuntimeFor 返回 ErrNoContainerRuntime / ErrRemoteUnsupported）
+// 静默跳过：这是正常路径，不该刷日志。
+func reapOrphanServeContainers() {
+	rt, err := adapter.ContainerRuntimeFor(adapter.EnvDocker)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), orphanServeReapTimeout)
+	defer cancel()
+	names, rerr := rt.ReapServe(ctx, adapter.ReapOptions{})
+	if rerr != nil {
+		log.Printf("清理历史 serve 容器失败（不影响启动）: %v", rerr)
+		return
+	}
+	if len(names) > 0 {
+		log.Printf("已清理 %d 个历史 serve 容器: %v", len(names), names)
+	}
+}
+
 func main() {
 	demoBin, err := buildDemo()
 	if err != nil {
@@ -256,6 +284,16 @@ func main() {
 	log.Printf("go-demo 二进制: %s", demoBin)
 
 	areg := bootstrap.Builtins()
+
+	// 进程启动时清一次历史孤儿 serve 容器（上次进程被 kill -9 / 重启后遗留的）。
+	//
+	// 为什么必须异步：docker CLI 往返可能数百毫秒（daemon 冷启动时更久），不能阻塞 web 启动。
+	// 为什么必须有：serve 容器的清理只有三条路径（ctx watcher / Stop / ReapServe），而
+	// 进程被强杀时前两条都来不及跑 —— 没有这一步，遗留容器会一直占着宿主端口与内存。
+	// 判定交给 adapter.shouldReapServe：owner pid 存活的不动（可能属于另一个还活着的实例），
+	// pid 已死的立即删。失败只告警，不阻断启动（清理是尽力而为）。
+	go reapOrphanServeContainers()
+
 	reg := controlplane.NewRegistryWithAdapters(projectRoot(), demoBin, areg)
 	repo, gw, mgw := initData()
 	if gw == nil || !gw.Enabled() {

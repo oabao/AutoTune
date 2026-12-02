@@ -209,6 +209,14 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	defer r.reportRollback()
 	defer r.rollback.Rollback(r.adapter, actx)
 
+	// serve 容器孤儿回收（L3 兜底，见 serve_gc.go）。
+	//
+	// defer 顺序（LIFO）是关键：本行注册**晚于**上面两个 rollback defer，因此**先于**它们执行
+	// —— 先杀容器、再回滚工程文件。理由：serve 容器活着时会读挂载的工程目录，边回滚边被读
+	// 会读到「一半旧一半新」的中间状态（构建产物与源码不匹配），排查成本极高。
+	// 回收失败只 log，不影响任务结果。
+	defer r.reapTaskServe(actx)
+
 	// 1. Planner：分析程序、制定优化计划（D02 §5.2.1）。
 	r.emit("planner", "status", "DISCOVERING", 0, "正在分析程序并发现可调参数…")
 	program, err := optimizer.AnalyzeProgram(r.adapter, actx)

@@ -417,7 +417,16 @@ ctx := &adapter.Context{ProgramID: "js-demo", WorkDir: "<repo>/examples/js-demo"
 4. **业务正确性两次一致**：`GET /` 两次，两次 `checksum` 相同且 `correctness==true`（证明不是"端口通但服务是空壳"）。
 5. `Stop` → `docker ps -a --filter name=<container_name>` 为空。
 6. **反向验证（防假数据）**：把 `ContainerCommand` 里的 `--mode=serve` 去掉（模拟 D-1）→ `Start` 必须 **FAILED**，且错误体含「容器启动后立即以 exit=0 退出」+ 最后几行日志。这一条是"容器 serve 不能产出假数据"的直接证据。
-7. **孤儿回收**：`Start` 成功后直接 `docker kill <name>` 模拟平台崩溃遗留 → 再 `Start` → `ReapServe` 应删掉旧容器（`docker ps -a --filter label=rsi.role=serve` 只剩新建的那个）。
+7. **孤儿回收**（**T5-4 真机验证后修正表述**）：`ReapServe` 由**两个钩子**触发 ——
+   **进程启动**（`cmd/rsi-web/main.go` 的 `go reapOrphanServeContainers()`，全量扫一次）
+   与**任务结束**（`internal/agent` 的 `defer r.reapTaskServe(actx)`，按 `rsi.task=<id>` 精确过滤）。
+   `docker kill <name>` 出来的残留容器**不应**被回收：`shouldReapServe` 的判定是
+   「owner pid 存活 → 不是孤儿（不看 TTL）；owner pid 已死 → 立即回收；owner 不可探活（别的机器 /
+   无标签）→ 仅按 TTL（默认 24h）」，残留容器的 owner 是本进程（活着），按设计就不该删。
+   真机验证的实际断言序列（`internal/agent/serve_gc_real_test.go`、`cmd/rsi-web/serve_gc_test.go`）：
+   - 造一个 `rsi.owner=<hostname>/<已退出进程 pid>` 的遗留容器 → 钩子执行后**被删除**；
+   - 造一个 `rsi.owner=<hostname>/<当前存活 pid>` 的容器 → 钩子执行后**保留**（防误杀活跃服务）；
+   - 前后对比 `docker ps -a --filter label=rsi.role=serve` 的输出。
 8. **资源限制**：`MemLimitMB=32` + `size` 调大 → 期望 `OOMKilled=true`，错误含「mem_limit_mb=32 过小」。
 
 手工复核命令（工程师自查，不依赖测试框架）：
@@ -437,7 +446,10 @@ env := &adapter.Environment{Kind: adapter.EnvDocker, Image: "php:7.0.0-apache", 
 cfg := map[string]interface{}{"serve_mode": "builtin", "listen_port": 8080, "entry": "index.php"}
 ```
 断言：`Start` 成功 → `GET http://<endpoint>/` 返回 php-demo 的 JSON 且 `correctness` 为 true → 两次 `checksum` 相同 → `Stop` 后容器消失。
-（若 `php:7.0.0-apache` 的 CLI 路径与预期不符，退化为 `docker run --rm php:7.0.0-apache php -S 127.0.0.1:8080 -t . ` 手工确认一次，再决定是否换 `php:8.3-cli`。）
+
+**镜像说明（T5-4 实测）**：本机 `php:7.0.0-apache` 为 **amd64** 镜像，arm64 宿主经 qemu 模拟运行，速度较慢但功能正确（`php -S` 可用，CLI 在 `/usr/local/bin/php`）；若本机有 arm64 原生 php 镜像（如 `php:8.3-cli`）应优先使用。
+
+**实测踩到的缺陷（已修，记录在案）**：php-demo 原先只按 CLI SAPI 编写，`php -S`（cli-server SAPI）下 `STDOUT`/`STDERR` 常量与 `$argv` 都不存在，每个请求返回 **HTTP 200 + Fatal error 文本**——只探状态码的探活完全察觉不到。修复：`examples/php-demo/index.php` 增加 cli-server 兼容层（`STDOUT`→`php://output`、`$argv` 归一为空数组、cli-server 下设 JSON header），CLI 行为不变。这条也直接导出了 Part F 的「业务正确性」约定。
 
 #### V3 心跳型（可选）：rust 或 csharp，`Endpoint=nil` 路径
 
@@ -500,5 +512,55 @@ graph LR
 1. **serve 是否要参与优化打分？** 假设：不参与。serve 只用于「存活 + 业务正确性 + 外部压测接入」，指标仍来自 `Benchmark`（once/bench 语义）。若要把 serve 纳入打分，需要新的指标采集路径（谁来发压、谁采延迟）。
 2. **js-demo 的 serve 端口是否固定 8080？** 假设：固定 8080（容器内），宿主动态。若要可配，建议走 demo 的 `--port` + adapter 常量，不新增 `Environment` 字段。
 3. **php-fpm + docker 是否本轮就要支持？** 假设：**builtin 必做，fpm 允许退化为「明确不支持 + 给出路」**（fpm 在容器里还要 pool 配置文件挂载 + 用户镜像常缺 php-fpm）。
-4. **`ReapServe` 的触发点**：假设挂在「任务结束」钩子 + 进程启动；如果 team-lead 更希望放进已有 cron/心跳循环，请指定位置（我不擅自改 `cmd/rsi-web/main.go`）。
+4. **`ReapServe` 的触发点**：**已定**（team-lead 确认）= 「进程启动」+「任务结束」两个钩子，已接线：
+   - 进程启动：`cmd/rsi-web/main.go` 的 `go reapOrphanServeContainers()`（异步、全量扫、失败只告警、
+     非 docker 环境静默跳过、超时 60s）；
+   - 任务结束：`internal/agent/agent.go` 的 `defer r.reapTaskServe(actx)`，只在 runtime 环境是容器时执行，
+     按 `rsi.task=<id>` 精确过滤（超时 30s，失败只 log，绝不影响任务结果）；
+   - defer 顺序：`reapTaskServe` 注册在 rollback defer **之后** → **先杀容器、再回滚工程文件**
+     （避免容器读到「一半旧一半新」的中间状态）。
 5. **同 program+workDir 的并发 serve 是否必须支持？** 假设：不必须（语义冲突），同 key 二次 Start 直接拒绝。
+
+---
+
+## Part F serve 契约（供用户自有程序遵守）
+
+> 来源：T5-4 真机验证。这些不是「建议」而是**平台会对你的程序施加的判据**——
+> 不满足时表现为 `Start` 失败（就绪门禁）或「Start 成功但服务不可用」。
+
+用户把自己的程序接进平台做 serve（长驻模式）时，必须满足：
+
+1. **有端口的 serve**：必须能被 `GET <endpoint><path>` 得到 2xx/3xx。
+   端口由适配器声明（`ServeExposer`：js 固定 8080 + `/healthz`；php 用 `listen_port` + `/`），
+   宿主端口由 docker 动态分配、`docker port` 查询后回填到 `Result.Data["endpoint"]`。
+
+2. **业务正确性（关键）**：`GET /`（或声明的业务探针路径）必须返回**可确定性复现**的结果
+   ——同参数两次请求的 `checksum` 必须相同、`correctness` 必须为 true。
+   **只探状态码的探活不足以证明服务可用**：php-demo 真机就出现过「HTTP 200 + Fatal error 空壳」，
+   L2 探活（只看 2xx）判定 HEALTHY，而服务实际什么都没算。因此业务正确性必须由调用方/验证用例
+   单独断言，平台的就绪门禁不替代它。
+
+3. **无端口的 serve**（心跳型，如 rust/csharp 的 demo）：两种方式选一——
+   - 启动后 **15s 内**至少输出一行 `{"status":"running"}`（L3 日志心跳判据，`health_detail` 会标 `log-heartbeat`）；
+   - 或者实现 `ServeExposer` 声明端口，走 L2。
+
+4. **容器内监听地址必须 `0.0.0.0`**（不能是 `127.0.0.1`）：绑 loopback 时 `docker port` 仍会「发布成功」，
+   但宿主得到的是 `curl exit 52 (empty reply)` 而不是「连接被拒」，极易被误判成程序崩溃。
+   适配器统一由 `containerListenAddr()` 产出（docker → `0.0.0.0`，local → `127.0.0.1`）。
+
+5. **work_dir 默认以只读方式挂载**：serve 跑的是**已构建产物**，容器内 root 写挂载目录会在宿主留下
+   root 属主文件，并可能改坏下一轮候选构建的产物（假数据）。需要写目录时：在 runtime 环境显式声明
+   `mounts`（`read_only=false`），或临时设置 `RSI_SERVE_MOUNT_RW=1` 排障。写失败会被翻译成
+   「serve 默认以只读方式挂载 work_dir…」的可操作错误。
+
+6. **`.rsi` 是平台保留目录名**：平台在该目录下存放 worktree / 制品 / 归档；各适配器的源码扫描
+   都把 `.rsi` 列入 skip 列表。用户程序不要往里写自己的东西，也不要依赖它的内容。
+
+7. **资源上限只由 `Environment` 决定**：容器模式下 `--cpus` / `--memory` 由 docker 强制生效，
+   `sandbox.Limits` **不生效**。内存上限过低时容器会以 137 退出且 `State.OOMKilled=true`，
+   平台把这类失败翻译成「容器被 OOM kill：mem_limit_mb=N 过小」。
+   注意 OOM 可能发生在**首次真实请求**而不是就绪探活时（`/healthz` 通常是零分配的），
+   因此「Start 成功」不代表「能扛住配置的资源上限」。
+
+8. **清理有三条路径，程序自己不必处理**：ctx 取消（L1）/ `Stop`（L2）/ `ReapServe`（L3 兜底，
+   由「进程启动 + 任务结束」两个钩子触发）。容器不加 `--rm`，以便失败时能取到 `docker logs`。
