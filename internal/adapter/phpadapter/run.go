@@ -145,6 +145,13 @@ func routerOf(ctx *adapter.Context, proj *project) string {
 }
 
 // newRunSpec 构造运行/benchmark 目标程序的命令。mode 取值见 runMode* 常量。
+//
+// 路径表达（D1）：命令由 `sh -c` 在 runtime 环境里执行，入口脚本、`-t <docroot>` 与
+// router 三处都可能被带进容器，因此都要转成「在 runtime 环境内可表达」的形式：
+//   - local / 未配置环境：EnvPath 原样返回，命令行与改造前逐字节一致（零回归）；
+//   - docker：改写为相对容器工作目录的 ./public/index.php 形式（执行层 `-w` 正是宿主
+//     workDir 的挂载点）；路径落在工作目录之外时直接给出可操作错误（容器内不可见，
+//     跑下去只会得到 not found）。
 func (a *Adapter) newRunSpec(ctx *adapter.Context, mode string) (*runSpec, error) {
 	dir := adapter.ContractWorkDir(ctx)
 	proj, err := detectProject(dir)
@@ -156,9 +163,14 @@ func (a *Adapter) newRunSpec(ctx *adapter.Context, mode string) (*runSpec, error
 		return nil, err
 	}
 
+	// runEnv 是本次执行的运行环境；hostWorkDir 是执行层实际挂载进容器的宿主目录
+	// （= ContractWorkDir 的绝对形式），也是「容器内当前目录」的宿主对应物。
+	runEnv := ctx.RuntimeEnvironment()
+	hostWorkDir := proj.Root
+
 	spec := &runSpec{
 		Dir:          proj.Root,
-		Bin:          phpBin(),
+		Bin:          phpBinFor(runEnv, phpBin()),
 		Entry:        entry,
 		Mode:         mode,
 		IniOverrides: iniOverrides(ctx),
@@ -176,26 +188,56 @@ func (a *Adapter) newRunSpec(ctx *adapter.Context, mode string) (*runSpec, error
 		if werr != nil {
 			return nil, fmt.Errorf("生成 php-fpm pool 配置失败: %w", werr)
 		}
-		spec.Bin = fpmBin()
+		spec.Bin = phpBinFor(runEnv, fpmBin())
 		// -F 前台运行（便于进程管理），-y 指定临时 pool 配置。
+		// 注意：poolPath 是宿主临时文件，容器内并不存在 —— serve + docker 已在 Start 处显式拒绝，
+		// 该参数不会被带进容器；将来实现容器 serve 时必须改为挂载或写进 work_dir。
 		spec.Args = append(spec.Args, "-F", "-y", poolPath)
 		spec.TempFiles = append(spec.TempFiles, poolPath)
 	case mode == runModeServe && serveMode == serveModeBuiltin:
 		addr := fmt.Sprintf("127.0.0.1:%d", listenPort(ctx))
 		spec.Args = append(spec.Args, "-S", addr)
 		if root := docrootOf(ctx, proj); root != "" {
-			spec.Args = append(spec.Args, "-t", root)
+			rootArg, rerr := adapter.MustEnvPath(runEnv, hostWorkDir, root, "内置服务器文档根目录")
+			if rerr != nil {
+				return nil, rerr
+			}
+			spec.Args = append(spec.Args, "-t", rootArg)
 		}
 		if router := routerOf(ctx, proj); router != "" {
-			spec.Args = append(spec.Args, router)
+			routerArg, rerr := adapter.MustEnvPath(runEnv, hostWorkDir, router, "内置服务器路由脚本")
+			if rerr != nil {
+				return nil, rerr
+			}
+			spec.Args = append(spec.Args, routerArg)
 		}
 	default:
 		// 一次性 CLI 执行（once / bench，或 serve_mode=cli）。
-		spec.Args = append(spec.Args, entry)
+		entryArg, aerr := adapter.MustEnvPath(runEnv, hostWorkDir, entry, "入口脚本")
+		if aerr != nil {
+			return nil, aerr
+		}
+		spec.Args = append(spec.Args, entryArg)
 		spec.Args = append(spec.Args, runExtras(ctx, mode)...)
 	}
 	spec.Env = runtimeEnv(ctx, mode)
 	return spec, nil
+}
+
+// phpBinFor 返回「在 env 内可用」的 PHP 可执行文件名。
+//
+//   - local / 未配置环境：原样返回（php，或 $RSI_PHP_BIN 指定的宿主绝对路径），零回归；
+//   - docker：php / php-fpm 由镜像 PATH 提供；$RSI_PHP_BIN 是本机覆盖项，
+//     宿主绝对路径在容器里没有意义，因此只保留命令名。
+func phpBinFor(env *adapter.Environment, bin string) string {
+	if !adapter.NeedsContainerPaths(env) {
+		return bin
+	}
+	base := filepath.Base(strings.TrimSpace(bin))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "php"
+	}
+	return base
 }
 
 // runExtras 返回追加在入口脚本之后的参数（模式 flag、自由参数、负载规模、轮数）。

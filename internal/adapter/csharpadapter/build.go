@@ -155,9 +155,17 @@ func (a *Adapter) publish(ctx *adapter.Context) (*publishResult, error) {
 		return nil, fmt.Errorf("未找到 .csproj/.sln（%s），无法执行 dotnet publish", base)
 	}
 
-	dotnet, _, ok := dotnetInfo()
+	// 宿主工具链门禁按「本次构建是否依赖宿主工具链」判定（D2）：
+	// 编译环境为 docker/remote 时 dotnet 由镜像提供，宿主探测结果不足以否决构建。
+	buildEnvironment := ctx.BuildEnvironment()
+	toolchainNote := ""
+	dotnet, ok := dotnetProgram(buildEnvironment)
 	if !ok {
 		return nil, fmt.Errorf("dotnet SDK 不可用，无法构建；请安装 .NET SDK 或为编译环境配置 mcr.microsoft.com/dotnet/sdk 镜像")
+	}
+	if !adapter.HostToolchainRequired(buildEnvironment) {
+		// 降级为提示：容器/远端用裸命令名 dotnet，宿主绝对路径在环境内不存在。
+		toolchainNote = "宿主工具链探测已跳过：本次编译环境非本机，dotnet 由容器镜像/远端提供（按裸命令名解析）"
 	}
 
 	outDir := outputDirOf(ctx)
@@ -169,10 +177,23 @@ func (a *Adapter) publish(ctx *adapter.Context) (*publishResult, error) {
 	}
 
 	cfg := configOf(ctx)
-	args := publishArgs(target, outDir, cfg)
+	// D1：容器内不存在宿主绝对路径，发布项目与 -o 输出目录都要改成相对 workDir 的表达。
+	publishTarget, publishOutDir := target, outDir
+	if adapter.NeedsContainerPaths(buildEnvironment) {
+		converted, convErr := adapter.MustEnvPath(buildEnvironment, base, outDir, "发布输出目录")
+		if convErr != nil {
+			return nil, convErr
+		}
+		publishOutDir = converted
+		if converted, convErr = adapter.MustEnvPath(buildEnvironment, base, target, "项目文件"); convErr != nil {
+			return nil, convErr
+		}
+		publishTarget = converted
+	}
+	args := publishArgs(publishTarget, publishOutDir, cfg)
 	command := shellJoin(append([]string{dotnet}, args...))
 	start := time.Now()
-	out, err := adapter.RunSpecified(context.Background(), ctx.BuildEnvironment(), base,
+	out, err := adapter.RunSpecified(context.Background(), buildEnvironment, base,
 		command, buildTimeoutSeconds(ctx))
 	log := strings.TrimSpace(string(out))
 	if err != nil {
@@ -192,6 +213,10 @@ func (a *Adapter) publish(ctx *adapter.Context) (*publishResult, error) {
 		dllPath:  dll,
 		appHost:  appHost,
 		duration: time.Since(start),
+	}
+	if toolchainNote != "" {
+		// 降级为提示（而不是静默）：构建日志里要能看出「为什么没做宿主探测」。
+		pr.log = strings.TrimSpace(pr.log + "\n[rsi] " + toolchainNote)
 	}
 	if runtimeConfig != "" {
 		pr.log = strings.TrimSpace(pr.log + "\n[rsi] runtimeconfig: " + runtimeConfig)
@@ -258,28 +283,44 @@ func (a *Adapter) runTarget(ctx *adapter.Context, mode string) (*targetResult, e
 }
 
 // resolveRunPlan 决定本次运行的可执行文件与参数（必要时按需构建）。
+//
+// 路径表达契约（D1）：容器内不存在宿主绝对路径，因此 program 与 args 里的产物路径
+// 必须在这里统一过 adapter.MustEnvPath 转成「相对 workDir 的容器内路径」；
+// 不可表达时返回可操作错误，绝不静默回退成宿主绝对路径（那只会得到 `sh: not found`）。
+// env 为 nil/local 时 MustEnvPath 原样返回，本机执行行为逐字节不变（零回归）。
 func (a *Adapter) resolveRunPlan(ctx *adapter.Context, mode string) (*runPlan, error) {
 	cfg := configOf(ctx)
 	dir := buildDir(ctx)
 	env := append(os.Environ(), runtimeEnvironment(cfg)...)
 	extra := workloadArgs(cfg, mode)
+	runtimeEnv := runtimeEnvOf(ctx)
+	// hostWorkDir 与执行层 RunSpecified 的 workDir 严格一致（容器 -w 的挂载点来源）。
+	hostWorkDir := adapter.ContractWorkDir(ctx)
 
 	// 1) 显式指定的入口（apphost 或 .dll）。
 	if command := configString(cfg, cfgKeyCommand, ""); command != "" {
 		if strings.EqualFold(filepath.Ext(command), ".dll") {
-			dotnet, _, ok := dotnetInfo()
+			entry, err := adapter.MustEnvPath(runtimeEnv, hostWorkDir, command, "app_dll")
+			if err != nil {
+				return nil, err
+			}
+			dotnet, ok := dotnetProgram(runtimeEnv)
 			if !ok {
 				return nil, fmt.Errorf("运行 %s 需要 dotnet 运行时，但未找到 dotnet", command)
 			}
 			return &runPlan{
 				program: dotnet,
-				args:    append([]string{command}, extra...),
+				args:    append([]string{entry}, extra...),
 				dir:     dir,
 				env:     env,
 				appDLL:  command,
 			}, nil
 		}
-		return &runPlan{program: command, args: extra, dir: dir, env: env}, nil
+		entry, err := adapter.MustEnvPath(runtimeEnv, hostWorkDir, command, "可执行文件")
+		if err != nil {
+			return nil, err
+		}
+		return &runPlan{program: entry, args: extra, dir: dir, env: env}, nil
 	}
 
 	// 2) 已发布产物（配置里的 app_dll 或发布目录扫描）。
@@ -304,18 +345,26 @@ func (a *Adapter) resolveRunPlan(ctx *adapter.Context, mode string) (*runPlan, e
 	}
 
 	if appHost != "" {
-		return &runPlan{program: appHost, args: extra, dir: dir, env: env, appDLL: dll}, nil
+		program, err := adapter.MustEnvPath(runtimeEnv, hostWorkDir, appHost, "可执行文件")
+		if err != nil {
+			return nil, err
+		}
+		return &runPlan{program: program, args: extra, dir: dir, env: env, appDLL: dll}, nil
 	}
 	if dll == "" {
 		return nil, fmt.Errorf("发布目录 %s 中未找到可运行产物（*.runtimeconfig.json / *.dll）", outputDirOf(ctx))
 	}
-	dotnet, _, ok := dotnetInfo()
+	dotnet, ok := dotnetProgram(runtimeEnv)
 	if !ok {
 		return nil, fmt.Errorf("运行 %s 需要 dotnet 运行时，但未找到 dotnet", dll)
 	}
+	entry, err := adapter.MustEnvPath(runtimeEnv, hostWorkDir, dll, "app_dll")
+	if err != nil {
+		return nil, err
+	}
 	return &runPlan{
 		program: dotnet,
-		args:    append([]string{dll}, extra...),
+		args:    append([]string{entry}, extra...),
 		dir:     dir,
 		env:     env,
 		appDLL:  dll,
@@ -336,7 +385,10 @@ func (a *Adapter) execPlan(ctx *adapter.Context, plan *runPlan) (*targetResult, 
 	)
 
 	if env := runtimeEnvOf(ctx); isRemoteKind(env) {
+		// D4：GC/JIT/线程池调优变量（DOTNET_*）必须一并注入容器，
+		// 否则容器里跑的是运行时默认配置，实验数据会与候选配置不符（比跑不通更危险）。
 		command := shellJoin(append([]string{plan.program}, plan.args...))
+		command = envPrefix(runtimeEnvironment(configOf(ctx)), command)
 		out, err := adapter.RunSpecified(ctxBackground(), env, plan.dir, command, contextTimeoutSeconds())
 		if err != nil {
 			return nil, fmt.Errorf("执行目标程序失败: %w\n%s",

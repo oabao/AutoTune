@@ -106,7 +106,11 @@ func (a *Adapter) ensureDependencies(ctx *adapter.Context, proj *project, timeou
 		return "composer.json 未声明第三方依赖，跳过安装", false, nil
 	}
 	if _, lerr := lookPath(composerBin()); lerr != nil {
-		return "", false, fmt.Errorf("composer 不可用，无法安装依赖（请安装 composer，或在工程内提供 vendor/）")
+		// 门禁只在「构建依赖宿主工具链」时成立：构建环境是容器/远端时，
+		// composer 由镜像提供，宿主没装与本次安装能否成功无关。
+		if gerr := composerHostGate(ctx.BuildEnvironment()); gerr != nil {
+			return "", false, gerr
+		}
 	}
 	cmd := composerInstallCommand(ctx)
 	out, err := adapter.RunSpecified(context.Background(), ctx.BuildEnvironment(), proj.Root, cmd, timeout)
@@ -154,7 +158,8 @@ func (a *Adapter) dumpAutoload(ctx *adapter.Context, proj *project, timeout int)
 	if enabled, ok := configBool(ctx, paramDumpAutoload); ok && !enabled {
 		return "按配置跳过 composer dump-autoload（dump_autoload=false）", nil
 	}
-	if _, lerr := lookPath(composerBin()); lerr != nil {
+	if _, lerr := lookPath(composerBin()); lerr != nil && adapter.HostToolchainRequired(ctx.BuildEnvironment()) {
+		// 仅当构建依赖宿主工具链时才跳过；容器/远端环境里的 composer 与宿主无关。
 		return "composer 不可用，跳过 composer dump-autoload", nil
 	}
 	cmd := shellQuote(composerBin()) + " dump-autoload --no-interaction"
@@ -170,17 +175,51 @@ func (a *Adapter) dumpAutoload(ctx *adapter.Context, proj *project, timeout int)
 }
 
 // lintScript 用 `php -l` 做语法检查（PHP 的编译级门禁）。
+//
+// 两点与环境相关的处理：
+//  1. 门禁（D2）：只有构建依赖宿主工具链时，宿主缺 php 才直接失败；容器/远端由镜像提供 php。
+//  2. 路径（D1 同类问题）：待检查脚本要按构建环境表达 —— docker 下宿主绝对路径在容器里
+//     并不存在，必须改写为相对容器工作目录的形式，否则 `php -l` 只会报 Could not open input file。
 func lintScript(ctx *adapter.Context, dir, script string, timeout int) (string, error) {
+	buildEnv := ctx.BuildEnvironment()
 	if _, lerr := lookPath(phpBin()); lerr != nil {
-		return "", fmt.Errorf("php 不可用，无法执行语法检查（php -l）")
+		if gerr := lintHostGate(buildEnv); gerr != nil {
+			return "", gerr
+		}
+		// 宿主没有 php，但构建环境自带：继续在构建环境里执行 php -l。
 	}
-	cmd := shellQuote(phpBin()) + " -l " + shellQuote(script)
-	out, err := adapter.RunSpecified(context.Background(), ctx.BuildEnvironment(), dir, cmd, timeout)
+	scriptArg, aerr := adapter.MustEnvPath(buildEnv, dir, script, "待检查的入口脚本")
+	if aerr != nil {
+		return "", aerr
+	}
+	cmd := shellQuote(phpBin()) + " -l " + shellQuote(scriptArg)
+	out, err := adapter.RunSpecified(context.Background(), buildEnv, dir, cmd, timeout)
 	log := labelOutput("语法检查: php -l "+filepath.Base(script), out)
 	if err != nil {
 		return log, fmt.Errorf("语法检查失败（%s）: %v\n%s", script, err, truncateText(string(out), 2000))
 	}
 	return log, nil
+}
+
+// composerHostGate 判定「宿主缺 composer」是否可以合法地导致依赖安装失败。
+//
+// 返回 nil 表示构建环境自带 composer（docker / remote），宿主探测结果不构成拒绝理由；
+// 返回 error 表示构建就在本机，缺 composer 时确实无法安装依赖，必须给出可操作提示。
+func composerHostGate(buildEnv *adapter.Environment) error {
+	if !adapter.HostToolchainRequired(buildEnv) {
+		return nil
+	}
+	return fmt.Errorf("composer 不可用，无法安装依赖（请安装 composer，或在工程内提供 vendor/）")
+}
+
+// lintHostGate 判定「宿主缺 php」是否可以合法地导致语法检查失败。
+//
+// 语义同 composerHostGate：只有本机构建才以「宿主有 php」为前置条件。
+func lintHostGate(buildEnv *adapter.Environment) error {
+	if !adapter.HostToolchainRequired(buildEnv) {
+		return nil
+	}
+	return fmt.Errorf("php 不可用，无法执行语法检查（php -l）")
 }
 
 // staticCheckCommand 返回静态检查命令（仅用户契约；PHP 生态的 phpstan/psalm

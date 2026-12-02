@@ -142,7 +142,16 @@ func (r *runSpec) command() string {
 	return strings.Join(parts, " ")
 }
 
+// nodeBareName 是容器内使用的 Node 命令名（由镜像 PATH 解析）。
+const nodeBareName = "node"
+
 // newRunSpec 构造运行/benchmark 目标程序的命令。mode 取值见 runMode* 常量。
+//
+// 路径表达（D1）：命令最终由 `sh -c` 在 runtime 环境里执行，因此入口文件与工程内运行器
+// （node_modules/.bin/tsx）必须写成「在 runtime 环境内可见」的形式：
+//   - local / 未配置环境：EnvPath 原样返回，命令行与改造前逐字节一致（零回归）；
+//   - docker：容器里不存在宿主绝对路径（/Users/.../index.js），会被改写为相对容器工作目录
+//     的 ./index.js —— 执行层的 `-w` 正是宿主 workDir 的挂载点，两者严格对应。
 func (a *Adapter) newRunSpec(ctx *adapter.Context, mode string) (*runSpec, error) {
 	dir := adapter.ContractWorkDir(ctx)
 	proj, err := detectProject(dir)
@@ -154,15 +163,47 @@ func (a *Adapter) newRunSpec(ctx *adapter.Context, mode string) (*runSpec, error
 		return nil, err
 	}
 
-	spec := &runSpec{Dir: proj.Root, Bin: bin, Entry: entry, UsesNode: usesNode}
+	// runEnv 是本次执行的运行环境；hostWorkDir 是执行层实际挂载进容器的宿主目录
+	// （= ContractWorkDir 的绝对形式），也是「容器内当前目录」的宿主对应物。
+	runEnv := ctx.RuntimeEnvironment()
+	hostWorkDir := proj.Root
+
+	entryArg, err := adapter.MustEnvPath(runEnv, hostWorkDir, entry, "入口文件")
+	if err != nil {
+		return nil, err
+	}
+	binArg, err := runnerBin(runEnv, hostWorkDir, bin, usesNode)
+	if err != nil {
+		return nil, err
+	}
+
+	// Entry 保留宿主绝对路径：它标识「跑的是哪个文件」（用于结果回显），
+	// 而真正拼进命令的是 entryArg（在 runEnv 内可表达的形式）。
+	spec := &runSpec{Dir: proj.Root, Bin: binArg, Entry: entry, UsesNode: usesNode}
 	v8 := v8SettingsOf(ctx)
 	if usesNode {
 		spec.Args = append(spec.Args, v8.flags()...)
 	}
-	spec.Args = append(spec.Args, entry)
+	spec.Args = append(spec.Args, entryArg)
 	spec.Args = append(spec.Args, runExtras(ctx, mode)...)
 	spec.Env = runtimeEnv(ctx, v8)
 	return spec, nil
+}
+
+// runnerBin 返回「在 env 内可用」的运行器命令。
+//
+//   - local / 未配置环境：原样返回（node、$RSI_NODE_BIN 指定的路径，或工程内 tsx 的绝对路径），零回归；
+//   - docker：node 由镜像 PATH 提供，$RSI_NODE_BIN 是本机覆盖项（常为宿主绝对路径），
+//     在容器里没有意义，因此统一退化为裸名 node；工程内的 tsx / ts-node 则改写为
+//     相对容器工作目录的路径（./node_modules/.bin/tsx）。
+func runnerBin(env *adapter.Environment, hostWorkDir, bin string, usesNode bool) (string, error) {
+	if !adapter.NeedsContainerPaths(env) {
+		return bin, nil
+	}
+	if usesNode {
+		return nodeBareName, nil
+	}
+	return adapter.MustEnvPath(env, hostWorkDir, bin, "运行器可执行文件")
 }
 
 // resolveRunner 决定「用什么可执行文件运行哪个入口」。

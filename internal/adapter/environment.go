@@ -39,6 +39,23 @@ const defaultContainerWorkDir = "/rsi/work"
 // Environment 单个环境的定义。
 //
 // Kind 为空字符串时按 EnvLocal 处理，以兼容「用户没有配置环境」的历史契约。
+//
+// # 路径约定（Docker 环境）
+//
+// 当 Kind == "docker" 时，ExecRequest.Command 内的路径必须相对 WorkDir 表达
+// （如 "./target/release/app"），不得使用宿主绝对路径——容器内不存在宿主路径，
+// 拼进去只会得到 `sh: <path>: not found`（exit 127）。适配器统一通过
+// adapter.EnvPath / adapter.MustEnvPath 做这一步转换（见 pathmap.go）：
+//   - env 为 nil/local 时 EnvPath 原样返回，本机执行零回归；
+//   - workDir 之外的绝对路径无法表达，由 MustEnvPath 返回可操作错误，
+//     提示改用相对 workDir 的路径或为该路径增加 Mounts。
+//
+// 前提：WorkDir 是「被挂载进容器的宿主目录」，执行层用 `-v <host>:<container>`
+// 把它挂到容器工作目录，`-w` 指向那里，因此「相对 workDir 的路径」在容器内天然有效。
+// 执行层会在启动容器前校验 `-w` 处的挂载确实来自本次 workDir（validateWorkDirMounted）。
+//
+// BuildSpec 的 BuildCommand / ValidationCmd / checks[].command 若由用户手写，
+// 同样受此约束；含宿主绝对路径时执行层会在失败信息里追加提示。
 type Environment struct {
 	Kind EnvKind `json:"kind"`
 	// Docker 专用。
@@ -61,6 +78,10 @@ type EnvMount struct {
 }
 
 // ProgramEnvironments 一个项目的三类环境。
+//
+// 注意：三个角色的路径约定完全相同（见 Environment 的「路径约定（Docker 环境）」）；
+// 另外构建环境与运行环境必须是同平台、同 libc 的组合，否则容器内构建出的产物
+// 在运行容器里会以 `exec format error` / `not found` 失败。
 type ProgramEnvironments struct {
 	Build   *Environment `json:"build,omitempty"`
 	Runtime *Environment `json:"runtime,omitempty"`

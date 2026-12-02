@@ -40,6 +40,14 @@ var (
 // programTimeoutSeconds 是运行被测程序的超时（秒）。
 var programTimeoutSeconds = int(programTimeout / time.Second)
 
+// serveUnsupportedInContainer 是 serve（长驻服务）模式遇到容器运行时环境的固定提示。
+//
+// 容器内起长驻服务需要端口映射、健康探活与容器生命周期管理，本轮执行层尚未覆盖。
+// 关键取舍：既不静默在宿主执行（会产出「看起来成功但与被测环境无关」的假数据），
+// 也不半实现一套容器 serve（端口/生命周期语义容易与真实部署不一致），
+// 而是显式拒绝并给出两条明确出路。
+const serveUnsupportedInContainer = "serve 模式暂不支持 docker 运行时环境（需端口映射与容器生命周期管理，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local"
+
 // Adapter 是 Rust Language Adapter。
 type Adapter struct {
 	manifest *adapter.Manifest
@@ -107,9 +115,23 @@ func (a *Adapter) Discover(ctx *adapter.Context) (*adapter.Result, error) {
 func (a *Adapter) ValidateEnvironment(ctx *adapter.Context) (*adapter.Result, error) {
 	path, version, ok := cargoInfo()
 	if !ok {
-		return adapter.NewFailedResult(
-			"cargo 工具链不可用：请安装 Rust（https://rustup.rs），或设置 RSI_CARGO_BIN 指向 cargo；" +
-				"编译环境也可使用 rust:1-slim 镜像"), nil
+		// D2：docker/remote 环境由镜像/远端提供工具链，宿主探测失败不足以否决本次执行；
+		// env 为 nil/local 时 HostToolchainRequired 仍为 true，门禁行为与改造前一致。
+		if adapter.HostToolchainRequired(ctx.ValidationEnvironment()) {
+			return adapter.NewFailedResult(
+				"cargo 工具链不可用：请安装 Rust（https://rustup.rs），或设置 RSI_CARGO_BIN 指向 cargo；" +
+					"编译环境也可使用 rust:1-slim 镜像"), nil
+		}
+		return &adapter.Result{
+			Status: adapter.StatusSuccess,
+			Data: map[string]interface{}{
+				"cargo_path":       "",
+				"cargo_version":    "",
+				"tools":            []string{"cargo", "rustc"},
+				"toolchain_source": "environment",
+				"note":             "宿主未探测到 cargo：本次执行环境非本机，工具链由容器镜像/远端提供，cargo 将在环境内解析",
+			},
+		}, nil
 	}
 	data := map[string]interface{}{
 		"cargo_path":    path,
@@ -289,7 +311,13 @@ func (a *Adapter) restoreConfiguration(ctx *adapter.Context) {
 }
 
 // Start 启动目标程序（serve 模式）。
+//
+// 环境约束（D3）：serve 需要端口映射与容器生命周期管理，执行层本轮未覆盖，
+// 因此运行时环境为 docker 时显式拒绝 —— 绝不能在宿主静默执行（会产出假数据）。
 func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
+	if env := runtimeEnvOf(ctx); adapter.NeedsContainerPaths(env) {
+		return adapter.NewFailedResult(serveUnsupportedInContainer), nil
+	}
 	// 运行计划可能在锁外触发按需构建（会改写 Cargo.toml 并申请 tomlMu），
 	// 因此必须先解析计划、再取 cmd 锁，避免同一把锁的重入死锁。
 	plan, err := a.resolveRunPlan(ctx, "serve")
@@ -631,22 +659,38 @@ func (a *Adapter) runTarget(ctx *adapter.Context, mode string) (*targetResult, e
 }
 
 // resolveRunPlan 决定本次运行的可执行文件与参数（必要时按需构建）。
+//
+// 路径表达契约（D1）：容器内不存在宿主绝对路径，因此 program 必须在这里就统一过
+// adapter.MustEnvPath 转成「相对 workDir 的容器内路径」；不可表达时返回可操作错误，
+// 绝不静默回退成宿主绝对路径（那只会得到 `sh: not found`）。
+// env 为 nil/local 时 MustEnvPath 原样返回，本机执行行为逐字节不变（零回归）。
 func (a *Adapter) resolveRunPlan(ctx *adapter.Context, mode string) (*runPlan, error) {
 	cfg := configOf(ctx)
 	dir := buildDir(ctx)
 	env := append(os.Environ(), runtimeEnvironment(cfg)...)
 	extra := workloadArgs(cfg, mode)
+	runtimeEnv := runtimeEnvOf(ctx)
+	// hostWorkDir 与执行层 RunSpecified 的 workDir 严格一致（容器 -w 的挂载点来源）。
+	hostWorkDir := adapter.ContractWorkDir(ctx)
 
 	// 1) 显式指定的入口优先（用户可能已把产物装到别处）。
 	if command := configString(cfg, cfgKeyCommand, ""); command != "" {
-		return &runPlan{program: command, args: extra, dir: dir, env: env}, nil
+		program, err := adapter.MustEnvPath(runtimeEnv, hostWorkDir, command, "可执行文件")
+		if err != nil {
+			return nil, err
+		}
+		return &runPlan{program: program, args: extra, dir: dir, env: env}, nil
 	}
 	// 2) 已构建产物，或按需构建。
 	bin, err := a.resolveBinary(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &runPlan{program: bin, args: extra, dir: dir, env: env}, nil
+	program, err := adapter.MustEnvPath(runtimeEnv, hostWorkDir, bin, "可执行文件")
+	if err != nil {
+		return nil, err
+	}
+	return &runPlan{program: program, args: extra, dir: dir, env: env}, nil
 }
 
 // resolveBinary 返回可执行文件路径（配置 > target/release 扫描 > 按需构建）。
@@ -689,7 +733,10 @@ func (a *Adapter) execPlan(ctx *adapter.Context, plan *runPlan) (*targetResult, 
 	)
 
 	if env := runtimeEnvOf(ctx); isRemoteKind(env) {
-		command := buildEnvPrefix(nil, append([]string{plan.program}, plan.args...))
+		// D4：运行时调优变量（RAYON_*/TOKIO_*/MALLOC_* 等）必须一并注入容器。
+		// 少了它们，容器里跑的是运行时默认配置，实验数据会与候选配置不符（比跑不通更危险）。
+		command := buildEnvPrefix(runtimeEnvironment(configOf(ctx)),
+			append([]string{plan.program}, plan.args...))
 		out, err := adapter.RunSpecified(ctxBackground(), env, plan.dir, command, programTimeoutSeconds)
 		if err != nil {
 			return nil, fmt.Errorf("执行目标程序失败: %w\n%s",

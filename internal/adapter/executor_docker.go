@@ -59,6 +59,12 @@ func (DockerExecutor) Exec(ctx context.Context, req ExecRequest) (*ExecResult, e
 		timeout = shellTimeout
 	}
 
+	// 执行前校验 -w 处的容器目录确实映射到本次执行的宿主 workDir（见 validateWorkDirMounted）。
+	cwd := containerWorkDir(env)
+	if err := validateWorkDirMounted(resolveMounts(env, req.WorkDir, cwd), req.WorkDir, cwd); err != nil {
+		return &ExecResult{}, err
+	}
+
 	name := dockerExecNamePrefix + randomSuffix()
 	args := dockerRunArgs(env, req.WorkDir, req.Command, req.EnvVars, name)
 
@@ -91,6 +97,10 @@ func (DockerExecutor) Exec(ctx context.Context, req ExecRequest) (*ExecResult, e
 	}
 
 	if runErr != nil {
+		// 失败诊断增强：宿主绝对路径在容器内必然不存在（典型表现是 `sh: xxx: not found`）。
+		// 这里只追加提示行，**绝不做字符串替换**——路径完全可能作为数据出现在命令里，
+		// 替换会把正常参数改坏。
+		res.Output = appendHostPathHint(res.Output, req.WorkDir, req.Command)
 		if errors.Is(runErr, exec.ErrNotFound) {
 			return res, fmt.Errorf("%w: 找不到可执行文件 %q", ErrDockerUnavailable, dockerBinary())
 		}
@@ -104,7 +114,7 @@ func (DockerExecutor) Exec(ctx context.Context, req ExecRequest) (*ExecResult, e
 			// 125 是 docker CLI 自身的失败码（参数错误、daemon 异常等），不是被测命令退出码。
 			return res, fmt.Errorf("docker 执行失败: %s", truncateOutput(buf.String(), 400))
 		}
-		return res, &ExecExitError{Env: EnvDocker, ExitCode: res.ExitCode, Output: buf.String()}
+		return res, &ExecExitError{Env: EnvDocker, ExitCode: res.ExitCode, Output: string(res.Output)}
 	}
 	return res, nil
 }
@@ -176,6 +186,90 @@ func networkOf(env *Environment) string {
 		}
 	}
 	return "bridge"
+}
+
+// validateWorkDirMounted 保证 -w 处的容器目录内容 == 宿主 workDir 的内容。
+//
+// 为什么需要它：resolveMounts 只在「容器工作目录尚未被用户显式 Mounts 覆盖」时才隐式挂载
+// 宿主 work_dir。若用户显式写了一条 Mounts 指向同一个 containerPath（但 host_path 是别的目录），
+// 隐式挂载会被抑制，`-w` 就静默指向了别人的目录——命令会在错误的文件上跑，且报错信息毫无线索。
+// 这里把这种配置冲突提前变成一条可操作的错误。
+//
+// 判定规则：
+//   - 未声明宿主 workDir → 无冲突（此时压根没有 -v，-w 指向镜像自带目录）；
+//   - 没有任何挂载落在 cwd 上 → 无冲突（隐式挂载会补上）；
+//   - 落在 cwd 上的挂载其 host_path 就是宿主 workDir（允许符号链接别名）→ 无冲突；
+//   - 否则 → 冲突。
+func validateWorkDirMounted(mounts []EnvMount, hostWorkDir, cwd string) error {
+	wd := strings.TrimSpace(hostWorkDir)
+	if wd == "" {
+		return nil
+	}
+	target := path.Clean(strings.TrimSpace(cwd))
+	if target == "." || target == "" {
+		return nil
+	}
+	for _, m := range mounts {
+		cp := strings.TrimSpace(m.ContainerPath)
+		if cp == "" {
+			continue
+		}
+		if !path.IsAbs(cp) {
+			cp = path.Join("/", cp)
+		}
+		if path.Clean(cp) != target {
+			continue
+		}
+		hp := strings.TrimSpace(m.HostPath)
+		if hp != "" && sameHostPath(hp, wd) {
+			// 这条挂载确实把宿主 workDir 送到了 -w 处，符合契约。
+			return nil
+		}
+		return fmt.Errorf(
+			"环境的 Mounts 把容器目录 %s 映射到了 %s，与本次执行的宿主工作目录 %s 不一致；-w 必须指向宿主 workDir 的挂载点，请删除该 mount 或修正其 host_path",
+			target, hp, wd)
+	}
+	return nil
+}
+
+// appendHostPathHint 在命令失败且命令里含宿主绝对工作目录时，往输出尾部追加一行提示。
+//
+// 只提示、不改写：真正的修法在 Adapter 侧（用相对 work_dir 的路径），执行层无权替它猜。
+func appendHostPathHint(output []byte, hostWorkDir, command string) []byte {
+	wd := strings.TrimSpace(hostWorkDir)
+	if wd == "" || strings.TrimSpace(command) == "" {
+		return output
+	}
+	abs := wd
+	if resolved, err := filepath.Abs(wd); err == nil {
+		abs = resolved
+	}
+	// 命令里可能写的是原始 workDir 或绝对化后的形式（含 macOS 符号链接别名），逐一比对。
+	candidates := []string{abs}
+	if abs != wd {
+		candidates = append(candidates, wd)
+	}
+	if slashed := filepath.ToSlash(abs); slashed != abs {
+		candidates = append(candidates, slashed)
+	}
+	hit := ""
+	for _, c := range candidates {
+		if strings.Contains(command, c) {
+			hit = c
+			break
+		}
+	}
+	if hit == "" {
+		return output
+	}
+	hint := fmt.Sprintf("[rsi] 提示：命令包含宿主绝对路径 %s，容器内不存在该路径；受测程序/入口文件应使用相对 work_dir 的路径（构建契约命令同理）\n", hit)
+	out := make([]byte, 0, len(output)+len(hint)+1)
+	out = append(out, output...)
+	if len(out) > 0 && out[len(out)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	out = append(out, hint...)
+	return out
 }
 
 // resolveMounts 计算最终挂载列表：
