@@ -316,38 +316,121 @@ printf '%s\n' 'RSI_LOAD_RESULT:{"schema":"rsi.load.v1","window_seconds":1,"reque
 	}
 }
 
-// TestRunLoadWindowDurationDerivesTimeout 校验 Timeout<=0 时才按窗口时长推导，
-// 且推导出的超时足够跑完一个「窗口 + 收尾」的命令。
-func TestRunLoadWindowDurationDerivesTimeout(t *testing.T) {
+// timeoutSpyExecutor 记录 RunLoadWindow 实际传给执行层的 ExecRequest，并回放一份合法协议输出。
+//
+// 为什么要这层探针：超时推导如果只测纯函数，无法证明「推导出来的值真的交到了执行层」，
+// 而「算对但没用」在执行层看来与「没算」完全一样。
+type timeoutSpyExecutor struct {
+	timeout time.Duration
+	command string
+	env     *Environment
+	calls   int
+	output  string
+}
+
+// Kind 实现 Executor。
+func (e *timeoutSpyExecutor) Kind() EnvKind { return EnvDocker }
+
+// Exec 实现 Executor：记录请求并回放协议行。
+func (e *timeoutSpyExecutor) Exec(_ context.Context, req ExecRequest) (*ExecResult, error) {
+	e.calls++
+	e.timeout = req.Timeout
+	e.command = req.Command
+	e.env = req.Env
+	output := e.output
+	if output == "" {
+		output = "loadgen: done\n" +
+			`RSI_LOAD_RESULT:{"schema":"rsi.load.v1","window_seconds":10,"requests":10,"errors":0,` +
+			`"throughput":1,"error_rate":0,"latency_ms":{"mean":1}}` + "\n"
+	}
+	return &ExecResult{Output: []byte(output), ExitCode: 0}, nil
+}
+
+// installTimeoutSpy 安装探针执行器，测试结束自动还原。
+func installTimeoutSpy(t *testing.T) *timeoutSpyExecutor {
+	t.Helper()
+	spy := &timeoutSpyExecutor{}
+	restore := loadWindowExecutor
+	loadWindowExecutor = spy
+	t.Cleanup(func() { loadWindowExecutor = restore })
+	return spy
+}
+
+// TestLoadWindowTimeoutFor 校验推导公式本身（含「严格按公式、不再抬到 2min」）。
+func TestLoadWindowTimeoutFor(t *testing.T) {
 	cases := []struct {
 		duration int
-		want     string
+		want     time.Duration
+		why      string
 	}{
-		{duration: 0, want: (2 * time.Minute).String()},     // 未声明 → 兜底 2min
-		{duration: 8, want: (2 * time.Minute).String()},     // 24+30=54s < 2min → 兜底
-		{duration: 300, want: (930 * time.Second).String()}, // 900+30=930s
+		{duration: 0, want: 2 * time.Minute, why: "未声明时长 → 2min 兜底"},
+		{duration: -5, want: 2 * time.Minute, why: "非法时长同样兜底"},
+		{duration: 10, want: 60 * time.Second, why: "10*3+30=60s（不得抬到 2min）"},
+		{duration: 8, want: 54 * time.Second, why: "8*3+30=54s"},
+		{duration: 300, want: 930 * time.Second, why: "300*3+30=930s"},
 	}
 	for _, tc := range cases {
-		if got := loadWindowTimeoutFor(tc.duration).String(); got != tc.want {
-			t.Fatalf("loadWindowTimeoutFor(%d) = %s，期望 %s", tc.duration, got, tc.want)
+		if got := loadWindowTimeoutFor(tc.duration); got != tc.want {
+			t.Fatalf("loadWindowTimeoutFor(%d) = %s，期望 %s（%s）", tc.duration, got, tc.want, tc.why)
 		}
 	}
+}
 
-	// 集成侧：声明 DurationSeconds 的窗口能正常跑完（命令 1 秒内结束）。
-	dir := t.TempDir()
-	writeFakeLoadgen(t, `#!/bin/sh
-printf '%s\n' 'RSI_LOAD_RESULT:{"schema":"rsi.load.v1","window_seconds":1,"requests":3,"errors":0,"throughput":3,"error_rate":0,"latency_ms":{"mean":1}}'
-`)
+// TestRunLoadWindowDurationDerivesTimeout 是语义级断言：
+// DurationSeconds=10 + Plan.Timeout=0 → 实际交给执行层的超时约 60s。
+func TestRunLoadWindowDurationDerivesTimeout(t *testing.T) {
+	spy := installTimeoutSpy(t)
+	t.Setenv(LoadgenDirEnv, t.TempDir())
+
 	report, err := RunLoadWindow(context.Background(), LoadWindowRequest{
-		WorkDir:         dir,
-		DurationSeconds: 1,
-		Plan:            &LoadPlan{Command: "{{loadgen}} -url {{target}} -duration 1", Protocol: LoadProtocolV1},
+		WorkDir:         t.TempDir(),
+		DurationSeconds: 10,
+		Plan:            &LoadPlan{Command: "rsi-loadgen -url {{target}} -duration 10", Protocol: LoadProtocolV1},
 		Target:          LoadTarget{BaseURL: "http://127.0.0.1:8080"},
 	})
 	if err != nil {
-		t.Fatalf("声明窗口时长的窗口应成功，实际: %v", err)
+		t.Fatalf("窗口应成功（探针回放合法协议行），实际: %v", err)
 	}
-	if report.WindowSeconds != 1 {
-		t.Fatalf("应原样解析客户端上报的窗口时长，实际: %+v", report)
+	if report.Requests != 10 {
+		t.Fatalf("应解析出探针的载荷，实际: %+v", report)
+	}
+	if spy.calls != 1 {
+		t.Fatalf("应只调用执行层一次，实际: %d", spy.calls)
+	}
+	const want = 60 * time.Second
+	if diff := spy.timeout - want; diff > time.Second || diff < -time.Second {
+		t.Fatalf("DurationSeconds=10 应推导出 ~%s 的超时，实际传给执行层: %s", want, spy.timeout)
+	}
+}
+
+// TestRunLoadWindowTimeoutPrecedence 校验优先级与兜底：
+// Plan.Timeout > 0 时以驱动声明为准；DurationSeconds 缺失时用 2min。
+func TestRunLoadWindowTimeoutPrecedence(t *testing.T) {
+	t.Setenv(LoadgenDirEnv, t.TempDir())
+	spy := installTimeoutSpy(t)
+
+	// 驱动显式声明超时 → 原样使用，不被 Duration 覆盖。
+	if _, err := RunLoadWindow(context.Background(), LoadWindowRequest{
+		WorkDir:         t.TempDir(),
+		DurationSeconds: 10,
+		Plan:            &LoadPlan{Command: "rsi-loadgen -url {{target}}", Protocol: LoadProtocolV1, Timeout: 7 * time.Second},
+		Target:          LoadTarget{BaseURL: "http://127.0.0.1:8080"},
+	}); err != nil {
+		t.Fatalf("窗口应成功，实际: %v", err)
+	}
+	if spy.timeout != 7*time.Second {
+		t.Fatalf("Plan.Timeout 应优先，实际: %s", spy.timeout)
+	}
+
+	// 两个都没声明 → 2min 兜底。
+	if _, err := RunLoadWindow(context.Background(), LoadWindowRequest{
+		WorkDir: t.TempDir(),
+		Plan:    &LoadPlan{Command: "rsi-loadgen -url {{target}}", Protocol: LoadProtocolV1},
+		Target:  LoadTarget{BaseURL: "http://127.0.0.1:8080"},
+	}); err != nil {
+		t.Fatalf("窗口应成功，实际: %v", err)
+	}
+	if spy.timeout != 2*time.Minute {
+		t.Fatalf("未声明时长应兜底 2min，实际: %s", spy.timeout)
 	}
 }

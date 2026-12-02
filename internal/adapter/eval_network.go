@@ -363,6 +363,21 @@ type LoadWindowRequest struct {
 	DurationSeconds int
 }
 
+// loadWindowExecutor 覆盖 RunLoadWindow 使用的执行器（仅测试注入探针用；nil = 默认分派器）。
+//
+// 存在的理由：超时推导（Duration*3+30s）如果只靠纯函数单测，无法证明「推导结果真的
+// 传到了执行层」——而这正是语义所在（推导对、但用了没传 = 等于没推导）。
+// 生产路径恒为 nil，行为与直接调用 DefaultExecutor() 完全一致。
+var loadWindowExecutor Executor
+
+// windowExecutor 返回本次压测窗口使用的执行器。
+func windowExecutor() Executor {
+	if loadWindowExecutor != nil {
+		return loadWindowExecutor
+	}
+	return DefaultExecutor()
+}
+
 // loadgenResolution 是一次 {{loadgen}} 解析的结果。
 //
 // 为什么不是「只返回一个字符串」：内置压测器的产物在**宿主**上，要在客户端容器里跑
@@ -502,7 +517,7 @@ func RunLoadWindow(ctx context.Context, req LoadWindowRequest) (*LoadReport, err
 	if timeout <= 0 {
 		timeout = loadWindowTimeoutFor(req.DurationSeconds)
 	}
-	res, execErr := DefaultExecutor().Exec(ctx, ExecRequest{
+	res, execErr := windowExecutor().Exec(ctx, ExecRequest{
 		Env:             clientEnv,
 		WorkDir:         req.WorkDir,
 		Command:         command,
@@ -548,18 +563,18 @@ func clientReportedError(output, protocol string) string {
 // loadWindowTimeoutFor 由计划窗口时长推导命令超时：Duration*3 + 30s。
 //
 // 取值理由（设计 C2）：压测器在窗口到点后还要等在途请求收尾（最多一个单请求超时），
-// 再加上容器启动与输出落盘，3 倍窗口 + 30s 是实测够用的余量；
-// 同时不低于 defaultLoadWindowTimeout，避免极短窗口把容器冷启动算成超时。
-// DurationSeconds <= 0（调用方未声明）时直接用兜底值。
+// 再加上容器冷启动（拉镜像 / 起进程）与输出落盘，3 倍窗口 + 30s 是实测够用的余量。
+//
+// ★ 声明了时长就**严格**按公式给：10s 窗口 → 60s 超时，不再抬到 2min。
+//
+//	超时窗口是「命令卡死」的判据，人为抬高会让卡死的窗口拖满整个候选的评测时长；
+//	真正的短窗口（如 8s → 54s）也已覆盖冷启动，不需要额外下限。
+//	DurationSeconds <= 0（调用方未声明）时才用 defaultLoadWindowTimeout（2min）兜底。
 func loadWindowTimeoutFor(durationSeconds int) time.Duration {
 	if durationSeconds <= 0 {
 		return defaultLoadWindowTimeout
 	}
-	derived := time.Duration(durationSeconds)*time.Second*3 + 30*time.Second
-	if derived < defaultLoadWindowTimeout {
-		return defaultLoadWindowTimeout
-	}
-	return derived
+	return time.Duration(durationSeconds)*time.Second*3 + 30*time.Second
 }
 
 // protocolTail 取 stdout 末尾便于排障的一段（无输出时退回错误文本）。
