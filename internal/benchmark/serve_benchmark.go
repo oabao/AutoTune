@@ -604,8 +604,10 @@ func (m windowMeta) concurrencyClampedFrom() float64 {
 
 // notes 把执行事实转成人可读的可信度提示（按 key 排序，保证输出稳定可比对）。
 //
-// 未知的执行事实不丢弃、也不进指标表，而是原样报出来：驱动新增一个事实键时，
-// 它会以「补充事实」的形式出现在报告里（便于排障），而不会静默消失或污染打分。
+// ★ 只有**有文案**的事实键才产出提示。未知键静默留在 facts 里（它们仍是执行事实、
+// 仍不进指标表），但不进报告文案：驱动新增一个事实键就给每个候选刷一条没人看得懂的
+// 噪音，Degraded 很快会被当成无意义输出而无视——告警疲劳比没有告警更糟。
+// 要让某个新事实可读，只需在 knownFactNote 里加一条文案（唯一的扩展点）。
 func (m windowMeta) notes() []string {
 	if len(m.facts) == 0 {
 		return nil
@@ -617,13 +619,24 @@ func (m windowMeta) notes() []string {
 	sort.Strings(keys)
 	notes := make([]string, 0, len(keys))
 	for _, key := range keys {
-		if key == adapter.LoadExtraConcurrencyClampedFrom {
-			notes = append(notes, clampNote(m.facts[key]))
-			continue
+		if note, ok := knownFactNote(key, m.facts[key]); ok {
+			notes = append(notes, note)
 		}
-		notes = append(notes, fmt.Sprintf("本次执行的补充事实 %s=%g（由驱动记录，不作为指标参与打分）", key, m.facts[key]))
 	}
 	return notes
+}
+
+// knownFactNote 返回某条执行事实对应的可读文案（未知键 → ok=false，不要编文案）。
+//
+// 这里是「执行事实可读化」的唯一扩展点：加一条 case 就多一条提示，
+// 忘了加也不会出事（该键仍然不进指标表，只是没有文案）。
+func knownFactNote(key string, value float64) (string, bool) {
+	switch key {
+	case adapter.LoadExtraConcurrencyClampedFrom:
+		return clampNote(value), true
+	default:
+		return "", false
+	}
 }
 
 // loadWindowMetrics 把一个窗口的客户端报告转成（指标取值, 执行事实）。

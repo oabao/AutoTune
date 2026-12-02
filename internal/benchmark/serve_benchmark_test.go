@@ -680,14 +680,15 @@ func TestRunServePassesRawConcurrencyToDriver(t *testing.T) {
 func TestRunServeTreatsClampedConcurrencyAsNoteNotMetric(t *testing.T) {
 	prepareRealLoadgen(t)
 	const rawConcurrency = 9000
-	// 除了真实的并发收敛留痕，再杜撰一个「未来可能出现的」执行事实键：
-	// 断言机制对**任意** plan.Extra 键都成立，而不是只认一个写死的名字。
+	// 除了真实的并发收敛留痕，再杜撰两个「未来可能出现的」执行事实键：
+	// 断言机制对**任意** plan.Extra 键都成立（全部不进指标表），而不是只认一个写死的名字。
 	driver := &loadgenDriver{
 		probePath: "/",
 		loadPath:  "/",
 		planExtra: map[string]float64{
 			adapter.LoadExtraConcurrencyClampedFrom: rawConcurrency,
 			"timeout_derived_seconds":               54,
+			"retry_count":                           2,
 		},
 	}
 	srv := deterministicServer(t)
@@ -699,14 +700,26 @@ func TestRunServeTreatsClampedConcurrencyAsNoteNotMetric(t *testing.T) {
 	if err != nil {
 		t.Fatalf("真跑 serve 评测失败: %v", err)
 	}
-	for _, factKey := range []string{adapter.LoadExtraConcurrencyClampedFrom, "timeout_derived_seconds"} {
+	// ① plan.Extra 的**所有**键都不得进指标表（结构性保证，与键名无关）。
+	for _, factKey := range []string{
+		adapter.LoadExtraConcurrencyClampedFrom,
+		"timeout_derived_seconds",
+		"retry_count",
+	} {
 		if _, ok := summary.Benchmark.Metrics[factKey]; ok {
 			t.Fatalf("%q 是执行事实（来自 LoadPlan.Extra），不得作为指标产出，实际指标：%v",
 				factKey, metricNames(summary.Benchmark.Metrics))
 		}
 	}
-	if !hasDegraded(summary.Degraded, "timeout_derived_seconds") {
-		t.Fatalf("未知的执行事实应原样出现在提示里（不丢弃、不进指标表），实际：%v", summary.Degraded)
+	// ② 没有文案的事实键不产生噪音（否则每个候选都会刷一条没人看得懂的提示，
+	//    Degraded 会被无视）；有文案的并发收敛提示必须恰好一条。
+	for _, silentKey := range []string{"timeout_derived_seconds", "retry_count"} {
+		if hasDegraded(summary.Degraded, silentKey) {
+			t.Fatalf("没有文案的执行事实键 %q 不应产生 Degraded 噪音，实际：%v", silentKey, summary.Degraded)
+		}
+	}
+	if !hasDegraded(summary.Degraded, "已被驱动收敛") {
+		t.Fatalf("并发收敛必须有提示，实际：%v", summary.Degraded)
 	}
 	found := ""
 	for _, msg := range summary.Degraded {
