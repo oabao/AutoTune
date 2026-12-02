@@ -311,26 +311,10 @@ func TestValidateEnvironmentDowngradesForDocker(t *testing.T) {
 	}
 }
 
-// ---- D3：serve 模式显式拒绝 ----
-
-// TestStartRejectsDockerRuntime 校验 docker 运行时环境下 Start 返回明确错误。
-func TestStartRejectsDockerRuntime(t *testing.T) {
-	dir := newTempProject(t, phpDemoFiles())
-	ctx := withRuntimeEnv(&adapter.Context{WorkDir: dir}, dockerRuntimeEnv())
-	res, err := New().Start(ctx)
-	if err != nil {
-		t.Fatalf("Start 不应返回底层 error（应结构化失败）: %v", err)
-	}
-	if res.Status != adapter.StatusFailed {
-		t.Fatalf("docker 下 Start 应失败，实际状态 %s", res.Status)
-	}
-	if !strings.Contains(res.Error, "serve 模式暂不支持 docker 运行时环境") {
-		t.Errorf("错误信息应明确拒绝 docker serve，实际: %s", res.Error)
-	}
-	if !strings.Contains(res.Error, "once/bench") {
-		t.Errorf("错误信息应给出改用的运行模式，实际: %s", res.Error)
-	}
-}
+// ---- D3：serve 模式的执行环境约束 ----
+//
+// docker 已于 T5-2 改为「在容器里真跑」（用例见 serve_container_test.go），
+// 这里只保留 remote 的显式拒绝。
 
 // TestStartRejectsRemoteRuntime 校验 remote 运行时环境同样被显式拒绝。
 func TestStartRejectsRemoteRuntime(t *testing.T) {

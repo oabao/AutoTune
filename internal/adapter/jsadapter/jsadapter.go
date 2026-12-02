@@ -15,28 +15,33 @@
 package jsadapter
 
 import (
+	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 
 	"rsi-platform/internal/adapter"
 )
 
-// 编译期断言：本适配器实现 Adapter 与 SourceOptimizationAdapter 两个接口。
+// 编译期断言：本适配器实现 Adapter / SourceOptimizationAdapter / ServeExposer 三个接口。
 var (
 	_ adapter.Adapter                   = (*Adapter)(nil)
 	_ adapter.SourceOptimizationAdapter = (*Adapter)(nil)
+	_ adapter.ServeExposer              = (*Adapter)(nil)
 )
 
 // Adapter 是 JavaScript/TypeScript Language Adapter。
 type Adapter struct {
 	manifest *adapter.Manifest
 
-	mu   sync.Mutex
-	proc *exec.Cmd // Start 启动的常驻服务进程
+	mu sync.Mutex
+	// serves 是已启动的 serve 句柄（键 = serveKey(ctx)）。
+	//
+	// 为什么是 map 而不是单个进程字段：同一个适配器实例可能同时服务多个程序
+	// （不同 programID / workDir），map 既能并行又能在 Stop 时精确定位。
+	// 句柄的生命周期完全由 adapter.StartServe / StopServe 管理（local 进程 / docker 容器）。
+	serves map[string]*adapter.ServeHandle
 }
 
 // New 创建 JavaScript/TypeScript 适配器。
@@ -160,8 +165,9 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 
 // Start 启动常驻目标程序（HTTP 服务 / cluster 主进程）。
 //
-// 本轮只支持在本机启动：容器内的服务需要端口映射与容器生命周期管理（D3），
-// 未实现之前显式拒绝，而不是在宿主静默拉起一个与服务形态无关的进程产出假数据。
+// 生命周期一律委托 adapter.StartServe：local 环境在宿主起进程组，docker 环境在
+// serve 容器里跑（端口发布 + 就绪门禁 + 标签化 GC 全部由执行层负责）。
+// 适配器只负责「把 Node 的启动形态翻译成 ServeRequest」这一件事。
 func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
 	if reason := serveRejection(ctx); reason != "" {
 		return adapter.NewFailedResult(reason), nil
@@ -170,50 +176,133 @@ func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
 	if err != nil {
 		return adapter.NewFailedResult(err.Error()), nil
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.proc != nil && a.proc.Process != nil {
-		return adapter.NewFailedResult("目标程序已在运行（请先 stop）"), nil
+	key := serveKey(ctx)
+	req := adapter.ServeRequest{
+		Key:         key,
+		ProgramID:   programIDOf(ctx, spec.Dir),
+		TaskID:      taskIDOf(ctx),
+		Env:         ctx.RuntimeEnvironment(),
+		HostWorkDir: spec.Dir,
+		// —— local 分支：exec.Command 直启（不经 sh -c），与改造前逐字节一致 ——
+		Bin:     spec.Bin,
+		Args:    spec.Args,
+		Dir:     spec.Dir,
+		EnvList: spec.envList(),
+		// —— docker 分支：容器内 `sh -c`，路径全部由 EnvPath 产出（无宿主绝对路径）——
+		ContainerCommand: spec.command(),
+		// js 的 serve 是 HTTP 服务（examples/js-demo 监听 8080）：声明端口后
+		// 执行层会用 L2（宿主端口 HTTP 探活）而不是 L3（日志心跳）判定就绪。
+		Endpoint: adapter.ServeEndpointOf(a, ctx),
 	}
-	cmd, serr := startProcess(spec.Dir, spec.envList(), spec.Bin, spec.Args...)
+	// 同 key 二次 Start：先做一次快速判定（避免白白跑一遍就绪门禁）。
+	if a.serveOf(key) != nil {
+		return adapter.NewFailedResult(serveAlreadyRunning), nil
+	}
+	h, serr := adapter.StartServe(context.Background(), req)
 	if serr != nil {
 		return adapter.NewFailedResult("启动失败: " + serr.Error()), nil
 	}
-	a.proc = cmd
+	// 就绪门禁期间可能有并发 Start 抢先登记同 key：后到者让位并回收自己的句柄，
+	// 保证「一个 key 只有一个存活服务」。
+	a.mu.Lock()
+	if a.serves == nil {
+		a.serves = make(map[string]*adapter.ServeHandle)
+	}
+	if existing := a.serves[key]; existing != nil {
+		a.mu.Unlock()
+		_ = adapter.StopServe(context.Background(), h, 0)
+		return adapter.NewFailedResult(serveAlreadyRunning), nil
+	}
+	a.serves[key] = h
+	a.mu.Unlock()
+
+	data := adapter.ServeResultData(h)
+	// 保留既有键（command / entry），前端与实验记录已依赖，不因容器化而改变语义。
+	data["command"] = spec.command()
+	data["entry"] = relTo(spec.Dir, spec.Entry)
 	return &adapter.Result{
-		Status:    adapter.StatusSuccess,
-		ProcessID: cmd.Process.Pid,
+		Status: adapter.StatusSuccess,
+		// 容器模式恒为 0（ServeHandle.PID 已保证）；local 模式仍是宿主进程号。
+		ProcessID: h.PID,
 		Health:    adapter.HealthHealthy,
-		Data:      map[string]interface{}{"command": spec.command(), "entry": relTo(spec.Dir, spec.Entry)},
+		Data:      data,
 	}, nil
 }
 
-// Stop 停止常驻目标程序（含进程组内的 cluster worker 子进程）。
+// Stop 停止常驻目标程序（local 整组终止；docker `stop` + `rm -f`）。
+//
+// 幂等：未启动 / key 不匹配时返回成功。
 func (a *Adapter) Stop(ctx *adapter.Context) (*adapter.Result, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.proc == nil {
-		return adapter.NewSuccessResult(), nil
+	stops := make([]*adapter.ServeHandle, 0, len(a.serves))
+	if key := serveKey(ctx); key != "" {
+		if h := a.serves[key]; h != nil {
+			stops = append(stops, h)
+			delete(a.serves, key)
+		}
+	} else {
+		// 未指明 workDir：按「全部停止」处理（清理语义，兼容无 ctx 的兜底调用）。
+		for k, h := range a.serves {
+			stops = append(stops, h)
+			delete(a.serves, k)
+		}
 	}
-	if err := terminateProcess(a.proc); err != nil {
-		return adapter.NewFailedResult("停止失败: " + err.Error()), nil
+	a.mu.Unlock()
+
+	for _, h := range stops {
+		if err := adapter.StopServe(context.Background(), h, 0); err != nil {
+			return adapter.NewFailedResult("停止失败: " + err.Error()), nil
+		}
 	}
-	a.proc = nil
 	return adapter.NewSuccessResult(), nil
 }
 
-// HealthCheck 检查常驻目标程序状态。
+// HealthCheck 检查常驻目标程序状态（local 进程探活 / docker 三级探活）。
 func (a *Adapter) HealthCheck(ctx *adapter.Context) (*adapter.Result, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.proc == nil || a.proc.Process == nil {
+	h := a.healthTarget(serveKey(ctx))
+	if h == nil {
 		return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthUnknown}, nil
 	}
-	// 信号 0 用于探测进程存活（不实际发送信号）。
-	if err := a.proc.Process.Signal(syscall.Signal(0)); err != nil {
-		return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthUnhealthy}, nil
+	health, detail := adapter.CheckServeHealth(context.Background(), h)
+	data := adapter.ServeResultData(h)
+	data["health_detail"] = detail
+	return &adapter.Result{Status: adapter.StatusSuccess, Health: health, Data: data}, nil
+}
+
+// ServeEndpoint 实现 adapter.ServeExposer：js 的 serve 是 HTTP 服务。
+//
+// 端口 8080 / 探活路径 /healthz 是 examples/js-demo 的既有约定（T5-3 已改为真 HTTP 服务，
+// `GET /healthz` 返回 {"status":"ok","workers":N}），容器命令因此**不需要**额外传 --port。
+func (a *Adapter) ServeEndpoint(ctx *adapter.Context) *adapter.ServeEndpoint {
+	return &adapter.ServeEndpoint{ContainerPort: serveContainerPort, Path: serveHealthPath}
+}
+
+// serveOf 返回指定 key 的 serve 句柄（无则 nil）。
+func (a *Adapter) serveOf(key string) *adapter.ServeHandle {
+	if key == "" {
+		return nil
 	}
-	return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthHealthy}, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.serves[key]
+}
+
+// healthTarget 定位 HealthCheck 要检查的句柄。
+//
+// key 为空（ctx 未声明 workDir）时：只有一个实例就用它，多个实例时返回 nil
+// （UNKNOWN）——宁可报告「不知道」也不要随便挑一个实例回答。
+func (a *Adapter) healthTarget(key string) *adapter.ServeHandle {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if key != "" {
+		return a.serves[key]
+	}
+	if len(a.serves) == 1 {
+		for _, h := range a.serves {
+			return h
+		}
+	}
+	return nil
 }
 
 // CollectMetrics 运行一次负载并采集指标（D03 §8 统一指标模型）。
@@ -265,12 +354,19 @@ func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, er
 	}, nil
 }
 
-// serve 模式在非本机执行环境下的拒绝文案（D3）。
+// serve 模式的端口约定与拒绝文案。
 const (
-	// serveDockerUnsupported 是 runtime=docker 时的拒绝原因。
-	serveDockerUnsupported = "serve 模式暂不支持 docker 运行时环境（需端口映射与容器生命周期管理，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local"
+	// serveContainerPort 是 js serve 在**容器内**监听的端口（examples/js-demo 的约定）。
+	serveContainerPort = 8080
+	// serveHealthPath 是 serve 的探活路径（L2 HTTP 探活命中它即视为就绪）。
+	serveHealthPath = "/healthz"
 	// serveRemoteUnsupported 是 runtime=remote 时的拒绝原因。
-	serveRemoteUnsupported = "serve 模式暂不支持 remote 运行时环境（需远端端口映射与进程托管，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local"
+	// docker 已由统一启动器支持（容器内跑 + 端口发布），不再拒绝。
+	serveRemoteUnsupported = "serve 模式暂不支持 remote 运行时环境（需远端端口映射与进程托管，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local/docker"
+	// serveAlreadyRunning 是同一 key 二次 Start 的固定提示。
+	serveAlreadyRunning = "目标程序已在运行（请先 stop）"
+	// serveTaskIDKey 是 Configuration 里可选的 task 标识键（只进容器标签，不进参数模型）。
+	serveTaskIDKey = "task_id"
 )
 
 // hostNodeRequired 报告本次执行是否依赖「宿主 Node 工具链」。
@@ -283,17 +379,52 @@ func hostNodeRequired(ctx *adapter.Context) bool {
 
 // serveRejection 返回 serve 模式下必须拒绝的原因（空串表示可以继续）。
 //
-// 判据与门禁一致：执行环境不再依赖宿主工具链（docker / remote）时，serve 就无法
-// 用宿主进程表达，必须显式拒绝。
+// 只剩 remote 一条：docker 的 serve 现在由 adapter.StartServe 在容器里执行
+// （端口发布 + 就绪门禁 + 生命周期），local 一直是宿主进程。
 func serveRejection(ctx *adapter.Context) string {
-	env := ctx.RuntimeEnvironment()
-	if env == nil || adapter.HostToolchainRequired(env) {
-		return ""
-	}
-	if env.Kind == adapter.EnvRemote {
+	if env := ctx.RuntimeEnvironment(); env != nil && env.Kind == adapter.EnvRemote {
 		return serveRemoteUnsupported
 	}
-	return serveDockerUnsupported
+	return ""
+}
+
+// serveKey 返回多实例句柄键：programID|abs(workDir)；ctx 未声明 workDir 时返回空串（泛指）。
+//
+// 为什么带上 programID：同一台机器上可能有多个程序共享同一个 workDir（如单仓库多入口），
+// 只用 workDir 会互相顶掉对方的句柄。
+func serveKey(ctx *adapter.Context) string {
+	workDir := strings.TrimSpace(adapter.ContractWorkDir(ctx))
+	if workDir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(workDir); err == nil {
+		workDir = abs
+	}
+	return programIDOf(ctx, workDir) + "|" + workDir
+}
+
+// programIDOf 返回用于容器名与标签的程序标识（ctx.ProgramID 为空时退化为目录名）。
+func programIDOf(ctx *adapter.Context, workDir string) string {
+	if ctx != nil {
+		if id := strings.TrimSpace(ctx.ProgramID); id != "" {
+			return id
+		}
+	}
+	base := filepath.Base(strings.TrimSpace(workDir))
+	if base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return base
+}
+
+// taskIDOf 返回可选的 task 标识（供容器标签按任务回收；未提供返回空串）。
+//
+// Context 目前没有 TaskID 字段，因此从 Configuration 的 "task_id" 约定键读取。
+func taskIDOf(ctx *adapter.Context) string {
+	if ctx == nil || ctx.Configuration == nil {
+		return ""
+	}
+	return configString(ctx, serveTaskIDKey)
 }
 
 // buildSystemOf 返回工程使用的构建体系描述。

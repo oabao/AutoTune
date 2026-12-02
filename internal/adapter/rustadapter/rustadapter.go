@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"rsi-platform/internal/adapter"
@@ -40,13 +38,16 @@ var (
 // programTimeoutSeconds 是运行被测程序的超时（秒）。
 var programTimeoutSeconds = int(programTimeout / time.Second)
 
-// serveUnsupportedInContainer 是 serve（长驻服务）模式遇到容器运行时环境的固定提示。
-//
-// 容器内起长驻服务需要端口映射、健康探活与容器生命周期管理，本轮执行层尚未覆盖。
-// 关键取舍：既不静默在宿主执行（会产出「看起来成功但与被测环境无关」的假数据），
-// 也不半实现一套容器 serve（端口/生命周期语义容易与真实部署不一致），
-// 而是显式拒绝并给出两条明确出路。
-const serveUnsupportedInContainer = "serve 模式暂不支持 docker 运行时环境（需端口映射与容器生命周期管理，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local"
+// serve 模式的拒绝文案与句柄键约定。
+const (
+	// serveRemoteUnsupported 是 runtime=remote 时的拒绝原因。
+	// docker 由统一启动器在容器内执行（端口发布 + 就绪门禁 + 生命周期），不再拒绝。
+	serveRemoteUnsupported = "serve 模式暂不支持 remote 运行时环境（需远端端口映射与进程托管，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local/docker"
+	// serveAlreadyRunning 是同一 key 二次 Start 的固定提示。
+	serveAlreadyRunning = "目标程序已在运行（请先 stop）"
+	// serveTaskIDKey 是 Configuration 里可选的 task 标识键（只进容器标签，不进参数模型）。
+	serveTaskIDKey = "task_id"
+)
 
 // Adapter 是 Rust Language Adapter。
 type Adapter struct {
@@ -57,8 +58,10 @@ type Adapter struct {
 	// limits 是沙箱限制（每次运行按运行目录重建沙箱时复用）。
 	limits sandbox.Limits
 
-	mu  sync.Mutex
-	cmd *exec.Cmd // serve 模式下启动的目标进程
+	mu sync.Mutex
+	// serves 是已启动的 serve 句柄（键 = serveKey(ctx)，支持多程序并行 serve）。
+	// 句柄生命周期完全由 adapter.StartServe / StopServe 管理。
+	serves map[string]*adapter.ServeHandle
 
 	// snapshot 保存 ApplyConfiguration 之前的配置，供 RollbackConfig 回滚。
 	// snapshotValid 区分「从未快照」与「快照本身是空配置」两种情形。
@@ -312,72 +315,199 @@ func (a *Adapter) restoreConfiguration(ctx *adapter.Context) {
 
 // Start 启动目标程序（serve 模式）。
 //
-// 环境约束（D3）：serve 需要端口映射与容器生命周期管理，执行层本轮未覆盖，
-// 因此运行时环境为 docker 时显式拒绝 —— 绝不能在宿主静默执行（会产出假数据）。
+// 生命周期一律委托 adapter.StartServe：
+//   - local  → 宿主进程组（与改造前逐字节一致）；
+//   - docker → serve 容器（命令里只出现相对 work_dir 的容器内路径，且恒带 --init 让
+//     PID1 转发 SIGTERM，`docker stop` 才不会退化成 5s 后 SIGKILL）。
+//
+// rust-demo 是心跳型程序（无监听端口），因此**不实现** ServeExposer、Endpoint 为 nil：
+// 就绪门禁走 L3（容器日志心跳），而不是 L2（HTTP 探活）。
 func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
-	if env := runtimeEnvOf(ctx); adapter.NeedsContainerPaths(env) {
-		return adapter.NewFailedResult(serveUnsupportedInContainer), nil
+	if reason := serveRejection(ctx); reason != "" {
+		return adapter.NewFailedResult(reason), nil
 	}
 	// 运行计划可能在锁外触发按需构建（会改写 Cargo.toml 并申请 tomlMu），
-	// 因此必须先解析计划、再取 cmd 锁，避免同一把锁的重入死锁。
+	// 因此必须先解析计划、再取 serve 句柄锁，避免同一把锁的重入死锁。
 	plan, err := a.resolveRunPlan(ctx, "serve")
 	if err != nil {
 		return adapter.NewFailedResult(err.Error()), nil
 	}
 
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	cmd := exec.Command(plan.program, plan.args...)
-	cmd.Dir = plan.dir
-	cmd.Env = plan.env
-	cmd.WaitDelay = 500 * time.Millisecond
-	// 独立进程组：Stop 时可整组清理，避免被测程序派生的子进程残留（D04 §7.2）。
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		return adapter.NewFailedResult("启动失败: " + err.Error()), nil
+	key := serveKey(ctx)
+	req := adapter.ServeRequest{
+		Key:         key,
+		ProgramID:   programIDOf(ctx, plan.dir),
+		TaskID:      taskIDOf(ctx),
+		Env:         runtimeEnvOf(ctx),
+		HostWorkDir: plan.dir,
+		// —— local 分支：exec.Command 直启 + 独立进程组 ——
+		Bin:     plan.program,
+		Args:    plan.args,
+		Dir:     plan.dir,
+		EnvList: plan.env,
+		// —— docker 分支：容器内 sh -c。plan.program 已由 MustEnvPath 改写为
+		// ./target/release/xxx 形式；调优变量（RAYON_*/TOKIO_*/MALLOC_*）以 KEY=VALUE
+		// 前缀内联，与 execPlan 的容器分支完全同一套拼法（同一配置产出同一命令）。
+		ContainerCommand: rustContainerCommand(ctx, plan),
+		// rust-demo 无监听端口：Endpoint 留 nil，靠日志心跳判就绪。
+		Endpoint: nil,
 	}
-	a.cmd = cmd
+	if a.serveOf(key) != nil {
+		return adapter.NewFailedResult(serveAlreadyRunning), nil
+	}
+	h, serr := adapter.StartServe(context.Background(), req)
+	if serr != nil {
+		return adapter.NewFailedResult("启动失败: " + serr.Error()), nil
+	}
+	a.mu.Lock()
+	if a.serves == nil {
+		a.serves = make(map[string]*adapter.ServeHandle)
+	}
+	if existing := a.serves[key]; existing != nil {
+		a.mu.Unlock()
+		_ = adapter.StopServe(context.Background(), h, 0)
+		return adapter.NewFailedResult(serveAlreadyRunning), nil
+	}
+	a.serves[key] = h
+	a.mu.Unlock()
+
+	data := adapter.ServeResultData(h)
+	data["program"] = plan.program
+	data["args"] = plan.args
+	data["dir"] = plan.dir
 	return &adapter.Result{
-		Status:    adapter.StatusSuccess,
-		ProcessID: cmd.Process.Pid,
+		Status: adapter.StatusSuccess,
+		// 容器模式恒为 0（ServeHandle.PID 已保证）；local 模式是宿主进程号。
+		ProcessID: h.PID,
 		Health:    adapter.HealthHealthy,
-		Data: map[string]interface{}{
-			"program": plan.program,
-			"args":    plan.args,
-			"dir":     plan.dir,
-		},
+		Data:      data,
 	}, nil
 }
 
-// Stop 停止目标程序（幂等：未启动或已退出时返回成功）。
+// Stop 停止目标程序（幂等：未启动或 key 不匹配时返回成功）。
 func (a *Adapter) Stop(ctx *adapter.Context) (*adapter.Result, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cmd == nil || a.cmd.Process == nil {
-		return adapter.NewSuccessResult(), nil
+	stops := make([]*adapter.ServeHandle, 0, len(a.serves))
+	if key := serveKey(ctx); key != "" {
+		if h := a.serves[key]; h != nil {
+			stops = append(stops, h)
+			delete(a.serves, key)
+		}
+	} else {
+		// 未指明 workDir：按「全部停止」处理（清理语义，兼容无 ctx 的兜底调用）。
+		for k, h := range a.serves {
+			stops = append(stops, h)
+			delete(a.serves, k)
+		}
 	}
-	// 整组终止：serve 模式下被测程序可能派生工作进程。
-	_ = syscall.Kill(-a.cmd.Process.Pid, syscall.SIGKILL)
-	if err := a.cmd.Process.Kill(); err != nil && !strings.Contains(err.Error(), "process already finished") {
-		a.cmd = nil
-		return adapter.NewFailedResult("停止失败: " + err.Error()), nil
+	a.mu.Unlock()
+
+	for _, h := range stops {
+		if err := adapter.StopServe(context.Background(), h, 0); err != nil {
+			return adapter.NewFailedResult("停止失败: " + err.Error()), nil
+		}
 	}
-	_ = a.cmd.Wait()
-	a.cmd = nil
 	return adapter.NewSuccessResult(), nil
 }
 
-// HealthCheck 检查目标程序状态（signal 0 探活）。
+// HealthCheck 检查目标程序状态（local 进程探活 / docker 三级探活）。
 func (a *Adapter) HealthCheck(ctx *adapter.Context) (*adapter.Result, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cmd == nil || a.cmd.Process == nil {
+	h := a.healthTarget(serveKey(ctx))
+	if h == nil {
 		return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthUnknown}, nil
 	}
-	if err := a.cmd.Process.Signal(syscall.Signal(0)); err != nil {
-		return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthUnhealthy}, nil
+	health, detail := adapter.CheckServeHealth(context.Background(), h)
+	data := adapter.ServeResultData(h)
+	data["health_detail"] = detail
+	return &adapter.Result{Status: adapter.StatusSuccess, Health: health, Data: data}, nil
+}
+
+// serveOf 返回指定 key 的 serve 句柄（无则 nil）。
+func (a *Adapter) serveOf(key string) *adapter.ServeHandle {
+	if key == "" {
+		return nil
 	}
-	return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthHealthy}, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.serves[key]
+}
+
+// healthTarget 定位 HealthCheck 要检查的句柄（key 为空且多实例时返回 nil = UNKNOWN）。
+func (a *Adapter) healthTarget(key string) *adapter.ServeHandle {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if key != "" {
+		return a.serves[key]
+	}
+	if len(a.serves) == 1 {
+		for _, h := range a.serves {
+			return h
+		}
+	}
+	return nil
+}
+
+// rustContainerCommand 拼出容器内执行的命令：调优变量前缀 + program + args。
+//
+// 只注入 runtimeEnvironment(cfg) 产出的 KEY=VALUE（RAYON_*/TOKIO_*/MALLOC_* 等），
+// **绝不**把宿主 os.Environ() 带进容器（宿主路径、代理、凭证都可能在容器内失效或泄漏）。
+func rustContainerCommand(ctx *adapter.Context, plan *runPlan) string {
+	if plan == nil {
+		return ""
+	}
+	return buildEnvPrefix(runtimeEnvironment(configOf(ctx)),
+		append([]string{plan.program}, plan.args...))
+}
+
+// serveRejection 返回 serve 模式下必须拒绝的原因（空串表示可以继续）。
+//
+// 只剩 remote 一条：docker 的 serve 现在由 adapter.StartServe 在容器里执行。
+// 这里保留一条明确的中文提示（而不是依赖执行层的 ErrRemoteUnsupported 英文哨兵），
+// 让用户在适配器层就能看到「render 环境不支持」的可操作说明。
+func serveRejection(ctx *adapter.Context) string {
+	if env := runtimeEnvOf(ctx); env != nil && env.Kind == adapter.EnvRemote {
+		return serveRemoteUnsupported
+	}
+	return ""
+}
+
+// serveKey 返回多实例句柄键：programID|abs(workDir)；ctx 未声明 workDir 时返回空串（泛指）。
+func serveKey(ctx *adapter.Context) string {
+	workDir := strings.TrimSpace(adapter.ContractWorkDir(ctx))
+	if workDir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(workDir); err == nil {
+		workDir = abs
+	}
+	return programIDOf(ctx, workDir) + "|" + workDir
+}
+
+// programIDOf 返回用于容器名与标签的程序标识（ctx.ProgramID 为空时退化为目录名）。
+func programIDOf(ctx *adapter.Context, workDir string) string {
+	if ctx != nil {
+		if id := strings.TrimSpace(ctx.ProgramID); id != "" {
+			return id
+		}
+	}
+	base := filepath.Base(strings.TrimSpace(workDir))
+	if base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return base
+}
+
+// taskIDOf 返回可选的 task 标识（供容器标签按任务回收；未提供返回空串）。
+func taskIDOf(ctx *adapter.Context) string {
+	if ctx == nil || ctx.Configuration == nil {
+		return ""
+	}
+	if v, ok := ctx.Configuration[serveTaskIDKey]; ok {
+		if s, ok := v.(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
 }
 
 // CollectMetrics 运行目标程序单次负载并采集 CPU、内存与业务指标。

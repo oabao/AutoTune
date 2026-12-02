@@ -20,31 +20,35 @@
 package phpadapter
 
 import (
-	"fmt"
+	"context"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 
 	"rsi-platform/internal/adapter"
 )
 
-// 编译期断言：本适配器实现 Adapter 与 SourceOptimizationAdapter 两个接口。
+// 编译期断言：本适配器实现 Adapter / SourceOptimizationAdapter / ServeExposer 三个接口。
 var (
 	_ adapter.Adapter                   = (*Adapter)(nil)
 	_ adapter.SourceOptimizationAdapter = (*Adapter)(nil)
+	_ adapter.ServeExposer              = (*Adapter)(nil)
 )
 
 // Adapter 是 PHP Language Adapter。
 type Adapter struct {
 	manifest *adapter.Manifest
 
-	mu   sync.Mutex
-	proc *exec.Cmd // Start 启动的常驻服务进程（内置服务器 / php-fpm）
-	// tempFiles 是随常驻进程生命周期存在的临时文件（php-fpm pool 配置）。
-	tempFiles []string
+	mu sync.Mutex
+	// serves 是已启动的 serve 句柄（键 = serveKey(ctx)，支持多程序并行 serve）。
+	// 句柄生命周期完全由 adapter.StartServe / StopServe 管理（local 进程 / docker 容器）。
+	serves map[string]*adapter.ServeHandle
+	// serveTempFiles 是「按 serve 键」登记的临时文件（php-fpm pool 配置），
+	// 随对应句柄的 Stop 清理。按 key 分组是因为同一适配器可并行多个 serve，
+	// 用单个切片会让 A 的 Stop 删掉 B 的配置文件。
+	serveTempFiles map[string][]string
 
 	// snapshot 是 ApplyConfiguration 之前的内存配置快照（供 RollbackConfig 使用）。
 	snapshot    map[string]interface{}
@@ -234,8 +238,10 @@ func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) 
 
 // Start 启动常驻目标程序（内置 HTTP 服务器 / php-fpm）。
 //
-// 本轮只支持在本机启动：容器内的服务需要端口映射与容器生命周期管理（D3），
-// 未实现之前显式拒绝，而不是在宿主静默拉起一个与服务形态无关的进程产出假数据。
+// 生命周期一律委托 adapter.StartServe：
+//   - local  → 宿主进程组（与改造前逐字节一致）；
+//   - docker → serve 容器（`php -S 0.0.0.0:<port>` 或 `php-fpm -F -y /rsi/fpm/pool.conf`；
+//     pool 配置以只读卷挂进容器，命令里绝不出现宿主路径）。
 func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
 	if reason := serveRejection(ctx); reason != "" {
 		return adapter.NewFailedResult(reason), nil
@@ -244,65 +250,204 @@ func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
 	if err != nil {
 		return adapter.NewFailedResult(err.Error()), nil
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.proc != nil && a.proc.Process != nil {
-		return adapter.NewFailedResult("目标程序已在运行（请先 stop）"), nil
+	mode := serveModeOf(ctx)
+	key := serveKey(ctx)
+	req := adapter.ServeRequest{
+		Key:         key,
+		ProgramID:   programIDOf(ctx, spec.Dir),
+		TaskID:      taskIDOf(ctx),
+		Env:         ctx.RuntimeEnvironment(),
+		HostWorkDir: spec.Dir,
+		// —— local 分支：exec.Command 直启 + 独立进程组 ——
+		Bin:     spec.Bin,
+		Args:    spec.Args,
+		Dir:     spec.Dir,
+		EnvList: spec.envList(),
+		// —— docker 分支：容器内 sh -c（入口/docroot/router 均为容器内相对路径）——
+		ContainerCommand: spec.command(),
+		Endpoint:         adapter.ServeEndpointOf(a, ctx),
+		// php-fpm 的 pool 配置：容器服务时以只读方式挂载（local 时为空）。
+		ExtraMounts: spec.ExtraMounts,
 	}
-	cmd, serr := startProcess(spec.Dir, spec.envList(), spec.Bin, spec.Args...)
+	if a.serveOf(key) != nil {
+		cleanupTempFiles(spec.TempFiles)
+		return adapter.NewFailedResult(serveAlreadyRunning), nil
+	}
+	h, serr := adapter.StartServe(context.Background(), req)
 	if serr != nil {
 		cleanupTempFiles(spec.TempFiles)
 		return adapter.NewFailedResult("启动失败: " + serr.Error()), nil
 	}
-	a.proc = cmd
-	a.tempFiles = spec.TempFiles
-
-	mode := serveModeOf(ctx)
-	data := map[string]interface{}{
-		"command":    spec.command(),
-		"entry":      relTo(spec.Dir, spec.Entry),
-		"serve_mode": mode,
+	a.mu.Lock()
+	if a.serves == nil {
+		a.serves = make(map[string]*adapter.ServeHandle)
 	}
+	if a.serveTempFiles == nil {
+		a.serveTempFiles = make(map[string][]string)
+	}
+	if existing := a.serves[key]; existing != nil {
+		a.mu.Unlock()
+		_ = adapter.StopServe(context.Background(), h, 0)
+		cleanupTempFiles(spec.TempFiles)
+		return adapter.NewFailedResult(serveAlreadyRunning), nil
+	}
+	a.serves[key] = h
+	a.serveTempFiles[key] = spec.TempFiles
+	a.mu.Unlock()
+
+	data := adapter.ServeResultData(h)
+	// 保留既有键（command / entry / ini_overrides），前端与实验记录已依赖。
+	data["command"] = spec.command()
+	data["entry"] = relTo(spec.Dir, spec.Entry)
+	// php 自己的 SAPI 形态（cli / builtin / fpm）改名到 php_serve_mode：
+	// serve_mode 已被执行层统一占用（local / docker），两者语义不同不能混用。
+	data["php_serve_mode"] = mode
 	if len(spec.IniOverrides) > 0 {
 		data["ini_overrides"] = spec.IniOverrides
 	}
 	if mode == serveModeBuiltin || mode == serveModeFPM {
-		data["listen"] = fmt.Sprintf("127.0.0.1:%d", listenPort(ctx))
+		data["listen"] = adapter.ContainerListenAddr(ctx.RuntimeEnvironment(), listenPort(ctx))
 	}
 	return &adapter.Result{
-		Status:    adapter.StatusSuccess,
-		ProcessID: cmd.Process.Pid,
+		Status: adapter.StatusSuccess,
+		// 容器模式恒为 0（ServeHandle.PID 已保证）；local 模式是宿主进程号。
+		ProcessID: h.PID,
 		Health:    adapter.HealthHealthy,
 		Data:      data,
 	}, nil
 }
 
 // Stop 停止常驻目标程序（含进程组内的 php-fpm worker 子进程）并清理临时文件。
+//
+// 幂等：未启动 / key 不匹配时返回成功。
 func (a *Adapter) Stop(ctx *adapter.Context) (*adapter.Result, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	err := terminateProcess(a.proc)
-	cleanupTempFiles(a.tempFiles)
-	a.proc = nil
-	a.tempFiles = nil
-	if err != nil {
-		return adapter.NewFailedResult("停止失败: " + err.Error()), nil
+	stops := make([]*adapter.ServeHandle, 0, len(a.serves))
+	tempFiles := make([]string, 0, 4)
+	if key := serveKey(ctx); key != "" {
+		if h := a.serves[key]; h != nil {
+			stops = append(stops, h)
+			delete(a.serves, key)
+			tempFiles = append(tempFiles, a.serveTempFiles[key]...)
+			delete(a.serveTempFiles, key)
+		}
+	} else {
+		// 未指明 workDir：按「全部停止」处理（清理语义，兼容无 ctx 的兜底调用）。
+		for k, h := range a.serves {
+			stops = append(stops, h)
+			delete(a.serves, k)
+			tempFiles = append(tempFiles, a.serveTempFiles[k]...)
+			delete(a.serveTempFiles, k)
+		}
+	}
+	a.mu.Unlock()
+
+	var stopErr error
+	for _, h := range stops {
+		if err := adapter.StopServe(context.Background(), h, 0); err != nil && stopErr == nil {
+			stopErr = err
+		}
+	}
+	// 临时文件（pool 配置）无论 stop 成败都要清理：残留文件比残留进程危害小。
+	cleanupTempFiles(tempFiles)
+	if stopErr != nil {
+		return adapter.NewFailedResult("停止失败: " + stopErr.Error()), nil
 	}
 	return adapter.NewSuccessResult(), nil
 }
 
-// HealthCheck 检查常驻目标程序状态。
+// HealthCheck 检查常驻目标程序状态（local 进程探活 / docker 三级探活）。
 func (a *Adapter) HealthCheck(ctx *adapter.Context) (*adapter.Result, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.proc == nil || a.proc.Process == nil {
+	h := a.healthTarget(serveKey(ctx))
+	if h == nil {
 		return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthUnknown}, nil
 	}
-	// 信号 0 用于探测进程存活（不实际发送信号）。
-	if err := a.proc.Process.Signal(syscall.Signal(0)); err != nil {
-		return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthUnhealthy}, nil
+	health, detail := adapter.CheckServeHealth(context.Background(), h)
+	data := adapter.ServeResultData(h)
+	data["health_detail"] = detail
+	return &adapter.Result{Status: adapter.StatusSuccess, Health: health, Data: data}, nil
+}
+
+// ServeEndpoint 实现 adapter.ServeExposer：PHP 内置服务器 / php-fpm 都监听 listen_port。
+//
+// 探活路径取 "/"：内置服务器对 "/" 默认映射到 index.php，fpm 前面没有 web server 时
+// 也由 SAPI 直接响应根路径，两者都能在就绪前给出 2xx/3xx（或明确非 2xx 的失败详情）。
+func (a *Adapter) ServeEndpoint(ctx *adapter.Context) *adapter.ServeEndpoint {
+	return &adapter.ServeEndpoint{ContainerPort: listenPort(ctx), Path: "/"}
+}
+
+// serveOf 返回指定 key 的 serve 句柄（无则 nil）。
+func (a *Adapter) serveOf(key string) *adapter.ServeHandle {
+	if key == "" {
+		return nil
 	}
-	return &adapter.Result{Status: adapter.StatusSuccess, Health: adapter.HealthHealthy}, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.serves[key]
+}
+
+// healthTarget 定位 HealthCheck 要检查的句柄（key 为空且多实例时返回 nil = UNKNOWN）。
+func (a *Adapter) healthTarget(key string) *adapter.ServeHandle {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if key != "" {
+		return a.serves[key]
+	}
+	if len(a.serves) == 1 {
+		for _, h := range a.serves {
+			return h
+		}
+	}
+	return nil
+}
+
+// serveRejection 返回 serve 模式下必须拒绝的原因（空串表示可以继续）。
+//
+// 只剩 remote 一条：docker 的 serve 现在由 adapter.StartServe 在容器里执行。
+func serveRejection(ctx *adapter.Context) string {
+	if env := ctx.RuntimeEnvironment(); env != nil && env.Kind == adapter.EnvRemote {
+		return serveRemoteUnsupported
+	}
+	return ""
+}
+
+// serveKey 返回多实例句柄键：programID|abs(workDir)；ctx 未声明 workDir 时返回空串（泛指）。
+func serveKey(ctx *adapter.Context) string {
+	workDir := strings.TrimSpace(adapter.ContractWorkDir(ctx))
+	if workDir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(workDir); err == nil {
+		workDir = abs
+	}
+	return programIDOf(ctx, workDir) + "|" + workDir
+}
+
+// programIDOf 返回用于容器名与标签的程序标识（ctx.ProgramID 为空时退化为目录名）。
+func programIDOf(ctx *adapter.Context, workDir string) string {
+	if ctx != nil {
+		if id := strings.TrimSpace(ctx.ProgramID); id != "" {
+			return id
+		}
+	}
+	base := filepath.Base(strings.TrimSpace(workDir))
+	if base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return base
+}
+
+// taskIDOf 返回可选的 task 标识（供容器标签按任务回收；未提供返回空串）。
+func taskIDOf(ctx *adapter.Context) string {
+	if ctx == nil || ctx.Configuration == nil {
+		return ""
+	}
+	if v, ok := ctx.Configuration[serveTaskIDKey]; ok {
+		if s, ok := v.(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
 }
 
 // CollectMetrics 运行一次负载并采集指标（D03 §8 统一指标模型）。
@@ -354,12 +499,15 @@ func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, er
 	}, nil
 }
 
-// serve 模式在非本机执行环境下的拒绝文案（D3）。
+// serve 模式的拒绝文案与句柄键约定。
 const (
-	// serveDockerUnsupported 是 runtime=docker 时的拒绝原因。
-	serveDockerUnsupported = "serve 模式暂不支持 docker 运行时环境（需端口映射与容器生命周期管理，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local"
 	// serveRemoteUnsupported 是 runtime=remote 时的拒绝原因。
-	serveRemoteUnsupported = "serve 模式暂不支持 remote 运行时环境（需远端端口映射与进程托管，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local"
+	// docker 由统一启动器在容器内执行（端口发布 + 就绪门禁 + 生命周期），不再拒绝。
+	serveRemoteUnsupported = "serve 模式暂不支持 remote 运行时环境（需远端端口映射与进程托管，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local/docker"
+	// serveAlreadyRunning 是同一 key 二次 Start 的固定提示。
+	serveAlreadyRunning = "目标程序已在运行（请先 stop）"
+	// serveTaskIDKey 是 Configuration 里可选的 task 标识键（只进容器标签，不进参数模型）。
+	serveTaskIDKey = "task_id"
 )
 
 // hostPHPRequired 报告本次执行是否依赖「宿主 PHP 工具链」。
@@ -368,21 +516,6 @@ const (
 // build=local 时，composer install / php -l 仍然跑在宿主上，缺 php 则整条链路走不通。
 func hostPHPRequired(ctx *adapter.Context) bool {
 	return adapter.HostToolchainRequired(ctx.RuntimeEnvironment()) || adapter.HostToolchainRequired(ctx.BuildEnvironment())
-}
-
-// serveRejection 返回 serve 模式下必须拒绝的原因（空串表示可以继续）。
-//
-// 判据与门禁一致：执行环境不再依赖宿主工具链（docker / remote）时，serve 无法用
-// 宿主进程表达，必须显式拒绝。
-func serveRejection(ctx *adapter.Context) string {
-	env := ctx.RuntimeEnvironment()
-	if env == nil || adapter.HostToolchainRequired(env) {
-		return ""
-	}
-	if env.Kind == adapter.EnvRemote {
-		return serveRemoteUnsupported
-	}
-	return serveDockerUnsupported
 }
 
 // buildSystemOf 返回工程使用的构建体系描述。
