@@ -304,6 +304,12 @@ func main() {
 	strategies := meta.NewRegistry()
 	runner := controlplane.NewRunner(reg, gw, persister, strategies)
 
+	// 检查点存储（断点续跑）：每轮结束把迭代状态落库，进程重启后可从上一轮继续。
+	// 未接线数据库时保持 nil —— 执行器行为与未引入检查点前完全一致（不落库、不恢复）。
+	if repo != nil {
+		runner.SetCheckpointStore(controlplane.NewCheckpointStore(repo))
+	}
+
 	// 启动恢复：执行器在进程内，重启后遗留的「运行中」任务不可能自愈，
 	// 统一标记为 INTERRUPTED（并写中断原因），避免前端永久显示「运行中」。
 	// 失败仅告警、不阻断启动；用户可对中断任务手动重跑。
@@ -1247,6 +1253,11 @@ func main() {
 	// 不影响其它任务。大屏从「N 个任务 = N 条长连接」降到 1 条（HTTP/1.1 同域并发仅 6 条）。
 	// 原有单任务端点 /optimization/tasks/:id/events 保持不变（任务详情页仍在用）。
 	controlplane.NewAggregateEventHandler(runner).Register(api)
+
+	// 检查点与断点续跑：
+	//   POST /api/v1/tasks/:id/resume      → 从最新检查点续跑（返回 resumed_from_round / evals_restored）
+	//   GET  /api/v1/tasks/:id/checkpoints → 列出检查点（round / created_at / evals 数）
+	controlplane.NewCheckpointHandler(runner, repo).Register(api)
 
 	// 监听地址可用 RSI_WEB_ADDR 覆盖（默认 :8088）。
 	// 为什么需要：本机/CI 上常已有实例占用 8088，能用环境变量另起一个实例做验证

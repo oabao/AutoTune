@@ -178,6 +178,11 @@ type Task struct {
 	Candidates  []Candidate        `json:"candidates,omitempty"`
 	Experiments []Experiment       `json:"experiments,omitempty"`
 	Events      []AgentEvent       `json:"events,omitempty"`
+
+	// ResumedFromRound / EvalsRestored 仅在「从检查点续跑」的任务上有值：
+	// 该任务从第 ResumedFromRound 轮之后继续，恢复了 EvalsRestored 个候选结果。
+	ResumedFromRound int `json:"resumed_from_round,omitempty"`
+	EvalsRestored    int `json:"evals_restored,omitempty"`
 }
 
 // CreateTaskRequest 是创建任务的请求体。
