@@ -69,8 +69,9 @@ func (d *loadgenDriver) BuildLoadPlan(ctx *adapter.Context, spec adapter.LoadSpe
 		return &adapter.LoadPlan{Command: d.badCommand, Protocol: adapter.LoadProtocolV1}, nil
 	}
 	concurrency := spec.Concurrency
-	// 用例参数经 LoadSpec.Params 原样到达驱动（平台不解释它们的语义）；
-	// 读不到时回退 ctx.Environment —— 兼容「参数放在执行环境变量里」的老写法。
+	// 用例参数经 LoadSpec.Params 原样到达驱动（平台不解释它们的语义）。
+	// ★ 回退 ctx.Environment 仅为兼容「参数放在执行环境变量里」的旧调用；
+	//   新代码必须用 LoadSpec.Params（Environment 会污染被测进程的真实环境变量）。
 	raw := strings.TrimSpace(spec.Params["concurrency"])
 	if raw == "" && ctx != nil {
 		raw = strings.TrimSpace(ctx.Environment["concurrency"])
@@ -679,10 +680,15 @@ func TestRunServePassesRawConcurrencyToDriver(t *testing.T) {
 func TestRunServeTreatsClampedConcurrencyAsNoteNotMetric(t *testing.T) {
 	prepareRealLoadgen(t)
 	const rawConcurrency = 9000
+	// 除了真实的并发收敛留痕，再杜撰一个「未来可能出现的」执行事实键：
+	// 断言机制对**任意** plan.Extra 键都成立，而不是只认一个写死的名字。
 	driver := &loadgenDriver{
 		probePath: "/",
 		loadPath:  "/",
-		planExtra: map[string]float64{adapter.LoadExtraConcurrencyClampedFrom: rawConcurrency},
+		planExtra: map[string]float64{
+			adapter.LoadExtraConcurrencyClampedFrom: rawConcurrency,
+			"timeout_derived_seconds":               54,
+		},
 	}
 	srv := deterministicServer(t)
 	workDir := t.TempDir()
@@ -693,9 +699,14 @@ func TestRunServeTreatsClampedConcurrencyAsNoteNotMetric(t *testing.T) {
 	if err != nil {
 		t.Fatalf("真跑 serve 评测失败: %v", err)
 	}
-	if _, ok := summary.Benchmark.Metrics[adapter.LoadExtraConcurrencyClampedFrom]; ok {
-		t.Fatalf("%q 是执行事实，不得作为指标产出，实际指标：%v",
-			adapter.LoadExtraConcurrencyClampedFrom, metricNames(summary.Benchmark.Metrics))
+	for _, factKey := range []string{adapter.LoadExtraConcurrencyClampedFrom, "timeout_derived_seconds"} {
+		if _, ok := summary.Benchmark.Metrics[factKey]; ok {
+			t.Fatalf("%q 是执行事实（来自 LoadPlan.Extra），不得作为指标产出，实际指标：%v",
+				factKey, metricNames(summary.Benchmark.Metrics))
+		}
+	}
+	if !hasDegraded(summary.Degraded, "timeout_derived_seconds") {
+		t.Fatalf("未知的执行事实应原样出现在提示里（不丢弃、不进指标表），实际：%v", summary.Degraded)
 	}
 	found := ""
 	for _, msg := range summary.Degraded {
@@ -757,6 +768,110 @@ func TestRunServeWithBuiltinHTTPLoadDriver(t *testing.T) {
 	}
 	t.Logf("内置驱动链路：windows=%d throughput=%.2f ops/s p99=%.3fms",
 		summary.Windows, result.Metrics[metricThroughput].Mean, result.Metrics["latency_p99_ms"].Mean)
+}
+
+// recordingDriver 是一个「记录命令」的代理驱动：内部委托给生产驱动（如内置 HTTP 驱动），
+// 同时把每次产出的命令与用例参数记下来。
+//
+// 为什么用代理而不是又写一个假驱动：本用例要证明的是「生产驱动的 Params → 命令」
+// 这条真实链路，代理不改变任何行为，只做观测。
+type recordingDriver struct {
+	inner    adapter.LoadDriver
+	commands []string
+	params   []map[string]string
+}
+
+func (r *recordingDriver) BuildLoadPlan(ctx *adapter.Context, spec adapter.LoadSpec) (*adapter.LoadPlan, error) {
+	r.params = append(r.params, copyStringMap(spec.Params))
+	plan, err := r.inner.BuildLoadPlan(ctx, spec)
+	if plan != nil {
+		r.commands = append(r.commands, plan.Command)
+	} else {
+		r.commands = append(r.commands, "")
+	}
+	return plan, err
+}
+
+func (r *recordingDriver) ProbePath(ctx *adapter.Context) string { return r.inner.ProbePath(ctx) }
+
+func (r *recordingDriver) VerifyProbe(ctx *adapter.Context, body []byte) error {
+	return r.inner.VerifyProbe(ctx, body)
+}
+
+// TestRunServeMatrixVariesLoadPerCaseThroughParams 是「矩阵 × serve」的端到端证明。
+//
+// 断言链：LoadCase.Params → LoadSpec.Params → 内置驱动识别 concurrency 键 →
+// 每个 case 的命令行 `-concurrency` 不同 → 两个 case 打的负载确实不同。
+// 若这条链断了（例如参数还塞在环境变量里、或通用驱动不认这些键），
+// 矩阵每个 case 会打出完全相同的负载，矩阵等于白跑。
+func TestRunServeMatrixVariesLoadPerCaseThroughParams(t *testing.T) {
+	prepareRealLoadgen(t)
+	srv := deterministicServer(t)
+	workDir := t.TempDir()
+	recorder := &recordingDriver{inner: adapter.NewHTTPLoadDriver(adapter.HTTPLoadOptions{
+		Method:          "GET",
+		Path:            "/",
+		DeclaredMetrics: []string{metricThroughput, "latency_p99_ms"},
+	})}
+	spec := baseServeSpec(workDir)
+	spec.Load.Concurrency = 2
+	spec.Matrix = &LoadMatrix{
+		Cases: []LoadCase{
+			{Name: "并发 2", Params: map[string]string{adapter.HTTPLoadParamConcurrency: "2"}, Weight: 1},
+			{Name: "并发 8", Params: map[string]string{adapter.HTTPLoadParamConcurrency: "8"}, Weight: 1},
+		},
+		Evaluation: EvalWeightedMean,
+	}
+	actx := &adapter.Context{ProgramID: "prog-1", WorkDir: workDir}
+
+	summary, err := NewServeEngine().RunServe(context.Background(), serveTestAdapter(recorder), actx, serveHandleFor(t, srv.URL), spec)
+	if err != nil {
+		t.Fatalf("矩阵 serve 评测失败: %v", err)
+	}
+	if summary.Matrix == nil || len(summary.Matrix.Cases) != 2 {
+		t.Fatalf("应有 2 个用例结果，实际 %+v", summary.Matrix)
+	}
+	if summary.Matrix.Failed != 0 {
+		t.Fatalf("不应有失败用例，实际 %d 个（首个失败原因：%s）", summary.Matrix.Failed, summary.Matrix.Cases[0].Error)
+	}
+
+	// 只看带用例参数的那几次调用（预热那次的 Params 为空）。
+	caseCommands := make(map[string]string, 2) // concurrency 取值 → 命令
+	for i, params := range recorder.params {
+		if len(params) == 0 {
+			continue
+		}
+		concurrency := params[adapter.HTTPLoadParamConcurrency]
+		if concurrency == "" {
+			t.Fatalf("第 %d 次调用的 Params 缺少 %s：%v", i+1, adapter.HTTPLoadParamConcurrency, params)
+		}
+		caseCommands[concurrency] = recorder.commands[i]
+	}
+	if len(caseCommands) != 2 {
+		t.Fatalf("应有 2 个不同并发度的用例命令，实际：%v", caseCommands)
+	}
+	if caseCommands["2"] == caseCommands["8"] {
+		t.Fatalf("两个 case 的压测命令不得相同（否则矩阵等于白跑）：%s", caseCommands["2"])
+	}
+	for concurrency, command := range caseCommands {
+		if !strings.Contains(command, "-concurrency "+concurrency) {
+			t.Fatalf("并发度 %s 的命令应带 -concurrency %s，实际：%s", concurrency, concurrency, command)
+		}
+	}
+	if mean := summary.Benchmark.Metrics[metricThroughput].Mean; mean <= 0 {
+		t.Fatalf("矩阵聚合的 throughput 应 > 0，实际 %v", mean)
+	}
+	t.Logf("矩阵 2-case 命令差异：\n  case[并发 2] = %s\n  case[并发 8] = %s", caseCommands["2"], caseCommands["8"])
+}
+
+// hasDegraded 报告 degraded 里是否有包含 substr 的条目。
+func hasDegraded(degraded []string, substr string) bool {
+	for _, msg := range degraded {
+		if strings.Contains(msg, substr) {
+			return true
+		}
+	}
+	return false
 }
 
 // metricNames 返回指标名集合（排序后再返回，便于断言信息可读）。

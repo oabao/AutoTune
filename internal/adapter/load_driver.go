@@ -93,8 +93,8 @@ type LoadSpec struct {
 	// 既丢失类型语义，又让「一个用例的参数」污染整个进程环境；更糟的是 Adapter 的
 	// 参数契约会与「环境变量」绑死，将来换传递方式就得破坏兼容。
 	//
-	// 消费方注意：内置 HTTP 驱动不消费 Params（它的参数全部来自 HTTPLoadOptions 与
-	// 上面的结构化字段）；Params 是给「需要自定义命令行」的 Adapter 驱动用的。
+	// 消费方注意：内置 HTTP 驱动只认 HTTPLoadParamConcurrency / HTTPLoadParamRequestRate
+	// 两个键（其余键忽略）；需要更多维度的 Adapter 应自己实现 LoadDriver 去翻译自己的键。
 	Params map[string]string
 }
 

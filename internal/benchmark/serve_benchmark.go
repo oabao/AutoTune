@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -531,9 +532,9 @@ func (e *Engine) sampleServeWindows(ctx context.Context, h *adapter.ServeHandle,
 		consecutive = 0
 
 		out.valid++
-		values, meta := loadWindowMetrics(load.report)
-		if meta.concurrencyClampedFrom > 0 {
-			out.degraded = appendDegraded(out.degraded, clampNote(meta.concurrencyClampedFrom))
+		values, meta := loadWindowMetrics(load.report, loadPlan.Extra)
+		for _, note := range meta.notes() {
+			out.degraded = appendDegraded(out.degraded, note)
 		}
 		mergeResourceSample(values, res, out)
 		for name, value := range values {
@@ -569,20 +570,70 @@ func windowFailureReason(load loadWindowOutcome) string {
 
 // windowMeta 是一个窗口里「关于本次执行的事实」，**不是**测量结果。
 //
-// 为什么要和指标分开：LoadReport.Extra 有两条来源——客户端上报的补充指标（真指标），
-// 以及 LoadPlan.Extra 由平台/驱动侧并入的执行事实（如并发被收敛）。前者该进 Metrics
-// 参与打分，后者进了 Metrics 就会变成一个「看起来像测量值」的假指标
-// （例如 concurrency_clamped_from=9000 会被展示成「某项指标 9000」）。
+// # 为什么必须结构分离，而不是按名字排除
+//
+// LoadReport.Extra 有两条来源：客户端上报的补充指标（真指标），以及 LoadPlan.Extra
+// 由 RunLoadWindow 的 mergePlanExtra 并入的执行事实。后者若进了 Metrics，就会变成
+// 「看起来像测量值」的假指标（concurrency_clamped_from=9000 会被展示成「某项指标 9000」，
+// 还能进 extractMeans、被人选进 Pareto 目标——而它与被测程序毫无关系）。
+//
+// 早先的实现只按名字排除 concurrency_clamped_from 一个键，那要求「以后每加一个执行事实
+// 键都必须记得同步维护排除表」——忘记一次就静默产出假指标。现在改成**结构保证**：
+// 凡是从 LoadPlan.Extra 来的键，**一律**归到这里，一个都不进指标表。
 type windowMeta struct {
-	// concurrencyClampedFrom 非 0 表示本次压测的并发度被驱动收敛，值为**原始**并发度。
-	concurrencyClampedFrom float64
+	// facts 是来自 LoadPlan.Extra 的执行事实（键 → 值）。
+	facts map[string]float64
+}
+
+// fact 读取一条执行事实。
+func (m windowMeta) fact(key string) (float64, bool) {
+	if m.facts == nil {
+		return 0, false
+	}
+	value, ok := m.facts[key]
+	return value, ok
+}
+
+// concurrencyClampedFrom 返回「并发被收敛前的原始值」（0 = 未收敛）。
+//
+// 便利读取方法：调用方只关心这一条时不必自己写键名。
+func (m windowMeta) concurrencyClampedFrom() float64 {
+	value, _ := m.fact(adapter.LoadExtraConcurrencyClampedFrom)
+	return value
+}
+
+// notes 把执行事实转成人可读的可信度提示（按 key 排序，保证输出稳定可比对）。
+//
+// 未知的执行事实不丢弃、也不进指标表，而是原样报出来：驱动新增一个事实键时，
+// 它会以「补充事实」的形式出现在报告里（便于排障），而不会静默消失或污染打分。
+func (m windowMeta) notes() []string {
+	if len(m.facts) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m.facts))
+	for key := range m.facts {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	notes := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if key == adapter.LoadExtraConcurrencyClampedFrom {
+			notes = append(notes, clampNote(m.facts[key]))
+			continue
+		}
+		notes = append(notes, fmt.Sprintf("本次执行的补充事实 %s=%g（由驱动记录，不作为指标参与打分）", key, m.facts[key]))
+	}
+	return notes
 }
 
 // loadWindowMetrics 把一个窗口的客户端报告转成（指标取值, 执行事实）。
 //
+// execFacts 是本次窗口所用 LoadPlan.Extra（执行事实的来源）。凡是出现在这里的键，
+// 即使客户端也在 Extra 里上报了同名键，都**不**进指标表（语义上它仍是执行事实）。
+//
 // 指标 key 的取值规则：`throughput` / `error_rate` / `latency_<分位>_ms` /
 // 客户端 Extra 的补充指标原样并入（key 由 Adapter 保证与 Manifest.MetricSchemas 对齐）。
-func loadWindowMetrics(report *adapter.LoadReport) (map[string]float64, windowMeta) {
+func loadWindowMetrics(report *adapter.LoadReport, execFacts map[string]float64) (map[string]float64, windowMeta) {
 	values := make(map[string]float64, 10)
 	meta := windowMeta{}
 	if report == nil {
@@ -603,10 +654,12 @@ func loadWindowMetrics(report *adapter.LoadReport) (map[string]float64, windowMe
 		if key == "" {
 			continue
 		}
-		// ★ 执行事实不进指标表：并发收敛是「参数没生效」，不是「被测程序的表现」。
-		// 若把它当指标，用户会看到「最小化 concurrency_clamped_from」，而它与程序无关。
-		if key == adapter.LoadExtraConcurrencyClampedFrom {
-			meta.concurrencyClampedFrom = value
+		// ★ 结构保证：LoadPlan.Extra 声明的键全部是执行事实，一个都不进指标表。
+		if _, isExecFact := execFacts[key]; isExecFact {
+			if meta.facts == nil {
+				meta.facts = make(map[string]float64, len(execFacts))
+			}
+			meta.facts[key] = value
 			continue
 		}
 		values[key] = value
@@ -951,9 +1004,9 @@ func (r *serveCaseRunner) RunCase(ctx context.Context, c LoadCase) (*CaseResult,
 		consecutive = 0
 		valid++
 		window := &serveWindows{metrics: map[string]*MetricStats{}}
-		values, meta := loadWindowMetrics(load.report)
-		if meta.concurrencyClampedFrom > 0 {
-			window.degraded = appendDegraded(window.degraded, clampNote(meta.concurrencyClampedFrom))
+		values, meta := loadWindowMetrics(load.report, loadPlan.Extra)
+		for _, note := range meta.notes() {
+			window.degraded = appendDegraded(window.degraded, note)
 		}
 		mergeResourceSample(values, sample, window)
 		for _, msg := range window.degraded {

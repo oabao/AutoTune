@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,6 +45,17 @@ const (
 // 值为**原始**并发度。之所以要留痕：并发超过 MaxLoadConcurrency 时压测器只会按 4096 跑，
 // 若不留痕，用户看到的是「调大并发吞吐不涨」，而事实上参数根本没生效。
 const LoadExtraConcurrencyClampedFrom = "concurrency_clamped_from"
+
+// LoadSpec.Params 里本驱动认识的键（用例级负载参数）。
+//
+// 为什么由驱动定义键名：Params 是「平台不解释语义的键值包」，认识哪些键是**驱动**的事。
+// 导出它们，Adapter 就能把自己的 LoadDimension 名字对齐过来（避免两边各写一份字符串）。
+const (
+	// HTTPLoadParamConcurrency 是「并发度」的键名（覆盖 LoadSpec.Concurrency）。
+	HTTPLoadParamConcurrency = "concurrency"
+	// HTTPLoadParamRequestRate 是「限速 req/s」的键名（覆盖 LoadSpec.RequestRate）。
+	HTTPLoadParamRequestRate = "request_rate"
+)
 
 // ErrUnsupportedSupplementalMetric 表示 Adapter 声明了内置驱动无法产出的补充指标。
 var ErrUnsupportedSupplementalMetric = errors.New("内置 HTTP 压测驱动不支持自定义补充指标")
@@ -111,6 +123,10 @@ func NewHTTPLoadDriver(opt HTTPLoadOptions) LoadDriver {
 //
 // loadgenBin 由平台按 client 环境（local 宿主架构 / docker 目标架构）决定，通过 LoadSpec
 // 无法感知，故由窗口执行器在命令前缀里注入占位符 {{loadgen}}，本函数只负责业务参数。
+//
+// 参数优先级：LoadSpec.Params（用例级，负载矩阵用）> LoadSpec 的结构化字段 > 内置默认值。
+// 本驱动只认识 HTTPLoadParamConcurrency / HTTPLoadParamRequestRate 两个键，其余键忽略
+// ——需要更多维度的 Adapter 应当自己实现 LoadDriver，而不是让通用驱动去猜键的含义。
 func (d *httpLoadDriver) BuildLoadPlan(ctx *Context, spec LoadSpec) (*LoadPlan, error) {
 	if err := d.validateDeclaredMetrics(); err != nil {
 		return nil, err
@@ -125,11 +141,13 @@ func (d *httpLoadDriver) BuildLoadPlan(ctx *Context, spec LoadSpec) (*LoadPlan, 
 	if duration <= 0 {
 		duration = httpLoadDefaultDurationSeconds
 	}
-	concurrency := spec.Concurrency
+	// 用例参数优先：负载矩阵的每个 case 用 Params 指定自己的负载形状
+	// （平台只负责把 LoadCase.Params 原样放进 LoadSpec.Params，不认识键的含义）。
+	concurrency := loadParamInt(spec.Params, HTTPLoadParamConcurrency, spec.Concurrency)
 	if concurrency <= 0 {
 		concurrency = httpLoadDefaultConcurrency
 	}
-	rate := spec.RequestRate
+	rate := loadParamInt(spec.Params, HTTPLoadParamRequestRate, spec.RequestRate)
 	if rate < 0 {
 		rate = 0
 	}
@@ -216,6 +234,23 @@ func (d *httpLoadDriver) validateDeclaredMetrics() error {
 	return fmt.Errorf(
 		"%w（Manifest 声明了 %q，但 extra 通道仅在 Adapter 自带压测脚本时可用）；请改用 Adapter 自带脚本路径，或从 Manifest 移除该指标",
 		ErrUnsupportedSupplementalMetric, strings.Join(unsupported, ", "))
+}
+
+// loadParamInt 读取用例参数里的整数键（缺失 / 非法 → 回落 fallback）。
+//
+// 非法值只 warn 不报错：Params 来自用户配置，一个笔误不该让整轮优化直接失败，
+// 但必须留痕，否则「配了没用」会变成无痕静默。
+func loadParamInt(params map[string]string, key string, fallback int) int {
+	raw := strings.TrimSpace(params[key])
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		logServeWarn("用例参数 %s=%q 不是整数，已回落 %d", key, raw, fallback)
+		return fallback
+	}
+	return value
 }
 
 // headerArgs 渲染 `-header 'Key: Value'`（按 key 字典序，保证命令稳定可断言）。
