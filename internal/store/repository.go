@@ -770,3 +770,44 @@ func (r *Repository) GetLatestMetaIteration() (*model.MetaIteration, error) {
 	}
 	return &row, nil
 }
+
+// ---- TaskCheckpoint（任务检查点：断点续跑的状态快照）----
+
+// SaveTaskCheckpoint 幂等 upsert 检查点行。
+//
+// 主键是 ckpt_<taskID>_<round>，同任务同轮重复保存只覆盖快照内容（重跑失败轮不堆重复行）。
+func (r *Repository) SaveTaskCheckpoint(row *model.TaskCheckpoint) error {
+	if row == nil || row.ID == "" {
+		return errors.New("SaveTaskCheckpoint: 检查点 ID 不能为空")
+	}
+	if row.TaskID == "" {
+		return errors.New("SaveTaskCheckpoint: 任务 ID 不能为空")
+	}
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"evals", "tested", "baseline", "goal_hash",
+		}),
+	}).Create(row).Error
+}
+
+// LoadLatestCheckpoint 返回某任务 round 最大的检查点（续跑的权威入口）。
+//
+// 无记录返回 ErrNotFound（调用方据此给出「无检查点，请用 Rerun 重跑」的明确提示）。
+func (r *Repository) LoadLatestCheckpoint(taskID string) (*model.TaskCheckpoint, error) {
+	var row model.TaskCheckpoint
+	if err := r.db.Where("task_id = ?", taskID).Order("round DESC").First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+// ListTaskCheckpoints 返回某任务的全部检查点（按 round 升序，供页面展示轮次轨迹）。
+func (r *Repository) ListTaskCheckpoints(taskID string) ([]model.TaskCheckpoint, error) {
+	var list []model.TaskCheckpoint
+	err := r.db.Where("task_id = ?", taskID).Order("round ASC").Find(&list).Error
+	return list, err
+}
