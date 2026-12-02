@@ -66,7 +66,7 @@ func (DockerExecutor) Exec(ctx context.Context, req ExecRequest) (*ExecResult, e
 	}
 
 	name := dockerExecNamePrefix + randomSuffix()
-	args := dockerRunArgs(env, req.WorkDir, req.Command, req.EnvVars, name)
+	args := dockerRunArgsWithNetwork(env, req.WorkDir, req.Command, req.EnvVars, name, req.NetworkOverride)
 
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -136,6 +136,16 @@ func (DockerExecutor) Exec(ctx context.Context, req ExecRequest) (*ExecResult, e
 // dockerLimitArgs、dockerEnvArgs 三个公共前缀函数拼装；长驻 serve 容器
 // （dockerServeArgs，见 container.go）复用同一套函数，避免两处拼装再次漂移。
 func dockerRunArgs(env *Environment, hostWorkDir, command string, extraEnv []string, name string) []string {
+	return dockerRunArgsWithNetwork(env, hostWorkDir, command, extraEnv, name, "")
+}
+
+// dockerRunArgsWithNetwork 是 dockerRunArgs 的完整版：额外接受网络覆盖值。
+//
+// 为什么另开一个函数而不是改签名：dockerRunArgs 被大量单测直接调用（断言参数逐字节稳定），
+// 改签名会让那些用例为了一个「默认不生效」的字段被迫改动，掩盖真正的行为差异。
+//
+// 网络覆盖只影响 `--network` 的取值，挂载 / 工作目录 / 资源限制 / 环境变量全部不变。
+func dockerRunArgsWithNetwork(env *Environment, hostWorkDir, command string, extraEnv []string, name, networkOverride string) []string {
 	cwd := containerWorkDir(env)
 	args := []string{"run", "--rm"}
 	if name != "" {
@@ -143,7 +153,7 @@ func dockerRunArgs(env *Environment, hostWorkDir, command string, extraEnv []str
 	}
 	args = append(args, dockerMountArgs(resolveMounts(env, hostWorkDir, cwd))...)
 	args = append(args, "-w", cwd)
-	args = append(args, dockerLimitArgs(env)...)
+	args = append(args, dockerLimitArgsWithNetwork(env, networkOverride)...)
 	args = append(args, dockerEnvArgs(env, extraEnv)...)
 	args = append(args, strings.TrimSpace(env.Image), "sh", "-c", command)
 	return args
@@ -165,6 +175,15 @@ func dockerMountArgs(mounts []EnvMount) []string {
 //
 // 0 值表示「不限制」，此时不产生对应参数（与历史行为逐字节一致）。
 func dockerLimitArgs(env *Environment) []string {
+	return dockerLimitArgsWithNetwork(env, "")
+}
+
+// dockerLimitArgsWithNetwork 在 dockerLimitArgs 基础上用 networkOverride 覆盖网络模式。
+//
+// networkOverride 为空时行为与 dockerLimitArgs 逐字节一致（既有用例零回归）。
+// 覆盖是「替换」而不是「追加」：docker 只有最后一个 `--network` 生效，
+// 追加两条会让参数表出现互相矛盾的声明，排障时极易误读。
+func dockerLimitArgsWithNetwork(env *Environment, networkOverride string) []string {
 	args := make([]string, 0, 6)
 	if env != nil {
 		if env.CPULimit > 0 {
@@ -174,7 +193,7 @@ func dockerLimitArgs(env *Environment) []string {
 			args = append(args, "--memory", fmt.Sprintf("%dm", env.MemLimitMB))
 		}
 	}
-	args = append(args, "--network", networkOf(env))
+	args = append(args, "--network", networkOfWithOverride(env, networkOverride))
 	return args
 }
 
@@ -220,6 +239,14 @@ func networkOf(env *Environment) string {
 		}
 	}
 	return "bridge"
+}
+
+// networkOfWithOverride 在前者基础上优先使用 override（空则回落 Env.Network / bridge）。
+func networkOfWithOverride(env *Environment, override string) string {
+	if n := strings.TrimSpace(override); n != "" {
+		return n
+	}
+	return networkOf(env)
 }
 
 // validateWorkDirMounted 保证 -w 处的容器目录内容 == 宿主 workDir 的内容。

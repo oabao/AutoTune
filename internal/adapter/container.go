@@ -85,6 +85,11 @@ const (
 	dockerServeRmTimeout = dockerCleanupTimeout
 	// dockerServeRunTimeout 是 `docker run -d` 创建容器的超时（与镜像检查同量级）。
 	dockerServeRunTimeout = dockerInspectTimeout
+	// dockerServeExecTimeout 是 `docker exec` 的超时（读 cgroup 计数器只需毫秒级）。
+	//
+	// 独立于 inspect 的 30s：exec 卡住通常意味着容器内 PID 命名空间异常或容器已退出，
+	// 等 30s 只会让采样窗口整体超时、连带把本来可用的窗口判成失败。
+	dockerServeExecTimeout = 5 * time.Second
 
 	// serveReadyTimeoutDefault 是 serve 就绪门禁的默认超时（可被 RSI_SERVE_READY_TIMEOUT 覆盖）。
 	serveReadyTimeoutDefault = 30 * time.Second
@@ -225,6 +230,15 @@ type ServeContainerSpec struct {
 	ExtraMounts []EnvMount
 	// PublishPort >0 时发布到宿主（只绑 127.0.0.1，宿主端口由 docker 动态分配）。
 	PublishPort int
+	// NetworkOverride 非空时覆盖 Env.Network（serve 评测时注入任务专属网络）。
+	//
+	// 为什么单独开一个字段而不是让调用方改 Env.Network：网络名由平台在运行时生成
+	// （rsi-eval-<taskID>），用户无法预先填写；直接改 Env 会污染用户配置对象，
+	// 而同一个 Env 指针可能被并发复用（构建 / 运行 / 压测共用一份 DTO）。
+	//
+	// ★ 仍受 validateServeContainerSpec 的 host / container: 禁令约束，
+	//   且**不影响**端口发布：`-p 127.0.0.1::<cport>` 恒存在（不变量 C10-1）。
+	NetworkOverride string
 	// Labels 是 §2.1 的标签集合（由 ServeLabels 生成）。
 	Labels map[string]string
 	// UseInit 控制是否加 `--init`。
@@ -322,6 +336,12 @@ type ContainerRuntime interface {
 	InspectServe(ctx context.Context, h *ContainerHandle) (*ContainerState, error)
 	// ServeLogs 读取容器日志尾部（tail<=0 表示取默认 100 行；since>0 时带 --since）。
 	ServeLogs(ctx context.Context, h *ContainerHandle, tail int, since time.Duration) (string, error)
+	// ExecInServe 在 serve 容器内执行一条命令并返回合并输出。
+	//
+	// 用途：读取 cgroup 计数器（cat /sys/fs/cgroup/cpu.stat）。不用 docker stats 的
+	// 理由见 serve-eval-design.md Part B4 的真机证据（CPUPerc 两次调用差 50 个百分点）。
+	// 实现约束：超时 5s；容器不存在返回 ErrContainerGone（与 InspectServe 一致）。
+	ExecInServe(ctx context.Context, h *ContainerHandle, cmd []string) (string, error)
 	// ReapServe 回收孤儿 serve 容器，返回被（将）删除的容器名。
 	ReapServe(ctx context.Context, opts ReapOptions) ([]string, error)
 }
@@ -520,6 +540,44 @@ func (DockerContainerRuntime) ServeLogs(ctx context.Context, h *ContainerHandle,
 	return out, nil
 }
 
+// ExecInServe 实现 ContainerRuntime：`docker exec <name> <cmd...>`。
+//
+// 为什么需要它：serve 容器在一个独立 cgroup 里，只有容器内视角的 /sys/fs/cgroup
+// 才挂着它自己的计数器。资源指标必须由平台采（客户端在另一个容器里读不到），
+// 因此平台必须能进 serve 容器读文件。
+//
+// 语义约定：
+//   - 不做 shell 解释（cmd 是 argv 切片）：避免把路径 / 数值拼进 shell 字符串；
+//   - 容器不存在 → ErrContainerGone（与 InspectServe / ServeLogs 一致）；
+//   - 超时 5s（dockerServeExecTimeout）：卡住即视为读不到，交给降级链处理。
+func (DockerContainerRuntime) ExecInServe(ctx context.Context, h *ContainerHandle, cmd []string) (string, error) {
+	if h == nil {
+		return "", errors.New("容器句柄为空，无法在 serve 容器内执行命令")
+	}
+	target := h.target()
+	if target == "" {
+		return "", errors.New("容器句柄缺少 name / ID，无法在 serve 容器内执行命令")
+	}
+	if len(cmd) == 0 {
+		return "", errors.New("容器内命令为空")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	args := make([]string, 0, len(cmd)+2)
+	args = append(args, "exec", target)
+	args = append(args, cmd...)
+	out, err := runDocker(ctx, dockerServeExecTimeout, args...)
+	if err != nil {
+		if isNoSuchContainer(out) {
+			return out, fmt.Errorf("%w: %s", ErrContainerGone, target)
+		}
+		return out, fmt.Errorf("在 serve 容器 %s 内执行 %q 失败: %s",
+			target, strings.Join(cmd, " "), firstNonEmpty(truncateOutput(out, 400), err.Error()))
+	}
+	return out, nil
+}
+
 // ReapServe 实现 ContainerRuntime：回收孤儿 serve 容器（L3 兜底）。
 //
 // 判定：过滤 `rsi.managed=rsi` + `rsi.role=serve`，再看
@@ -710,7 +768,13 @@ func validateServeContainerSpec(spec ServeContainerSpec) error {
 	if spec.PublishPort < 0 {
 		return fmt.Errorf("serve 容器端口不合法（%d）：应为 >0 的容器内端口，或 0 表示不发布端口", spec.PublishPort)
 	}
-	switch network := strings.TrimSpace(spec.Env.Network); {
+	// 网络禁令对「生效网络」判定：NetworkOverride 非空时它才是真正渲染进去的值，
+	// 只校验 Env.Network 会让覆盖通道绕过禁令（设计 C5 明确要求两者同等受限）。
+	network := strings.TrimSpace(spec.NetworkOverride)
+	if network == "" {
+		network = strings.TrimSpace(spec.Env.Network)
+	}
+	switch {
 	case strings.EqualFold(network, "host"):
 		return errors.New("serve 容器禁止使用 host 网络：在 macOS 上 host 指向 Docker VM 而非宿主（静默失效），且会暴露容器全部端口；请改用 bridge 或具名网络")
 	case strings.HasPrefix(network, "container:"):
@@ -741,8 +805,8 @@ func isDockerSocketPath(p string) bool {
 //	  -v <hostWorkDir>:<containerWorkDir>[:ro]
 //	  -w <containerWorkDir>
 //	  --cpus <CPULimit> --memory <MemLimitMB>m
-//	  --network bridge
-//	  -p 127.0.0.1::<containerPort>                                （仅当 PublishPort>0）
+//	  --network <NetworkOverride 或 Env.Network 或 bridge>
+//	  -p 127.0.0.1::<containerPort>                                （仅当 PublishPort>0，恒不省略）
 //	  -e <env 键值> ...
 //	  <Image>
 //	  sh -c "<ContainerCommand>"                                   （容器内相对路径，绝不含宿主绝对路径）
@@ -761,9 +825,13 @@ func dockerServeArgs(spec ServeContainerSpec, cwd string) []string {
 	}
 	args = append(args, dockerMountArgs(serveMountsFor(spec.Env, spec.HostWorkDir, cwd, spec.ExtraMounts))...)
 	args = append(args, "-w", cwd)
-	args = append(args, dockerLimitArgs(spec.Env)...)
+	args = append(args, dockerLimitArgsWithNetwork(spec.Env, spec.NetworkOverride)...)
 	if spec.PublishPort > 0 {
 		// 只绑宿主 loopback；宿主端口留空由 docker 分配（多实例天然不冲突）。
+		//
+		// ★ 不变量 C10-1：即使用了任务专属评测网络（NetworkOverride），这一行也不能省——
+		// probeServeReady 的 L2 探活唯一依赖 h.HostPort > 0；去掉就退化成 L3 日志心跳判据，
+		// 等于废掉 PR #17 建好的就绪门禁。真机实测（B3-E3b）两者可并存。
 		args = append(args, "-p", fmt.Sprintf("127.0.0.1::%d", spec.PublishPort))
 	}
 	args = append(args, dockerEnvArgs(spec.Env, spec.EnvVars)...)
