@@ -1,0 +1,125 @@
+classDiagram
+    %% T5 容器 serve 模式 —— 类图（实现规格级）
+    %% 说明：ContainerRuntime 与 Executor 严格分离；Environment 不新增字段。
+
+    class Adapter {
+        <<interface>>
+        +Describe() *Manifest
+        +Start(ctx *Context) *Result
+        +Stop(ctx *Context) *Result
+        +HealthCheck(ctx *Context) *Result
+    }
+
+    class ServeExposer {
+        <<interface>>
+        +ServeEndpoint(ctx *Context) *ServeEndpoint
+    }
+
+    class ServeEndpoint {
+        +int ContainerPort
+        +string Path
+    }
+
+    class ServeRequest {
+        +string Key
+        +string ProgramID
+        +string TaskID
+        +*Environment Env
+        +string HostWorkDir
+        +string Bin
+        +[]string Args
+        +string Dir
+        +[]string EnvList
+        +string ContainerCommand
+        +*ServeEndpoint Endpoint
+        +time.Duration ReadyTimeout
+        +[]EnvMount ExtraMounts
+    }
+
+    class ServeHandle {
+        +EnvKind Kind
+        +string Key
+        +*exec.Cmd Proc
+        +int PID
+        +*ContainerHandle Container
+        +*ServeEndpoint Endpoint
+        +atomic.Bool exited
+    }
+
+    class ContainerRuntime {
+        <<interface>>
+        +StartServe(ctx, spec ServeContainerSpec) *ContainerHandle
+        +StopServe(ctx, h *ContainerHandle, grace time.Duration) error
+        +InspectServe(ctx, h *ContainerHandle) *ContainerState
+        +ServeLogs(ctx, h *ContainerHandle, tail int, since time.Duration) string
+        +ReapServe(ctx, opts ReapOptions) []string
+    }
+
+    class DockerContainerRuntime {
+        +Kind() EnvKind
+        -runDocker(ctx, timeout, args...) string
+    }
+
+    class ServeContainerSpec {
+        +*Environment Env
+        +string HostWorkDir
+        +string Command
+        +[]string EnvVars
+        +[]EnvMount ExtraMounts
+        +int PublishPort
+        +map~string,string~ Labels
+        +bool UseInit
+    }
+
+    class ContainerHandle {
+        +string Name
+        +string ID
+        +int HostPort
+        +string Endpoint
+        +bool ReadOnly
+        +time.Time CreatedAt
+    }
+
+    class ContainerState {
+        +bool Running
+        +int ExitCode
+        +bool OOMKilled
+    }
+
+    class ReapOptions {
+        +string TaskID
+        +time.Duration TTL
+        +bool DryRun
+    }
+
+    class Environment {
+        +EnvKind Kind
+        +string Image
+        +string WorkDir
+        +[]EnvMount Mounts
+        +map~string,string~ Env
+        +float64 CPULimit
+        +int MemLimitMB
+        +string Network
+        %% 本设计不新增任何字段（DB / 前端零改动）
+    }
+
+    class Executor {
+        <<interface>>
+        +Exec(ctx, req ExecRequest) *ExecResult
+        +Kind() EnvKind
+    }
+
+    Adapter <|.. ServeExposer : 可选能力（js/php 实现）
+    ServeExposer ..> ServeEndpoint : 声明端口
+    Adapter ..> ServeRequest : 构造
+    ServeRequest --> ServeHandle : StartServe 产出
+    ServeHandle --> ContainerHandle : docker 分支
+    ServeHandle ..> ServeEndpoint : 探活路径
+    ContainerRuntime <|.. DockerContainerRuntime
+    ContainerRuntime ..> ServeContainerSpec : 入参
+    ContainerRuntime ..> ContainerHandle : 出参
+    ContainerRuntime ..> ContainerState : InspectServe
+    ContainerRuntime ..> ReapOptions : ReapServe
+    ServeContainerSpec --> Environment : 复用（不新增字段）
+    DockerContainerRuntime ..> Executor : 与一次性 Exec 共享 resolveMounts / dockerBinary / runDocker（不合并接口）
