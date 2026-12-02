@@ -349,6 +349,26 @@ func TestContainerListenAddr(t *testing.T) {
 	}
 }
 
+// TestContainerListenAddrExported 保证导出包装与内部实现逐字节一致（T5-2 跨包复用入口）。
+func TestContainerListenAddrExported(t *testing.T) {
+	for _, tc := range []struct {
+		env  *Environment
+		port int
+	}{
+		{nil, 8080},
+		{&Environment{Kind: EnvLocal}, 8080},
+		{&Environment{Kind: EnvDocker}, 8080},
+		{&Environment{Kind: EnvDocker}, 0},
+	} {
+		if got, want := ContainerListenAddr(tc.env, tc.port), containerListenAddr(tc.env, tc.port); got != want {
+			t.Fatalf("ContainerListenAddr(%+v, %d) = %q，与内部实现 %q 不一致", tc.env, tc.port, got, want)
+		}
+	}
+	if got := ContainerListenAddr(&Environment{Kind: EnvDocker}, 8080); got != "0.0.0.0:8080" {
+		t.Fatalf("docker 下导出入口也必须给 0.0.0.0，实际 %q", got)
+	}
+}
+
 // TestNeedsServeContainer 校验只有 docker 需要容器 serve。
 func TestNeedsServeContainer(t *testing.T) {
 	if NeedsServeContainer(nil) || NeedsServeContainer(&Environment{Kind: EnvLocal}) ||

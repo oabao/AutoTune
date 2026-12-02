@@ -191,6 +191,16 @@ func containerListenAddr(env *Environment, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
+// ContainerListenAddr 是 containerListenAddr 的导出形式，供四个语言适配器
+// （internal/adapter/jsadapter 等**另一个包**）复用同一条「容器内必须 0.0.0.0」的约定。
+//
+// 为什么两个名字都留：设计文档把内部实现命名为 containerListenAddr（包内使用），
+// 而 T5-2 的 php 适配器需要用它拼 `php -S <addr>` —— 跨包调用必须导出。
+// 两者语义完全一致，导出版只是薄封装，避免出现「两个包各写一份 host 判定」的漂移。
+func ContainerListenAddr(env *Environment, port int) string {
+	return containerListenAddr(env, port)
+}
+
 // NeedsServeContainer 报告该环境是否需要容器 serve（nil / local / remote → false）。
 func NeedsServeContainer(env *Environment) bool {
 	return effectiveKind(env) == EnvDocker
