@@ -48,6 +48,13 @@ type Runner struct {
 	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化「编码」环节委托给它）
 	artifactMgr *artifact.Manager   // 可选：构建制品/日志/源码 patch 归档（D03 §6.2 Step 10）
 	rounds      int                 // 自回归轮数上限
+	// ckptStore 是可选检查点存储：非 nil 时每轮结束落库检查点，支持断点续跑；
+	// nil 时行为与未引入检查点前完全一致（不落库、不恢复）。
+	ckptStore CheckpointStore
+	// taskID 是显式声明的任务 ID（检查点归属）；为空时回退 spec.TaskID。
+	taskID string
+	// resume 是 ResumeFrom 注入、Run 消费一次的续跑状态。
+	resume *resumeState
 }
 
 // New 创建 Agent Runner。resolver 为 nil 或未启用时不可用（上层应回退规则化搜索）。
@@ -164,6 +171,20 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
+	// 0. 断点续跑：消费 ResumeFrom 注入的检查点状态（一次性）。
+	//
+	// 目标哈希在这里再校验一次：ResumeFrom 不传 goal 时不会校验，而「目标变了就不能复用
+	// 旧结果」是硬约束，必须在真正跑之前拦下。
+	resume := r.takeResume()
+	if resume != nil {
+		if err := validateGoalHash(resume.goalHash, goal); err != nil {
+			return nil, err
+		}
+		r.emit("planner", "status", "RESUMING", 0, fmt.Sprintf(
+			"从检查点续跑：已恢复第 %d 轮的 %d 个候选结果，下一轮为第 %d 轮",
+			resume.round, len(resume.evals), resume.round+1))
+	}
+
 	// 1. Planner：分析程序、制定优化计划（D02 §5.2.1）。
 	r.emit("planner", "status", "DISCOVERING", 0, "正在分析程序并发现可调参数…")
 	program, err := optimizer.AnalyzeProgram(r.adapter, actx)
@@ -182,13 +203,21 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	plan := planStages(goal)
 	r.emit("planner", "status", "PLANNING", 0, fmt.Sprintf("优化计划：%s", strings.Join(stageNames(plan), " → ")))
 
-	// 2. 基线采集（Experiment Agent 执行）。
-	r.emit("experiment", "status", "BASELINING", 0, "开始采集基线指标…")
-	baseline, err := r.runBaseline(actx)
-	if err != nil {
-		return nil, err
+	// 2. 基线采集（Experiment Agent 执行）。续跑时直接复用检查点里的基线：
+	// 基线是一次完整压测，重复采集纯属浪费（长任务是按天计的）。
+	var baseline map[string]float64
+	if resume != nil && len(resume.baseline) > 0 {
+		baseline = cloneMetrics(resume.baseline)
+		r.emit("experiment", "status", "BASELINING", 0,
+			fmt.Sprintf("复用检查点基线指标（免重复采集）：%s", formatMetrics(baseline)))
+	} else {
+		r.emit("experiment", "status", "BASELINING", 0, "开始采集基线指标…")
+		baseline, err = r.runBaseline(actx)
+		if err != nil {
+			return nil, err
+		}
+		r.emit("experiment", "status", "BASELINING", 0, fmt.Sprintf("基线采集完成：%s", formatMetrics(baseline)))
 	}
-	r.emit("experiment", "status", "BASELINING", 0, fmt.Sprintf("基线采集完成：%s", formatMetrics(baseline)))
 
 	// 3. Analyst：读基线指标，输出带证据的 Finding（D02 §5.2.2）。
 	r.emit("analyst", "status", "ANALYZING", 0, "AI 分析基线指标，定位性能瓶颈…")
@@ -220,6 +249,15 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
 	tested := make(map[string]bool)
+	startRound := resumeStartRound(resume)
+	if resume != nil {
+		// 续跑：恢复「已完成评价的候选 + 已测配置」，从检查点的下一轮开始迭代。
+		// 候选 ID / 配置 / 评价原样保留（报告与 Pareto 排序据此产出，不重跑实验）。
+		evals = append(evals, resume.evals...)
+		for key := range resume.tested {
+			tested[key] = true
+		}
+	}
 	roundSize := maxInt(1, (goal.MaxExperiments+r.rounds-1)/r.rounds)
 	firstRoundSize := roundSize
 	if ratio := r.exploreRatio(); ratio > 0 && ratio < 1 {
@@ -228,7 +266,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf("已加载 ACTIVE budget_allocation 策略：探索比例 %.0f%%", ratio*100))
 	}
 
-	for round := 1; round <= r.rounds && len(evals) < goal.MaxExperiments; round++ {
+	for round := startRound; round <= r.rounds && len(evals) < goal.MaxExperiments; round++ {
 		remaining := goal.MaxExperiments - len(evals)
 		if remaining <= 0 {
 			break
@@ -275,6 +313,9 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			r.emit("evaluator", "evaluation", "EVALUATING", round,
 				fmt.Sprintf("候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
 		}
+
+		// 本轮结束：落库检查点（未注入 CheckpointStore 时 no-op，保存失败只记日志）。
+		r.saveCheckpoint(goal, round, evals, tested, baseline)
 	}
 
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。

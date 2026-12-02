@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -48,6 +49,24 @@ type taskStore interface {
 // interruptedReason 是服务重启后对遗留运行中任务的中断原因（写 last_error 与事件流）。
 const interruptedReason = "服务重启中断：进程退出时任务仍在运行，执行器已丢失，需要手动重跑"
 
+// 续跑（断点续跑）相关的错误哨兵：HTTP 层据此映射 400/404/503 与稳定的 code。
+var (
+	// ErrUnknownTask 表示任务不存在。
+	ErrUnknownTask = errors.New("任务不存在")
+	// ErrNoCheckpoint 表示任务没有可用检查点（从未存过检查点，或检查点已丢失）。
+	ErrNoCheckpoint = errors.New("该任务没有可用检查点，无法续跑，请使用 Rerun 从头重跑")
+	// ErrResumeNotAllowed 表示任务当前状态不允许续跑（只有 INTERRUPTED / FAILED 可以）。
+	ErrResumeNotAllowed = errors.New("任务当前状态不允许续跑")
+	// ErrCheckpointDisabled 表示本进程未启用检查点存储（数据库未接线）。
+	ErrCheckpointDisabled = errors.New("本进程未启用检查点存储（数据库未接线）")
+)
+
+// resumeStatuses 是允许续跑的任务状态集合。
+//
+// INTERRUPTED 是进程重启/人工中断后的自然状态；FAILED 允许续跑是因为失败可能发生在
+// 某一轮之后的收尾阶段（如源码优化或落库），已完成的轮次结果不该被浪费。
+var resumeStatuses = map[string]bool{"INTERRUPTED": true, "FAILED": true}
+
 // eventBroker 是单任务的 Agent 事件广播（用于 SSE 实时推送）。
 type eventBroker struct {
 	mu   sync.Mutex
@@ -87,23 +106,27 @@ func (b *eventBroker) subscribe() (chan AgentEvent, func()) {
 // Runner 是优化任务的编排器：状态机、事件流与结果存储。
 type Runner struct {
 	reg         *Registry
-	resolver    llm.Resolver        // 可选：配置后启用 LLM Agent 自回归，否则规则化搜索
-	persister   *Persister          // 可选：任务/候选/评价落库（nil 时仅内存态）
-	strategies  *meta.Registry      // 可选：Meta-Optimizer 策略回灌
-	knowledge   *KnowledgeService   // 可选：实验后沉淀知识（nil 时跳过）
-	artifacts   *artifact.Manager   // 可选：候选 metrics 产物落盘（nil 时跳过）
-	workerMgr   *worker.Manager     // 可选：实验执行经 Worker 调度（nil 时单机直连 benchmark）
-	workerID    string              // 执行实验的 Worker ID
-	dispatcher  *worker.Dispatcher  // 可选：候选评价分布式分发通道（nil=进程内）
-	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化编码环节委托）
-	recorder    *replay.Recorder    // 可选：可回放工件采集（nil 时 no-op，不阻断在线主链路）
-	eventStore  eventStore          // 可选：Agent 事件落库（nil 时仅内存态，回放 API 依赖它）
-	taskStore   taskStore           // 可选：任务台账落库（nil 时仅内存态，启动恢复依赖它）
-	mu          sync.RWMutex
-	tasks       map[string]*Task
-	brokers     map[string]*eventBroker
-	progress    map[string]map[string]int // 任务的候选/实验/评价进度计数（按事件累加）
-	seq         int
+	resolver    llm.Resolver          // 可选：配置后启用 LLM Agent 自回归，否则规则化搜索
+	persister   *Persister            // 可选：任务/候选/评价落库（nil 时仅内存态）
+	strategies  *meta.Registry        // 可选：Meta-Optimizer 策略回灌
+	knowledge   *KnowledgeService     // 可选：实验后沉淀知识（nil 时跳过）
+	artifacts   *artifact.Manager     // 可选：候选 metrics 产物落盘（nil 时跳过）
+	workerMgr   *worker.Manager       // 可选：实验执行经 Worker 调度（nil 时单机直连 benchmark）
+	workerID    string                // 执行实验的 Worker ID
+	dispatcher  *worker.Dispatcher    // 可选：候选评价分布式分发通道（nil=进程内）
+	codingAgent *codingagent.Client   // 可选：本地 coding agent（源码优化编码环节委托）
+	recorder    *replay.Recorder      // 可选：可回放工件采集（nil 时 no-op，不阻断在线主链路）
+	eventStore  eventStore            // 可选：Agent 事件落库（nil 时仅内存态，回放 API 依赖它）
+	taskStore   taskStore             // 可选：任务台账落库（nil 时仅内存态，启动恢复依赖它）
+	ckptStore   agent.CheckpointStore // 可选：检查点存储（nil 时关闭断点续跑，行为与之前一致）
+	// execHook 是异步执行入口的测试 seam（nil = 生产路径，真的起 goroutine 跑优化闭环）。
+	// 仅用于单测覆盖 ResumeTask 的状态重置与返回契约，不必拉起真实闭环。
+	execHook func(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoint)
+	mu       sync.RWMutex
+	tasks    map[string]*Task
+	brokers  map[string]*eventBroker
+	progress map[string]map[string]int // 任务的候选/实验/评价进度计数（按事件累加）
+	seq      int
 }
 
 // NewRunner 创建任务编排器。resolver 为 nil 或未启用时使用规则化搜索兜底；persister 为 nil 时仅内存态。
@@ -137,6 +160,11 @@ func (r *Runner) SetEventStore(s eventStore) { r.eventStore = s }
 // SetTaskStore 覆盖任务台账落库通道（nil = 仅内存态，启动恢复将 no-op）。
 // 供测试注入假实现与未来替换存储实现使用。
 func (r *Runner) SetTaskStore(s taskStore) { r.taskStore = s }
+
+// SetCheckpointStore 注入检查点存储（nil = 关闭断点续跑：不落检查点、Recover 不提示续跑）。
+//
+// 检查点按轮次落库，使「跑了两天的长任务」在进程退出后能从上一轮继续，而不是从头再来。
+func (r *Runner) SetCheckpointStore(s agent.CheckpointStore) { r.ckptStore = s }
 
 // LLMEnabled 报告当前是否启用 LLM Agent 模式。
 func (r *Runner) LLMEnabled() bool { return r.resolver != nil && r.resolver.Enabled() }
@@ -434,11 +462,14 @@ func (r *Runner) observer(taskID string) optimizer.Observer {
 	}
 }
 
-// run 在后台执行一次优化闭环（对齐 D02 §6.2 流程）。
+// run 在后台执行一次完整的优化闭环（无续跑）。
+func (r *Runner) run(task *Task, req CreateTaskRequest) { r.execute(task, req, nil) }
+
+// execute 执行优化闭环；ckpt 非 nil 时从该检查点续跑（在 LLM 多 Agent 路径上生效）。
 //
 // 已配置 LLM 时走多 Agent 自回归（agent.Runner）；否则回退规则化 Engine。
 // 状态机：CREATED → DISCOVERING → BASELINING → ANALYZING → OPTIMIZING → EXPERIMENTING → EVALUATING → COMPLETED/FAILED。
-func (r *Runner) run(task *Task, req CreateTaskRequest) {
+func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoint) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			r.finish(task.TaskID, "FAILED", fmt.Sprintf("panic: %v", rec))
@@ -496,6 +527,21 @@ func (r *Runner) run(task *Task, req CreateTaskRequest) {
 		ar.SetDispatcher(r.dispatcher)
 		ar.SetCodingAgent(r.codingAgent)
 		ar.SetArtifactManager(r.artifacts)
+		ar.SetTaskID(task.TaskID)
+		if r.ckptStore != nil {
+			// 每轮结束落库检查点（nil 时不启用，行为与之前完全一致）。
+			ar.SetCheckpointStore(r.ckptStore)
+		}
+		if ckpt != nil {
+			// 续跑：目标哈希在这里校验（目标变了必须拒绝，不能拿旧结果给新目标背书）。
+			if rerr := ar.ResumeFrom(ckpt, goal); rerr != nil {
+				r.finish(task.TaskID, "FAILED", "续跑失败: "+rerr.Error())
+				return
+			}
+			r.emit(task.TaskID, AgentEvent{Role: "planner", Type: "status", Stage: "CREATED",
+				Message: fmt.Sprintf("已从检查点恢复状态：第 %d 轮、%d 个候选结果（不重跑已完成实验）",
+					ckpt.Round, len(ckpt.Evals))})
+		}
 		report, err = ar.Run(goal, actx)
 	} else {
 		// 规则化搜索兜底（无模型时）。
@@ -747,8 +793,12 @@ func (r *Runner) finish(taskID, status, errMsg string) {
 // 但 DB 里的任务状态会永久停留在中间态（前端看到「永远在跑」）。因此启动时必须把
 // 全部非终态任务标记为 INTERRUPTED，并记录中断原因 + 追加一条系统事件（回放可见）。
 //
-// 本轮策略是「标记中断 + 可手动重跑」（见 Rerun）。真正的「续跑」（从 DB 恢复候选/实验、
-// 接着未完成的轮次继续）需要执行器支持检查点，属于后续增强，此处不实现。
+// 恢复策略分两级：
+//   - 有检查点：标记 INTERRUPTED，并在原因里注明「可从第 N 轮续跑」——用户调用
+//     POST /api/v1/tasks/:id/resume（见 ResumeTask）即可接着上一轮继续，不必从头重跑；
+//   - 无检查点：保持原有语义，标记 INTERRUPTED 并提示手动重跑（见 Rerun）。
+//
+// 两者都不自动拉起执行：重启瞬间同时续跑一批长任务会把机器打满，交给用户/上游调度决定。
 //
 // 单任务失败不影响其他任务：逐个尽力标记，返回首个错误供调用方告警（不阻断启动）。
 func (r *Runner) Recover(ctx context.Context) error {
@@ -777,7 +827,7 @@ func (r *Runner) Recover(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := r.taskStore.MarkTaskInterrupted(row.ID, interruptedReason); err != nil {
+		if err := r.taskStore.MarkTaskInterrupted(row.ID, r.interruptedReasonFor(ctx, row.ID)); err != nil {
 			log.Printf("警告：任务 %s 标记 INTERRUPTED 失败（继续处理其余任务）: %v", row.ID, err)
 			if firstErr == nil {
 				firstErr = err
@@ -806,4 +856,117 @@ func (r *Runner) Rerun(id string) (*Task, error) {
 		return nil, fmt.Errorf("任务 %s 的程序 %s 已不可用，无法重跑", id, old.ProgramID)
 	}
 	return r.Create(CreateTaskRequest{ProgramID: old.ProgramID, Goal: old.Goal})
+}
+
+// interruptedReasonFor 生成任务的中断原因：有检查点时注明可从第 N 轮续跑。
+//
+// 检查点读取失败不影响恢复流程（降级为「需要手动重跑」的原有文案）。
+func (r *Runner) interruptedReasonFor(ctx context.Context, taskID string) string {
+	if r.ckptStore == nil {
+		return interruptedReason
+	}
+	ckpt, err := r.ckptStore.LoadLatest(ctx, taskID)
+	if err != nil || ckpt == nil {
+		return interruptedReason
+	}
+	return fmt.Sprintf("%s；已保存第 %d 轮检查点（%d 个候选结果），可从第 %d 轮续跑（POST /api/v1/tasks/%s/resume）",
+		interruptedReason, ckpt.Round, len(ckpt.Evals), ckpt.Round+1, taskID)
+}
+
+// ResumeTask 从最新检查点续跑一个被中断（或失败）的优化任务。
+//
+// 与 Rerun 的区别（两者互补，不可互相替代）：
+//   - Rerun   ：新建一个同参数任务从头跑，原任务行与事件流保持冻结（审计可追溯）；
+//   - ResumeTask：原地续跑，复用同一任务行与事件流，从检查点记录的第 N 轮之后继续，
+//     已完成的候选结果与已测配置直接恢复，不再重跑实验（长任务省下的是天级时间）。
+//
+// 前置校验（任一不满足直接返回错误，不改动任务状态）：
+//   - 任务存在，且状态 ∈ {INTERRUPTED, FAILED}；
+//   - 程序仍可用、目标仍合法；
+//   - 本进程启用了检查点存储，且任务有检查点；
+//   - 检查点记录的 GoalHash 与任务目标一致（目标变了不能复用旧结果）。
+//
+// 校验通过后把任务重置为可运行态（CREATED）并异步执行，立即返回任务（含续跑信息）。
+func (r *Runner) ResumeTask(ctx context.Context, taskID string) (*Task, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(taskID) == "" {
+		return nil, fmt.Errorf("%w：任务 ID 不能为空", ErrUnknownTask)
+	}
+
+	task, ok := r.Get(taskID)
+	if !ok || task == nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownTask, taskID)
+	}
+	if !resumeStatuses[task.Status] {
+		return nil, fmt.Errorf("%w：当前状态 %s（仅 INTERRUPTED / FAILED 可续跑）", ErrResumeNotAllowed, task.Status)
+	}
+	if strings.TrimSpace(task.ProgramID) == "" {
+		return nil, fmt.Errorf("任务 %s 缺少程序信息，无法续跑", taskID)
+	}
+	if !r.reg.Exists(task.ProgramID) {
+		return nil, fmt.Errorf("任务 %s 的程序 %s 已不可用，无法续跑", taskID, task.ProgramID)
+	}
+	if !r.LLMEnabled() {
+		// 检查点只由 LLM 多 Agent 自回归路径写（规则化 Engine 无轮次检查点语义）。
+		return nil, fmt.Errorf("%w：续跑需要启用 LLM 多 Agent 模式", ErrResumeNotAllowed)
+	}
+	if r.ckptStore == nil {
+		return nil, ErrCheckpointDisabled
+	}
+
+	ckpt, err := r.ckptStore.LoadLatest(ctx, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("读取检查点失败: %w", err)
+	}
+	if ckpt == nil {
+		return nil, ErrNoCheckpoint
+	}
+
+	goal := goalToOptimizer(task.Goal)
+	if err := goal.Validate(); err != nil {
+		return nil, fmt.Errorf("任务 %s 的目标非法，无法续跑: %w", taskID, err)
+	}
+	if err := agent.ValidateResumeGoal(ckpt, goal); err != nil {
+		return nil, err
+	}
+
+	req := CreateTaskRequest{ProgramID: task.ProgramID, Goal: task.Goal}
+
+	// 重置内存态为可运行：Get 可能返回 DB 历史任务（不在 r.tasks 里），需要先落进内存表，
+	// 否则 goroutine 里 emit 找不到任务、事件流会整段丢失。
+	r.mu.Lock()
+	live := r.tasks[taskID]
+	if live == nil {
+		live = task
+		r.tasks[taskID] = live
+	}
+	live.Status = "CREATED"
+	live.Error = ""
+	live.FinishedAt = ""
+	live.StartedAt = time.Now().Format(time.RFC3339)
+	live.ResumedFromRound = ckpt.Round
+	live.EvalsRestored = len(ckpt.Evals)
+	if _, ok := r.brokers[taskID]; !ok {
+		r.brokers[taskID] = newEventBroker()
+	}
+	r.mu.Unlock()
+
+	r.emit(taskID, AgentEvent{Role: "planner", Type: "status", Stage: "CREATED",
+		Message: fmt.Sprintf("从第 %d 轮检查点续跑（恢复 %d 个候选结果，不重跑已完成实验）",
+			ckpt.Round, len(ckpt.Evals))})
+	// 显式把 CREATED 写回台账：内存态已在上面重置，emit 的同阶段事件不再触发状态跃迁落库。
+	// 否则 DB 会短暂停留在 INTERRUPTED，前端轮询可能看到「状态倒退」。
+	r.persistStatus(taskID, "CREATED")
+
+	if r.execHook != nil {
+		r.execHook(live, req, ckpt)
+		return live, nil
+	}
+	go r.execute(live, req, ckpt)
+	return live, nil
 }
