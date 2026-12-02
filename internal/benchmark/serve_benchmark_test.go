@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -48,20 +49,35 @@ type loadgenDriver struct {
 	planExtra map[string]float64
 	// plans 记录每次 BuildLoadPlan 收到的规格（断言窗口时长 / 并发真的传到了驱动）。
 	plans []adapter.LoadSpec
+	// seenParams / seenEnv 按调用顺序记录驱动看到的用例参数与上下文执行环境
+	// （断言「用例参数只进 LoadSpec.Params、不进 Context.Environment」）。
+	seenParams []map[string]string
+	seenEnv    []map[string]string
 }
 
 func (d *loadgenDriver) BuildLoadPlan(ctx *adapter.Context, spec adapter.LoadSpec) (*adapter.LoadPlan, error) {
 	d.plans = append(d.plans, spec)
+	d.seenParams = append(d.seenParams, copyStringMap(spec.Params))
+	env := map[string]string{}
+	if ctx != nil {
+		for key, value := range ctx.Environment {
+			env[key] = value
+		}
+	}
+	d.seenEnv = append(d.seenEnv, env)
 	if d.badCommand != "" {
 		return &adapter.LoadPlan{Command: d.badCommand, Protocol: adapter.LoadProtocolV1}, nil
 	}
 	concurrency := spec.Concurrency
-	// 用例参数经 Context.Environment 原样到达驱动（平台不解释它们的语义）。
-	if ctx != nil {
-		if raw := strings.TrimSpace(ctx.Environment["concurrency"]); raw != "" {
-			if n, err := strconv.Atoi(raw); err == nil {
-				concurrency = n
-			}
+	// 用例参数经 LoadSpec.Params 原样到达驱动（平台不解释它们的语义）；
+	// 读不到时回退 ctx.Environment —— 兼容「参数放在执行环境变量里」的老写法。
+	raw := strings.TrimSpace(spec.Params["concurrency"])
+	if raw == "" && ctx != nil {
+		raw = strings.TrimSpace(ctx.Environment["concurrency"])
+	}
+	if raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			concurrency = n
 		}
 	}
 	if concurrency < 1 {
@@ -97,6 +113,15 @@ func (d *loadgenDriver) VerifyProbe(ctx *adapter.Context, body []byte) error {
 		return fmt.Errorf("探针响应体缺少自校验标记，实际前 40 字节：%q", firstBytes(body, 40))
 	}
 	return nil
+}
+
+// copyStringMap 复制一份 string map（nil 输入返回空 map，便于断言时不判空）。
+func copyStringMap(src map[string]string) map[string]string {
+	copied := make(map[string]string, len(src))
+	for key, value := range src {
+		copied[key] = value
+	}
+	return copied
 }
 
 // firstBytes 返回 body 的前 n 字节（用于错误信息，避免把整个响应体打出来）。
@@ -446,6 +471,49 @@ func TestRunServeAbortsWhenWindowsKeepFailing(t *testing.T) {
 	if !strings.Contains(err.Error(), "采样窗口失败") {
 		t.Fatalf("错误信息应说明是采样窗口失败，实际：%v", err)
 	}
+	// 「连续失败中止」与「有效窗口不足」是两种处置，不能被同一个哨兵覆盖。
+	if errors.Is(err, ErrInsufficientWindows) {
+		t.Fatalf("连续失败中止不应被判成 ErrInsufficientWindows（两者语义不同），实际：%v", err)
+	}
+}
+
+// TestRunServeReturnsSentinelWhenWindowsAreInsufficient 验证「有效窗口 < 3」的可判别错误。
+//
+// 为什么要哨兵而不是字符串匹配：T03 要对它做「跳过该候选」的特殊处理，
+// 错误文案一改、字符串匹配就静默失效。
+//
+// 构造方式：一个「时好时坏」的压测命令——用计数器文件让第 1、3 次执行失败（预热算第 1 次），
+// 于是有效采样窗口只有 2 个，且**不**触发「连续 3 个窗口失败」的中止分支。
+func TestRunServeReturnsSentinelWhenWindowsAreInsufficient(t *testing.T) {
+	prepareRealLoadgen(t)
+	counter := filepath.Join(t.TempDir(), "windows.cnt")
+	// {{loadgen}} / {{target}} 必须留在命令串里（换成脚本文件就没人做占位符替换了）。
+	driver := &loadgenDriver{badCommand: fmt.Sprintf(
+		`n=$(cat %s 2>/dev/null || echo 0); n=$((n+1)); echo $n > %s; case $n in 1|3) exit 3;; esac; `+
+			`{{loadgen}} -url {{target}} -duration 1 -concurrency 2 -quiet`,
+		counter, counter)}
+
+	srv := deterministicServer(t)
+	workDir := t.TempDir()
+	spec := baseServeSpec(workDir)
+	actx := &adapter.Context{ProgramID: "prog-1", WorkDir: workDir}
+
+	summary, err := NewServeEngine().RunServe(context.Background(), serveTestAdapter(driver), actx, serveHandleFor(t, srv.URL), spec)
+	if err == nil {
+		t.Fatalf("有效窗口只有 2 个时必须返回 error，实际成功：windows=%d rounds=%d", summary.Windows, summary.Benchmark.Rounds)
+	}
+	if !errors.Is(err, ErrInsufficientWindows) {
+		t.Fatalf("错误应可被 errors.Is(err, ErrInsufficientWindows) 判别，实际：%v", err)
+	}
+	if summary == nil {
+		t.Fatal("返回该错误时也应给出 summary（供事件说明哪几个窗口失败了）")
+	}
+	if !strings.Contains(err.Error(), "有效窗口只有 2 个") {
+		t.Fatalf("错误信息应给出实际有效窗口数，实际：%v", err)
+	}
+	if summary.Windows != spec.Rounds {
+		t.Fatalf("应执行 %d 个采样窗口，实际 %d 个", spec.Rounds, summary.Windows)
+	}
 }
 
 // TestServeCaseRunnerDrivesMatrix 是本轮「第一次真正驱动 RunMatrix」的断言（A5 / B6）。
@@ -462,7 +530,7 @@ func TestServeCaseRunnerDrivesMatrix(t *testing.T) {
 		},
 		Evaluation: EvalWeightedMean,
 	}
-	actx := &adapter.Context{ProgramID: "prog-1", WorkDir: workDir}
+	actx := &adapter.Context{ProgramID: "prog-1", WorkDir: workDir, Environment: map[string]string{"KEEP_ME": "1"}}
 
 	summary, err := NewServeEngine().RunServe(context.Background(), serveTestAdapter(driver), actx, serveHandleFor(t, srv.URL), spec)
 	if err != nil {
@@ -514,6 +582,30 @@ func TestServeCaseRunnerDrivesMatrix(t *testing.T) {
 	}
 	if len(driver.plans) < 2 {
 		t.Fatalf("两个用例应各构建一次压测计划，实际 %d 次", len(driver.plans))
+	}
+
+	// 用例参数必须经 LoadSpec.Params 到达驱动，且**不得**出现在 Context.Environment 里
+	// （环境变量会进 exec.Cmd.Env / docker -e，把用例参数当环境变量会污染进程环境）。
+	seenConcurrency := map[string]bool{}
+	for i, params := range driver.seenParams {
+		if len(params) == 0 {
+			continue // 预热那次没有用例参数
+		}
+		value := params["concurrency"]
+		if value == "" {
+			t.Fatalf("第 %d 次 BuildLoadPlan 的 LoadSpec.Params 缺少 concurrency：%v", i+1, params)
+		}
+		seenConcurrency[value] = true
+		if _, leaked := driver.seenEnv[i]["concurrency"]; leaked {
+			t.Fatalf("用例参数不得出现在 Context.Environment 里（会污染进程环境），第 %d 次调用泄漏了 concurrency=%q",
+				i+1, driver.seenEnv[i]["concurrency"])
+		}
+		if driver.seenEnv[i]["KEEP_ME"] != "1" {
+			t.Fatalf("用户自己配置的环境变量必须原样保留，第 %d 次调用看到：%v", i+1, driver.seenEnv[i])
+		}
+	}
+	if !seenConcurrency["2"] || !seenConcurrency["4"] {
+		t.Fatalf("两个用例的参数应分别为 concurrency=2 / 4，实际到达驱动的取值：%v", seenConcurrency)
 	}
 	t.Logf("矩阵用例参数透传：驱动收到的 plans=%d（首个规格 concurrency=%d），窗口数=%d，聚合指标=%v",
 		len(driver.plans), driver.plans[0].Concurrency, summary.Windows, metricNames(summary.Benchmark.Metrics))

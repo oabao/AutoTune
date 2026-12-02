@@ -40,6 +40,13 @@ import (
 // ⇒ 窗口数不足时所有候选都进不了前沿、优化器白跑。因此入口处硬失败，
 // **不静默提升**（静默提升会把配置错误藏起来：用户以为只跑了 2 轮，实际跑了 3 轮）。
 
+// ErrInsufficientWindows 表示一次 serve 评测的**有效采样窗口不足 3 个**。
+//
+// 为什么必须是可判别的哨兵：调用方（T03）要对它做「跳过该候选」的特殊处理
+// （不是任务失败、不是候选错误，而是「这批数据不可比」），靠字符串匹配错误信息
+// 太脆——错误文案一旦调整，分支静默失效。
+var ErrInsufficientWindows = errors.New("serve 采样的有效采样窗口不足")
+
 // serve 采样的默认值与门禁（F-补6 定稿值）。
 const (
 	// defaultServeWindowSeconds 是单窗口采样时长的默认值（RSI_SERVE_WINDOW 可覆盖）。
@@ -237,6 +244,14 @@ var serveResourceSampler = adapter.SampleServeResources
 //     目标地址解析失败、采样中途 serve 不健康、有效窗口不足）；
 //   - 正确性失败通过 Correctness.Passed=false + Status=CORRECTNESS_FAILED 表达，不返回 error
 //     （与 benchmark.go 的前置/后置正确性失败一致，调用方据此把候选判为「不可比」）。
+//
+// ★ 调用方（optimizer / T03）对 error 的处置约定：
+//
+//	errors.Is(err, ErrInsufficientWindows) ⇒ **跳过该候选**（继续下一个），不要当任务失败：
+//	    它表示「压测客户端没能产出足够多的有效窗口」，是「这批数据不可比」而不是
+//	    「平台或任务坏了」。summary 仍然非 nil，可用于把失败原因透出到事件流。
+//	其它 error（Rounds<3、句柄为空、无压测能力、目标不可达、采样中途 serve 不健康）
+//	    ⇒ 按基础设施错误上抛，由上层决定是中止任务还是跳过候选。
 //
 // ★ Rounds < 3 直接返回 error（C10-2），错误信息里说明 Pareto 后果。
 func (e *Engine) RunServe(ctx context.Context, a adapter.Adapter, actx *adapter.Context, h *adapter.ServeHandle, spec ServeRunSpec) (*ServeRunSummary, error) {
@@ -528,9 +543,9 @@ func (e *Engine) sampleServeWindows(ctx context.Context, h *adapter.ServeHandle,
 
 	if out.valid < minServeRounds {
 		return out, fmt.Errorf(
-			"serve 采样的有效窗口只有 %d 个（< %d），本候选不产出可比指标：optimizer 会把 Rounds<3 的结果判 PROMISING，"+
+			"%w：有效窗口只有 %d 个（< %d），本候选不产出可比指标：optimizer 会把 Rounds<3 的结果判 PROMISING，"+
 				"而 Pareto 前沿只收 VALID 候选，硬凑一个结果只会污染报告。请检查压测客户端与 serve 的连通性 / 超时配置",
-			out.valid, minServeRounds)
+			ErrInsufficientWindows, out.valid, minServeRounds)
 	}
 	for name, values := range series {
 		out.metrics[name] = computeStats(values)
@@ -861,12 +876,13 @@ func applyMatrixAggregate(res *BenchmarkResult, matrix *MatrixResult) {
 // # 用例参数怎么传（平台不解释语义）
 //
 // LoadCase.Params 是 map[string]string 的纯键值，平台**不知道**每个 key 的含义。
-// 因此这里把 Params 原样合并进 adapter.Context.Environment（string→string 的既有载体），
-// 再交给 LoadDriver.BuildLoadPlan —— 由驱动自己决定认哪些 key（平台零语义）。
+// 这里把它原样填进 adapter.LoadSpec.Params，再交给 LoadDriver.BuildLoadPlan ——
+// 由驱动自己决定认哪些 key（平台零语义）。
 //
-// 为什么不塞进 LoadSpec：LoadSpec 是「平台负责的部分」（时长 / 并发 / 地址 / 目录），
-// 给它加一个泛型 Params 会让「平台不解释语义」的边界变模糊，而且 adapter 层是 T01 的
-// 冻结契约（不在本任务改动范围内）。
+// ★ 早期实现曾把 Params 合并进 adapter.Context.Environment，已废弃：那会
+// （a）丢失类型语义（一切都是 K=V 字符串）；（b）把用例参数变成被测进程的**真实环境
+// 变量**；（c）让 Adapter 的参数契约与「环境变量」绑死。LoadSpec.Params 专门承载
+// 这类「只给驱动、不进进程环境」的参数。
 //
 // # 复用还是重启 serve
 //
@@ -876,7 +892,7 @@ func applyMatrixAggregate(res *BenchmarkResult, matrix *MatrixResult) {
 type serveCaseRunner struct {
 	// plan 是已解析的运行参数（驱动 / 目标 / 客户端环境 / 窗口时长）。
 	plan *serveRunPlan
-	// actx 是候选的 Adapter 上下文（用例级副本会覆盖它的 Environment）。
+	// actx 是候选的 Adapter 上下文（原样传给驱动；用例参数走 LoadSpec.Params，不改它）。
 	actx *adapter.Context
 	// h 是 serve 句柄（只用于「是否健康」判定，不创建不销毁）。
 	h *adapter.ServeHandle
@@ -902,8 +918,9 @@ func (r *serveCaseRunner) RunCase(ctx context.Context, c LoadCase) (*CaseResult,
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	caseCtx := r.caseContext(c)
-	loadPlan, err := r.plan.driver.BuildLoadPlan(caseCtx, r.plan.loadSpecFor(r.plan.windowSeconds))
+	loadSpec := r.plan.loadSpecFor(r.plan.windowSeconds)
+	loadSpec.Params = copyCaseParams(c.Params)
+	loadPlan, err := r.plan.driver.BuildLoadPlan(r.plan.actx, loadSpec)
 	if err != nil {
 		return nil, fmt.Errorf("用例 %q 的压测计划构建失败：%w", caseDisplayName(c), err)
 	}
@@ -948,8 +965,8 @@ func (r *serveCaseRunner) RunCase(ctx context.Context, c LoadCase) (*CaseResult,
 	}
 
 	if valid < minServeRounds {
-		return nil, fmt.Errorf("用例 %q 的有效采样窗口只有 %d 个（< %d），该用例不产出可比指标",
-			caseDisplayName(c), valid, minServeRounds)
+		return nil, fmt.Errorf("%w：用例 %q 的有效采样窗口只有 %d 个（< %d），该用例不产出可比指标",
+			ErrInsufficientWindows, caseDisplayName(c), valid, minServeRounds)
 	}
 
 	stats := make(map[string]MetricStats, len(series))
@@ -963,24 +980,19 @@ func (r *serveCaseRunner) RunCase(ctx context.Context, c LoadCase) (*CaseResult,
 	return result, nil
 }
 
-// caseContext 构造用例级 Adapter 上下文的副本，并把用例参数原样放进 Environment。
-func (r *serveCaseRunner) caseContext(c LoadCase) *adapter.Context {
-	copied := adapter.Context{}
-	if r.actx != nil {
-		copied = *r.actx
+// copyCaseParams 复制用例参数（不直接引用矩阵输入里的 map，避免驱动改动回灌调用方数据）。
+func copyCaseParams(params map[string]string) map[string]string {
+	if len(params) == 0 {
+		return nil
 	}
-	if len(c.Params) == 0 {
-		return &copied
+	copied := make(map[string]string, len(params))
+	for key, value := range params {
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		copied[key] = value
 	}
-	env := make(map[string]string, len(copied.Environment)+len(c.Params))
-	for key, value := range copied.Environment {
-		env[key] = value
-	}
-	for key, value := range c.Params {
-		env[key] = value
-	}
-	copied.Environment = env
-	return &copied
+	return copied
 }
 
 // caseDisplayName 返回用例的可读名（为空时用「未命名用例」兜底，避免日志里出现引号空串）。

@@ -79,6 +79,23 @@ type LoadSpec struct {
 	Target LoadTarget
 	// WorkDir 是客户端环境可见的工程目录（docker 下由执行层挂到 Env.WorkDir）。
 	WorkDir string
+	// Params 是本次执行携带的参数（**不参与进程环境**）。
+	//
+	// 来源：负载矩阵的 LoadCase.Params（平台不解释语义，由驱动翻译成命令行参数）。
+	//
+	// ★ 与 Environment 的区别（不要混用）：
+	//
+	//	Environment 会进 exec.Cmd.Env / docker -e —— 它是**真实进程环境变量**，
+	//	值只能是字符串，且会泄漏给被测进程的子进程；
+	//	Params 只供驱动读取并拼进命令，平台不把它交给执行层。
+	//
+	// 为什么不能塞进 Environment（早期实现踩过）：矩阵用例参数会因此变成进程环境变量，
+	// 既丢失类型语义，又让「一个用例的参数」污染整个进程环境；更糟的是 Adapter 的
+	// 参数契约会与「环境变量」绑死，将来换传递方式就得破坏兼容。
+	//
+	// 消费方注意：内置 HTTP 驱动不消费 Params（它的参数全部来自 HTTPLoadOptions 与
+	// 上面的结构化字段）；Params 是给「需要自定义命令行」的 Adapter 驱动用的。
+	Params map[string]string
 }
 
 // MaxLoadConcurrency 是内置压测器（cmd/rsi-loadgen）硬编码的并发上限。

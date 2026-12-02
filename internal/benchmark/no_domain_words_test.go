@@ -45,6 +45,9 @@ var domainWordDenylist = []string{
 	"buffer_pool",
 	"seq_scan", "index_scan",
 	"primary_key", "foreign_key",
+	// 消息/流式域（设计 F-补2：归档、订阅、组消费这三类词一旦出现，说明核心层
+	// 已经假设了「被优化的对象是某种消息中间件」）
+	"partition", "topic", "broker",
 }
 
 // domainWordHit 是一条违规命中。
