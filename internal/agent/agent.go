@@ -592,7 +592,8 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	}
 
 	// 创建独立 worktree：后续热点定位/应用 Patch/构建/测试/Benchmark 均在副本上，原文件只读。
-	root, cleanup, err := sourceutil.CreateWorktree(actx.WorkDir, file)
+	// baseDir 决定 worktree 建在哪里：容器执行时必须落在宿主 workDir 之下，否则容器内看不到源码。
+	root, cleanup, err := sourceutil.CreateWorktreeIn(actx.WorkDir, file, worktreeBaseDir(actx))
 	if err != nil {
 		return fmt.Errorf("创建 worktree 失败: %w", err)
 	}
@@ -796,6 +797,32 @@ func formatBuildResult(br adapter.BuildResult) string {
 	}
 	return fmt.Sprintf("构建完成：制品 %s（sha256 %s…，%d 字节，耗时 %d ms）", a.Path, h, a.Size, br.DurationMs)
 }
+
+// worktreeBaseDir 决定源码优化的 worktree 建在哪个父目录（返回空串 = 系统临时目录）。
+//
+// 为什么需要它：执行层只挂载「本次执行的 WorkDir」（`-v <hostWorkDir>:<containerWorkDir>`，
+// `-w` 指向挂载点）。如果 worktree 建在宿主临时目录（/tmp、macOS 的 /var/folders/...），
+// 容器里根本看不到它——源码优化阶段的构建会以
+// `error: could not find `Cargo.toml` in /rsi/work` 这类形式失败，而错误信息完全指不到真实成因。
+//
+// 因此：编译或运行环境是容器时，把 worktree 放到 workDir 内的隐藏目录（见 worktreeDirName），
+// 让「相对 workDir 的路径」在容器内天然成立；env 为 nil/local 时返回空串，
+// worktree 仍建在系统临时目录（本机行为零回归，也不会污染工程目录）。
+func worktreeBaseDir(actx *adapter.Context) string {
+	if actx == nil {
+		return ""
+	}
+	if adapter.NeedsContainerPaths(actx.BuildEnvironment()) || adapter.NeedsContainerPaths(actx.RuntimeEnvironment()) {
+		return filepath.Join(actx.WorkDir, worktreeDirName)
+	}
+	return ""
+}
+
+// worktreeDirName 是容器场景下存放 worktree 的父目录（相对 workDir）。
+//
+// 用 ".rsi" 作为前缀：各语言适配器的源码扫描都把 ".rsi" 列入 skipScanDirs，
+// 因此 worktree 副本不会被当成新的候选源码文件而污染发现/解析结果。
+var worktreeDirName = filepath.Join(".rsi", "worktrees")
 
 // cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根，Configuration 深拷贝。
 // 用于源码优化的隔离执行：在 worktree 副本上操作，不污染原上下文。

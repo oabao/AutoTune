@@ -9,6 +9,9 @@ web/vite.config.ts.timestamp-*.mjs
 .rsi/artifacts/
 .rsi/plugins/
 .rsi/project-state.yaml
+# 源码优化的隔离 worktree（容器执行时临时建在工程目录内，正常结束会自清理；
+# 任务异常中断时可能残留，禁止入库）
+.rsi/worktrees/
 
 # Go 构建产物
 /bin/
