@@ -1133,6 +1133,13 @@ type serveProbeResult struct {
 //
 // 有端口 → L2：GET http://127.0.0.1:<hostPort><path>，2s 超时，2xx/3xx 通过；
 // 无端口 → L3：`docker logs --tail 40 --since 15s` 最后一行可解析 JSON 且 status=="running"。
+//
+// # L3 契约（无端口 serve 程序必须遵守）
+//
+// 无端口的 serve 程序必须在启动后 15s 内输出一行可解析 JSON 且含 status=="running"，
+// 否则就绪门禁判失败（错误信息会带上最后若干行日志）。这是内置 demo（rust-demo /
+// csharp-demo 等心跳型程序）的既有协议；**用户自有程序若不遵守，必须实现
+// ServeExposer 声明监听端口**，改走 L2 HTTP 探活，否则 serve 永远无法就绪。
 func probeServeReady(ctx context.Context, rt ContainerRuntime, h *ContainerHandle, endpoint *ServeEndpoint) serveProbeResult {
 	if h == nil {
 		return serveProbeResult{Ready: false, Detail: "容器句柄为空"}

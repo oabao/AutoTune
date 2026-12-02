@@ -16,6 +16,7 @@ package jsadapter
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -273,6 +274,12 @@ func (a *Adapter) HealthCheck(ctx *adapter.Context) (*adapter.Result, error) {
 //
 // 端口 8080 / 探活路径 /healthz 是 examples/js-demo 的既有约定（T5-3 已改为真 HTTP 服务，
 // `GET /healthz` 返回 {"status":"ok","workers":N}），容器命令因此**不需要**额外传 --port。
+//
+// ⚠️ 8080 是**约定端口**，不是从配置读取的：用户自有 JS 程序若监听其他端口，必须通过
+// run_args 显式让它改绑 8080（如 run_args="--port=8080"）；否则容器发布了 8080 但没有
+// 服务在听，serve 就绪门禁会以「HTTP 探活失败 / 日志超时」失败（而不是静默成功）。
+// 之所以不加 serve_port 参数：加参数要同时改 manifest / 前端表单 / DB，而内置 js 程序只有
+// js-demo 一个，收益不抵成本——已记入遗留清单。
 func (a *Adapter) ServeEndpoint(ctx *adapter.Context) *adapter.ServeEndpoint {
 	return &adapter.ServeEndpoint{ContainerPort: serveContainerPort, Path: serveHealthPath}
 }
@@ -301,6 +308,11 @@ func (a *Adapter) healthTarget(key string) *adapter.ServeHandle {
 		for _, h := range a.serves {
 			return h
 		}
+	}
+	if len(a.serves) > 1 {
+		// 多实例且未指定 workDir：无法确定要回答哪个程序。
+		// 打日志是为了排障时能一眼看出「是调用方没给 workDir」，而不是以为执行层坏了。
+		log.Printf("[adapter/serve] 有 %d 个 serve 句柄，未指定 workDir 无法确定目标，返回 UNKNOWN", len(a.serves))
 	}
 	return nil
 }
@@ -417,14 +429,27 @@ func programIDOf(ctx *adapter.Context, workDir string) string {
 	return base
 }
 
-// taskIDOf 返回可选的 task 标识（供容器标签按任务回收；未提供返回空串）。
+// taskIDOf 返回可选的 task 标识（供容器标签 rsi.task 按任务回收；未提供返回空串）。
 //
-// Context 目前没有 TaskID 字段，因此从 Configuration 的 "task_id" 约定键读取。
+// 取值优先级：ctx.TaskID（正式契约字段）> Configuration 的 "task_id" 约定键。
+// 保留后者是为了不破既有调用方：T5-2 之前 Context 没有 TaskID 字段，
+// 上层只能把 task 塞进配置里，这条回退让它们无需改动即可继续按任务回收。
 func taskIDOf(ctx *adapter.Context) string {
-	if ctx == nil || ctx.Configuration == nil {
+	if ctx == nil {
 		return ""
 	}
-	return configString(ctx, serveTaskIDKey)
+	if id := strings.TrimSpace(ctx.TaskID); id != "" {
+		return id
+	}
+	if ctx.Configuration == nil {
+		return ""
+	}
+	if v, ok := ctx.Configuration[serveTaskIDKey]; ok {
+		if s, ok := v.(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
 }
 
 // buildSystemOf 返回工程使用的构建体系描述。

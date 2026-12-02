@@ -268,6 +268,9 @@ func writeTempFPMConfig(text string) (string, error) {
 const serveFPMConfigPath = "/rsi/fpm/pool.conf"
 
 // serveFPMConfigDirName 是 work_dir 内存放 pool 配置的子目录名（容器内 -w 之下）。
+//
+// `.rsi` 是**平台保留目录名**：若用户工程已有同名目录（里有自己的内容），需要改名或改此常量，
+// 否则 pool 配置会与用户文件混在一起（Stop 只删自己写的那一个文件，不会删目录）。
 const serveFPMConfigDirName = ".rsi"
 
 // writeServeFPMConfig 把 pool 配置写进 work_dir 并返回宿主路径（调用方负责清理）。
@@ -276,6 +279,7 @@ const serveFPMConfigDirName = ".rsi"
 // `-y /tmp/rsi-php-fpm-xxx.conf` 在容器内只会得到 "failed to open configuration file"。
 // 写进 work_dir 后用 ExtraMounts 只读挂到 serveFPMConfigPath，命令里就只出现容器内路径。
 //
+// 写入位置是 `<work_dir>/.rsi/`：`.rsi` 是平台保留目录名，用户工程若已有同名目录需改名。
 // work_dir 不可写时返回明确可操作错误（而不是让 php-fpm 在容器里神秘退出）。
 func writeServeFPMConfig(workDir, text string) (string, error) {
 	base := strings.TrimSpace(workDir)

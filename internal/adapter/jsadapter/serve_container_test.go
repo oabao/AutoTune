@@ -131,7 +131,7 @@ func TestStart_DockerRunsServeContainer(t *testing.T) {
 	hostPort := startFakeContainerHTTP(t)
 
 	a := New()
-	ctx := withRuntimeEnv(&adapter.Context{WorkDir: dir, ProgramID: "js-svc"}, serveDockerRuntimeEnv())
+	ctx := withRuntimeEnv(&adapter.Context{WorkDir: dir, ProgramID: "js-svc", TaskID: "js-task-1"}, serveDockerRuntimeEnv())
 	res, err := a.Start(ctx)
 	if err != nil {
 		t.Fatalf("Start 不应返回 Go error: %v", err)
@@ -166,6 +166,7 @@ func TestStart_DockerRunsServeContainer(t *testing.T) {
 		"--cpus",
 		"--memory",
 		// ★ 只绑宿主 loopback + 动态宿主端口：绝不能是 0.0.0.0 或裸 -p。
+		"--label rsi.task=js-task-1",
 		"-p 127.0.0.1::8080",
 		"node:20-alpine",
 		"sh -c",

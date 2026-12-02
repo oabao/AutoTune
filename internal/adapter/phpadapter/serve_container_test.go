@@ -137,6 +137,7 @@ func TestStart_DockerBuiltinServer(t *testing.T) {
 	ctx := withRuntimeEnv(&adapter.Context{
 		WorkDir:   dir,
 		ProgramID: "php-svc",
+		TaskID:    "php-task-1",
 		Configuration: map[string]interface{}{
 			paramServeMode:  serveModeBuiltin,
 			paramListenPort: listenPortNum,
@@ -158,6 +159,10 @@ func TestStart_DockerBuiltinServer(t *testing.T) {
 	if got := res.Data["php_serve_mode"]; got != serveModeBuiltin {
 		t.Errorf("Data[php_serve_mode] = %v，期望 %s", got, serveModeBuiltin)
 	}
+	// serve_sapi 是 php_serve_mode 的过渡别名（既有外部脚本读旧 serve_mode 的兼容路径）。
+	if got := res.Data["serve_sapi"]; got != res.Data["php_serve_mode"] {
+		t.Errorf("Data[serve_sapi] = %v，应与 php_serve_mode 同为 %s", got, serveModeBuiltin)
+	}
 	if got := res.Data["host_port"]; got != hostPort {
 		t.Errorf("Data[host_port] = %v，期望 %d", got, hostPort)
 	}
@@ -178,6 +183,7 @@ func TestStart_DockerBuiltinServer(t *testing.T) {
 		"-v " + hostWorkDir + ":/rsi/work:ro",
 		"--cpus",
 		"--memory",
+		"--label rsi.task=php-task-1",
 		fmt.Sprintf("-p 127.0.0.1::%d", listenPortNum),
 		"php:8.3-cli",
 		"sh -c",

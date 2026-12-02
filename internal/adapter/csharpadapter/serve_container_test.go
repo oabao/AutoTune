@@ -113,6 +113,7 @@ func TestStart_DockerRunsServeContainer(t *testing.T) {
 	ctx := &adapter.Context{
 		WorkDir:       dir,
 		ProgramID:     "cs-svc",
+		TaskID:        "cs-task-1",
 		Configuration: map[string]interface{}{cfgKeyCommand: appHost},
 		Environments:  &adapter.ProgramEnvironments{Runtime: serveDockerEnvOf()},
 	}
@@ -139,6 +140,7 @@ func TestStart_DockerRunsServeContainer(t *testing.T) {
 		"run -d",
 		"--init",
 		"--name rsi-serve-",
+		"--label rsi.task=cs-task-1",
 		"-w /rsi/work",
 		"-v " + hostWorkDir + ":/rsi/work:ro",
 		"--cpus",
@@ -190,6 +192,7 @@ func TestStart_DockerSecondStartRejected(t *testing.T) {
 	ctx := &adapter.Context{
 		WorkDir:       dir,
 		ProgramID:     "cs-svc",
+		TaskID:        "cs-task-1",
 		Configuration: map[string]interface{}{cfgKeyCommand: appHost},
 		Environments:  &adapter.ProgramEnvironments{Runtime: serveDockerEnvOf()},
 	}

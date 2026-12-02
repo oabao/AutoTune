@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -390,6 +391,11 @@ func (a *Adapter) healthTarget(key string) *adapter.ServeHandle {
 			return h
 		}
 	}
+	if len(a.serves) > 1 {
+		// 多实例且未指定 workDir：无法确定要回答哪个程序。
+		// 打日志是为了排障时能一眼看出「是调用方没给 workDir」，而不是以为执行层坏了。
+		log.Printf("[adapter/serve] 有 %d 个 serve 句柄，未指定 workDir 无法确定目标，返回 UNKNOWN", len(a.serves))
+	}
 	return nil
 }
 
@@ -440,9 +446,19 @@ func programIDOf(ctx *adapter.Context, workDir string) string {
 	return base
 }
 
-// taskIDOf 返回可选的 task 标识（供容器标签按任务回收；未提供返回空串）。
+// taskIDOf 返回可选的 task 标识（供容器标签 rsi.task 按任务回收；未提供返回空串）。
+//
+// 取值优先级：ctx.TaskID（正式契约字段）> Configuration 的 "task_id" 约定键。
+// 保留后者是为了不破既有调用方：T5-2 之前 Context 没有 TaskID 字段，
+// 上层只能把 task 塞进配置里，这条回退让它们无需改动即可继续按任务回收。
 func taskIDOf(ctx *adapter.Context) string {
-	if ctx == nil || ctx.Configuration == nil {
+	if ctx == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(ctx.TaskID); id != "" {
+		return id
+	}
+	if ctx.Configuration == nil {
 		return ""
 	}
 	if v, ok := ctx.Configuration[serveTaskIDKey]; ok {

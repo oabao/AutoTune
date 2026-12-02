@@ -6,6 +6,9 @@ import "time"
 type Context struct {
 	// ProgramID 是目标程序在 RSI 中的唯一标识。
 	ProgramID string `json:"program_id,omitempty"`
+	// TaskID 是本次调优任务 ID（可选）。serve 容器的 rsi.task 标签与按任务回收
+	// （ReapServe{TaskID}）依赖它；为空时容器不带该标签，只能按 owner/TTL 回收。
+	TaskID string `json:"task_id,omitempty"`
 	// ProgramVersion 是目标程序版本。
 	ProgramVersion string `json:"program_version,omitempty"`
 	// WorkDir 是目标程序的工作目录。

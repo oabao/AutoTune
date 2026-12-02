@@ -107,6 +107,7 @@ func TestStart_DockerRunsServeContainer(t *testing.T) {
 	ctx := &adapter.Context{
 		WorkDir:       dir,
 		ProgramID:     "rust-svc",
+		TaskID:        "rust-task-1",
 		Configuration: map[string]interface{}{ParamRayonThreads: 4},
 		Environments:  &adapter.ProgramEnvironments{Runtime: serveDockerEnvOf()},
 	}
@@ -241,4 +242,23 @@ func asString(v interface{}) string {
 		return s
 	}
 	return ""
+}
+
+// TestTaskID_PrefersContextField 钉住 taskIDOf 的取值优先级：
+// ctx.TaskID（正式契约字段）优先；为空时回退 Configuration 的 "task_id" 约定键，
+// 保证 T5-2 之前把 task 塞进配置里的既有调用方不破。
+func TestTaskID_PrefersContextField(t *testing.T) {
+	cfg := map[string]interface{}{serveTaskIDKey: "from-config"}
+	if got := taskIDOf(&adapter.Context{TaskID: "from-field", Configuration: cfg}); got != "from-field" {
+		t.Errorf("应优先取 ctx.TaskID，实际 %q", got)
+	}
+	if got := taskIDOf(&adapter.Context{Configuration: cfg}); got != "from-config" {
+		t.Errorf("ctx.TaskID 为空时应回退配置键，实际 %q", got)
+	}
+	if got := taskIDOf(&adapter.Context{}); got != "" {
+		t.Errorf("都没设置时应返回空串，实际 %q", got)
+	}
+	if got := taskIDOf(nil); got != "" {
+		t.Errorf("nil ctx 应返回空串，实际 %q", got)
+	}
 }
