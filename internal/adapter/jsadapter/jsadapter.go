@@ -200,6 +200,9 @@ func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
 		// js 的 serve 是 HTTP 服务（examples/js-demo 监听 8080）：声明端口后
 		// 执行层会用 L2（宿主端口 HTTP 探活）而不是 L3（日志心跳）判定就绪。
 		Endpoint: adapter.ServeEndpointOf(a, ctx),
+		// 任务专属评测网络：平台在本任务开始评测前写入 ctx.EvalNetwork（B3 方案 A）。
+		// 适配器只透传——不判断该不该建、也不创建（网络生命周期归平台编排层）。
+		NetworkOverride: ctx.EvalNetworkName(),
 	}
 	// 同 key 二次 Start：先做一次快速判定（避免白白跑一遍就绪门禁）。
 	if a.serveOf(key) != nil {

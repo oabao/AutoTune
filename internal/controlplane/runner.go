@@ -46,6 +46,12 @@ type taskStore interface {
 	MarkTaskInterrupted(taskID, reason string) error
 }
 
+// evalNetworkRemoveTimeout 是任务结束时删除专属压测网络的超时。
+//
+// 与 adapter 内部的 rm 超时（20s）取同一量级：阻塞更久没有收益（删不掉就是有容器连着，
+// 再等也不会自己消失），而任务已经产出结果，收尾不应拖慢任务状态跃迁。
+const evalNetworkRemoveTimeout = 20 * time.Second
+
 // interruptedReason 是服务重启后对遗留运行中任务的中断原因（写 last_error 与事件流）。
 const interruptedReason = "服务重启中断：进程退出时任务仍在运行，执行器已丢失，需要手动重跑"
 
@@ -482,6 +488,11 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 		return
 	}
 	actx := r.reg.Context(req.ProgramID)
+	// 任务 ID 必须写进 ctx：适配器的 taskIDOf(ctx) 用它给 serve 容器打 rsi.task 标签
+	// （精确回收 ReapServe{TaskID} 依赖它），ServeEvaluator 也用它派生任务专属网络名。
+	// Registry.Context 是按程序塑造的（program_id + work_dir + environments），不含任务维度，
+	// 因此漏了这一行时标签会静默为空，回收退化成「只有 owner/TTL」。
+	actx.TaskID = strings.TrimSpace(task.TaskID)
 	// 任务结束后恢复领域配置（消除参数优化对长驻服务的配置副作用，对齐 L3 worktree 隔离原则）。
 	defer restoreComponentConfig(a, actx)
 	goal := goalToOptimizer(req.Goal)
@@ -517,14 +528,28 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 	var report *optimizer.Report
 	var err error
 
-	// serve 容器孤儿回收（L3 兜底）：注册在 if/else **之前** = 两条执行路径的汇合点。
+	// 候选评价模式判定（设计 C8 / F-补1）。
 	//
-	// 为什么必须在这里而不是只在 agent 里：任务执行有两条互斥路径 —— 上面的 LLM 路径
-	// （ar.Run）与下面的无模型回退路径（engine.Run）。只在 agent.Runner.Run 里做 defer
-	// 的话，**没配模型时（默认兜底路径）serve 容器永远不会被回收**，而这正是大多数部署的默认路径。
+	// serveCapable 用「忽略分发闸」的判定：它的用途是识别「有 serve 能力但被分发挡下」这个
+	// 冲突并显式告警。真正的模式用 evalDecision（含第四道闸）。
+	// 为什么两条判定都在这里：network / ServeRunner 注入 / 事件都要用到同一个结论，
+	// 三处各判一次必然分叉（而分叉的后果是「判定 serve、却按 once 组装」——报告不可比）。
+	serveCapable := benchmark.ResolveEvalMode(a, actx, false)
+	evalDecision := benchmark.ResolveEvalMode(a, actx, r.dispatcher != nil)
+	if serveCapable.IsServe() && !evalDecision.IsServe() {
+		// 禁止静默丢弃：serve 能力成立却被分发挡下，必须让用户看到原因与修法。
+		r.emit(task.TaskID, AgentEvent{Role: "experiment", Type: "error", Stage: "",
+			Message: fmt.Sprintf("检测到 serve 评测能力，但 worker 分发已启用（%s）→ 强制回退 once 自测量。serve 请求不携带执行环境，发到 worker 上会得到「目标起不来」的二次失败；如需 serve 评测请关闭 worker 分发", benchmark.ReasonWorkerDispatchEnabled)})
+	}
+
+	// serve 资源回收（容器 + 任务网络）：注册在 if/else **之前** = 两条执行路径的汇合点。
+	//
+	// 为什么必须在这里而不是只在 agent 里：任务执行有两条互斥路径 —— LLM 路径（ar.Run）
+	// 与无模型回退路径（engine.Run）。只在 agent.Runner.Run 里做 defer 的话，**没配模型时
+	// （默认兜底路径）serve 资源永远不会被回收**，而这正是大多数部署的默认路径。
 	// 用 defer 而不是在 if/else 后面直接调：这样 err 早退、panic、以及上面几处 return 也全覆盖。
-	// 回收本身无返回值、只 log，不会影响任务结果（见 agent.ReapServeContainers）。
-	defer agent.ReapServeContainers(actx, task.TaskID)
+	// 回收本身失败只 log / emit，不会影响任务结果（见 releaseTaskServeResources）。
+	defer r.releaseTaskServeResources(actx, task.TaskID, evalDecision.IsServe())
 
 	if r.resolver != nil && r.resolver.Enabled() {
 		// LLM 多 Agent 自回归（D02 §5/§6）。
@@ -537,6 +562,13 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 		ar.SetCodingAgent(r.codingAgent)
 		ar.SetArtifactManager(r.artifacts)
 		ar.SetTaskID(task.TaskID)
+		// serve 分流的接线：采样实现就是 be 本身（*benchmark.Engine 实现了 optimizer.ServeRunner）。
+		// 只在判定为 serve 时注入：注入 nil 会让引擎回退 once 并报「未注入 ServeRunner」，
+		// 那是接线缺陷的语义，不该在「本该 once」的任务上出现。
+		if evalDecision.IsServe() {
+			ar.SetEvalMode(benchmark.EvalModeServe)
+			ar.SetServeRunner(be)
+		}
 		if r.ckptStore != nil {
 			// 每轮结束落库检查点（nil 时不启用，行为与之前完全一致）。
 			ar.SetCheckpointStore(r.ckptStore)
@@ -562,7 +594,12 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 		}
 		engine := optimizer.NewEngine(a, be, searcher, wl, spec)
 		engine.SetObserver(r.observer(task.TaskID))
-		if r.dispatcher != nil {
+		if evalDecision.IsServe() {
+			// serve 必须进程内执行：判定为 serve 时 dispatcher 必为 nil（第四道闸），
+			// 因此这里与 SetBenchRunner 天然互斥，不存在「两个 seam 同时生效」的组合。
+			engine.SetEvalMode(benchmark.EvalModeServe)
+			engine.SetServeRunner(be)
+		} else if r.dispatcher != nil {
 			engine.SetBenchRunner(r.distributedBenchRunner(task.TaskID, a, be, wl))
 		}
 		report, err = engine.Run(goal, actx)
@@ -604,6 +641,55 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 	r.emit(task.TaskID, AgentEvent{Role: "evaluator", Type: "status", Stage: "COMPLETED",
 		Message: fmt.Sprintf("优化完成：%d 个候选，%d 个 Pareto 最优", len(dto.Candidates), len(dto.ParetoFront))})
 	r.clearProgress(task.TaskID)
+}
+
+// 任务级 serve 资源回收的两个动作。
+//
+// 做成包级变量而不是直接调用，只有**测试注入**这一个理由（与 adapter 侧的
+// loadWindowExecutor 同一风格）：回收顺序是「先容器、后网络」，而顺序错了的表现是
+// 「网络删不掉 + 一条 warn」，在真实环境里几乎不可观测。把动作做成可替换的，
+// 才能用一个纯单测把顺序钉死。
+var (
+	// reapTaskServeContainers 是容器回收（生产实现：agent.ReapServeContainers，只 log 不返回错误）。
+	reapTaskServeContainers = agent.ReapServeContainers
+	// removeTaskEvalNetwork 是任务专属压测网络回收（生产实现：adapter.EvalNetwork.Remove）。
+	removeTaskEvalNetwork = func(ctx context.Context, name string) error {
+		return (&adapter.EvalNetwork{Name: name}).Remove(ctx)
+	}
+)
+
+// releaseTaskServeResources 是任务结束时 serve 相关资源的唯一回收入口。
+//
+// # 顺序是硬编码的，不靠 defer 的注册顺序
+//
+// 正确顺序是「先回收容器、再删网络」：网络里有容器的活跃端点时 `docker network rm`
+// 必然失败（error while removing network: has active endpoints），网络就留下来了，
+// 只能等 TTL 兜底。用两个 defer 的相对注册顺序来表达这个约束是脆弱的——任何人日后
+// 在两者之间插入一行 defer 就会悄悄换掉执行顺序（LIFO），而症状只是日志里一条 warn。
+// 写在一个函数里，顺序就是看得见的代码，也能被单测直接断言。
+//
+// # 只在 serve 模式删网络
+//
+// once 模式不会建网络，多删一次虽然只会得到「no such network」（Remove 视为成功），
+// 但会给每个 once 任务平白加一次 docker CLI 往返，没有必要。
+func (r *Runner) releaseTaskServeResources(actx *adapter.Context, taskID string, serveMode bool) {
+	// 容器先走：这一步同时覆盖「正常已 Stop」与「异常残留」两种情况。
+	reapTaskServeContainers(actx, taskID)
+	if !serveMode {
+		return
+	}
+	netName := adapter.EvalNetworkName(taskID)
+	if netName == "" {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.Background(), evalNetworkRemoveTimeout)
+	defer cancel()
+	if err := removeTaskEvalNetwork(rctx, netName); err != nil {
+		// 只告警不阻塞：任务结果已经产出，残留网络由 adapter.ReapEvalNetworks 按 TTL 兜底。
+		log.Printf("警告：任务 %s 的压测网络 %s 回收未成功（不影响任务结果）: %v", taskID, netName, err)
+		r.emit(taskID, AgentEvent{Role: "system", Type: "warn", Stage: "",
+			Message: fmt.Sprintf("任务专属压测网络 %s 回收未成功（不影响任务结果，孤儿网络回收会按 TTL 兜底）：%v", netName, err)})
+	}
 }
 
 // benchRunnerFunc 把闭包适配为 optimizer.BenchRunner 接口。

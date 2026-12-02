@@ -137,20 +137,13 @@ func (e *Engine) SetEvalMode(mode benchmark.EvalMode) {
 // 「分发已启用」这一条直接复用 `benchRunner != nil`：serve 必须强制进程内执行
 // （分发请求不携带执行环境），这既是 ResolveEvalMode 的第四道闸，也是本包的既有事实。
 func (e *Engine) resolveEvalMode(actx *adapter.Context) benchmark.EvalModeDecision {
-	switch e.evalMode {
-	case benchmark.EvalModeServe:
-		if e.serveRunner == nil {
-			return benchmark.EvalModeDecision{Mode: benchmark.EvalModeOnce, Reason: ReasonNoServeRunner}
-		}
-		return benchmark.EvalModeDecision{Mode: benchmark.EvalModeServe}
-	case benchmark.EvalModeOnce:
-		return benchmark.EvalModeDecision{Mode: benchmark.EvalModeOnce, Reason: ReasonEvalModeForced}
-	}
-	decision := benchmark.ResolveEvalMode(e.adapter, actx, e.benchRunner != nil)
-	if decision.IsServe() && e.serveRunner == nil {
-		return benchmark.EvalModeDecision{Mode: benchmark.EvalModeOnce, Reason: ReasonNoServeRunner}
-	}
-	return decision
+	// 判定逻辑收敛在 ResolveEvalModeFor（agent 包的 LLM Runner 用同一份）：两处各写一份
+	// 必然在「判定 serve 但没注入 runner」这类边缘分支上漂移，而漂移的后果是
+	// 「判定 serve 却按 once 跑」——指标名与量纲全不同，报告看起来正常但完全不可比。
+	//
+	// 「分发已启用」直接复用 `benchRunner != nil`：serve 必须强制进程内执行
+	// （分发请求不携带执行环境，worker 上不存在 serve 容器）。
+	return ResolveEvalModeFor(e.adapter, actx, e.evalMode, e.benchRunner != nil, e.serveRunner != nil)
 }
 
 // emitEvalMode 把本次的评价模式与判定依据透出到事件流（F-补1）。
@@ -202,21 +195,21 @@ func (e *Engine) runCandidate(actx *adapter.Context, mode benchmark.EvalMode) ca
 	if mode == benchmark.EvalModeServe && e.serveRunner != nil {
 		outcome := e.runServeEvaluation(actx)
 		switch {
-		case outcome.err != nil:
+		case outcome.Err != nil:
 			// 基础设施失败：跳过该候选，任务继续。
 			return candidateRun{
-				skipReason: fmt.Sprintf("serve 评测无法执行（跳过该候选，不是任务失败）：%v", outcome.err),
-				notes:      outcome.notes,
+				skipReason: fmt.Sprintf("serve 评测无法执行（跳过该候选，不是任务失败）：%v", outcome.Err),
+				notes:      outcome.Notes,
 			}
-		case outcome.insufficientErr != nil:
+		case outcome.InsufficientErr != nil:
 			// 数据不可比：跳过该候选，任务继续。硬凑一个结果只会污染 Pareto 前沿。
 			return candidateRun{
 				skipReason: fmt.Sprintf("serve 采样数据不可比（跳过该候选，不是任务失败；已执行 %d 个窗口）：%v",
-					outcome.windows, outcome.insufficientErr),
-				notes: outcome.notes,
+					outcome.Windows, outcome.InsufficientErr),
+				notes: outcome.Notes,
 			}
 		}
-		return candidateRun{result: outcome.result, notes: outcome.notes}
+		return candidateRun{result: outcome.Result, notes: outcome.Notes}
 	}
 	if e.benchRunner != nil {
 		res, err := e.benchRunner.Run(actx, e.spec)
@@ -232,20 +225,6 @@ func (e *Engine) runCandidate(actx *adapter.Context, mode benchmark.EvalMode) ca
 	return candidateRun{result: res}
 }
 
-// serveEvalOutcome 是一次 serve 评测的原始结果（候选与基线**共用同一执行口径**）。
-type serveEvalOutcome struct {
-	// result 是可进打分的结果（正确性失败时也有值）。
-	result *benchmark.BenchmarkResult
-	// windows 是实际执行的采样窗口数（事件与跳过原因都会用到）。
-	windows int
-	// notes 是数据可信度提示。
-	notes []string
-	// insufficientErr 非 nil 表示有效窗口不足：数据不可比，跳过候选（不是基础设施失败）。
-	insufficientErr error
-	// err 非 nil 表示基础设施失败（窗口数 <3 / 句柄缺失 / 无压测能力 / 目标不可达 / 中途不健康）。
-	err error
-}
-
 // runServeEvaluation 执行一次 serve 评测，是 serve 路径**唯一**的执行入口。
 //
 // 为什么候选与基线都走它：serve 模式下基线必须与候选同口径（同一套指标名与量纲），
@@ -258,104 +237,26 @@ type serveEvalOutcome struct {
 //
 // 前置条件：调用方必须保证 serveRunner 非 nil（两个调用点都已在模式判定里保证），
 // 本函数不再重复判空——重复判空只会把「模式判定漏了接线」这件事藏起来。
-func (e *Engine) runServeEvaluation(actx *adapter.Context) serveEvalOutcome {
-	// 走适配器自己的 Start：ServeRequest 里的 Bin / Args / ContainerCommand 是适配器的
-	// 内部知识（node 怎么起、端口怎么传），平台在 optimizer 层自己拼一份等于把启动命令
-	// 复制成两份，而两份命令必然会漂移（改了适配器忘了平台层，表现为「真机起不来」）。
-	startRes, startErr := e.adapter.Start(actx)
-	// 回收注册紧跟 Start、且**不区分成功失败**：Start 可能在「目标已创建、句柄尚未登记」
-	// 的位置失败，Stop 对未启动的目标是幂等的。一个无条件 defer 覆盖全部路径，
-	// 任何 if 分支里都不需要再写一次清理（写第二次就是资源泄漏 bug 的温床）。
-	defer e.stopServe(actx)
-
-	if startErr != nil {
-		return serveEvalOutcome{err: fmt.Errorf("启动 serve 目标失败：%w", startErr)}
+func (e *Engine) runServeEvaluation(actx *adapter.Context) ServeOutcome {
+	// 编排本身只有一处实现（serve_evaluator.go）：agent 包的 LLM Runner 走的是同一个
+	// ServeEvaluator，因此「网络准备 / Start / 取句柄 / 三态区分 / defer Stop」不会被写第二遍
+	// （不变量 C10-3）。本方法只负责把本引擎的依赖与事件出口递进去。
+	ev := ServeEvaluator{
+		Adapter: e.adapter,
+		Runner:  e.serveRunner,
+		TaskID:  e.spec.TaskID,
+		Emit:    e.emit,
 	}
-	if startRes == nil || startRes.Status != adapter.StatusSuccess {
-		return serveEvalOutcome{err: errors.New("启动 serve 目标失败：" + resultMessage(startRes))}
-	}
-
-	// 句柄只能从适配器取：ok=false 是「适配器没开放句柄」（接线缺陷），h==nil 是
-	// 「开放了但当前没有存活句柄」（启动失败或已被回收），两者的排障方向不同，必须分开报。
-	h, ok := adapter.ServeHandleOf(e.adapter, actx)
-	if !ok {
-		return serveEvalOutcome{err: errors.New(
-			"适配器未实现 ServeHandleProvider：serve 模式下平台拿不到句柄，无法确认目标是否真的就绪（接线缺陷）")}
-	}
-	if h == nil {
-		return serveEvalOutcome{err: errors.New(
-			"serve 句柄为空：Start 报告成功但适配器没有登记句柄（接线缺陷）")}
-	}
-
-	// Engine.Run 的签名里没有 context（既有 API，本轮不改），因此这里用 background：
-	// 取消能力由容器层的 ctx 监听与任务级孤儿回收兜底，采样本身不需要额外取消源。
-	summary, err := e.serveRunner.RunServe(context.Background(), e.adapter, actx, h, e.serveRunSpec(actx))
-	if err != nil {
-		// 判定顺序不可调换：先判「窗口不足」这个 error，因为它虽然也是 error，
-		// 语义却是「这批数据不可比」，处置是跳过候选而不是中止任务。
-		notes := summaryNotes(summary)
-		if errors.Is(err, benchmark.ErrInsufficientWindows) {
-			return serveEvalOutcome{insufficientErr: err, windows: summaryWindows(summary), notes: notes}
-		}
-		// 其余 error（窗口数 <3 / 无压测能力 / 目标不可达 / 采样中途不健康）= 基础设施失败。
-		return serveEvalOutcome{err: err, windows: summaryWindows(summary), notes: notes}
-	}
-	if summary == nil || summary.Benchmark == nil {
-		return serveEvalOutcome{err: errors.New("serve 评测未返回结果（summary/benchmark 为空，接线缺陷）")}
-	}
-	// 走到这里没有 error：Status==CORRECTNESS_FAILED 也**照常返回结果**，由上层交给
-	// Evaluate 判 INVALID —— 候选算错了是有效实验信息，不是失败，更不该被跳过。
-	return serveEvalOutcome{
-		result:  summary.Benchmark,
-		windows: summary.Windows,
-		notes:   summary.Degraded,
-	}
-}
-
-// stopServe 是 serve 目标回收的唯一实现（best effort：回收失败不影响已采到的数据）。
-//
-// 为什么不把失败变成任务失败：数据已经采完，Stop 失败只留下资源残留，而三层防泄漏
-// （容器层 ctx 监听 / StopServe / 孤儿回收）会兜底。把清理不彻底升级成「整轮优化作废」
-// 代价与收益完全不成比例，所以只 emit。
-func (e *Engine) stopServe(actx *adapter.Context) {
-	res, err := e.adapter.Stop(actx)
-	if err != nil {
-		e.emit("experiment", "status", "EVALUATING",
-			fmt.Sprintf("serve 目标回收失败（不影响已采集的结果，残留目标由孤儿回收按 TTL 兜底）：%v", err))
-		return
-	}
-	if res != nil && res.Status != adapter.StatusSuccess {
-		e.emit("experiment", "status", "EVALUATING",
-			fmt.Sprintf("serve 目标回收未成功（不影响已采集的结果）：%s", resultMessage(res)))
-	}
+	return ev.Evaluate(actx, ServeRunSpecFor(e.spec, e.workload, e.benchmark.Rounds(), actx))
 }
 
 // serveRunSpec 把本次任务的既有输入翻译成 serve 采样的输入。
+//
+// 字段拼装本身在 ServeRunSpecFor（两条执行路径共用同一份），这里只补齐本引擎的
+// 「轮次 / 负载」来源：一处漏字段的典型后果是「容器客户端被当成本机、打 127.0.0.1」，
+// 而这种错在数据上看不出来（延迟还挺好），所以拼装只允许有一个实现。
 func (e *Engine) serveRunSpec(actx *adapter.Context) benchmark.ServeRunSpec {
-	spec := benchmark.ServeRunSpec{
-		RunSpec: e.spec,
-		// 负载参数沿用 Workload（与 once 路径同一份来源，避免出现两套负载定义）。
-		// Target / WorkDir / DurationSeconds 故意不填：RunServe 会按 serve 句柄与窗口时长
-		// 覆盖它们，填了也会被忽略，而「填了却没用」最容易被误读成「平台没按我的配置打」。
-		Load: adapter.LoadSpec{
-			Concurrency: e.workload.Concurrency,
-			RequestRate: e.workload.RequestRate,
-		},
-		// 窗口数沿用引擎的轮次配置：serve 的「一轮」= 一个采样窗口，语义与 once 的多轮一致。
-		// <3 时由 RunServe 入口硬拒绝（不变量 C10-2），这里**不**静默抬到 3——
-		// 静默提升会把配置错误藏起来。
-		Rounds:        e.benchmark.Rounds(),
-		WarmupSeconds: e.workload.WarmupSeconds,
-		// NetworkName 留空：任务专属网络的创建/回收属于网络编排层（本轮不在范围内）。
-		// 它只影响「容器内客户端能否按容器名直达目标」，不改变目标地址的解析口径。
-	}
-	if actx != nil {
-		// 客户端环境决定目标地址口径（宿主 loopback / 同网络容器名）；
-		// 被测环境只随结果透出，RunServe 不据它做分支决策。
-		spec.ClientEnv = actx.ClientEnvironment()
-		spec.RuntimeEnv = actx.RuntimeEnvironment()
-	}
-	return spec
+	return ServeRunSpecFor(e.spec, e.workload, e.benchmark.Rounds(), actx)
 }
 
 // summaryWindows 取实际执行的采样窗口数（summary 为 nil 时 0）。
@@ -476,6 +377,8 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// 5. 执行实验 + 评价（D02 §9.2 评价六步前三步）。
 	cm := NewCandidateManager()
 	var evals []*EvaluatedCandidate
+	// F-补4 第 2/3 条事件：候选级「因资源指标不可得被判 INFEASIBLE」与任务级覆盖率告警。
+	var coverage ResourceCoverage
 	for _, cfg := range configs {
 		// 应用候选配置（幂等覆盖）。检查结构化结果状态，失败则跳过该候选。
 		applied, err := e.adapter.ApplyConfiguration(actx, cfg)
@@ -513,8 +416,20 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		ev := Evaluate(run.result, baseline, goal)
 		evals = append(evals, &EvaluatedCandidate{Candidate: c, Evaluation: ev})
 		e.emit("evaluator", "evaluation", "EVALUATING", fmt.Sprintf("候选 %s 评价完成：%s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+		// 资源指标不可得导致的 INFEASIBLE 必须单独说清：否则用户只会看到
+		// 「候选不满足约束」，误以为是被测程序的问题（设计 F-补4 第 2 条）。
+		if msg := coverage.Observe("候选 "+shortID(c.ID)+" ", run.result, goal, ev.Classification); msg != "" {
+			e.emit("evaluator", "error", "EVALUATING", msg)
+		}
 		// 评价完即回滚：下一个候选必须从干净的工程状态出发，否则基线不可信。
 		e.rollback.Rollback(e.adapter, actx)
+	}
+
+	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
+	// 说明这批约束在当前环境下不成立，用户最需要的是「别信这批约束」的明确信号。
+	// 放在 Pareto 之前：这条提示解释的是「为什么候选这么少」，应出现在结果之前。
+	if msg := coverage.Alert(); msg != "" {
+		e.emit("system", "error", "EVALUATING", msg)
 	}
 
 	// 6. Pareto Front（对通过正确性/约束/性能的候选做非支配排序）。
@@ -590,16 +505,16 @@ func (e *Engine) baselineResult(actx *adapter.Context, mode benchmark.EvalMode) 
 	if mode == benchmark.EvalModeServe && e.serveRunner != nil {
 		outcome := e.runServeEvaluation(actx)
 		switch {
-		case outcome.err != nil:
-			return nil, outcome.notes, outcome.err
-		case outcome.insufficientErr != nil:
-			return nil, outcome.notes, fmt.Errorf(
+		case outcome.Err != nil:
+			return nil, outcome.Notes, outcome.Err
+		case outcome.InsufficientErr != nil:
+			return nil, outcome.Notes, fmt.Errorf(
 				"serve 基线采样没有产出足够的有效窗口（已执行 %d 个），没有可信基线就无法判定候选是否退化：%w",
-				outcome.windows, outcome.insufficientErr)
-		case outcome.result == nil:
-			return nil, outcome.notes, errors.New("serve 基线采样未返回结果（接线缺陷）")
+				outcome.Windows, outcome.InsufficientErr)
+		case outcome.Result == nil:
+			return nil, outcome.Notes, errors.New("serve 基线采样未返回结果（接线缺陷）")
 		}
-		return outcome.result, outcome.notes, nil
+		return outcome.Result, outcome.Notes, nil
 	}
 	res, err := e.benchmark.RunBenchmark(e.adapter, actx, e.workload, e.spec)
 	return res, nil, err

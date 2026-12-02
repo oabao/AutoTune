@@ -1,6 +1,9 @@
 package adapter
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Context 是 Adapter 调用的结构化输入（D03 §3.3 原则一：接口输入必须是结构化数据）。
 type Context struct {
@@ -24,6 +27,31 @@ type Context struct {
 	// Environments 是程序的三类执行环境（编译 / 运行 / 压测客户端，可选）。
 	// 为 nil 或对应角色为 nil 时，该角色在平台本机进程执行（6 个内置 demo 的默认路径）。
 	Environments *ProgramEnvironments `json:"environments,omitempty"`
+	// EvalNetwork 是本次任务专属压测网络名（取值恒为 EvalNetworkName(TaskID) 的产出）。
+	//
+	// # 为什么由平台编排层填，而不是让适配器自己算
+	//
+	// 网络命名 / 创建 / 删除是**平台策略**（设计 B3 方案 A + C5），不属于任何一种语言的
+	// 启动知识：四个走 serve 的适配器各算一次，就是四处会漂移的命名规则；更关键的是
+	// 适配器只知道自己的 Start / Stop，**无力在任务结束时删网络**（任务边界在平台侧），
+	// 若由适配器创建就成了「谁建不知道谁删」的资源泄漏。
+	// 因此约定：平台评测入口解析网络名并写入本字段（见 optimizer.runServeEvaluation），
+	// 适配器只把它透传到 StartServe(ServeRequest.NetworkOverride)，不判断、不创建。
+	//
+	// 为空（零值）= 不加入任务网络：本机 loopback 压测或用户自配 Environment.Network
+	// 的场景行为与本字段引入前逐字节一致（零回归）。
+	EvalNetwork string `json:"eval_network,omitempty"`
+}
+
+// EvalNetworkName 返回已解析的任务专属压测网络名（未配置返回空串）。
+//
+// nil 接收者安全：适配器常在 ctx 可能为 nil 的边界上取它（例如 Start 收到 nil ctx），
+// 让调用方到处判空只会把判空漏写变成 panic。
+func (c *Context) EvalNetworkName() string {
+	if c == nil {
+		return ""
+	}
+	return strings.TrimSpace(c.EvalNetwork)
 }
 
 // BuildEnvironment 返回编译环境（未配置返回 nil，表示本地执行）。

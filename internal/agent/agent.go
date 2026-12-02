@@ -59,7 +59,21 @@ type Runner struct {
 	taskID string
 	// resume 是 ResumeFrom 注入、Run 消费一次的续跑状态。
 	resume *resumeState
+
+	// serveRunner 是 serve 模式候选评价的采样引擎 seam（nil = 不启用 serve 模式）。
+	// 生命周期不在这里：Start / Stop 由 optimizer.ServeEvaluator 收口（不变量 C10-3）。
+	serveRunner optimizer.ServeRunner
+	// evalMode 是调用方显式指定的评价模式；空串表示自动判定（benchmark.ResolveEvalMode）。
+	// 用空串而不是再加一个 bool：空串天然是「没指定」的零值，所有构造方式都会落到自动判定，
+	// 不会因为漏调一个 setter 就静默停在 once。
+	evalMode benchmark.EvalMode
 }
+
+// agentMaxCandidateNotes 是单个候选最多展开的数据可信度提示条数。
+//
+// 与 optimizer 侧同名常量取同一值（5）：serve 会为每个失败窗口产出一条提示，逐条展开
+// 会把事件流刷满，而同类原因对用户的可操作性完全相同（剩余条数合并成一条说明）。
+const agentMaxCandidateNotes = 5
 
 // New 创建 Agent Runner。resolver 为 nil 或未启用时不可用（上层应回退规则化搜索）。
 func New(resolver llm.Resolver, a adapter.Adapter, be *benchmark.Engine, wl benchmark.Workload, spec benchmark.RunSpec) *Runner {
@@ -237,6 +251,13 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 
 	// 2. 基线采集（Experiment Agent 执行）。续跑时直接复用检查点里的基线：
 	// 基线是一次完整压测，重复采集纯属浪费（长任务是按天计的）。
+	//
+	// 模式只解析一次：actx 在一次 Run 内不变，重复解析只会让事件文案漂移。
+	// 必须在基线之前解析——基线本身就按模式分流（once 是自报量、serve 是平台独立发压，
+	// 两者指标名与量纲不同，混用会让回归判定整段失效）。
+	decision := r.resolveEvalMode(actx)
+	r.emitEvalMode(decision)
+	mode := decision.Mode
 	var baseline map[string]float64
 	if resume != nil && len(resume.baseline) > 0 {
 		baseline = cloneMetrics(resume.baseline)
@@ -244,7 +265,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			fmt.Sprintf("复用检查点基线指标（免重复采集）：%s", formatMetrics(baseline)))
 	} else {
 		r.emit("experiment", "status", "BASELINING", 0, "开始采集基线指标…")
-		baseline, err = r.runBaseline(actx)
+		baseline, err = r.runBaselineFor(actx, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -280,6 +301,8 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	}
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
+	// F-补4 第 2/3 条事件：候选级「因资源指标不可得被判 INFEASIBLE」与任务级覆盖率告警。
+	var coverage optimizer.ResourceCoverage
 	tested := make(map[string]bool)
 	startRound := resumeStartRound(resume)
 	if resume != nil {
@@ -336,17 +359,27 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			}
 			r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("执行实验：%s", formatConfig(cfg)))
 
-			res, berr := r.runCandidate(actx, key)
-			if berr != nil {
-				r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("实验失败：%v", berr))
+			run := r.evaluateCandidate(actx, key, mode)
+			if run.result == nil {
+				// 两种「跳过」（窗口不足 / 基础设施失败）都在这里汇合：原因由
+				// evaluateCandidate 组装成可直接展示的文案，绝不静默 continue。
+				r.emit("experiment", "experiment", "EXPERIMENTING", round,
+					fmt.Sprintf("候选未计入打分：%s", run.skipReason))
 				r.rollback.Rollback(r.adapter, actx)
 				continue
 			}
 			c := cm.Add(cfg, "")
-			ev := optimizer.Evaluate(res, baseline, goal)
+			// 可信度提示在拿到候选 ID 之后透出，事件里才能对应上「是哪一个候选的数据降级了」。
+			r.emitNotes(round, "候选 "+shortID(c.ID)+" ", run.notes)
+			ev := optimizer.Evaluate(run.result, baseline, goal)
 			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
 			r.emit("evaluator", "evaluation", "EVALUATING", round,
 				fmt.Sprintf("候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+			// 资源指标不可得导致的 INFEASIBLE 必须单独说清（F-补4 第 2 条）：
+			// 否则用户只会看到「候选不满足约束」，误以为是被测程序的问题。
+			if msg := coverage.Observe("候选 "+shortID(c.ID)+" ", run.result, goal, ev.Classification); msg != "" {
+				r.emit("evaluator", "error", "EVALUATING", round, msg)
+			}
 			// 候选评价完即回滚：下一个候选（以及后续源码优化）必须从干净的工程状态出发，
 			// 否则后续候选是在上一个候选改过的 Cargo.toml/profile 上做实验，基线不可信。
 			r.rollback.Rollback(r.adapter, actx)
@@ -354,6 +387,12 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 
 		// 本轮结束：落库检查点（未注入 CheckpointStore 时 no-op，保存失败只记日志）。
 		r.saveCheckpoint(goal, round, evals, tested, baseline)
+	}
+
+	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
+	// 说明这批约束在当前环境下不成立，用户最需要的是「别信这批约束」的明确信号。
+	if msg := coverage.Alert(); msg != "" {
+		r.emit("system", "error", "EVALUATING", 0, msg)
 	}
 
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。

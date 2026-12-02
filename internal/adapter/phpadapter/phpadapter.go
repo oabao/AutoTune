@@ -269,6 +269,9 @@ func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
 		Endpoint:         adapter.ServeEndpointOf(a, ctx),
 		// php-fpm 的 pool 配置：容器服务时以只读方式挂载（local 时为空）。
 		ExtraMounts: spec.ExtraMounts,
+		// 任务专属评测网络：平台在评测入口写入 ctx.EvalNetwork（设计 B3 方案 A），
+		// 适配器只透传，不负责创建 / 回收。
+		NetworkOverride: ctx.EvalNetworkName(),
 	}
 	if a.serveOf(key) != nil {
 		cleanupTempFiles(spec.TempFiles)
