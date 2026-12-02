@@ -295,3 +295,62 @@ func TestServeEndpoint_PHP(t *testing.T) {
 		t.Fatalf("未配置 listen_port 时应回退 %d，实际 %+v", defaultListenPort, def)
 	}
 }
+
+// TestNewRunSpec_LocalUnchanged 覆盖 local 分支零回归（不需要宿主装 php，只校验命令怎么拼）：
+//   - 内置服务器仍绑 127.0.0.1:<port>；
+//   - php-fpm 的 -y 仍是宿主临时文件，且不产生任何容器挂载。
+func TestNewRunSpec_LocalUnchanged(t *testing.T) {
+	t.Run("builtin 仍绑 127.0.0.1", func(t *testing.T) {
+		dir := newTempProject(t, phpDemoFiles())
+		ctx := &adapter.Context{
+			WorkDir: dir,
+			Configuration: map[string]interface{}{
+				paramServeMode:  serveModeBuiltin,
+				paramListenPort: 18081,
+			},
+		}
+		spec, err := New().newRunSpec(ctx, runModeServe)
+		if err != nil {
+			t.Fatalf("newRunSpec 失败: %v", err)
+		}
+		if !strings.Contains(spec.command(), "-S 127.0.0.1:18081") {
+			t.Errorf("local 内置服务器应绑 127.0.0.1:18081，实际 %s", spec.command())
+		}
+		if len(spec.ExtraMounts) != 0 {
+			t.Errorf("local 分支不应产生容器挂载，实际 %+v", spec.ExtraMounts)
+		}
+	})
+
+	t.Run("fpm 仍用宿主临时 pool 配置", func(t *testing.T) {
+		dir := newTempProject(t, phpDemoFiles())
+		ctx := &adapter.Context{
+			WorkDir: dir,
+			Configuration: map[string]interface{}{
+				paramServeMode:  serveModeFPM,
+				paramListenPort: 18082,
+			},
+		}
+		spec, err := New().newRunSpec(ctx, runModeServe)
+		if err != nil {
+			t.Fatalf("newRunSpec 失败: %v", err)
+		}
+		defer cleanupTempFiles(spec.TempFiles)
+		idx := -1
+		for i, a := range spec.Args {
+			if a == "-y" {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || idx+1 >= len(spec.Args) {
+			t.Fatalf("-y 参数缺失，实际 %v", spec.Args)
+		}
+		poolPath := spec.Args[idx+1]
+		if !strings.HasPrefix(poolPath, os.TempDir()) {
+			t.Errorf("local fpm 的 -y 应是宿主临时文件（%s 之下），实际 %q", os.TempDir(), poolPath)
+		}
+		if len(spec.ExtraMounts) != 0 {
+			t.Errorf("local 分支不应产生容器挂载，实际 %+v", spec.ExtraMounts)
+		}
+	})
+}
