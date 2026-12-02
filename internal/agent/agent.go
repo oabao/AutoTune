@@ -48,6 +48,9 @@ type Runner struct {
 	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化「编码」环节委托给它）
 	artifactMgr *artifact.Manager   // 可选：构建制品/日志/源码 patch 归档（D03 §6.2 Step 10）
 	rounds      int                 // 自回归轮数上限
+
+	// rollback 累计本次任务对用户工程文件的回滚情况（结束时统一告知用户，见 Run 的 defer）。
+	rollback adapter.RollbackTracker
 }
 
 // New 创建 Agent Runner。resolver 为 nil 或未启用时不可用（上层应回退规则化搜索）。
@@ -164,6 +167,15 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
+	// 兜底回滚（D03 §3.3 原则二安全阀）：适配器把候选配置写进用户工程文件时
+	// （如 Rust 改写 Cargo.toml 的 [profile.release]），任务结束后必须恢复原样。
+	// 放在最前面注册，覆盖所有退出路径：正常完成 / 返回错误 / ctx 取消 / panic。
+	// defer 顺序（LIFO）：先执行真正的回滚，再由 reportRollback 把「恢复了哪些文件 /
+	// 失败原因」作为一条系统事件告知用户；回滚失败不影响任务结果。
+	r.rollback.Reset()
+	defer r.reportRollback()
+	defer r.rollback.Rollback(r.adapter, actx)
+
 	// 1. Planner：分析程序、制定优化计划（D02 §5.2.1）。
 	r.emit("planner", "status", "DISCOVERING", 0, "正在分析程序并发现可调参数…")
 	program, err := optimizer.AnalyzeProgram(r.adapter, actx)
@@ -260,6 +272,8 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 
 			applied, aerr := r.adapter.ApplyConfiguration(actx, cfg)
 			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
+				// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
+				r.rollback.Rollback(r.adapter, actx)
 				continue
 			}
 			r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("执行实验：%s", formatConfig(cfg)))
@@ -267,6 +281,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			res, berr := r.runCandidate(actx, key)
 			if berr != nil {
 				r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("实验失败：%v", berr))
+				r.rollback.Rollback(r.adapter, actx)
 				continue
 			}
 			c := cm.Add(cfg, "")
@@ -274,6 +289,9 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
 			r.emit("evaluator", "evaluation", "EVALUATING", round,
 				fmt.Sprintf("候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+			// 候选评价完即回滚：下一个候选（以及后续源码优化）必须从干净的工程状态出发，
+			// 否则后续候选是在上一个候选改过的 Cargo.toml/profile 上做实验，基线不可信。
+			r.rollback.Rollback(r.adapter, actx)
 		}
 	}
 
@@ -796,6 +814,16 @@ func formatBuildResult(br adapter.BuildResult) string {
 		h = h[:12]
 	}
 	return fmt.Sprintf("构建完成：制品 %s（sha256 %s…，%d 字节，耗时 %d ms）", a.Path, h, a.Size, br.DurationMs)
+}
+
+// reportRollback 把本次任务的工程文件回滚情况汇总成一条系统事件告知用户。
+//
+// 只在「确实恢复了文件」或「回滚失败」时发事件：纯内存配置的回滚对用户不可见，
+// 不该在每个候选后刷屏。回滚失败只告警不返回错误 —— 收尾动作不能让任务失败。
+func (r *Runner) reportRollback() {
+	if msg := r.rollback.Message(); msg != "" {
+		r.emit("system", "status", "EVALUATING", 0, msg)
+	}
 }
 
 // worktreeBaseDir 决定源码优化的 worktree 建在哪个父目录（返回空串 = 系统临时目录）。

@@ -430,8 +430,11 @@ exit 0
 	res, err := DockerExecutor{}.Exec(context.Background(), ExecRequest{
 		Env:     &Environment{Kind: EnvDocker, Image: "alpine:latest"},
 		Command: "sleep 30",
-		// 超时留出富余，避免整包并行跑测试时机器负载让假 CLI 还没启动就被 kill。
-		Timeout: 2 * time.Second,
+		// 超时留足富余：本用例要断言「假 CLI 已经跑起来写了 run.log 之后才被超时清理」。
+		// 之前是 2s，整包并行（40+ 包同时跑）时机器负载会让 sh 启动 + echo 超过 2s，
+		// 于是进程在写日志前就被 kill，run.log 不存在 → 偶发假失败。
+		// 5s 给了 ~2x 的余量，同时仍能在 25s 上限内稳定结束。
+		Timeout: 5 * time.Second,
 	})
 	elapsed := time.Since(start)
 
