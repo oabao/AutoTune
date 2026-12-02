@@ -152,7 +152,7 @@ func prepareRealLoadgen(t *testing.T) {
 		t.Skipf("bin/ 下没有当前平台的 rsi-loadgen 产物（bin 不入库，属常态）：跳过真压测用例；先执行 make build-loadgen")
 	}
 	// 预热 1s（下限是 3s，但环境变量是显式覆盖，允许调短——F-补6 的开发调试口径）。
-	t.Setenv(serveWarmupEnv, "1")
+	t.Setenv(ServeWarmupEnv, "1")
 }
 
 // stubServeResources 临时替换资源采样器（验证资源指标合并规则用）。
@@ -614,21 +614,21 @@ func TestServeCaseRunnerDrivesMatrix(t *testing.T) {
 
 // TestResolveServeWindowSecondsPrefersExplicit 验证窗口时长 / 预热时长的解析优先级。
 func TestResolveServeWindowSecondsPrefersExplicit(t *testing.T) {
-	t.Setenv(serveWindowEnv, "5")
+	t.Setenv(ServeWindowEnv, "5")
 	if got := resolveServeWindowSeconds(2); got != 2 {
 		t.Fatalf("显式窗口时长应优先，实际 %d", got)
 	}
 	if got := resolveServeWindowSeconds(0); got != 5 {
-		t.Fatalf("未显式声明时应读 %s，实际 %d", serveWindowEnv, got)
+		t.Fatalf("未显式声明时应读 %s，实际 %d", ServeWindowEnv, got)
 	}
-	t.Setenv(serveWindowEnv, "不是数字")
+	t.Setenv(ServeWindowEnv, "不是数字")
 	if got := resolveServeWindowSeconds(0); got != defaultServeWindowSeconds {
 		t.Fatalf("非法环境变量应回落默认 %d，实际 %d", defaultServeWindowSeconds, got)
 	}
 }
 
 func TestResolveServeWarmupSecondsHonoursFloor(t *testing.T) {
-	t.Setenv(serveWarmupEnv, "")
+	t.Setenv(ServeWarmupEnv, "")
 	if got := resolveServeWarmupSeconds(0); got != minServeWarmupSeconds {
 		t.Fatalf("未声明预热时应取下限 %d，实际 %d", minServeWarmupSeconds, got)
 	}
@@ -638,7 +638,7 @@ func TestResolveServeWarmupSecondsHonoursFloor(t *testing.T) {
 	if got := resolveServeWarmupSeconds(10); got != 10 {
 		t.Fatalf("程序声明 10s 应保持不变，实际 %d", got)
 	}
-	t.Setenv(serveWarmupEnv, "1")
+	t.Setenv(ServeWarmupEnv, "1")
 	if got := resolveServeWarmupSeconds(0); got != 1 {
 		t.Fatalf("环境变量应可显式覆盖（开发调试调短），实际 %d", got)
 	}

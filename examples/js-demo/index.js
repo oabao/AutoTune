@@ -19,7 +19,10 @@
  * serve 模式（常驻服务，供容器化 + 端口探活使用）：
  *   - 监听 0.0.0.0:<port>（默认 8080，--port=N 可改）；
  *   - GET /healthz → 200 {"status":"ok","workers":N}；
- *   - GET /        → 200，body 为一次完整负载结果（字段与 once 模式完全一致）；
+ *   - GET /        → 200，body 为一次完整负载的**业务自校验结果**
+ *                    {"status","correctness","checksum","workers","size","rounds"}；
+ *                    ⚠ 只回确定性字段，不带任何测量值——平台的 serve 探针门禁要求
+ *                    「同参数连续两次响应体字节完全相同」，测量值混进来会让候选一个窗口都采不到；
  *   - 其他路径     → 404；
  *   - SIGTERM / SIGINT 优雅退出，退出码 0。
  *
@@ -344,8 +347,15 @@ function workloadError(err, workers, size, rounds) {
  *
  * 路由：
  *   GET /healthz → 200 {"status":"ok","workers":N}
- *   GET /        → 200，一次完整负载结果（字段与 once 模式完全一致）
+ *   GET /        → 200，一次完整负载的**业务自校验结果**（见下）
  *   其他路径     → 404
+ *
+ * ★ GET / 只回确定性字段，绝不回测量值。理由：serve 评测把 GET / 当作业务探针，
+ * 而平台的探针门禁要求「同参数连续两次请求的响应体**字节完全相同**」
+ * （serve-eval-design.md F-补3 第 2 条 + adapter.LoadDriver 的强制契约）。
+ * throughput / latency_ms / cpu_seconds / memory_bytes / heap_used_bytes 每次都变，
+ * 一旦混进响应体，两次 body 必然不同 ⇒ 正确性判据失败 ⇒ 候选一个采样窗口都跑不到。
+ * 测量值走 once / bench 模式的 stdout（那才是它们的通道），或由平台的独立压测客户端产出。
  *
  * @param {number} size 负载规模
  * @param {number} workers 并行度
@@ -364,10 +374,21 @@ function serveHandler(size, workers, rounds) {
       return;
     }
     if (path === '/') {
-      // 每次请求都真跑一次负载：checksum 由确定性求和得出，多次请求必须一致，
-      // 这正是「端口通但服务不是空壳」的判据。
+      // 每次请求都真跑一次完整负载：checksum 由确定性求和得出，correctness 由解析解比对得出，
+      // 多次请求必须逐字节一致——这正是「端口通但服务不是空壳」的判据。
       runWorkload(size, workers, rounds).then(
-        (result) => writeJSON(res, result.status === 'ok' ? 200 : 500, result),
+        (result) =>
+          writeJSON(res, result.status === 'ok' ? 200 : 500, {
+            status: result.status,
+            correctness: result.correctness,
+            checksum: result.checksum,
+            workers: result.workers,
+            size: result.size,
+            rounds: result.rounds,
+            // error 只在失败分支出现（成功时是 undefined，JSON.stringify 会省略该键），
+            // 因此不影响成功响应体的确定性。
+            error: result.error,
+          }),
         (err) => writeJSON(res, 500, workloadError(err, workers, size, rounds))
       );
       return;

@@ -81,6 +81,17 @@ var builtinLoadMetricNames = map[string]bool{
 	"memory_mean_bytes": true,
 }
 
+// IsBuiltinLoadMetric 报告某指标名是否由内置压测通路（rsi-loadgen + 平台资源采样）产出。
+//
+// 为什么导出：Adapter 要把 Manifest 里声明的指标名填进 HTTPLoadOptions.DeclaredMetrics，
+// 而 Manifest 往往同时声明了 once 语义的指标（如 latency_ms / memory_bytes——由被测程序
+// 自己上报）。那些指标在 serve 模式下由平台换名产出（latency_p99_ms / memory_peak_bytes），
+// 若原样传给内置驱动，会被判成「声明了驱动给不出的补充指标」而拒绝执行整条 serve 链路。
+// Adapter 用本函数筛一遍，只把「内置通路真能产出」的声明传下去即可。
+func IsBuiltinLoadMetric(name string) bool {
+	return builtinLoadMetricNames[strings.TrimSpace(name)]
+}
+
 // HTTPLoadOptions 是通用 HTTP 压测的参数（零领域词汇：只有 method/path/header/body）。
 type HTTPLoadOptions struct {
 	// Method 是 HTTP 方法（默认 GET）。

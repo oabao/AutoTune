@@ -59,11 +59,15 @@ const (
 )
 
 // serve 采样相关环境变量（读取风格对齐 RSI_SERVE_READY_TIMEOUT：非法值回落默认 + log warn）。
+//
+// 为什么导出：这两个变量是**运维/调试的手动旋钮**（调窗口时长、缩短预热），
+// 而 T03 的接线层与跨包真机验证都要能显式设置它们。私有常量会逼调用方写字符串字面量，
+// 于是「改常量名」这种重构会静默漏掉外部引用——排查时会看到「设了环境变量但没生效」。
 const (
-	// serveWindowEnv 覆盖单窗口采样时长（秒）。
-	serveWindowEnv = "RSI_SERVE_WINDOW"
-	// serveWarmupEnv 覆盖预热时长（秒）。
-	serveWarmupEnv = "RSI_SERVE_WARMUP"
+	// ServeWindowEnv 覆盖单窗口采样时长（秒）。
+	ServeWindowEnv = "RSI_SERVE_WINDOW"
+	// ServeWarmupEnv 覆盖预热时长（秒）。
+	ServeWarmupEnv = "RSI_SERVE_WARMUP"
 )
 
 // 正确性探针与窗口失败处理常量。
@@ -108,6 +112,16 @@ const (
 	metricLatencyPrefix          = "latency_"
 	metricLatencySuffix          = "_ms"
 )
+
+// MetricCPUSeconds 是「资源侧 CPU 时间」的指标名（导出给上层判「资源指标是否可得」）。
+//
+// 为什么需要导出：F-补4 的第二、三条事件（候选因资源指标不可得被判 INFEASIBLE / 任务级
+// 覆盖率告警）由 optimizer / controlplane 侧 emit，而它们判断「本候选到底有没有采到资源」
+// 的唯一可靠依据就是「结果里有没有这个指标」——summary.ResourceSrc 为空既可能是
+// 「走了 cgroup（正常）」也可能是「一次都没采到（不可得）」，无法区分。
+//
+// 它由平台侧资源采样产出（不来自客户端），因此是「资源采样是否生效」的直接证据。
+const MetricCPUSeconds = metricCPUSeconds
 
 // ServeRunSpec 是一次 serve 评测的输入。
 //
@@ -421,7 +435,7 @@ func resolveServeWindowSeconds(explicit int) int {
 	if explicit > 0 {
 		return explicit
 	}
-	if v, ok := envPositiveSeconds(serveWindowEnv); ok {
+	if v, ok := envPositiveSeconds(ServeWindowEnv); ok {
 		return v
 	}
 	return defaultServeWindowSeconds
@@ -441,7 +455,7 @@ func resolveServeWarmupSeconds(explicit int) int {
 		}
 		return explicit
 	}
-	if v, ok := envPositiveSeconds(serveWarmupEnv); ok {
+	if v, ok := envPositiveSeconds(ServeWarmupEnv); ok {
 		return v
 	}
 	return minServeWarmupSeconds
