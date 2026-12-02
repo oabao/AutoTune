@@ -53,3 +53,32 @@
 
 - Makefile 提供 `make build` / `make test` / `make vet`。
 - CI（GitHub Actions 或等价）：代码检查 + 构建 + 测试。
+
+## 10. Docker 环境层的路径与工具链约定
+
+> 代码落地：`internal/adapter/pathmap.go`（`EnvPath` / `MustEnvPath` / `NeedsContainerPaths`）、
+> `internal/adapter/envtool.go`（`HostToolchainRequired`）、`internal/adapter/executor_docker.go`。
+
+**路径必须相对 work_dir。** 容器里只挂载了宿主的 `WorkDir`（`-v <hostWorkDir>:<containerWorkDir>`,
+`-w <containerWorkDir>`），宿主绝对路径在容器内不存在，拼进命令只会得到 `sh: <path>: not found`（exit 127）。
+因此 `ExecRequest.Command` 里的可执行文件、脚本、产物目录一律相对 work_dir 表达（`./target/release/app`），
+适配器通过 `adapter.EnvPath` / `adapter.MustEnvPath` 统一转换。用户手写的
+`BuildSpec.BuildCommand` / `ValidationCmd` / `checks[].command` 同样受此约束；
+无法表达为相对路径时 `MustEnvPath` 直接报错（给出「改用相对路径或补 Mounts」的修法），不做静默回退。
+
+**构建环境与运行环境必须同平台 / 同 libc。** 产物是在容器内构建、再被运行容器执行的：
+glibc 镜像里构建的二进制拿到 alpine（musl）里会 `not found`，跨架构（arm64/amd64）会 `exec format error`。
+排查口诀：`not found` 先看 libc/解释器，`exec format error` 先看架构与 ELF 解释器路径。
+
+**宿主覆盖项在容器内不生效。** `RSI_CARGO_BIN` / `RSI_DOTNET_BIN` / `RSI_NODE_BIN` 这类
+「指定宿主可执行文件」的环境变量，在 docker/remote 下会被忽略：适配器改为传裸命令名
+（`cargo` / `dotnet` / `node`），由镜像内的 PATH 解析。宿主有没有装工具链与容器内能否执行无关。
+（当前已落地的适配器：Rust、C#/.NET、JavaScript；新增语言适配器请沿用同一判定。）
+
+**工具链门禁按环境判定，而不是按宿主。** 编译/运行环境都是 docker（或 remote）时，
+`ValidateEnvironment` 不再因宿主缺 `cargo` / `dotnet` 而失败（`HostToolchainRequired` 返回 false）；
+宿主探测结果降级为构建日志里的一行提示（`[rsi] ...`）。本机模式（env 为 nil/local）门禁行为不变。
+
+**serve 模式暂不支持 docker。** `Start()`（长驻服务）需要端口映射、健康探活与容器生命周期管理，
+执行层尚未覆盖；运行时环境为 docker 时会显式拒绝并提示改用 once/bench，或把 runtime 环境设为 local。
+刻意不实现「静默在宿主起服务」——那会产出一份与被测环境无关、却看起来成功的假数据。

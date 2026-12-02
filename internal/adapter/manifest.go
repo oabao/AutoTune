@@ -84,6 +84,12 @@ func CanonicalLanguage(lang string) string {
 		return "python"
 	case "java":
 		return "java"
+	// C# 的显示名（"C#"）与常见别名必须归一到 Adapter Manifest 声明的语言键 "csharp"。
+	// 坑：ResolveLanguage 用 `manifest.Language == CanonicalLanguage(程序语言)` 精确匹配，
+	// 只把 "C#" 转小写会得到 "c#"，与 csharpadapter 的 Language="csharp" 不相等，
+	// 结果就是「程序 xxx 无可用 Adapter（未注册适配器）」——注册了适配器却解析不到。
+	case "c#", "csharp", "cs", ".net", "dotnet":
+		return "csharp"
 	default:
 		return strings.ToLower(strings.TrimSpace(lang))
 	}

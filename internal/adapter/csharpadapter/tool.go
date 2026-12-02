@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"rsi-platform/internal/adapter"
 )
 
 // 本文件提供 C#/.NET 适配器内部的外部命令执行助手。
@@ -138,6 +140,42 @@ func dotnetInfo() (path, version string, ok bool) {
 		return bin, "", false
 	}
 	return bin, strings.TrimSpace(string(out)), true
+}
+
+// dotnetProgram 返回本次执行要使用的 dotnet 命令名（D2：门禁按环境判定）。
+//
+//   - 本机执行（env 为 nil/local）→ 返回宿主探测到的绝对路径；探测不到时 ok=false，
+//     由调用方给出可操作错误（与改造前完全一致，零回归）；
+//   - docker/remote → 返回裸名 "dotnet"：容器内不存在宿主绝对路径，SDK 由镜像/远端提供，
+//     宿主机有没有装 dotnet 与本次执行无关，因此不做宿主探测否决。
+func dotnetProgram(env *adapter.Environment) (string, bool) {
+	if !adapter.HostToolchainRequired(env) {
+		return "dotnet", true
+	}
+	bin, _, ok := dotnetInfo()
+	return bin, ok
+}
+
+// envPrefix 把「KEY=VALUE 环境变量 + 一条命令」拼成 shell 命令行。
+//
+// 容器/远端统一走 adapter.RunSpecified（`sh -c` 语义），因此运行时调优变量
+// 用命令前缀注入而不是 exec.Cmd.Env，保证三条执行路径行为一致。
+func envPrefix(env []string, command string) string {
+	parts := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		parts = append(parts, envAssignment(kv))
+	}
+	parts = append(parts, command)
+	return strings.Join(parts, " ")
+}
+
+// envAssignment 把 "KEY=VALUE" 渲染成 shell 前缀赋值（`KEY='VALUE'`）。
+func envAssignment(kv string) string {
+	idx := strings.Index(kv, "=")
+	if idx <= 0 {
+		return kv
+	}
+	return kv[:idx] + "=" + shellQuote(kv[idx+1:])
 }
 
 // shellJoin 把命令与参数拼成一条可被 `sh -c` 安全执行的命令行（单引号转义）。

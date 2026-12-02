@@ -61,6 +61,12 @@ func (e *Executor) Run(spec JobSpec) (*benchmark.BenchmarkResult, error) {
 		WorkDir:       spec.Source.WorkDir,
 		Configuration: cfg,
 	}
+	// 与主进程同构的两件事（真机事故：worker 侧既不串行也不回滚，工程文件与快照都会被踩）：
+	//  1. 按适配器实例加锁：同一实例的「apply → 实验 → rollback」必须串行；
+	//  2. 实验结束后回滚适配器对用户工程文件的改写（回滚失败只忽略，不能把成功任务判失败）。
+	unlock := adapter.LockAdapter(a)
+	defer unlock()
+	defer func() { _, _ = adapter.RollbackConfiguration(a, actx) }()
 	if _, err := a.ApplyConfiguration(actx, spec.Configuration); err != nil {
 		return nil, fmt.Errorf("应用配置失败: %w", err)
 	}

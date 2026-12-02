@@ -48,6 +48,10 @@ type Runner struct {
 	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化「编码」环节委托给它）
 	artifactMgr *artifact.Manager   // 可选：构建制品/日志/源码 patch 归档（D03 §6.2 Step 10）
 	rounds      int                 // 自回归轮数上限
+
+	// rollback 累计本次任务对用户工程文件的回滚情况（结束时统一告知用户，见 Run 的 defer）。
+	rollback adapter.RollbackTracker
+
 	// ckptStore 是可选检查点存储：非 nil 时每轮结束落库检查点，支持断点续跑；
 	// nil 时行为与未引入检查点前完全一致（不落库、不恢复）。
 	ckptStore CheckpointStore
@@ -168,6 +172,16 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	if err := goal.Validate(); err != nil {
 		return nil, err
 	}
+
+	// 并发安全（真机事故根因）：Adapters 是进程级单例，而「apply → 实验 → rollback」
+	// 依赖适配器实例上的快照（snapshot / tomlBackups）。两个任务并发跑同一 Adapter 时，
+	// A 的 rollback 会把 B 的快照与备份一起清掉 —— B 的工程文件永远回不来，且 B 的实验
+	// 可能测的是基线配置（假数据）。这里按**适配器实例**加锁，让这段临界区串行；
+	// 不同适配器（不同语言的程序）仍是并行的。
+	// defer 顺序：unlock 注册最早 → 最后执行，保证「先回滚、再放锁」。
+	unlock := adapter.LockAdapter(r.adapter)
+	defer unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
@@ -175,6 +189,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	//
 	// 目标哈希在这里再校验一次：ResumeFrom 不传 goal 时不会校验，而「目标变了就不能复用
 	// 旧结果」是硬约束，必须在真正跑之前拦下。
+	// 放在回滚 defer 之前：续跑被拒时不必注册 defer（什么也没改）。
 	resume := r.takeResume()
 	if resume != nil {
 		if err := validateGoalHash(resume.goalHash, goal); err != nil {
@@ -184,6 +199,15 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			"从检查点续跑：已恢复第 %d 轮的 %d 个候选结果，下一轮为第 %d 轮",
 			resume.round, len(resume.evals), resume.round+1))
 	}
+
+	// 兜底回滚（D03 §3.3 原则二安全阀）：适配器把候选配置写进用户工程文件时
+	// （如 Rust 改写 Cargo.toml 的 [profile.release]），任务结束后必须恢复原样���
+	// 放在最前面注册，覆盖所有退出路径：正常完成 / 返回错误 / ctx 取消 / panic。
+	// defer 顺序（LIFO）：先执行真正的回滚，再由 reportRollback 把「恢复了哪些文件 /
+	// 失败原因」作为一条系统事件告知用户；回滚失败不影响任务结果。
+	r.rollback.Reset()
+	defer r.reportRollback()
+	defer r.rollback.Rollback(r.adapter, actx)
 
 	// 1. Planner：分析程序、制定优化计划（D02 §5.2.1）。
 	r.emit("planner", "status", "DISCOVERING", 0, "正在分析程序并发现可调参数…")
@@ -298,6 +322,8 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 
 			applied, aerr := r.adapter.ApplyConfiguration(actx, cfg)
 			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
+				// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
+				r.rollback.Rollback(r.adapter, actx)
 				continue
 			}
 			r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("执行实验：%s", formatConfig(cfg)))
@@ -305,6 +331,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			res, berr := r.runCandidate(actx, key)
 			if berr != nil {
 				r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("实验失败：%v", berr))
+				r.rollback.Rollback(r.adapter, actx)
 				continue
 			}
 			c := cm.Add(cfg, "")
@@ -312,6 +339,9 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
 			r.emit("evaluator", "evaluation", "EVALUATING", round,
 				fmt.Sprintf("候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+			// 候选评价完即回滚：下一个候选（以及后续源码优化）必须从干净的工程状态出发，
+			// 否则后续候选是在上一个候选改过的 Cargo.toml/profile 上做实验，基线不可信。
+			r.rollback.Rollback(r.adapter, actx)
 		}
 
 		// 本轮结束：落库检查点（未注入 CheckpointStore 时 no-op，保存失败只记日志）。
@@ -422,6 +452,9 @@ func (r *Runner) runBaseline(actx *adapter.Context) (map[string]float64, error) 
 		return nil, fmt.Errorf("基线采集失败: %w", err)
 	}
 	if !res.Correctness.Passed {
+		if reason := strings.TrimSpace(res.Correctness.Reason); reason != "" {
+			return nil, fmt.Errorf("基线正确性校验失败: %s", reason)
+		}
 		return nil, fmt.Errorf("基线正确性校验失败")
 	}
 	out := make(map[string]float64, len(res.Metrics))
@@ -630,7 +663,8 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	}
 
 	// 创建独立 worktree：后续热点定位/应用 Patch/构建/测试/Benchmark 均在副本上，原文件只读。
-	root, cleanup, err := sourceutil.CreateWorktree(actx.WorkDir, file)
+	// baseDir 决定 worktree 建在哪里：容器执行时必须落在宿主 workDir 之下，否则容器内看不到源码。
+	root, cleanup, err := sourceutil.CreateWorktreeIn(actx.WorkDir, file, worktreeBaseDir(actx))
 	if err != nil {
 		return fmt.Errorf("创建 worktree 失败: %w", err)
 	}
@@ -834,6 +868,42 @@ func formatBuildResult(br adapter.BuildResult) string {
 	}
 	return fmt.Sprintf("构建完成：制品 %s（sha256 %s…，%d 字节，耗时 %d ms）", a.Path, h, a.Size, br.DurationMs)
 }
+
+// reportRollback 把本次任务的工程文件回滚情况汇总成一条系统事件告知用户。
+//
+// 只在「确实恢复了文件」或「回滚失败」时发事件：纯内存配置的回滚对用户不可见，
+// 不该在每个候选后刷屏。回滚失败只告警不返回错误 —— 收尾动作不能让任务失败。
+func (r *Runner) reportRollback() {
+	if msg := r.rollback.Message(); msg != "" {
+		r.emit("system", "status", "EVALUATING", 0, msg)
+	}
+}
+
+// worktreeBaseDir 决定源码优化的 worktree 建在哪个父目录（返回空串 = 系统临时目录）。
+//
+// 为什么需要它：执行层只挂载「本次执行的 WorkDir」（`-v <hostWorkDir>:<containerWorkDir>`，
+// `-w` 指向挂载点）。如果 worktree 建在宿主临时目录（/tmp、macOS 的 /var/folders/...），
+// 容器里根本看不到它——源码优化阶段的构建会以
+// `error: could not find `Cargo.toml` in /rsi/work` 这类形式失败，而错误信息完全指不到真实成因。
+//
+// 因此：编译或运行环境是容器时，把 worktree 放到 workDir 内的隐藏目录（见 worktreeDirName），
+// 让「相对 workDir 的路径」在容器内天然成立；env 为 nil/local 时返回空串，
+// worktree 仍建在系统临时目录（本机行为零回归，也不会污染工程目录）。
+func worktreeBaseDir(actx *adapter.Context) string {
+	if actx == nil {
+		return ""
+	}
+	if adapter.NeedsContainerPaths(actx.BuildEnvironment()) || adapter.NeedsContainerPaths(actx.RuntimeEnvironment()) {
+		return filepath.Join(actx.WorkDir, worktreeDirName)
+	}
+	return ""
+}
+
+// worktreeDirName 是容器场景下存放 worktree 的父目录（相对 workDir）。
+//
+// 用 ".rsi" 作为前缀：各语言适配器的源码扫描都把 ".rsi" 列入 skipScanDirs，
+// 因此 worktree 副本不会被当成新的候选源码文件而污染发现/解析结果。
+var worktreeDirName = filepath.Join(".rsi", "worktrees")
 
 // cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根，Configuration 深拷贝。
 // 用于源码优化的隔离执行：在 worktree 副本上操作，不污染原上下文。

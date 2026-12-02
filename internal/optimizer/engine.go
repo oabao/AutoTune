@@ -36,6 +36,9 @@ type Engine struct {
 	store       *knowledge.Store // 可选：实验后自动沉淀知识
 	observer    Observer         // 可选：进度事件观察者
 	benchRunner BenchRunner      // 可选：候选评价分布式执行 seam（nil=进程内）
+
+	// rollback 累计本次运行对用户工程文件的回滚情况（结束时统一告知用户）。
+	rollback adapter.RollbackTracker
 }
 
 // NewEngine 创建优化引擎。
@@ -81,6 +84,21 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		return nil, err
 	}
 
+	// 并发安全：Adapters 是进程级单例，「apply → 实验 → rollback」依赖实例上的快照
+	// （snapshot / tomlBackups）。同一实例上的两个任务并发时会互相清快照，导致工程文件
+	// 静默污染。这里按**适配器实例**加锁串行该临界区（不同语言的适配器仍并行）。
+	// 注册最早 → 最后执行，保证「先回滚、再放锁」。
+	unlock := adapter.LockAdapter(e.adapter)
+	defer unlock()
+
+	// 兜底回滚（D03 §3.3 原则二安全阀）：适配器可能把候选配置写进用户工程文件
+	// （如 Rust 改写 Cargo.toml 的 [profile.release]），运行结束必须恢复原样。
+	// 放在最前面注册 → 覆盖正常完成/返回错误/panic 全部退出路径。
+	// LIFO：先回滚，再由 reportRollback 把结果作为一条系统事件告知用户。
+	e.rollback.Reset()
+	defer e.reportRollback()
+	defer e.rollback.Rollback(e.adapter, actx)
+
 	// 1. 分析程序 + 发现参数（D07 §3.3）。
 	e.emit("planner", "status", "DISCOVERING", "正在分析程序并发现可调参数…")
 	program, err := AnalyzeProgram(e.adapter, actx)
@@ -117,17 +135,22 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		// 应用候选配置（幂等覆盖）。检查结构化结果状态，失败则跳过该候选。
 		applied, err := e.adapter.ApplyConfiguration(actx, cfg)
 		if err != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
+			// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
+			e.rollback.Rollback(e.adapter, actx)
 			continue
 		}
 		// 执行 Benchmark（多轮 + 正确性前后检查）。
 		res, err := e.runCandidate(actx)
 		if err != nil {
+			e.rollback.Rollback(e.adapter, actx)
 			continue // 基础设施失败，跳过该候选
 		}
 		c := cm.Add(cfg, "")
 		ev := Evaluate(res, baseline, goal)
 		evals = append(evals, &EvaluatedCandidate{Candidate: c, Evaluation: ev})
 		e.emit("evaluator", "evaluation", "EVALUATING", fmt.Sprintf("候选 %s 评价完成：%s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+		// 评价完即回滚：下一个候选必须从干净的工程状态出发，否则基线不可信。
+		e.rollback.Rollback(e.adapter, actx)
 	}
 
 	// 6. Pareto Front（对通过正确性/约束/性能的候选做非支配排序）。
@@ -163,6 +186,15 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	return BuildReport(goal, baseline, evals, front), nil
 }
 
+// reportRollback 把本次运行的工程文件回滚情况汇总成一条系统事件告知用户。
+//
+// 只在「确实恢复了文件」或「回滚失败」时发事件；回滚失败只告警，不影响优化结果。
+func (e *Engine) reportRollback() {
+	if msg := e.rollback.Message(); msg != "" {
+		e.emit("system", "status", "EVALUATING", msg)
+	}
+}
+
 // runBaseline 采集基线指标（默认配置下多轮 Benchmark）。
 func (e *Engine) runBaseline(actx *adapter.Context) (map[string]float64, error) {
 	res, err := e.benchmark.RunBenchmark(e.adapter, actx, e.workload, e.spec)
@@ -170,6 +202,9 @@ func (e *Engine) runBaseline(actx *adapter.Context) (map[string]float64, error) 
 		return nil, fmt.Errorf("基线采集失败: %w", err)
 	}
 	if !res.Correctness.Passed {
+		if reason := strings.TrimSpace(res.Correctness.Reason); reason != "" {
+			return nil, fmt.Errorf("基线正确性校验失败: %s", reason)
+		}
 		return nil, fmt.Errorf("基线正确性校验失败")
 	}
 	return extractMeans(res), nil

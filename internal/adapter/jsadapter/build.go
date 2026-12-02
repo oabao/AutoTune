@@ -66,7 +66,12 @@ func (a *Adapter) Build(ctx *adapter.Context) (*adapter.Result, error) {
 	} else if proj.Entry != "" && proj.ModuleType != "module" {
 		// 纯 JS（CommonJS）无构建步骤：用 `node --check` 做一次语法自检（告警级）。
 		// ESM 工程跳过：`node --check` 以 CJS 解析，会对 import 语句误报语法错误。
-		if out, cerr := runTool(proj.Root, nil, nodeBin(), "--check", proj.Entry); cerr != nil {
+		//
+		// 构建环境不是本机时跳过：宿主 node 既看不到容器里的工程，也不是本次构建的工具链，
+		// 强行执行只会得到一条与工程无关的告警。
+		if !adapter.HostToolchainRequired(ctx.BuildEnvironment()) {
+			appendLog(&logBuf, "跳过语法自检（node --check）：构建环境由容器/远端提供工具链")
+		} else if out, cerr := runTool(proj.Root, nil, nodeBin(), "--check", proj.Entry); cerr != nil {
 			appendLog(&logBuf, "语法自检（node --check）失败（告警，不阻断）:\n"+strings.TrimSpace(string(out)))
 		} else {
 			appendLog(&logBuf, "语法自检（node --check）通过")

@@ -1,0 +1,21 @@
+[package]
+name = "rust-demo"
+version = "1.0.0"
+edition = "2021"
+description = "RSI 平台 Rust 示例程序（并行求和负载，验证 rust-adapter 端到端接入）"
+license = "MIT"
+
+# 显式声明唯一的可执行目标，bin 名为 rust-demo（rust-adapter 按 Cargo.toml 的 bin 名定位产物）。
+[[bin]]
+name = "rust-demo"
+path = "src/main.rs"
+
+# 不引入任何外部 crate：只用标准库（worker 线程 / Instant / /proc 自省），
+# 保证离线环境（无 crates.io）也能 cargo build。
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16
+panic = "unwind"

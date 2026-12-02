@@ -42,6 +42,14 @@ const (
 	sourceFileScanLimit = 200
 )
 
+// serveUnsupportedInContainer 是 serve（长驻服务）模式遇到容器运行时环境的固定提示。
+//
+// 容器内起长驻服务需要端口映射、健康探活与容器生命周期管理，本轮执行层尚未覆盖。
+// 关键取舍：既不静默在宿主执行（会产出「看起来成功但与被测环境无关」的假数据），
+// 也不半实现一套容器 serve（端口/生命周期语义容易与真实部署不一致），
+// 而是显式拒绝并给出两条明确出路。
+const serveUnsupportedInContainer = "serve 模式暂不支持 docker 运行时环境（需端口映射与容器生命周期管理，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local"
+
 // skipScanDirs 是扫描时跳过的目录（构建产物与依赖缓存，均不含用户源码）。
 var skipScanDirs = map[string]bool{
 	"bin": true, "obj": true, ".git": true, ".vs": true, ".idea": true,
@@ -109,8 +117,22 @@ func (a *Adapter) Discover(ctx *adapter.Context) (*adapter.Result, error) {
 func (a *Adapter) ValidateEnvironment(ctx *adapter.Context) (*adapter.Result, error) {
 	path, version, ok := dotnetInfo()
 	if !ok {
-		return adapter.NewFailedResult(
-			"dotnet SDK 不可用：请安装 .NET SDK（8/9），或为编译环境配置 mcr.microsoft.com/dotnet/sdk 镜像"), nil
+		// D2：docker/remote 环境由镜像/远端提供 SDK，宿主探测失败不足以否决本次执行；
+		// env 为 nil/local 时 HostToolchainRequired 仍为 true，门禁行为与改造前一致。
+		if adapter.HostToolchainRequired(ctx.ValidationEnvironment()) {
+			return adapter.NewFailedResult(
+				"dotnet SDK 不可用：请安装 .NET SDK（8/9），或为编译环境配置 mcr.microsoft.com/dotnet/sdk 镜像"), nil
+		}
+		return &adapter.Result{
+			Status: adapter.StatusSuccess,
+			Data: map[string]interface{}{
+				"dotnet_path":      "",
+				"dotnet_version":   "",
+				"tools":            []string{"dotnet"},
+				"toolchain_source": "environment",
+				"note":             "宿主未探测到 dotnet：本次执行环境非本机，SDK 由容器镜像/远端提供，dotnet 将在环境内解析",
+			},
+		}, nil
 	}
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
@@ -238,6 +260,12 @@ func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) 
 
 // Start 启动目标程序（serve 模式）。
 func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
+	// 环境约束（D3）：serve 需要端口映射与容器生命周期管理，执行层本轮未覆盖，
+	// 因此运行时环境为 docker 时显式拒绝 —— 绝不能在宿主静默执行（会产出假数据）。
+	if env := runtimeEnvOf(ctx); adapter.NeedsContainerPaths(env) {
+		return adapter.NewFailedResult(serveUnsupportedInContainer), nil
+	}
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 

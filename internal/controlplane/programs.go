@@ -25,16 +25,24 @@ type programDef struct {
 	AdapterID     string // 可选：解析该程序使用的 Adapter ID（空 = 按语言解析，内置 demo 的路径）
 	Minimize      []string
 	Workers       int
-	WarmupSeconds int                          // 预热时长（D04 §10.1，由程序声明；0 = 不预热）
-	ProgramType   string                       // service/cli/distributed（供资源链 + 组合）
-	SourceType    string                       // binary/docker/source
-	DomainAdapter string                       // 可选：领域 Adapter ID（如 "starrocks-adapter"）
-	ContextConfig map[string]interface{}       // 程序上下文默认配置（声明化）
-	Environments  *adapter.ProgramEnvironments // 编译/运行/压测客户端三类环境（nil = 全部本机执行）
-	LoadMatrix    *benchmark.LoadMatrix        // 负载矩阵（nil = 走单场景 Benchmark 历史路径）
-	Builtin       bool                         // 是否内置程序（内置不可删除）
-	CreatedAt     time.Time                    // 注册时间（展示用；内置程序为进程启动时间）
-	UpdatedAt     time.Time                    // 最后更新时间（展示用）
+	WarmupSeconds int                    // 预热时长（D04 §10.1，由程序声明；0 = 不预热）
+	ProgramType   string                 // service/cli/distributed（供资源链 + 组合）
+	SourceType    string                 // binary/docker/source
+	DomainAdapter string                 // 可选：领域 Adapter ID（如 "starrocks-adapter"）
+	ContextConfig map[string]interface{} // 程序上下文默认配置（声明化）
+	// BuildSpec 是内置程序声明的默认构建/测试/验证契约（nil = 无）。
+	//
+	// 为什么需要它：语言 Adapter 通过 adapter.ContractWorkDir(ctx) 定位「工程根」，
+	// 逻辑是 WorkDir + BuildSpec.SourceDir（SourceDir 为空时退化成 WorkDir = 仓库根）。
+	// 源码型程序（SourceType=source）若不声明 SourceDir，Adapter 会去仓库根找
+	// package.json / Cargo.toml / *.csproj / composer.json，必然找不到 → 基线校验失败。
+	// 该字段只影响内存态（代码即事实源），用户通过 API 配置的 build_spec 落库后仍优先。
+	BuildSpec    *adapter.BuildSpec
+	Environments *adapter.ProgramEnvironments // 编译/运行/压测客户端三类环境（nil = 全部本机执行）
+	LoadMatrix   *benchmark.LoadMatrix        // 负载矩阵（nil = 走单场景 Benchmark 历史路径）
+	Builtin      bool                         // 是否内置程序（内置不可删除）
+	CreatedAt    time.Time                    // 注册时间（展示用；内置程序为进程启动时间）
+	UpdatedAt    time.Time                    // 最后更新时间（展示用）
 }
 
 // 程序注册相关错误（供 HTTP 层映射状态码）。
@@ -104,15 +112,21 @@ func NewRegistryWithAdapters(workDir, demoBin string, areg *adapter.Registry) *R
 	}
 	now := time.Now().UTC()
 	builtins := builtinPrograms()
+	// 内置程序声明的默认构建契约随代码生效（无需落库）；用户通过 API 配置的
+	// build_spec 会在 SyncPrograms 时覆盖同名项（DB 有值才覆盖，避免清空默认值）。
+	buildSpecs := make(map[string]*adapter.BuildSpec, len(builtins))
 	for i := range builtins {
 		builtins[i].Builtin = true
 		builtins[i].CreatedAt = now
 		builtins[i].UpdatedAt = now
+		if builtins[i].BuildSpec != nil {
+			buildSpecs[builtins[i].ID] = builtins[i].BuildSpec
+		}
 	}
 	return &Registry{
 		demoBin:     demoBin,
 		workDir:     workDir,
-		buildSpecs:  make(map[string]*adapter.BuildSpec),
+		buildSpecs:  buildSpecs,
 		registry:    areg,
 		resolutions: make(map[string]*Resolution),
 		programs:    builtins,
@@ -138,6 +152,21 @@ func builtinPrograms() []programDef {
 		{ID: "py-demo", Name: "Python 示例程序（求和负载）", Language: "Python", AdapterID: "python-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 4, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 4}},
 		{ID: "cpp-demo", Name: "C++ 示例程序（求和负载）", Language: "C++", AdapterID: "cpp-adapter", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary"},
 		{ID: "java-demo", Name: "Java 示例程序（求和负载）", Language: "Java", AdapterID: "java-adapter", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary"},
+		// 新增语言（C#/JS/Rust/PHP）的示例程序：SourceType=source（源码进、平台构建后运行），
+		// AdapterID 必须与各适配器 Manifest 声明的 ID 完全一致，否则前端按 AdapterID
+		// 查「负载维度」会查不到（历史坑：<程序ID>-adapter 这种凭空拼出来的 ID 并不存在）。
+		// ContextConfig 填的是「相对工程根」的默认值：entry 指向工程内的入口脚本，
+		// size/workers/iterations(rounds) 与各自适配器的调优维度默认值保持一致；
+		// 工程根由注册程序时的 BuildSpec.SourceDir 指定（如 examples/js-demo），
+		// 因此这里刻意不写死 "examples/xxx-demo" 绝对/半绝对路径。
+		// R5 坑：BuildCommand 的 -o 必须与 csharpadapter.outputDirOf 的默认值
+		// （<SourceDir>/bin/rsi-publish）一致，否则「构建成功但 locateArtifacts 找不到产物」，
+		// 运行链路会回退到按需 publish 并撞工具链门禁。
+		// 跨包一致性由 csharpadapter/programs_contract_test.go 守住。
+		{ID: "csharp-demo", Name: "C# 示例程序（并行求和负载）", Language: "C#", AdapterID: "csharp-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 8, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 8, "iterations": 5}, BuildSpec: &adapter.BuildSpec{SourceDir: "examples/csharp-demo", BuildSystem: "dotnet", BuildCommand: "dotnet publish -c Release -o bin/rsi-publish", BuildTimeoutSeconds: 600}},
+		{ID: "js-demo", Name: "JavaScript 示例程序（并行求和负载）", Language: "JavaScript", AdapterID: "js-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 4, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"entry": "index.js", "size": 1000000, "workers": 4, "uv_threadpool_size": 4, "rounds": 5}, BuildSpec: &adapter.BuildSpec{SourceDir: "examples/js-demo", BuildSystem: "npm", BuildCommand: "npm run build --if-present", BuildTimeoutSeconds: 300}},
+		{ID: "rust-demo", Name: "Rust 示例程序（并行求和负载）", Language: "Rust", AdapterID: "rust-adapter", Minimize: []string{"cpu_seconds", "binary_bytes"}, Workers: 8, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 8, "iterations": 5}, BuildSpec: &adapter.BuildSpec{SourceDir: "examples/rust-demo", BuildSystem: "cargo", BuildCommand: "cargo build --release", BuildTimeoutSeconds: 600}},
+		{ID: "php-demo", Name: "PHP 示例程序（求和负载）", Language: "PHP", AdapterID: "php-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"entry": "index.php", "size": 1000000, "rounds": 5}, BuildSpec: &adapter.BuildSpec{SourceDir: "examples/php-demo", BuildSystem: "composer", BuildCommand: "composer install --no-interaction --no-dev || true", BuildTimeoutSeconds: 300}},
 		{ID: "starrocks", Name: "StarRocks 4.0.11（OLAP 数据库）", Language: "C++", AdapterID: "starrocks-adapter", Minimize: []string{"query_latency_ms", "base_compaction_cost_time_ms"}, ProgramType: "distributed", SourceType: "docker", DomainAdapter: "starrocks-adapter"},
 		{ID: "pulsar", Name: "Pulsar 4.0.2（消息队列）", Language: "Java", AdapterID: "pulsar-adapter", Minimize: []string{"latency_ms", "msg_backlog"}, ProgramType: "distributed", SourceType: "docker", DomainAdapter: "pulsar-adapter"},
 	}

@@ -1,0 +1,3 @@
+# cargo 构建产物（容器内构建，随验证脚本产生）
+target/
+Cargo.lock

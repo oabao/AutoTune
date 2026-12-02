@@ -1,0 +1,6 @@
+# dotnet build/publish 产物（容器内构建，随验证脚本产生）
+bin/
+obj/
+
+# 本地 publish 输出
+bin/rsi-publish/

@@ -72,6 +72,14 @@ func TestCanonicalLanguage(t *testing.T) {
 		"Java":   "java",
 		"Rust":   "rust",
 		" C++ ":  "cpp",
+		// C#：显示名与别名都要归一到 adapter 声明的语言键。
+		"C#":         "csharp",
+		"csharp":     "csharp",
+		"cs":         "csharp",
+		".NET":       "csharp",
+		"dotnet":     "csharp",
+		"JavaScript": "javascript",
+		"PHP":        "php",
 	}
 	for in, want := range cases {
 		if got := CanonicalLanguage(in); got != want {

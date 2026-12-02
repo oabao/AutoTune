@@ -162,9 +162,21 @@ func (a *Adapter) runCargoBuild(ctx *adapter.Context) (*buildOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 宿主工具链门禁按「本次构建是否依赖宿主工具链」判定（D2）：
+	// 编译环境为 docker/remote 时工具链由镜像/远端提供，宿主探测失败不应否决构建。
+	buildEnvironment := ctx.BuildEnvironment()
+	toolchainNote := ""
 	cargo, _, ok := cargoInfo()
-	if !ok {
+	switch {
+	case !ok && adapter.HostToolchainRequired(buildEnvironment):
 		return nil, fmt.Errorf("cargo 工具链不可用，无法构建；请安装 Rust（https://rustup.rs）或设置 RSI_CARGO_BIN")
+	case !ok:
+		// 容器/远端自带工具链：用裸命令名，交给环境内 PATH 解析。
+		cargo = "cargo"
+		toolchainNote = "宿主未探测到 cargo：编译环境非本机，已改为在环境内解析 cargo（工具链由镜像/远端提供）"
+	case !adapter.HostToolchainRequired(buildEnvironment):
+		// 宿主 cargo 的绝对路径在容器内不存在，同样改用裸命令名。
+		cargo = "cargo"
 	}
 
 	cfg := configOf(ctx)
@@ -190,6 +202,10 @@ func (a *Adapter) runCargoBuild(ctx *adapter.Context) (*buildOutput, error) {
 		profile:   profile,
 		rustflags: rustFlags(cfg),
 		duration:  time.Since(start),
+	}
+	if toolchainNote != "" {
+		// 降级为提示（而不是静默）：让用户在构建日志里看到「为什么没做宿主探测」。
+		result.log = strings.TrimSpace(result.log + "\n[rsi] " + toolchainNote)
 	}
 	if len(profile) > 0 {
 		result.cargoToml = manifest.Path

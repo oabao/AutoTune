@@ -78,15 +78,26 @@ func (a *Adapter) Discover(ctx *adapter.Context) (*adapter.Result, error) {
 }
 
 // ValidateEnvironment 检查 Node 工具链可用性（node 必需，npm/pnpm/yarn 视工程而定）。
+//
+// 门禁语义（D2）：只有「本次执行依赖宿主工具链」时，宿主缺 node 才构成拒绝理由。
+// 运行/构建环境由容器或远端提供工具链时，宿主探测结果与程序能否执行无关，
+// 因此降级为信息项（host_node=false），而不是把明明能跑的工程直接拒掉。
 func (a *Adapter) ValidateEnvironment(ctx *adapter.Context) (*adapter.Result, error) {
 	nodePath, err := lookPath(nodeBin())
 	if err != nil {
+		if !hostNodeRequired(ctx) {
+			return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{
+				"node_path":        "",
+				"host_node":        false,
+				"toolchain_source": "由执行环境提供（宿主未安装 Node.js）",
+			}}, nil
+		}
 		return adapter.NewFailedResult("node 工具链不可用，请安装 Node.js（>= 14）并确保在 PATH 中"), nil
 	}
-	data := map[string]interface{}{"node_path": nodePath}
+	data := map[string]interface{}{"node_path": nodePath, "host_node": true}
 	if out, verr := runTool("", nil, nodeBin(), "--version"); verr == nil {
 		data["node_version"] = strings.TrimSpace(string(out))
-	} else {
+	} else if hostNodeRequired(ctx) {
 		return adapter.NewFailedResult("node 可执行但无法运行（node --version 失败）: " + strings.TrimSpace(string(out))), nil
 	}
 	// 包管理器可用性只做信息收集：纯 JS 无依赖工程不需要 npm。
@@ -148,7 +159,13 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 }
 
 // Start 启动常驻目标程序（HTTP 服务 / cluster 主进程）。
+//
+// 本轮只支持在本机启动：容器内的服务需要端口映射与容器生命周期管理（D3），
+// 未实现之前显式拒绝，而不是在宿主静默拉起一个与服务形态无关的进程产出假数据。
 func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {
+	if reason := serveRejection(ctx); reason != "" {
+		return adapter.NewFailedResult(reason), nil
+	}
 	spec, err := a.newRunSpec(ctx, runModeServe)
 	if err != nil {
 		return adapter.NewFailedResult(err.Error()), nil
@@ -246,6 +263,37 @@ func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, er
 			"command":           outcome.Command,
 		},
 	}, nil
+}
+
+// serve 模式在非本机执行环境下的拒绝文案（D3）。
+const (
+	// serveDockerUnsupported 是 runtime=docker 时的拒绝原因。
+	serveDockerUnsupported = "serve 模式暂不支持 docker 运行时环境（需端口映射与容器生命周期管理，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local"
+	// serveRemoteUnsupported 是 runtime=remote 时的拒绝原因。
+	serveRemoteUnsupported = "serve 模式暂不支持 remote 运行时环境（需远端端口映射与进程托管，待后续实现）；请改用 once/bench 模式，或将 runtime 环境设为 local"
+)
+
+// hostNodeRequired 报告本次执行是否依赖「宿主 Node 工具链」。
+//
+// 运行环境与构建环境任一在本机执行，就必须有宿主 node：例如 runtime=docker 但
+// build=local 时，npm install / tsc 仍然跑在宿主上，缺 node 则整条链路走不通。
+func hostNodeRequired(ctx *adapter.Context) bool {
+	return adapter.HostToolchainRequired(ctx.RuntimeEnvironment()) || adapter.HostToolchainRequired(ctx.BuildEnvironment())
+}
+
+// serveRejection 返回 serve 模式下必须拒绝的原因（空串表示可以继续）。
+//
+// 判据与门禁一致：执行环境不再依赖宿主工具链（docker / remote）时，serve 就无法
+// 用宿主进程表达，必须显式拒绝。
+func serveRejection(ctx *adapter.Context) string {
+	env := ctx.RuntimeEnvironment()
+	if env == nil || adapter.HostToolchainRequired(env) {
+		return ""
+	}
+	if env.Kind == adapter.EnvRemote {
+		return serveRemoteUnsupported
+	}
+	return serveDockerUnsupported
 }
 
 // buildSystemOf 返回工程使用的构建体系描述。

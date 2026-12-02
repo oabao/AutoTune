@@ -430,8 +430,11 @@ exit 0
 	res, err := DockerExecutor{}.Exec(context.Background(), ExecRequest{
 		Env:     &Environment{Kind: EnvDocker, Image: "alpine:latest"},
 		Command: "sleep 30",
-		// 超时留出富余，避免整包并行跑测试时机器负载让假 CLI 还没启动就被 kill。
-		Timeout: 2 * time.Second,
+		// 超时留足富余：本用例要断言「假 CLI 已经跑起来写了 run.log 之后才被超时清理」。
+		// 之前是 2s，整包并行（40+ 包同时跑）时机器负载会让 sh 启动 + echo 超过 2s，
+		// 于是进程在写日志前就被 kill，run.log 不存在 → 偶发假失败。
+		// 5s 给了 ~2x 的余量，同时仍能在 25s 上限内稳定结束。
+		Timeout: 5 * time.Second,
 	})
 	elapsed := time.Since(start)
 
@@ -689,5 +692,299 @@ func TestDockerExecutorRealCompileInContainer(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "compiled-in-container") {
 		t.Fatalf("运行输出不符: %s", string(out))
+	}
+}
+
+// ---------- T01 执行层契约：容器内路径表达 / -w 挂载一致性 / 失败诊断 ----------
+
+// TestValidateWorkDirMounted 校验「-w 处的容器目录必须映射到本次执行的宿主 workDir」。
+//
+// 背景：resolveMounts 只在容器工作目录未被显式 Mounts 覆盖时才隐式挂载宿主 work_dir；
+// 用户显式把同一个 containerPath 映射到别的宿主目录时，-w 会静默指向别人的目录。
+func TestValidateWorkDirMounted(t *testing.T) {
+	hostDir := t.TempDir()
+	otherDir := t.TempDir()
+
+	t.Run("隐式挂载无冲突", func(t *testing.T) {
+		env := &Environment{Kind: EnvDocker, Image: "alpine:latest"}
+		cwd := containerWorkDir(env)
+		if err := validateWorkDirMounted(resolveMounts(env, hostDir, cwd), hostDir, cwd); err != nil {
+			t.Fatalf("默认隐式挂载不应报冲突: %v", err)
+		}
+	})
+
+	t.Run("显式挂载指向同一宿主目录不冲突", func(t *testing.T) {
+		env := &Environment{
+			Kind:    EnvDocker,
+			Image:   "alpine:latest",
+			WorkDir: "/src",
+			Mounts:  []EnvMount{{HostPath: hostDir, ContainerPath: "/src"}},
+		}
+		cwd := containerWorkDir(env)
+		if err := validateWorkDirMounted(resolveMounts(env, hostDir, cwd), hostDir, cwd); err != nil {
+			t.Fatalf("显式指向同一宿主目录不应报冲突: %v", err)
+		}
+	})
+
+	t.Run("显式挂载指向别的宿主目录报冲突", func(t *testing.T) {
+		env := &Environment{
+			Kind:   EnvDocker,
+			Image:  "alpine:latest",
+			Mounts: []EnvMount{{HostPath: otherDir, ContainerPath: defaultContainerWorkDir}},
+		}
+		cwd := containerWorkDir(env)
+		err := validateWorkDirMounted(resolveMounts(env, hostDir, cwd), hostDir, cwd)
+		if err == nil {
+			t.Fatal("显式 Mounts 把 -w 指向别的宿主目录时应报冲突")
+		}
+		for _, want := range []string{defaultContainerWorkDir, otherDir, hostDir, "host_path"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("错误文案缺少 %q: %v", want, err)
+			}
+		}
+	})
+
+	t.Run("未声明宿主 workDir 不校验", func(t *testing.T) {
+		env := &Environment{
+			Kind:   EnvDocker,
+			Image:  "alpine:latest",
+			Mounts: []EnvMount{{HostPath: otherDir, ContainerPath: defaultContainerWorkDir}},
+		}
+		cwd := containerWorkDir(env)
+		if err := validateWorkDirMounted(resolveMounts(env, "", cwd), "", cwd); err != nil {
+			t.Fatalf("未声明宿主 workDir 时不应报冲突: %v", err)
+		}
+	})
+
+	t.Run("cwd 未被任何挂载覆盖不校验", func(t *testing.T) {
+		mounts := []EnvMount{{HostPath: otherDir, ContainerPath: "/data"}}
+		if err := validateWorkDirMounted(mounts, hostDir, defaultContainerWorkDir); err != nil {
+			t.Fatalf("cwd 未被覆盖时不应报冲突: %v", err)
+		}
+	})
+}
+
+// TestDockerExecutorRejectsWorkDirMountConflict 校验冲突在 Exec 入口即被拦下（不去调 docker）。
+func TestDockerExecutorRejectsWorkDirMountConflict(t *testing.T) {
+	// 假 docker 若被调用会写日志；本用例断言它压根没被调用。
+	dir := t.TempDir()
+	callLog := filepath.Join(dir, "called.log")
+	writeFakeDocker(t, "#!/bin/sh\necho \"$@\" >> "+callLog+"\nexit 0\n")
+
+	hostDir := t.TempDir()
+	otherDir := t.TempDir()
+	env := &Environment{
+		Kind:   EnvDocker,
+		Image:  "alpine:latest",
+		Mounts: []EnvMount{{HostPath: otherDir, ContainerPath: defaultContainerWorkDir}},
+	}
+	_, err := DockerExecutor{}.Exec(context.Background(), ExecRequest{
+		Env:     env,
+		WorkDir: hostDir,
+		Command: "echo hi",
+		Timeout: 5 * time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "不一致") {
+		t.Fatalf("期望挂载冲突错误，实际: %v", err)
+	}
+	if _, statErr := os.Stat(callLog); statErr == nil {
+		t.Fatal("配置冲突时不应启动容器")
+	}
+}
+
+// TestDockerRunArgsRelativeCommand 校验生成的 args 里 -v 与 -w 成对，且 command 原样传递
+// （执行层只做诊断，不做字符串替换）。
+func TestDockerRunArgsRelativeCommand(t *testing.T) {
+	hostDir := t.TempDir()
+	env := &Environment{Kind: EnvDocker, Image: "rust:alpine"}
+	command := "./target/release/rust-demo --mode=once"
+
+	args := dockerRunArgs(env, hostDir, command, nil, "rsi-exec-t01")
+
+	// command 必须是最后一个参数，逐字节原样（不做任何路径替换）。
+	if got := args[len(args)-1]; got != command {
+		t.Fatalf("command 未原样传递: got %q, want %q", got, command)
+	}
+	if args[len(args)-3] != "sh" || args[len(args)-2] != "-c" {
+		t.Fatalf("命令应以 `sh -c <command>` 形式传递，实际: %v", args[len(args)-3:])
+	}
+
+	// -v 与 -w 成对：-w 的取值必须等于某条 -v 的容器路径，且该 -v 的宿主路径就是 hostDir。
+	mountHosts := map[string]string{}
+	workDirArg := ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-v":
+			if i+1 >= len(args) {
+				t.Fatalf("-v 缺少取值: %v", args)
+			}
+			spec := args[i+1]
+			parts := strings.Split(spec, ":")
+			if len(parts) < 2 {
+				t.Fatalf("挂载格式不符: %q", spec)
+			}
+			mountHosts[parts[1]] = parts[0]
+			i++
+		case "-w":
+			if i+1 >= len(args) {
+				t.Fatalf("-w 缺少取值: %v", args)
+			}
+			workDirArg = args[i+1]
+			i++
+		}
+	}
+	if workDirArg == "" {
+		t.Fatalf("缺少 -w 参数: %v", args)
+	}
+	host, ok := mountHosts[workDirArg]
+	if !ok {
+		t.Fatalf("-w=%s 没有对应的 -v 挂载（容器内工作目录不会指向宿主 workDir）: %v", workDirArg, args)
+	}
+	if host != hostDir {
+		t.Fatalf("-w 对应的宿主目录 = %q, want %q", host, hostDir)
+	}
+
+	// 契约闭环：EnvPath 产出的相对路径，正是要被拼进 command 的那个字符串。
+	bin := filepath.Join(hostDir, "target", "release", "rust-demo")
+	rel, ok := EnvPath(env, hostDir, bin)
+	if !ok || rel != "./target/release/rust-demo" {
+		t.Fatalf("EnvPath = (%q, %v)", rel, ok)
+	}
+	args = dockerRunArgs(env, hostDir, rel+" --mode=once", nil, "rsi-exec-t01")
+	if got := args[len(args)-1]; got != rel+" --mode=once" {
+		t.Fatalf("相对路径命令未原样传递: %q", got)
+	}
+}
+
+// TestDockerExecutorHostPathHintWithFake 校验失败时追加「命令含宿主绝对路径」的提示（只提示不替换）。
+func TestDockerExecutorHostPathHintWithFake(t *testing.T) {
+	hostDir := t.TempDir()
+	absBin := filepath.Join(hostDir, "target", "release", "rust-demo")
+	// 模拟容器里执行宿主绝对路径的真实表现：sh: not found / exit 127。
+	writeFakeDocker(t, "#!/bin/sh\necho \"sh: 1: "+absBin+": not found\" >&2\nexit 127\n")
+
+	res, err := DockerExecutor{}.Exec(context.Background(), ExecRequest{
+		Env:     &Environment{Kind: EnvDocker, Image: "rust:alpine"},
+		WorkDir: hostDir,
+		Command: absBin + " --mode=once",
+		Timeout: 5 * time.Second,
+	})
+	if err == nil {
+		t.Fatal("exit 127 应返回错误")
+	}
+	out := string(res.Output)
+	if !strings.Contains(out, "[rsi] 提示：命令包含宿主绝对路径") {
+		t.Fatalf("输出应包含宿主绝对路径提示，实际: %q", out)
+	}
+	if !strings.Contains(out, absBin) {
+		t.Fatalf("提示应包含具体路径 %q，实际: %q", absBin, out)
+	}
+	var exitErr *ExecExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("期望 *ExecExitError，实际 %T: %v", err, err)
+	}
+	if !strings.Contains(exitErr.Output, "[rsi] 提示：") {
+		t.Fatalf("ExecExitError.Output 也应带上提示，实际: %q", exitErr.Output)
+	}
+}
+
+// TestDockerExecutorNoHostPathHintWithFake 校验命令不含宿主绝对路径时不加提示。
+func TestDockerExecutorNoHostPathHintWithFake(t *testing.T) {
+	hostDir := t.TempDir()
+	writeFakeDocker(t, "#!/bin/sh\necho boom >&2\nexit 3\n")
+
+	res, err := DockerExecutor{}.Exec(context.Background(), ExecRequest{
+		Env:     &Environment{Kind: EnvDocker, Image: "alpine:latest"},
+		WorkDir: hostDir,
+		Command: "./target/release/rust-demo --mode=once",
+		Timeout: 5 * time.Second,
+	})
+	if err == nil {
+		t.Fatal("exit 3 应返回错误")
+	}
+	if strings.Contains(string(res.Output), "[rsi] 提示：") {
+		t.Fatalf("命令不含宿主绝对路径时不应加提示，实际: %q", string(res.Output))
+	}
+}
+
+// TestAppendHostPathHint 直接校验提示拼接的边界（空 workDir / 空命令 / 无命中）。
+func TestAppendHostPathHint(t *testing.T) {
+	base := []byte("sh: not found")
+
+	if got := appendHostPathHint(base, "", "/abs/x"); string(got) != string(base) {
+		t.Fatalf("空 workDir 不应加提示，实际: %q", got)
+	}
+	if got := appendHostPathHint(base, "/host/proj", ""); string(got) != string(base) {
+		t.Fatalf("空命令不应加提示，实际: %q", got)
+	}
+	if got := appendHostPathHint(base, "/host/proj", "./rel/bin"); string(got) != string(base) {
+		t.Fatalf("命令不含宿主绝对路径时不应加提示，实际: %q", got)
+	}
+
+	got := appendHostPathHint(base, "/host/proj", "/host/proj/bin/x")
+	if !strings.HasPrefix(string(got), string(base)+"\n") {
+		t.Fatalf("提示应另起一行，实际: %q", got)
+	}
+	if !strings.Contains(string(got), "[rsi] 提示：命令包含宿主绝对路径 /host/proj") {
+		t.Fatalf("提示内容不符: %q", got)
+	}
+	// 原有输出不得被改写（只追加）。
+	if !strings.Contains(string(got), string(base)) {
+		t.Fatalf("原有输出被破坏: %q", got)
+	}
+}
+
+// TestDockerExecutorRealRelativeVsAbsolute 用真实容器验证本任务的核心契约：
+// 宿主绝对路径在容器内必然 `not found`（127），而 EnvPath 产出的相对路径可正常执行。
+func TestDockerExecutorRealRelativeVsAbsolute(t *testing.T) {
+	img := dockerTestImage(t)
+	if img == "" {
+		t.Skip("docker 不可用或本机无可用测试镜像，跳过真实容器对照验证")
+	}
+	hostDir := t.TempDir()
+	script := "#!/bin/sh\necho '{\"ok\":true,\"mode\":\"once\"}'\n"
+	bin := filepath.Join(hostDir, "demo")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("写入可执行脚本失败: %v", err)
+	}
+	env := &Environment{Kind: EnvDocker, Image: img}
+
+	// (1) 相对 work_dir 的路径 → 容器内可执行。
+	rel, ok := EnvPath(env, hostDir, bin)
+	if !ok || rel != "./demo" {
+		t.Fatalf("EnvPath = (%q, %v), want (\"./demo\", true)", rel, ok)
+	}
+	res, err := DockerExecutor{}.Exec(context.Background(), ExecRequest{
+		Env:     env,
+		WorkDir: hostDir,
+		Command: rel + " --mode=once",
+		Timeout: 120 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("相对路径应可执行，实际失败: %v（输出: %s）", err, string(res.Output))
+	}
+	if !strings.Contains(string(res.Output), `"ok":true`) {
+		t.Fatalf("输出不符: %s", string(res.Output))
+	}
+
+	// (2) 同一个文件的宿主绝对路径 → `not found`（127），并带上提示行。
+	res, err = DockerExecutor{}.Exec(context.Background(), ExecRequest{
+		Env:     env,
+		WorkDir: hostDir,
+		Command: bin + " --mode=once",
+		Timeout: 120 * time.Second,
+	})
+	if err == nil {
+		t.Fatalf("容器内执行宿主绝对路径应失败，实际成功: %s", string(res.Output))
+	}
+	if res.ExitCode != 127 {
+		t.Fatalf("期望退出码 127（not found），实际 %d（输出: %s）", res.ExitCode, string(res.Output))
+	}
+	out := string(res.Output)
+	if !strings.Contains(out, "not found") {
+		t.Fatalf("输出应包含 not found，实际: %s", out)
+	}
+	if !strings.Contains(out, "[rsi] 提示：命令包含宿主绝对路径") {
+		t.Fatalf("失败输出应带宿主绝对路径提示，实际: %s", out)
 	}
 }

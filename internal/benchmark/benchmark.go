@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"rsi-platform/internal/adapter"
 )
@@ -41,6 +42,9 @@ type CorrectnessResult struct {
 	Passed         bool `json:"passed"`
 	CheckedRecords int  `json:"checked_records"`
 	FailedRecords  int  `json:"failed_records"`
+	// Reason 是正确性校验失败时 Adapter 给出的原因（如「dotnet SDK 不可用」）。
+	// 必须透出：只报「基线正确性校验失败」会让用户完全无法定位（是代码错还是缺工具链）。
+	Reason string `json:"reason,omitempty"`
 }
 
 // RunSpec 是执行 Benchmark 的输入上下文（D04 §3.2 关联字段）。
@@ -123,6 +127,7 @@ func (e *Engine) RunBenchmark(a adapter.Adapter, actx *adapter.Context, workload
 	if pre.Status != adapter.StatusSuccess {
 		res.Status = StatusCorrectnessFailed
 		res.Correctness.Passed = false
+		res.Correctness.Reason = correctnessReason(pre)
 		return res, nil
 	}
 
@@ -162,11 +167,31 @@ func (e *Engine) RunBenchmark(a adapter.Adapter, actx *adapter.Context, workload
 	if post.Status != adapter.StatusSuccess {
 		res.Status = StatusCorrectnessFailed
 		res.Correctness.Passed = false
+		res.Correctness.Reason = correctnessReason(post)
 		return res, nil
 	}
 
 	res.Status = StatusCompleted
 	return res, nil
+}
+
+// correctnessReason 从 Adapter 的正确性校验结果里提取「人可读的失败原因」。
+//
+// 优先用 Result.Error（Adapter 的统一错误字段），其次读 Data["error"]/["reason"]；
+// 都取不到时返回空串（调用方据此回退到通用文案）。
+func correctnessReason(r *adapter.Result) string {
+	if r == nil {
+		return ""
+	}
+	if strings.TrimSpace(r.Error) != "" {
+		return strings.TrimSpace(r.Error)
+	}
+	for _, key := range []string{"error", "reason", "message"} {
+		if v, ok := r.Data[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // computeStats 计算 Mean / Median / StdDev（D04 §11.3）。
