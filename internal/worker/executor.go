@@ -57,7 +57,11 @@ func (e *Executor) Run(spec JobSpec) (*benchmark.BenchmarkResult, error) {
 		cfg[k] = v
 	}
 	actx := &adapter.Context{
-		ProgramID:     spec.ProgramID,
+		ProgramID: spec.ProgramID,
+		// TaskID 必须带上：容器 serve 的 rsi.task 标签与「任务结束回收」（ReapServe{TaskID}）
+		// 都依赖它。worker 侧目前只跑 Benchmark（不跑 serve），但一旦接入 serve，缺这个字段
+		// 会让回收静默跳过（ReapServeContainers 在 taskID 为空时刻意不扫描）。
+		TaskID:        spec.TaskID,
 		WorkDir:       spec.Source.WorkDir,
 		Configuration: cfg,
 	}

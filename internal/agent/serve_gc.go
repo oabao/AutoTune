@@ -31,18 +31,22 @@ import (
 // 覆盖 docker daemon 卡顿，又不至于让任务收尾长时间挂住（清理是尽力而为，不是任务的一部分）。
 const serveReapTimeout = 30 * time.Second
 
-// reapTaskServe 回收**本任务**遗留的孤儿 serve 容器（L3 兜底，任务结束钩子）。
+// ReapServeContainers 回收指定任务遗留的孤儿 serve 容器（L3 兜底）。
+//
+// 这是**包级**入口，供三个位置复用（不要各自再写一份）：
+//   - `agent.Runner.Run` 的 defer（agent 被单独使用时）；
+//   - `controlplane.Runner.execute` 的 defer（**两条执行路径的汇合点**：LLM 路径与
+//     无模型回退路径都会经过它 —— 只在 agent 里做会漏掉回退路径）；
+//   - 将来任何「跑完一个任务」的地方。
 //
 // 三条约定的行为：
-//  1. 只在「被测程序的运行环境确实是容器」时才碰 docker（local/remote 直接返回，
+//  1. 只在「被测程序的运行环境确实是容器」时才碰 docker（local/remote/未配置直接返回，
 //     省掉一次无谓的 CLI 往返，也避免无 docker 的机器上刷告警）；
-//  2. 按 TaskID 精确过滤（rsi.task=<id>），不误伤其他任务的容器；
+//  2. 按 taskID 精确过滤（`rsi.task=<id>`），不误伤其他任务的容器；taskID 为空则不扫描
+//     （空过滤 = 全机扫描，在「任务结束」这个高频时机没必要，进程启动钩子会兜底）；
 //  3. **绝不返回 error、绝不 panic**：回收失败只 log，任务结果（Report / CompletenessStatus）
 //     不受任何影响。清理失败最坏结果是有个容器多活一会儿，下次进程启动还会再扫一次。
-func (r *Runner) reapTaskServe(actx *adapter.Context) {
-	if r == nil {
-		return
-	}
+func ReapServeContainers(actx *adapter.Context, taskID string) {
 	env := actx.RuntimeEnvironment()
 	if env == nil || !adapter.NeedsServeContainer(env) {
 		return
@@ -52,7 +56,7 @@ func (r *Runner) reapTaskServe(actx *adapter.Context) {
 		// remote 等场景由 NeedsServeContainer 提前拦掉；这里是防御性分支。
 		return
 	}
-	taskID := strings.TrimSpace(r.currentTaskID())
+	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		// 没有任务归属就不扫：无 TaskID 的 ReapServe 是全机扫描，会看到别的任务的容器，
 		// 虽然 owner-pid 判定不会误杀活跃容器，但在「任务结束」这个高频时机没必要。
@@ -69,4 +73,14 @@ func (r *Runner) reapTaskServe(actx *adapter.Context) {
 	if len(names) > 0 {
 		log.Printf("任务 %s 结束时回收了 %d 个遗留 serve 容器: %v", taskID, len(names), names)
 	}
+}
+
+// reapTaskServe 是 ReapServeContainers 的 Runner 方法形式（保留给 agent 内部 defer 使用）。
+//
+// 任务 ID 的取值优先级与检查点一致：显式 SetTaskID > RunSpec.TaskID。
+func (r *Runner) reapTaskServe(actx *adapter.Context) {
+	if r == nil {
+		return
+	}
+	ReapServeContainers(actx, r.currentTaskID())
 }
