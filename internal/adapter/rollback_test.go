@@ -3,6 +3,7 @@ package adapter
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -16,13 +17,15 @@ import (
 type fakeRollbackAdapter struct {
 	Adapter // 内嵌接口：未实现的方法会 panic，本用例只用到回滚相关路径
 
-	res       *Result
-	err       error
-	callCount int
+	res *Result
+	err error
+	// callCount 必须原子：TestRollbackTracker_ConcurrentSafe 会从 8 个 goroutine 并发调用
+	// RollbackConfig（回滚可能来自实验循环与 defer 两处），普通 int 自增在 -race 下会报数据竞争。
+	callCount atomic.Int64
 }
 
 func (f *fakeRollbackAdapter) RollbackConfig(ctx *Context) (*Result, error) {
-	f.callCount++
+	f.callCount.Add(1)
 	return f.res, f.err
 }
 

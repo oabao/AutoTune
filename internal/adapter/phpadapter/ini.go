@@ -1,8 +1,10 @@
 package phpadapter
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -183,12 +185,19 @@ func listenPort(ctx *adapter.Context) int {
 // fpmPoolConfig 生成 php-fpm 的临时 pool 配置文本（[www] 段）。
 //
 // listen 恒输出（pool 配置必须声明监听地址），其余只输出调用方显式配置的项。
-// 该文本写入临时文件后通过 `-y` 传给 php-fpm，进程退出即失效，不触碰系统配置。
+// 该文本写入文件后通过 `-y` 传给 php-fpm，进程退出即失效，不触碰系统配置。
+//
+// 监听地址随运行环境变化（与内置服务器同一条约定）：local 为 127.0.0.1:<port>
+// （零回归），docker 为 0.0.0.0:<port>（否则宿主经端口发布访问会得到空响应）。
 func fpmPoolConfig(ctx *adapter.Context, port int) string {
 	if port <= 0 || port > 65535 {
 		port = defaultListenPort
 	}
-	lines := []string{fmt.Sprintf("listen = 127.0.0.1:%d", port)}
+	addr := adapter.ContainerListenAddr(ctx.RuntimeEnvironment(), port)
+	if addr == "" {
+		addr = fmt.Sprintf("127.0.0.1:%d", port)
+	}
+	lines := []string{"listen = " + addr}
 	if pm, ok := normalizePM(configString(ctx, paramPM)); ok {
 		lines = append(lines, "pm = "+pm)
 	}
@@ -248,6 +257,47 @@ func writeTempFPMConfig(text string) (string, error) {
 	if _, werr := f.WriteString(text); werr != nil {
 		_ = os.Remove(f.Name())
 		return "", werr
+	}
+	return f.Name(), nil
+}
+
+// serveFPMConfigPath 是 php-fpm pool 配置在**容器内**的固定路径（由 ExtraMounts 只读挂载）。
+//
+// 用固定路径而不是随机名：命令因此完全可复现（同一配置产出同一命令），
+// 也不会有「宿主路径泄进容器命令」的任何可能。
+const serveFPMConfigPath = "/rsi/fpm/pool.conf"
+
+// serveFPMConfigDirName 是 work_dir 内存放 pool 配置的子目录名（容器内 -w 之下）。
+//
+// `.rsi` 是**平台保留目录名**：若用户工程已有同名目录（里有自己的内容），需要改名或改此常量，
+// 否则 pool 配置会与用户文件混在一起（Stop 只删自己写的那一个文件，不会删目录）。
+const serveFPMConfigDirName = ".rsi"
+
+// writeServeFPMConfig 把 pool 配置写进 work_dir 并返回宿主路径（调用方负责清理）。
+//
+// 为什么写进 work_dir：容器里只有 work_dir（以及显式 mounts）是可见的，宿主 /tmp 不存在，
+// `-y /tmp/rsi-php-fpm-xxx.conf` 在容器内只会得到 "failed to open configuration file"。
+// 写进 work_dir 后用 ExtraMounts 只读挂到 serveFPMConfigPath，命令里就只出现容器内路径。
+//
+// 写入位置是 `<work_dir>/.rsi/`：`.rsi` 是平台保留目录名，用户工程若已有同名目录需改名。
+// work_dir 不可写时返回明确可操作错误（而不是让 php-fpm 在容器里神秘退出）。
+func writeServeFPMConfig(workDir, text string) (string, error) {
+	base := strings.TrimSpace(workDir)
+	if base == "" {
+		return "", errors.New("php-fpm + docker 需要工作目录存放 pool 配置，但 work_dir 为空；fpm + docker 暂不支持该场景，请改用 serve_mode=builtin")
+	}
+	dir := filepath.Join(base, serveFPMConfigDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("php-fpm + docker 需要在工作目录内写 pool 配置（%s），创建目录失败：%w；fpm + docker 暂不支持只读工作目录，请改用 serve_mode=builtin", dir, err)
+	}
+	f, err := os.CreateTemp(dir, "php-fpm-*.conf")
+	if err != nil {
+		return "", fmt.Errorf("php-fpm + docker 需要在工作目录内写 pool 配置（%s），创建文件失败：%w；fpm + docker 暂不支持只读工作目录，请改用 serve_mode=builtin", dir, err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, werr := f.WriteString(text); werr != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("写入 php-fpm pool 配置失败（%s）：%w；fpm + docker 暂不支持只读工作目录，请改用 serve_mode=builtin", f.Name(), werr)
 	}
 	return f.Name(), nil
 }

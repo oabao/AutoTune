@@ -517,6 +517,15 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 	var report *optimizer.Report
 	var err error
 
+	// serve 容器孤儿回收（L3 兜底）：注册在 if/else **之前** = 两条执行路径的汇合点。
+	//
+	// 为什么必须在这里而不是只在 agent 里：任务执行有两条互斥路径 —— 上面的 LLM 路径
+	// （ar.Run）与下面的无模型回退路径（engine.Run）。只在 agent.Runner.Run 里做 defer
+	// 的话，**没配模型时（默认兜底路径）serve 容器永远不会被回收**，而这正是大多数部署的默认路径。
+	// 用 defer 而不是在 if/else 后面直接调：这样 err 早退、panic、以及上面几处 return 也全覆盖。
+	// 回收本身无返回值、只 log，不会影响任务结果（见 agent.ReapServeContainers）。
+	defer agent.ReapServeContainers(actx, task.TaskID)
+
 	if r.resolver != nil && r.resolver.Enabled() {
 		// LLM 多 Agent 自回归（D02 §5/§6）。
 		r.emit(task.TaskID, AgentEvent{Role: "planner", Type: "status", Stage: "CREATED", Message: "已启用 LLM 多 Agent 自回归模式"})

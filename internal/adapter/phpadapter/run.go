@@ -50,6 +50,9 @@ type runSpec struct {
 	IniOverrides []string
 	// TempFiles 是需随进程生命周期清理的临时文件（php-fpm pool 配置）。
 	TempFiles []string
+	// ExtraMounts 是 serve 容器需要额外挂载的宿主文件（php-fpm pool 配置，只读）。
+	// local 分支恒为空：宿主进程直接读 TempFiles 里的路径，不需要挂载。
+	ExtraMounts []adapter.EnvMount
 }
 
 // envList 返回 exec.Cmd.Env 语义的完整环境变量列表（在 os.Environ 之上追加注入项）。
@@ -184,18 +187,37 @@ func (a *Adapter) newRunSpec(ctx *adapter.Context, mode string) (*runSpec, error
 		if verr := validateFPMSettings(ctx); verr != nil {
 			return nil, verr
 		}
-		poolPath, werr := writeTempFPMConfig(fpmPoolConfig(ctx, listenPort(ctx)))
+		poolCfg := fpmPoolConfig(ctx, listenPort(ctx))
+		spec.Bin = phpBinFor(runEnv, fpmBin())
+		if adapter.NeedsServeContainer(runEnv) {
+			// 容器 serve：pool 配置必须落在 work_dir 内（唯一被挂载进容器的宿主目录），
+			// 再以只读方式挂到容器内固定路径；命令里只出现容器内路径，
+			// 宿主的 /tmp/xxx.conf 在容器里并不存在（`-y` 会 not found）。
+			hostConf, werr := writeServeFPMConfig(hostWorkDir, poolCfg)
+			if werr != nil {
+				return nil, werr
+			}
+			spec.ExtraMounts = append(spec.ExtraMounts, adapter.EnvMount{
+				HostPath:      hostConf,
+				ContainerPath: serveFPMConfigPath,
+				ReadOnly:      true,
+			})
+			spec.TempFiles = append(spec.TempFiles, hostConf)
+			// -F 前台运行（便于进程管理），-y 指向容器内固定路径。
+			spec.Args = append(spec.Args, "-F", "-y", serveFPMConfigPath)
+			break
+		}
+		// local / remote：pool 配置仍写宿主临时文件并直接传给 php-fpm（零回归）。
+		poolPath, werr := writeTempFPMConfig(poolCfg)
 		if werr != nil {
 			return nil, fmt.Errorf("生成 php-fpm pool 配置失败: %w", werr)
 		}
-		spec.Bin = phpBinFor(runEnv, fpmBin())
-		// -F 前台运行（便于进程管理），-y 指定临时 pool 配置。
-		// 注意：poolPath 是宿主临时文件，容器内并不存在 —— serve + docker 已在 Start 处显式拒绝，
-		// 该参数不会被带进容器；将来实现容器 serve 时必须改为挂载或写进 work_dir。
 		spec.Args = append(spec.Args, "-F", "-y", poolPath)
 		spec.TempFiles = append(spec.TempFiles, poolPath)
 	case mode == runModeServe && serveMode == serveModeBuiltin:
-		addr := fmt.Sprintf("127.0.0.1:%d", listenPort(ctx))
+		// 容器内必须绑 0.0.0.0（绑 127.0.0.1 时宿主经 -p 访问会得到 empty reply）；
+		// local 仍是 127.0.0.1（零回归）。
+		addr := adapter.ContainerListenAddr(runEnv, listenPort(ctx))
 		spec.Args = append(spec.Args, "-S", addr)
 		if root := docrootOf(ctx, proj); root != "" {
 			rootArg, rerr := adapter.MustEnvPath(runEnv, hostWorkDir, root, "内置服务器文档根目录")

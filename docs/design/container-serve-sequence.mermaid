@@ -1,0 +1,95 @@
+sequenceDiagram
+    %% T5 容器 serve 模式 —— 时序图（启动 / 探活 / 停止 / 失败兜底）
+    autonumber
+    participant CP as 上层调用方<br/>(测试或未来 controlplane)
+    participant A as Adapter<br/>(js/php/rust/csharp)
+    participant ST as StartServe<br/>(serve_target.go)
+    participant CR as ContainerRuntime<br/>(DockerContainerRuntime)
+    participant D as docker CLI / daemon
+    participant S as 容器内目标服务
+
+    rect rgb(235, 245, 255)
+    note over CP,S: 场景 1：docker serve 启动（含就绪门禁）
+    CP->>A: Start(ctx)
+    A->>A: newRunSpec/ resolveRunPlan(ctx, "serve")
+    note right of A: 路径经 MustEnvPath 改写为<br/>相对 -w 的容器内表达<br/>（绝不出现宿主绝对路径）
+    A->>ST: StartServe(ServeRequest{Env: docker, HostWorkDir, ContainerCommand, Endpoint, EnvList})
+    ST->>ST: NeedsServeContainer(env) == true
+    ST->>CR: StartServe(ServeContainerSpec{..., PublishPort: 8080, Labels})
+    CR->>CR: validateWorkDirMounted(resolveServeMounts(...), hostWorkDir, cwd)
+    CR->>D: docker run -d --init --name rsi-serve-js-demo-xxxx<br/>-v host:/rsi/work:ro -w /rsi/work -p 127.0.0.1::8080<br/>--cpus 1 --memory 256m sh -c "node ./index.js --mode=serve --port=8080"
+    D-->>CR: <containerID>
+    CR->>D: docker port rsi-serve-js-demo-xxxx 8080/tcp
+    D-->>CR: 127.0.0.1:32768
+    CR-->>ST: ContainerHandle{Name, ID, HostPort:32768, Endpoint:"127.0.0.1:32768"}
+    ST->>ST: 起 ctx watcher goroutine（ctx.Done → StopServe）
+    loop 每 500ms，直到 30s 超时
+        ST->>CR: InspectServe(h)
+        CR->>D: docker inspect -f '{{.State.Running}}|{{.State.ExitCode}}|{{.State.OOMKilled}}'
+        D-->>CR: true|0|false
+        CR-->>ST: ContainerState{Running:true}
+        ST->>S: HTTP GET http://127.0.0.1:32768/healthz (2s)
+        S-->>ST: 200 {"status":"ok"}
+    end
+    ST-->>A: ServeHandle{Kind:docker, Container, Endpoint}
+    A-->>CP: Result{Status:SUCCESS, ProcessID:0, Health:HEALTHY,<br/>Data:{container_id, container_name, host_port, endpoint, mount_readonly}}
+    end
+
+    rect rgb(240, 255, 240)
+    note over CP,S: 场景 2：运行期健康检查（三级判据）
+    CP->>A: HealthCheck(ctx)
+    A->>ST: CheckServeHealth(h)
+    ST->>CR: InspectServe(h)
+    CR->>D: docker inspect ...
+    D-->>CR: true|0|false
+    alt Running == false 且 ExitCode != 0
+        ST->>CR: ServeLogs(h, tail=40)
+        CR->>D: docker logs --tail 40 <name>
+        D-->>CR: 日志尾部
+        ST-->>A: (UNHEALTHY, "容器已退出 exit=137 / OOMKilled=true → mem_limit_mb 过小")
+    else 声明了 Endpoint
+        ST->>S: HTTP GET /healthz
+        S-->>ST: 200 / 5xx
+        ST-->>A: (HEALTHY / UNHEALTHY + detail)
+    else 无 Endpoint（心跳型 rust/csharp）
+        ST->>CR: ServeLogs(h, tail=40, since=15s)
+        CR->>D: docker logs --tail 40 --since 15s <name>
+        D-->>CR: 最后一行 {"status":"running",...}
+        ST-->>A: (HEALTHY, "log-heartbeat") / (UNHEALTHY, "15s 内无心跳")
+    end
+    A-->>CP: Result{Status:SUCCESS, Health:..., Data:{health_detail}}
+    end
+
+    rect rgb(255, 245, 235)
+    note over CP,D: 场景 3：停止与清理（幂等）
+    CP->>A: Stop(ctx)
+    A->>ST: StopServe(h, grace=5s)
+    ST->>CR: StopServe(h, 5s)
+    CR->>D: docker stop -t 5 <name>
+    D-->>CR: ok（SIGTERM → 5s 后 SIGKILL）
+    CR->>D: docker rm -f <name>
+    D-->>CR: ok / "No such container"（视为成功）
+    ST->>ST: 关闭 ctx watcher（close(done)）
+    ST-->>A: nil
+    A->>A: serves[key] 删除
+    A-->>CP: Result{Status:SUCCESS}
+    end
+
+    rect rgb(255, 235, 235)
+    note over ST,D: 场景 4a：就绪超时（防"假成功"）
+    ST->>CR: ServeLogs(h, tail=100)
+    CR->>D: docker logs --tail 100 <name>
+    D-->>CR: 日志（如 "Cannot find module" / "Read-only file system"）
+    ST->>CR: StopServe(h, 5s)
+    ST-->>A: error: 容器启动后 30s 内未就绪（container=...）: <日志尾部>
+    A-->>CP: Result{Status:FAILED, Error:...}
+    end
+
+    rect rgb(255, 235, 235)
+    note over CR,D: 场景 4b：进程崩溃后的孤儿回收（L3 兜底）
+    CR->>D: docker ps -a --filter label=rsi.managed=rsi --filter label=rsi.role=serve --format ...
+    D-->>CR: [name, owner, created_at]
+    CR->>CR: owner.pid 已死 或 now-created_at > TTL(6h)
+    CR->>D: docker rm -f <orphan...>
+    CR-->>ST: []string{已删除容器名}
+    end

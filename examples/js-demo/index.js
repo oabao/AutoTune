@@ -16,12 +16,20 @@
  *   {"status","throughput","latency_ms","cpu_seconds","memory_bytes","checksum",
  *    "correctness","workers","size","rounds"}
  *
+ * serve 模式（常驻服务，供容器化 + 端口探活使用）：
+ *   - 监听 0.0.0.0:<port>（默认 8080，--port=N 可改）；
+ *   - GET /healthz → 200 {"status":"ok","workers":N}；
+ *   - GET /        → 200，body 为一次完整负载结果（字段与 once 模式完全一致）；
+ *   - 其他路径     → 404；
+ *   - SIGTERM / SIGINT 优雅退出，退出码 0。
+ *
  * 注意：除上述 JSON 之外**不要**向 stdout 打印任何内容（日志一律走 stderr），
  * 否则适配器解析指标时需要额外的容错。
  */
 
 'use strict';
 
+const http = require('http');
 const { Worker } = require('worker_threads');
 const crypto = require('crypto');
 
@@ -35,6 +43,18 @@ const DEFAULT_WORKERS = 4;
 
 /** 合法规模上限：解析解 size*(size-1)/2 必须落在 IEEE-754 安全整数内。 */
 const MAX_SIZE = 100000000;
+
+/** serve 模式的默认监听端口（与 adapter 侧声明的 ServeEndpoint 常量保持一致）。 */
+const DEFAULT_PORT = 8080;
+
+/**
+ * serve 模式的监听地址。
+ *
+ * 必须是 0.0.0.0 而不是 127.0.0.1：容器内只绑 loopback 时，宿主通过 `docker run -p`
+ * 映射进来的连接会被静默丢弃，表现为 `curl: (52) Empty reply from server`
+ * （而不是「连接被拒」），排查成本极高。
+ */
+const SERVE_HOST = '0.0.0.0';
 
 /** 分片求和的 worker 代码（eval 模式执行，避免额外的 worker 文件）。 */
 const WORKER_CODE = `
@@ -279,22 +299,119 @@ async function runWorkload(size, workers, rounds) {
 }
 
 /**
- * 常驻模式：周期性输出心跳指标，直到收到 SIGINT / SIGTERM。
- * @param {number} workers 并行度
- * @returns {Promise<void>}
+ * 写一个 JSON 响应（显式设置 Content-Length，避免 chunked 影响探活与 curl 行为）。
+ * @param {import('http').ServerResponse} res 响应对象
+ * @param {number} statusCode HTTP 状态码
+ * @param {Object} payload 响应体
+ * @returns {void}
  */
-function serve(workers) {
-  process.stderr.write(`js-demo ${VERSION} serving with workers=${workers}\n`);
-  const timer = setInterval(() => {
-    process.stdout.write(`${JSON.stringify({ status: 'running', workers })}\n`);
-  }, 1000);
-  return new Promise((resolve) => {
-    const shutdown = () => {
-      clearInterval(timer);
-      resolve();
+function writeJSON(res, statusCode, payload) {
+  const body = `${JSON.stringify(payload)}\n`;
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+/**
+ * 把异常包装成与正常结果同构的错误对象（字段保持一致，便于客户端统一处理）。
+ * @param {unknown} err 异常
+ * @param {number} workers 并行度
+ * @param {number} size 负载规模
+ * @param {number} rounds 轮数
+ * @returns {Object} 错误结果对象
+ */
+function workloadError(err, workers, size, rounds) {
+  return {
+    status: 'error',
+    throughput: 0,
+    latency_ms: 0,
+    cpu_seconds: 0,
+    memory_bytes: 0,
+    checksum: '',
+    correctness: false,
+    workers,
+    size,
+    rounds,
+    error: String(err && err.message ? err.message : err),
+  };
+}
+
+/**
+ * 构造 serve 模式的 HTTP 请求处理器。
+ *
+ * 路由：
+ *   GET /healthz → 200 {"status":"ok","workers":N}
+ *   GET /        → 200，一次完整负载结果（字段与 once 模式完全一致）
+ *   其他路径     → 404
+ *
+ * @param {number} size 负载规模
+ * @param {number} workers 并行度
+ * @param {number} rounds 轮数
+ * @returns {(req: import('http').IncomingMessage, res: import('http').ServerResponse) => void}
+ */
+function serveHandler(size, workers, rounds) {
+  return (req, res) => {
+    const path = (req.url || '/').split('?')[0];
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      writeJSON(res, 405, { status: 'error', error: `不支持的方法 ${req.method}` });
+      return;
+    }
+    if (path === '/healthz') {
+      writeJSON(res, 200, { status: 'ok', workers });
+      return;
+    }
+    if (path === '/') {
+      // 每次请求都真跑一次负载：checksum 由确定性求和得出，多次请求必须一致，
+      // 这正是「端口通但服务不是空壳」的判据。
+      runWorkload(size, workers, rounds).then(
+        (result) => writeJSON(res, result.status === 'ok' ? 200 : 500, result),
+        (err) => writeJSON(res, 500, workloadError(err, workers, size, rounds))
+      );
+      return;
+    }
+    writeJSON(res, 404, { status: 'error', error: `未找到路径 ${path}` });
+  };
+}
+
+/**
+ * serve 模式：在 0.0.0.0:<port> 上提供 HTTP 接口，直到收到 SIGINT / SIGTERM。
+ * @param {number} workers 并行度
+ * @param {number} port 监听端口
+ * @param {number} size 负载规模
+ * @param {number} rounds 轮数
+ * @returns {Promise<void>} 服务关闭后 resolve
+ */
+function serve(workers, port, size, rounds) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer(serveHandler(size, workers, rounds));
+    let closing = false;
+    const shutdown = (signal) => {
+      if (closing) {
+        return;
+      }
+      closing = true;
+      process.stderr.write(`js-demo: 收到 ${signal}，正在关闭 HTTP 服务\n`);
+      // 主动断开 keep-alive 空闲连接：只调 close() 时进程会一直挂到连接超时。
+      if (typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections();
+      }
+      server.close(() => resolve());
     };
-    process.once('SIGINT', shutdown);
-    process.once('SIGTERM', shutdown);
+    server.once('error', reject);
+    server.listen(port, SERVE_HOST, () => {
+      const addr = server.address();
+      const actualPort = addr && typeof addr === 'object' ? addr.port : port;
+      // 监听信息走 stderr：stdout 只留给协议 JSON。
+      process.stderr.write(
+        `js-demo ${VERSION} serving on http://${SERVE_HOST}:${actualPort} ` +
+          `(workers=${workers}, size=${size}, rounds=${rounds})\n`
+      );
+      process.once('SIGINT', () => shutdown('SIGINT'));
+      process.once('SIGTERM', () => shutdown('SIGTERM'));
+    });
   });
 }
 
@@ -330,7 +447,9 @@ async function main() {
     DEFAULT_WORKERS;
 
   if (mode === 'serve') {
-    await serve(workers);
+    // 端口来源：--port=N > PORT 环境变量 > 默认 8080（与 adapter 的 ServeEndpoint 一致）。
+    const port = positiveInt(flags, ['port'], 0) || envPositiveInt('PORT') || DEFAULT_PORT;
+    await serve(workers, port, size, rounds);
     return;
   }
 

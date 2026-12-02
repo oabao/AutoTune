@@ -131,35 +131,69 @@ func (DockerExecutor) Exec(ctx context.Context, req ExecRequest) (*ExecResult, e
 //	  -e KEY=VALUE ...
 //	  <Image>
 //	  sh -c "<Command>"
+//
+// 中段（挂载 / 工作目录 / 资源限制 / 网络 / 环境变量）由 dockerMountArgs、
+// dockerLimitArgs、dockerEnvArgs 三个公共前缀函数拼装；长驻 serve 容器
+// （dockerServeArgs，见 container.go）复用同一套函数，避免两处拼装再次漂移。
 func dockerRunArgs(env *Environment, hostWorkDir, command string, extraEnv []string, name string) []string {
 	cwd := containerWorkDir(env)
 	args := []string{"run", "--rm"}
 	if name != "" {
 		args = append(args, "--name", name)
 	}
-	for _, m := range resolveMounts(env, hostWorkDir, cwd) {
+	args = append(args, dockerMountArgs(resolveMounts(env, hostWorkDir, cwd))...)
+	args = append(args, "-w", cwd)
+	args = append(args, dockerLimitArgs(env)...)
+	args = append(args, dockerEnvArgs(env, extraEnv)...)
+	args = append(args, strings.TrimSpace(env.Image), "sh", "-c", command)
+	return args
+}
+
+// dockerMountArgs 渲染挂载参数（`-v <host>:<container>[:ro]`，按给定顺序）。
+//
+// 一次性执行与长驻 serve 共用同一套渲染：挂载语义只有一套，差别只在
+// 「隐式 work_dir 挂载是否只读」——那由上游的 resolveMounts / resolveServeMounts 决定。
+func dockerMountArgs(mounts []EnvMount) []string {
+	args := make([]string, 0, len(mounts)*2)
+	for _, m := range mounts {
 		args = append(args, "-v", mountSpec(m))
 	}
-	args = append(args, "-w", cwd)
+	return args
+}
 
-	if env.CPULimit > 0 {
-		args = append(args, "--cpus", trimFloat(env.CPULimit))
-	}
-	if env.MemLimitMB > 0 {
-		args = append(args, "--memory", fmt.Sprintf("%dm", env.MemLimitMB))
+// dockerLimitArgs 渲染资源与网络参数（--cpus / --memory / --network）。
+//
+// 0 值表示「不限制」，此时不产生对应参数（与历史行为逐字节一致）。
+func dockerLimitArgs(env *Environment) []string {
+	args := make([]string, 0, 6)
+	if env != nil {
+		if env.CPULimit > 0 {
+			args = append(args, "--cpus", trimFloat(env.CPULimit))
+		}
+		if env.MemLimitMB > 0 {
+			args = append(args, "--memory", fmt.Sprintf("%dm", env.MemLimitMB))
+		}
 	}
 	args = append(args, "--network", networkOf(env))
+	return args
+}
 
-	for _, k := range sortedEnvKeys(env.Env) {
-		args = append(args, "-e", k+"="+env.Env[k])
+// dockerEnvArgs 渲染环境变量参数：先环境定义的 `-e K=V`（按键字典序，保证参数稳定），
+// 再追加调用方给出的 `-e K=V`（跳过空白项）。
+func dockerEnvArgs(env *Environment, extraEnv []string) []string {
+	var defined map[string]string
+	if env != nil {
+		defined = env.Env
+	}
+	args := make([]string, 0, len(defined)*2+len(extraEnv)*2)
+	for _, k := range sortedEnvKeys(defined) {
+		args = append(args, "-e", k+"="+defined[k])
 	}
 	for _, kv := range extraEnv {
 		if strings.TrimSpace(kv) != "" {
 			args = append(args, "-e", kv)
 		}
 	}
-
-	args = append(args, strings.TrimSpace(env.Image), "sh", "-c", command)
 	return args
 }
 

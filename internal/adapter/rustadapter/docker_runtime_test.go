@@ -256,15 +256,16 @@ func TestValidateEnvironment_DockerSkipsHostGate(t *testing.T) {
 	}
 }
 
-// TestStart_DockerRejected 覆盖 D3：serve 模式在 docker 下必须显式拒绝。
+// TestStart_RemoteRejected 覆盖 D3 的剩余部分：serve 模式在 remote 下必须显式拒绝。
 //
-// 关键点：错误信息要给出出路（改用 once/bench 或把 runtime 设为 local），
+// 关键点：错误信息要给出出路（改用 once/bench 或把 runtime 设为 local/docker），
 // 并且绝不能真的在宿主把进程拉起来（否则会产出与被测环境无关的假数据）。
-func TestStart_DockerRejected(t *testing.T) {
+// docker 已于 T5-2 改为「在容器里真跑」，用例见 serve_container_test.go。
+func TestStart_RemoteRejected(t *testing.T) {
 	dir, _ := newBuiltRustProject(t)
 	ctx := &adapter.Context{
 		WorkDir:      dir,
-		Environments: &adapter.ProgramEnvironments{Runtime: dockerEnvOf()},
+		Environments: &adapter.ProgramEnvironments{Runtime: &adapter.Environment{Kind: adapter.EnvRemote, Host: "10.0.0.1"}},
 	}
 	a := New()
 	res, err := a.Start(ctx)
@@ -272,15 +273,15 @@ func TestStart_DockerRejected(t *testing.T) {
 		t.Fatalf("Start 不应返回 Go error: %v", err)
 	}
 	if res.Status != adapter.StatusFailed {
-		t.Fatalf("docker 下 Start 应返回 FAILED，实际 %+v", res)
+		t.Fatalf("remote 下 Start 应返回 FAILED，实际 %+v", res)
 	}
-	for _, want := range []string{"serve 模式暂不支持 docker", "once/bench", "local"} {
+	for _, want := range []string{"serve 模式暂不支持 remote", "once/bench", "local"} {
 		if !strings.Contains(res.Error, want) {
 			t.Errorf("错误信息应包含 %q，实际 %q", want, res.Error)
 		}
 	}
-	if a.cmd != nil {
-		t.Fatalf("docker 下不允许启动宿主进程")
+	if a.serveOf(serveKey(ctx)) != nil {
+		t.Fatalf("remote 下不允许启动任何 serve 目标")
 	}
 }
 
