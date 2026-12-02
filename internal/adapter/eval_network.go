@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -354,36 +355,56 @@ type LoadWindowRequest struct {
 	Target LoadTarget
 	// NetworkOverride 非空时覆盖 Env.Network（平台注入任务专属网络名）。
 	NetworkOverride string
+	// DurationSeconds 是本窗口的计划采样时长（秒）。
+	//
+	// 用途：Plan.Timeout <= 0 时按 Duration*3 + 30s 推导命令超时；同样也是
+	// 调用方采样资源时应使用的窗口长度（SampleServeResources 的 window 参数）。
+	// <= 0 表示未声明，命令超时回落 defaultLoadWindowTimeout（2 分钟）。
+	DurationSeconds int
 }
 
-// loadgenCommandResolver 解析 {{loadgen}} 占位符的替换值。
+// loadgenResolution 是一次 {{loadgen}} 解析的结果。
 //
-// 注入点：T05 的 internal/adapter/loadgen_artifact.go 在同一包里赋值本变量，
-// 实现「按 client 平台挑产物 + sha256 完整性校验 + 只读挂载」。为空的这一段是兜底路径，
-// 保证 T01 的单元测试与「用户自备压测器」场景在产物选择器落地前就可用。
-//
-// 对接 T04 实际产出时**必须**遵守的事实（否则会得到「假失败」或路径不存在）：
-//   - 产物名：bin/rsi-loadgen-linux_amd64 / -linux_arm64 / -darwin_arm64；
-//     **没有 darwin_amd64**，缺失平台必须走「降级到 Adapter 自带命令 + emit 事件」（F-补5）；
-//   - 清单 bin/rsi-loadgen.sha256 是 `shasum -a 256` 格式（`<hash>␠␠bin/xxx`），
-//     路径带 bin/ 前缀，必须按 filepath.Base 或相对路径归一解析，不能直接
-//     os.Open(路径字段)——那取决于进程 CWD；
-//   - bin/ 与清单都**不入库**，所以「文件不存在」是常态而不是异常；
-//   - 返回错误表示「本平台没有可用产物」，此时调用方走降级路径（见 RunLoadWindow：
-//     只有命令里真的出现了 {{loadgen}} 才会调用本函数）。
-var loadgenCommandResolver func(env *Environment, workDir string) (string, error)
+// 为什么不是「只返回一个字符串」：内置压测器的产物在**宿主**上，要在客户端容器里跑
+// 就必须把它只读挂载进容器（/rsi/bin/rsi-loadgen）。把挂载和命令一起返回，
+// 才能保证「命令里出现的路径」与「容器里实际存在的路径」不会各自漂移
+// （只返回字符串时，挂载要由调用方另行安排，漏了就是 exit 127）。
+type loadgenResolution struct {
+	// Command 是 {{loadgen}} 的替换值（docker 下是容器内绝对路径，local 下是宿主路径）。
+	Command string
+	// Mounts 是需要追加到客户端环境的只读挂载（无产物 / local 时为空）。
+	Mounts []EnvMount
+}
 
-// resolveLoadgenCommand 返回命令里 {{loadgen}} 的实际替换值。
+// loadgenCommandResolver 解析 {{loadgen}} 占位符。
 //
-// 取值顺序：
-//  1. 注入的产物选择器（按 client 平台挑 bin/rsi-loadgen-<os>_<arch> + sha256 校验）；
-//  2. 环境变量 RSI_LOADGEN_BIN（宿主路径经 EnvPath 转成容器内相对路径，
-//     ★ 绝不把宿主绝对路径写进容器命令——见 container-serve-design.md Part F 第 1 条）；
-//  3. 裸名 rsi-loadgen（依赖 client 镜像的 PATH 或本机 PATH）。
-func resolveLoadgenCommand(env *Environment, workDir string) (string, error) {
+// 注入点：loadgen_artifact.go 在 init 里把它设成「按 client 平台挑产物 + sha256 校验 +
+// 只读挂载」。为空时走 defaultLoadgenCommand（RSI_LOADGEN_BIN / 裸名），
+// 保证「用户自备压测器」与单测场景可用。
+//
+// 约定：
+//   - 返回 (*loadgenResolution, nil) = 正常；
+//   - 返回 (nil, error) = **不可降级的失败**（如 sha256 不匹配，防篡改）；
+//   - 「无可用产物」不是错误——注入实现应自己回落到 defaultLoadgenCommand。
+var loadgenCommandResolver func(env *Environment, workDir string) (*loadgenResolution, error)
+
+// resolveLoadgenCommand 返回 {{loadgen}} 的替换值（必要时附带只读挂载）。
+func resolveLoadgenCommand(env *Environment, workDir string) (*loadgenResolution, error) {
 	if loadgenCommandResolver != nil {
 		return loadgenCommandResolver(env, workDir)
 	}
+	command, err := defaultLoadgenCommand(env, workDir)
+	if err != nil {
+		return nil, err
+	}
+	return &loadgenResolution{Command: command}, nil
+}
+
+// defaultLoadgenCommand 是无产物时的兜底取值：
+//  1. 环境变量 RSI_LOADGEN_BIN（宿主路径经 EnvPath 转成容器内相对路径，
+//     ★ 绝不把宿主绝对路径写进容器命令——见 container-serve-design.md Part F 第 1 条）；
+//  2. 裸名 rsi-loadgen（依赖 client 镜像的 PATH 或本机 PATH）。
+func defaultLoadgenCommand(env *Environment, workDir string) (string, error) {
 	bin := strings.TrimSpace(os.Getenv("RSI_LOADGEN_BIN"))
 	if bin == "" {
 		return defaultLoadgenName, nil
@@ -395,6 +416,36 @@ func resolveLoadgenCommand(env *Environment, workDir string) (string, error) {
 			bin, workDir)
 	}
 	return path, nil
+}
+
+// envWithExtraMounts 返回「在 env 基础上追加挂载」的副本（绝不修改调用方的 Env 指针）。
+//
+// 为什么必须复制：Environment 指针常被 build / runtime / client 三个角色共享，
+// 直接 append 会把压测产物挂载泄漏到别的环境里，且并发调用时会触发 data race。
+// 容器目录已被用户显式挂载时以用户配置为准（不覆盖）。
+func envWithExtraMounts(env *Environment, extra []EnvMount) *Environment {
+	if len(extra) == 0 {
+		return env
+	}
+	copied := Environment{}
+	if env != nil {
+		copied = *env
+	}
+	covered := make(map[string]bool, len(copied.Mounts)+len(extra))
+	for _, m := range copied.Mounts {
+		covered[path.Clean(m.ContainerPath)] = true
+	}
+	mounts := make([]EnvMount, 0, len(copied.Mounts)+len(extra))
+	mounts = append(mounts, copied.Mounts...)
+	for _, m := range extra {
+		if strings.TrimSpace(m.ContainerPath) == "" || covered[path.Clean(m.ContainerPath)] {
+			continue
+		}
+		mounts = append(mounts, m)
+		covered[path.Clean(m.ContainerPath)] = true
+	}
+	copied.Mounts = mounts
+	return &copied
 }
 
 // RunLoadWindow 在客户端环境执行一次压测窗口并解析指标。
@@ -432,22 +483,27 @@ func RunLoadWindow(ctx context.Context, req LoadWindowRequest) (*LoadReport, err
 	// {{loadgen}} 只在命令真的用到时才解析：
 	// F-补5 的降级路径是「本平台没有产物 → 用 Adapter 自带命令」，那种命令里没有占位符，
 	// 若仍无条件解析，产物选择器的一个「无产物」错误就会把本来能跑的窗口判成失败。
+	clientEnv := req.Env
 	if strings.Contains(command, LoadPlaceholderLoadgen) {
-		loadgen, lerr := resolveLoadgenCommand(req.Env, req.WorkDir)
+		resolution, lerr := resolveLoadgenCommand(req.Env, req.WorkDir)
 		if lerr != nil {
 			return nil, lerr
 		}
+		if len(resolution.Mounts) > 0 {
+			// 产物在宿主上，必须只读挂进客户端容器，否则容器里那个路径不存在。
+			clientEnv = envWithExtraMounts(req.Env, resolution.Mounts)
+		}
 		// ★ 替换只引入「容器内相对路径」与「http://host:port」，不会引入宿主绝对路径。
-		command = strings.ReplaceAll(command, LoadPlaceholderLoadgen, loadgen)
+		command = strings.ReplaceAll(command, LoadPlaceholderLoadgen, resolution.Command)
 	}
 	command = strings.ReplaceAll(command, LoadPlaceholderTarget, req.Target.BaseURL)
 
 	timeout := req.Plan.Timeout
 	if timeout <= 0 {
-		timeout = defaultLoadWindowTimeout
+		timeout = loadWindowTimeoutFor(req.DurationSeconds)
 	}
 	res, execErr := DefaultExecutor().Exec(ctx, ExecRequest{
-		Env:             req.Env,
+		Env:             clientEnv,
 		WorkDir:         req.WorkDir,
 		Command:         command,
 		Timeout:         timeout,
@@ -487,6 +543,23 @@ func clientReportedError(output, protocol string) string {
 		return ""
 	}
 	return strings.TrimSpace(report.Error)
+}
+
+// loadWindowTimeoutFor 由计划窗口时长推导命令超时：Duration*3 + 30s。
+//
+// 取值理由（设计 C2）：压测器在窗口到点后还要等在途请求收尾（最多一个单请求超时），
+// 再加上容器启动与输出落盘，3 倍窗口 + 30s 是实测够用的余量；
+// 同时不低于 defaultLoadWindowTimeout，避免极短窗口把容器冷启动算成超时。
+// DurationSeconds <= 0（调用方未声明）时直接用兜底值。
+func loadWindowTimeoutFor(durationSeconds int) time.Duration {
+	if durationSeconds <= 0 {
+		return defaultLoadWindowTimeout
+	}
+	derived := time.Duration(durationSeconds)*time.Second*3 + 30*time.Second
+	if derived < defaultLoadWindowTimeout {
+		return defaultLoadWindowTimeout
+	}
+	return derived
 }
 
 // protocolTail 取 stdout 末尾便于排障的一段（无输出时退回错误文本）。

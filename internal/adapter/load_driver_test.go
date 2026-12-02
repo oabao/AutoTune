@@ -250,16 +250,22 @@ func TestLoadDriverContractDocIsPresent(t *testing.T) {
 func TestLoadPlanNoHostPathContract(t *testing.T) {
 	hostWorkDir := t.TempDir()
 	dockerEnv := &Environment{Kind: EnvDocker, Image: "alpine:3", WorkDir: "/rsi/work"}
+	// 隔离内置产物：本用例只测 RSI_LOADGEN_BIN 的兜底路径，
+	// 仓库里真实存在的 bin/ 会让产物选择器接管（那是另一个用例的事）。
+	t.Setenv(LoadgenDirEnv, t.TempDir())
 	t.Setenv("RSI_LOADGEN_BIN", hostWorkDir+"/bin/rsi-loadgen")
-	got, err := resolveLoadgenCommand(dockerEnv, hostWorkDir)
+	resolved, err := resolveLoadgenCommand(dockerEnv, hostWorkDir)
 	if err != nil {
 		t.Fatalf("work_dir 之内的路径应可表达，实际错误: %v", err)
 	}
-	if strings.HasPrefix(got, hostWorkDir) {
-		t.Fatalf("容器内命令不得含宿主绝对路径，实际: %q", got)
+	if strings.HasPrefix(resolved.Command, hostWorkDir) {
+		t.Fatalf("容器内命令不得含宿主绝对路径，实际: %q", resolved.Command)
 	}
-	if got != "./bin/rsi-loadgen" {
-		t.Fatalf("应转为相对 work_dir 的容器内路径，实际: %q", got)
+	if resolved.Command != "./bin/rsi-loadgen" {
+		t.Fatalf("应转为相对 work_dir 的容器内路径，实际: %q", resolved.Command)
+	}
+	if len(resolved.Mounts) != 0 {
+		t.Fatalf("兜底路径不额外挂载（work_dir 已经覆盖它），实际: %v", resolved.Mounts)
 	}
 
 	// work_dir 之外的路径无法表达 → 可操作错误（而不是把宿主路径塞进命令）。
@@ -272,9 +278,9 @@ func TestLoadPlanNoHostPathContract(t *testing.T) {
 
 	// local 环境原样返回（本机路径天然有效，零回归）。
 	local := &Environment{Kind: EnvLocal}
-	gotLocal, err := resolveLoadgenCommand(local, hostWorkDir)
-	if err != nil || !strings.HasPrefix(gotLocal, "/") {
-		t.Fatalf("local 环境应原样返回宿主路径，实际: (%q,%v)", gotLocal, err)
+	resolvedLocal, err := resolveLoadgenCommand(local, hostWorkDir)
+	if err != nil || !strings.HasPrefix(resolvedLocal.Command, "/") {
+		t.Fatalf("local 环境应原样返回宿主路径，实际: (%q,%v)", resolvedLocal.Command, err)
 	}
 }
 

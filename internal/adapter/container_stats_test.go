@@ -140,6 +140,11 @@ func TestSampleServeResources_CgroupV2(t *testing.T) {
 	if sample.MemoryMeanBytes != 3000000 {
 		t.Fatalf("MemoryMeanBytes 应是起止两次采样的均值（2e6 与 4e6），实际: %d", sample.MemoryMeanBytes)
 	}
+	// cgroup 的 memory.peak 是「创建以来的水位」→ 必须显式标记，否则上层会把它
+	// 当窗口峰值横向比较，导致 Pareto 资源维度系统性偏向后跑/启动更省的候选。
+	if !sample.MemoryPeakSinceBoot {
+		t.Fatalf("cgroup v2 的 MemoryPeakBytes 是创建以来水位，MemoryPeakSinceBoot 必须为 true")
+	}
 	// 一级命中时不得触碰 v1 路径与 docker stats（有序降级链「不许跨级」）。
 	for _, sub := range []string{"cpuacct.usage", "memory.max_usage_in_bytes", "stats --no-stream"} {
 		if hits := callsContaining(t, logPath, sub); len(hits) != 0 {
@@ -167,6 +172,9 @@ func TestSampleServeResources_CgroupV1Fallback(t *testing.T) {
 	if sample.MemoryMeanBytes != 3000000 {
 		t.Fatalf("内存均值应为 3e6，实际: %d", sample.MemoryMeanBytes)
 	}
+	if !sample.MemoryPeakSinceBoot {
+		t.Fatalf("cgroup v1 的 max_usage_in_bytes 同样是创建以来水位，MemoryPeakSinceBoot 必须为 true")
+	}
 	if hits := callsContaining(t, logPath, "stats --no-stream"); len(hits) != 0 {
 		t.Fatalf("v1 成功时不应再降级到 docker stats，实际: %v", hits)
 	}
@@ -193,6 +201,10 @@ func TestSampleServeResources_DockerStatsDegraded(t *testing.T) {
 	if sample.MemoryMeanBytes != sample.MemoryPeakBytes {
 		t.Fatalf("降级路径只有一次采样，峰值与均值应相同，实际: 峰值 %d 均值 %d",
 			sample.MemoryPeakBytes, sample.MemoryMeanBytes)
+	}
+	// docker stats 给的是瞬时用量，不是水位 → 与 cgroup 口径相反，必须为 false。
+	if sample.MemoryPeakSinceBoot {
+		t.Fatalf("docker stats 降级路径的 MemoryPeakBytes 是瞬时值，MemoryPeakSinceBoot 必须为 false")
 	}
 }
 

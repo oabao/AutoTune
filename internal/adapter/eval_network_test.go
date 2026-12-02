@@ -455,8 +455,12 @@ func TestResolveLoadTargetRemoteSentinel(t *testing.T) {
 }
 
 // writeFakeLoadgen 写入一个假压测客户端脚本，注入 RSI_LOADGEN_BIN。
+//
+// 同时把 RSI_LOADGEN_DIR 指向一个空目录：否则产物选择器会搜索 CWD 上层，命中仓库里
+// 真实的 bin/rsi-loadgen-*，让用例变成「真跑内置压测器 10 秒」——慢且与仓库状态耦合。
 func writeFakeLoadgen(t *testing.T, body string) string {
 	t.Helper()
+	t.Setenv(LoadgenDirEnv, t.TempDir())
 	dir := t.TempDir()
 	script := filepath.Join(dir, "rsi-loadgen")
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
@@ -568,6 +572,7 @@ func TestRunLoadWindow_RequiresPlan(t *testing.T) {
 // 并断言不出现 `-p`（一次性执行不发布端口，端口发布只属于 serve 容器）。
 func TestRunLoadWindow_DockerNetworkOverride(t *testing.T) {
 	logPath, _ := installFakeEvalDocker(t)
+	t.Setenv(LoadgenDirEnv, t.TempDir()) // 隔离真实产物，本用例只测网络覆盖
 	dir := t.TempDir()
 	clientEnv := &Environment{Kind: EnvDocker, Image: "alpine:3", WorkDir: "/rsi/work"}
 
@@ -804,8 +809,8 @@ printf '%s\n' 'RSI_LOAD_RESULT:{"schema":"rsi.load.v1","window_seconds":10,"requ
 
 	// 注入「无产物」的选择器：本用例证明它根本不会被调用。
 	restore := loadgenCommandResolver
-	loadgenCommandResolver = func(*Environment, string) (string, error) {
-		return "", errors.New("本平台没有可用的压测器产物（模拟没有 darwin_amd64）")
+	loadgenCommandResolver = func(*Environment, string) (*loadgenResolution, error) {
+		return nil, errors.New("本平台没有可用的压测器产物（模拟没有 darwin_amd64）")
 	}
 	t.Cleanup(func() { loadgenCommandResolver = restore })
 
@@ -835,8 +840,8 @@ printf '%s\n' 'RSI_LOAD_RESULT:{"schema":"rsi.load.v1","window_seconds":10,"requ
 // 不能退化成跑一个不存在的命令。
 func TestRunLoadWindow_ResolverErrorFailsWhenPlaceholderUsed(t *testing.T) {
 	restore := loadgenCommandResolver
-	loadgenCommandResolver = func(*Environment, string) (string, error) {
-		return "", errors.New("本平台没有可用的压测器产物")
+	loadgenCommandResolver = func(*Environment, string) (*loadgenResolution, error) {
+		return nil, errors.New("本平台没有可用的压测器产物")
 	}
 	t.Cleanup(func() { loadgenCommandResolver = restore })
 

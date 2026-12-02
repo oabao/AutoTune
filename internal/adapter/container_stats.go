@@ -81,6 +81,14 @@ type ServeResourceSample struct {
 	// MemoryPeakBytes 是窗口内观测到的内存水位（cgroup 的 memory.peak 是
 	// 「cgroup 创建以来的最高值」，因此对长驻 serve 它包含预热期的峰值）。
 	MemoryPeakBytes int64
+	// MemoryPeakSinceBoot 标记 MemoryPeakBytes 的口径：true = 「cgroup 创建以来的水位」，
+	// false = 「采样瞬间的即时值」（docker stats 降级路径）。
+	//
+	// ★ 为 true 时上层**不得**把它与其他候选的窗口峰值横向比较：容器启动峰值不同，
+	// 这个数就不同，先跑的候选会天然吃亏——一旦拿它参与 Pareto 排序，
+	// 资源维度会系统性地偏向「后跑 / 启动更省」的候选。它只能用于
+	// 「本候选是否超限」这类绝对判定（例如 mem_limit 的 OOM 判定）。
+	MemoryPeakSinceBoot bool
 	// MemoryMeanBytes 是窗口起止两次采样的均值。
 	//
 	// cgroup 不提供「窗口内真实内存均值」，这里用起止均值近似；
@@ -199,7 +207,10 @@ func buildCounterSample(begin, end serveCounters, window time.Duration) *ServeRe
 		CPUCores:        cpuSeconds / seconds,
 		MemoryPeakBytes: peak,
 		MemoryMeanBytes: mean,
-		Residual:        "",
+		// cgroup 的 memory.peak / max_usage_in_bytes 都是「cgroup 创建以来的水位」，
+		// 必须显式标记口径，避免上层把它当窗口峰值横向比较。
+		MemoryPeakSinceBoot: true,
+		Residual:            "",
 	}
 }
 
@@ -306,7 +317,9 @@ func sampleByDockerStats(ctx context.Context, h *ContainerHandle, window time.Du
 		CPUCores:        cores,
 		MemoryPeakBytes: memBytes,
 		MemoryMeanBytes: memBytes,
-		Residual:        ResourceResidualDockerStats,
+		// docker stats 给的是采样瞬间的用量，不是水位 → 与 cgroup 口径相反。
+		MemoryPeakSinceBoot: false,
+		Residual:            ResourceResidualDockerStats,
 	}, nil
 }
 
