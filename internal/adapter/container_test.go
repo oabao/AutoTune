@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -783,7 +784,7 @@ func TestDockerStopServe_NoSuchContainerIsSuccess(t *testing.T) {
 func TestReapServe_DryRunAndDelete(t *testing.T) {
 	logPath := installFakeDockerServe(t)
 	t.Setenv("RSI_FAKE_DOCKER_PS", "abc123|rsi-serve-js-demo-orphan")
-	old := strconv.FormatInt(time.Now().Add(-7*time.Hour).Unix(), 10)
+	old := strconv.FormatInt(time.Now().Add(-25*time.Hour).Unix(), 10)
 	t.Setenv("RSI_FAKE_DOCKER_LABELS", "other-host/1|"+old+"|task-9")
 
 	// DryRun：只返回名单，不删。
@@ -836,15 +837,32 @@ func TestReapServe_KeepsFreshContainer(t *testing.T) {
 	}
 }
 
+// deadPID 返回一个「确定已经不存在」的 pid（起一个短进程并等它退出）。
+//
+// 直接写 999999 这类魔法值不严谨：极低概率下它可能恰好被别的进程占用。
+func deadPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", "true")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("起探针进程失败: %v", err)
+	}
+	pid := cmd.Process.Pid
+	_ = cmd.Wait()
+	if processAlive(pid) {
+		t.Skipf("探针进程 %d 仍被判为存活（pid 已被复用），跳过该用例", pid)
+	}
+	return pid
+}
+
 // TestShouldReapServe_OwnerPidDead 校验「owner pid 不存活」这条判定。
 func TestShouldReapServe_OwnerPidDead(t *testing.T) {
 	now := time.Now()
-	// 本机 hostname + 一个必然不存在的 pid → 孤儿。
-	deadOwner := fmt.Sprintf("%s/999999", currentHostName())
+	// 本机 hostname + 一个确定已死的 pid → 孤儿（不看 TTL）。
+	deadOwner := fmt.Sprintf("%s/%d", currentHostName(), deadPID(t))
 	if !shouldReapServe(deadOwner, now, now, serveReapDefaultTTL) {
 		t.Fatal("owner pid 不存活时应判定为孤儿")
 	}
-	// 本机 hostname + 当前进程 pid → 不是孤儿（且未超 TTL）。
+	// 本机 hostname + 当前进程 pid → 不是孤儿。
 	aliveOwner := fmt.Sprintf("%s/%d", currentHostName(), os.Getpid())
 	if shouldReapServe(aliveOwner, now, now, serveReapDefaultTTL) {
 		t.Fatal("owner 仍在运行时不应判定为孤儿")
@@ -852,6 +870,55 @@ func TestShouldReapServe_OwnerPidDead(t *testing.T) {
 	// 没有 created_at 标签的老容器：宁可漏收也不误杀。
 	if shouldReapServe("", time.Time{}, now, serveReapDefaultTTL) {
 		t.Fatal("缺少 created_at 时不应判定为孤儿")
+	}
+}
+
+// TestShouldReapServe_OwnerAliveIgnoresTTL 是本轮修正的核心回归：
+// owner 进程（本机、存活）对应的容器即使活了 30h 也绝不能回收。
+//
+// 为什么：一轮优化可持续 2 天，按 TTL 杀活跃 serve 容器会让任务中途失去被测服务。
+func TestShouldReapServe_OwnerAliveIgnoresTTL(t *testing.T) {
+	now := time.Now()
+	owner := fmt.Sprintf("%s/%d", currentHostName(), os.Getpid())
+	if shouldReapServe(owner, now.Add(-30*time.Hour), now, serveReapDefaultTTL) {
+		t.Fatalf("owner 存活时即使超过 TTL（30h > %s）也绝不能回收", serveReapDefaultTTL)
+	}
+	// 用一个极小的 TTL 再确认一次：本机能探活时 TTL 完全不参与判定。
+	if shouldReapServe(owner, now.Add(-time.Hour), now, time.Second) {
+		t.Fatal("owner 存活时 TTL 不应参与判定")
+	}
+	if serveReapDefaultTTL != 24*time.Hour {
+		t.Fatalf("TTL 默认值应为 24h，实际 %s", serveReapDefaultTTL)
+	}
+}
+
+// TestShouldReapServe_OwnerDeadReapsImmediately 校验 owner 已死 → 立即回收（不看 TTL）。
+func TestShouldReapServe_OwnerDeadReapsImmediately(t *testing.T) {
+	now := time.Now()
+	owner := fmt.Sprintf("%s/%d", currentHostName(), deadPID(t))
+	if !shouldReapServe(owner, now, now, serveReapDefaultTTL) {
+		t.Fatal("owner pid 已死时应立即判定为孤儿（不能等 TTL）")
+	}
+}
+
+// TestShouldReapServe_ForeignHostUsesTTL 校验来自其他机器的容器只按 TTL 判定。
+func TestShouldReapServe_ForeignHostUsesTTL(t *testing.T) {
+	now := time.Now()
+	owner := "another-host/1" // 别的机器的平台进程，本机无法探活
+	if !shouldReapServe(owner, now.Add(-25*time.Hour), now, serveReapDefaultTTL) {
+		t.Fatal("异机 owner 且超过 TTL 应判定为孤儿")
+	}
+	if shouldReapServe(owner, now.Add(-time.Hour), now, serveReapDefaultTTL) {
+		t.Fatal("异机 owner 且未超 TTL 不应判定为孤儿")
+	}
+	// owner 标签缺失 / 格式非法 → 同样退化为 TTL 判定。
+	for _, bad := range []string{"", "no-slash", "host/", "host/abc"} {
+		if !shouldReapServe(bad, now.Add(-25*time.Hour), now, serveReapDefaultTTL) {
+			t.Fatalf("owner=%q 且超 TTL 时应判定为孤儿", bad)
+		}
+		if shouldReapServe(bad, now.Add(-time.Hour), now, serveReapDefaultTTL) {
+			t.Fatalf("owner=%q 且未超 TTL 时不应判定为孤儿", bad)
+		}
 	}
 }
 

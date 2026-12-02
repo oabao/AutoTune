@@ -49,7 +49,9 @@ func TestLockAdapter_DifferentInstancesParallel(t *testing.T) {
 	var held int32
 	release := make(chan struct{})
 
+	var wg sync.WaitGroup
 	hold := func(ad Adapter) {
+		defer wg.Done()
 		unlock := LockAdapter(ad)
 		defer unlock()
 		if atomic.AddInt32(&held, 1) == 2 {
@@ -58,6 +60,7 @@ func TestLockAdapter_DifferentInstancesParallel(t *testing.T) {
 		<-release
 	}
 
+	wg.Add(2)
 	go hold(a)
 	go hold(b)
 
@@ -65,9 +68,16 @@ func TestLockAdapter_DifferentInstancesParallel(t *testing.T) {
 	case <-bothHeld:
 		// 两个不同实例同时持锁 → 并行成立
 	case <-time.After(3 * time.Second):
+		close(release)
+		wg.Wait()
 		t.Fatalf("不同 Adapter 实例之间被串行化了（3s 内没有同时持锁）")
 	}
 	close(release)
+	// ★ 必须在返回前 join 两个 goroutine：否则它们的 unlock 会漏到下一个用例，
+	// 让 adapterLockCount 断言偶发失败（锁表按 Adapter 指针地址做 key，
+	// 前一个用例的地址被回收复用后会进一步放大这个竞态）。
+	// 这是本文件原先的 flaky 根因，与 programlock.go 的生产逻辑无关。
+	wg.Wait()
 }
 
 // TestLockAdapter_UnlockIsIdempotentAndCleansUp 释放幂等且不残留锁表项（无泄漏）。

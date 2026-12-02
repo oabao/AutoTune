@@ -92,8 +92,12 @@ const (
 	serveReadyPollInterval = 500 * time.Millisecond
 	// serveStopGraceDefault 是 `docker stop -t` 与 local 分支 SIGTERM 宽限期的默认值。
 	serveStopGraceDefault = 5 * time.Second
-	// serveReapDefaultTTL 是孤儿回收的默认 TTL。
-	serveReapDefaultTTL = 6 * time.Hour
+	// serveReapDefaultTTL 是「无法探活 owner」时的孤儿回收兜底 TTL。
+	//
+	// 24h 而非 6h：一轮优化可持续 2 天，serve 容器活过 6h 完全正常；
+	// TTL 只是「owner 在本机探不到（容器来自别的机器 / 没有 owner 标签）」时的兜底手段，
+	// 本机能探活时一律以 owner pid 的死活为准（见 shouldReapServe）。
+	serveReapDefaultTTL = 24 * time.Hour
 
 	// serveLogTail 是常规探活（L3 心跳）抓取的日志行数。
 	serveLogTail = 40
@@ -223,7 +227,12 @@ type ServeContainerSpec struct {
 	PublishPort int
 	// Labels 是 §2.1 的标签集合（由 ServeLabels 生成）。
 	Labels map[string]string
-	// UseInit 控制是否加 `--init`：默认 true，显式置 false 时不加。
+	// UseInit 控制是否加 `--init`。
+	//
+	// ★ 零值 false 表示「不加 --init」；真机需要 --init 才能让 PID1 转发 SIGTERM
+	//   （否则 `docker stop` 只好等 5s 后 SIGKILL，被测程序丢失优雅退出）。
+	//   生产路径请一律走 StartServe(ServeRequest)（内部恒置 true）；
+	//   自行构造本结构体时必须显式写 UseInit: true。
 	UseInit bool
 
 	// name 由 StartServe 填充，保证 `--name` 与返回的句柄一致（避免随机名生成两次）。
@@ -293,7 +302,7 @@ type ContainerState struct {
 type ReapOptions struct {
 	// TaskID 非空时只回收该任务遗留的容器。
 	TaskID string
-	// TTL 默认 6h：created_at 超过 TTL 的容器视为孤儿。
+	// TTL 默认 24h：仅当「无法探活 owner」时，created_at 超过 TTL 的容器才视为孤儿。
 	TTL time.Duration
 	// DryRun 只返回名单，不真正删除。
 	DryRun bool
@@ -594,17 +603,29 @@ func dockerContainerServeLabels(ctx context.Context, id string) (owner string, c
 
 // shouldReapServe 判断一个 serve 容器是否是孤儿。
 //
-// 判定（按设计文档 §2.1 的 OR 语义）：
-//   - owner 形如 `<hostname>/<pid>`，且 hostname 是本机、pid 已不存活 → 孤儿；
-//   - created_at 距今超过 TTL → 孤儿。
+// 判定优先级（**本机能探活时 pid 是唯一权威依据，TTL 只是兜底**）：
+//   - owner hostname == 本机 且 pid 存活   → 不是孤儿（**不看 TTL**）；
+//     一轮优化可持续 2 天，serve 容器活过 24h 完全正常，按 TTL 杀活跃容器是真缺陷；
+//   - owner hostname == 本机 且 pid 已死   → 孤儿，立即回收（不看 TTL）；
+//   - owner hostname != 本机（容器来自别的机器的平台进程，本机无法探活）→ 仅按 TTL；
+//   - 无 owner 标签 / owner 格式非法 / 取不到本机 hostname → 仅按 TTL。
 func shouldReapServe(owner string, createdAt, now time.Time, ttl time.Duration) bool {
 	host, pid := splitServeOwner(owner)
-	if host != "" && pid > 0 && host == currentHostName() && !processAlive(pid) {
-		return true
+	if local := currentHostName(); host != "" && local != "" && host == local && pid > 0 {
+		return !processAlive(pid)
 	}
+	return serveExpired(createdAt, now, ttl)
+}
+
+// serveExpired 判断容器是否超过 TTL。
+//
+// createdAt 为零值（老版本容器没有 created_at 标签）时返回 false：宁可漏收也不误杀。
+func serveExpired(createdAt, now time.Time, ttl time.Duration) bool {
 	if createdAt.IsZero() {
-		// 老版本容器可能没有 created_at 标签：宁可漏收也不误杀。
 		return false
+	}
+	if ttl <= 0 {
+		ttl = serveReapDefaultTTL
 	}
 	return now.Sub(createdAt) > ttl
 }
