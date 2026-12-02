@@ -164,6 +164,16 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	if err := goal.Validate(); err != nil {
 		return nil, err
 	}
+
+	// 并发安全（真机事故根因）：Adapters 是进程级单例，而「apply → 实验 → rollback」
+	// 依赖适配器实例上的快照（snapshot / tomlBackups）。两个任务并发跑同一 Adapter 时，
+	// A 的 rollback 会把 B 的快照与备份一起清掉 —— B 的工程文件永远回不来，且 B 的实验
+	// 可能测的是基线配置（假数据）。这里按**适配器实例**加锁，让这段临界区串行；
+	// 不同适配器（不同语言的程序）仍是并行的。
+	// defer 顺序：unlock 注册最早 → 最后执行，保证「先回滚、再放锁」。
+	unlock := adapter.LockAdapter(r.adapter)
+	defer unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 

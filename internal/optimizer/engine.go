@@ -84,6 +84,13 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		return nil, err
 	}
 
+	// 并发安全：Adapters 是进程级单例，「apply → 实验 → rollback」依赖实例上的快照
+	// （snapshot / tomlBackups）。同一实例上的两个任务并发时会互相清快照，导致工程文件
+	// 静默污染。这里按**适配器实例**加锁串行该临界区（不同语言的适配器仍并行）。
+	// 注册最早 → 最后执行，保证「先回滚、再放锁」。
+	unlock := adapter.LockAdapter(e.adapter)
+	defer unlock()
+
 	// 兜底回滚（D03 §3.3 原则二安全阀）：适配器可能把候选配置写进用户工程文件
 	// （如 Rust 改写 Cargo.toml 的 [profile.release]），运行结束必须恢复原样。
 	// 放在最前面注册 → 覆盖正常完成/返回错误/panic 全部退出路径。
