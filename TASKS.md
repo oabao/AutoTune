@@ -53,9 +53,10 @@
 | P4-02 | Program Analyzer（程序结构/运行环境/参数空间/性能指标/资源瓶颈/可优化范围） | IMPLEMENTED |
 | P4-03 | Agent Runtime（Planner/Analyst/Hypothesis/Optimizer/Experiment/Evaluator Agent） | ACCEPTED |
 | P4-04 | Search Space Builder（Continuous/Integer/Categorical/Boolean/Ordinal/Conditional/Derived/Structured/Source） | IMPLEMENTED |
-| P4-05 | Search Engine（Grid/Random 第一批；TPE/LHS 第二批；Evolution/NSGA-II/LLM 第三批） | IMPLEMENTED |
+| P4-05 | Search Engine（Grid/Random 第一批；TPE/LHS 第二批；Evolution/NSGA-II/LLM 第三批）；第一批已接入两条执行路径（agent 规则兜底 + 无模型规则化 Engine），用户选择的策略真正生效、随任务落库、重跑/续跑沿用（见 DEC-010）；界面上已**降级为可折叠的高级选项**（默认 auto，折叠态只说明「只是兜底」，选择器保留，见 DEC-011） | IMPLEMENTED |
 | P4-06 | Candidate Manager（生成/版本/父子/差异/排序/Pareto Front） | IMPLEMENTED |
 | P4-07 | Evaluator（Correctness/Constraint/Performance/Statistical/Regression/Pareto） | IMPLEMENTED |
+| P4-08 | 模型产出量上下限（`generation_limits`：每轮候选 2~8、假设 2~4 可配；候选少于下限→规则采样补足、假设少于下限→重试一次，均 emit 事件；随任务落库、重跑/续跑沿用、非法配置入口拒绝。见 DEC-012） | IMPLEMENTED |
 
 ## P5：Knowledge & Data Plane
 

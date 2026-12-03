@@ -171,7 +171,7 @@ func TestAllThreeStagesUseAgent(t *testing.T) {
 	if err != nil || len(hyps) == 0 {
 		t.Fatalf("hypothesize 失败: %v %+v", err, hyps)
 	}
-	cfgs, err := r.propose(context.Background(), actx, goal, baseline, space, hyps, nil, 2)
+	cfgs, err := r.propose(context.Background(), actx, goal, baseline, space, hyps, nil, 2, 1)
 	if err != nil || len(cfgs) == 0 {
 		t.Fatalf("propose 失败: %v %+v", err, cfgs)
 	}

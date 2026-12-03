@@ -99,6 +99,25 @@ func (p *Persister) SetTaskStatus(taskID, status string) error {
 	return p.repo.SetTaskStatus(taskID, status)
 }
 
+// SaveTaskRunParams 落库任务的运行参数（搜索策略 / 迭代轮数 / 每轮产出量上下限）。
+//
+// 只在创建任务时调用一次：这些值描述「这次任务是按什么方式、按什么产出量跑的」，
+// 创建后不再变化。不落库的后果见 model.OptimizationTask.SearchStrategy 的注释
+// （重跑静默换默认值）。
+//
+// 传 optimizer.GenerationLimits 而不是 store.TaskRunParams：后者是 store 层为避免
+// 6 个位置参数错序而定的内部结构，不该出现在 controlplane 的调用签名里。
+func (p *Persister) SaveTaskRunParams(taskID, searchStrategy string, rounds int, limits optimizer.GenerationLimits) error {
+	return p.repo.SaveTaskRunParams(taskID, store.TaskRunParams{
+		SearchStrategy:        searchStrategy,
+		Rounds:                rounds,
+		CandidatesPerRoundMin: limits.CandidatesPerRoundMin,
+		CandidatesPerRoundMax: limits.CandidatesPerRoundMax,
+		HypothesesMin:         limits.HypothesesMin,
+		HypothesesMax:         limits.HypothesesMax,
+	})
+}
+
 // SaveTask 整体 upsert 任务快照（启动恢复 / 手动重跑 / 外部补偿用）。
 func (p *Persister) SaveTask(t *model.OptimizationTask) error {
 	return p.repo.SaveTask(t)
@@ -456,12 +475,25 @@ func (p *Persister) GetHistoricalTask(taskID string) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 迁移前的老任务行这 4 列都是 0（0 = 未配置 → 默认值）。直接把 0 透出去会让页面
+	// 显示「每轮 0~0 个候选」，而实际跑的是默认区间 —— 所以回填时归一化一次。
+	limits := optimizer.GenerationLimits{
+		CandidatesPerRoundMin: t.CandidatesPerRoundMin,
+		CandidatesPerRoundMax: t.CandidatesPerRoundMax,
+		HypothesesMin:         t.HypothesesMin,
+		HypothesesMax:         t.HypothesesMax,
+	}.Normalized()
 	task := &Task{
 		TaskID:      t.ID,
 		ProgramID:   t.ProgramID,
 		ProgramName: t.TaskName,
 		Status:      t.Status,
 		StartedAt:   t.CreatedAt.Format(time.RFC3339),
+		// 运行参数必须回填：Rerun / ResumeTask 都靠历史任务重建请求，
+		// 缺了这几项，「重跑」会变成「用默认参数重跑」还假装是同一个任务。
+		SearchStrategy:   t.SearchStrategy,
+		Rounds:           t.Rounds,
+		GenerationLimits: &limits,
 	}
 	if t.CompletedAt != nil {
 		task.FinishedAt = t.CompletedAt.Format(time.RFC3339)

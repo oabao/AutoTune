@@ -177,10 +177,19 @@ type Task struct {
 	FinishedAt  string             `json:"finished_at,omitempty"`
 	Error       string             `json:"error,omitempty"`
 	Hypothesis  string             `json:"hypothesis,omitempty"`
-	Report      *Report            `json:"report,omitempty"`
-	Candidates  []Candidate        `json:"candidates,omitempty"`
-	Experiments []Experiment       `json:"experiments,omitempty"`
-	Events      []AgentEvent       `json:"events,omitempty"`
+
+	// SearchStrategy / Rounds 是任务的运行参数（grid / random / auto；优化迭代轮数）。
+	// 对外可见 + 落库，原因：重跑（Rerun）与续跑（ResumeTask）都要按原样复用它们，
+	// 用户也需要能核对「这次任务到底是按什么策略跑的」。
+	SearchStrategy string `json:"search_strategy,omitempty"`
+	Rounds         int    `json:"rounds,omitempty"`
+	// GenerationLimits 是本任务的产出量配置（每轮候选数 / 假设数区间），语义同
+	// CreateTaskRequest.GenerationLimits。回填自 DB，供页面展示与重跑复用。
+	GenerationLimits *optimizer.GenerationLimits `json:"generation_limits,omitempty"`
+	Report           *Report                     `json:"report,omitempty"`
+	Candidates       []Candidate                 `json:"candidates,omitempty"`
+	Experiments      []Experiment                `json:"experiments,omitempty"`
+	Events           []AgentEvent                `json:"events,omitempty"`
 
 	// ResumedFromRound / EvalsRestored 仅在「从检查点续跑」的任务上有值：
 	// 该任务从第 ResumedFromRound 轮之后继续，恢复了 EvalsRestored 个候选结果。
@@ -192,8 +201,14 @@ type Task struct {
 type CreateTaskRequest struct {
 	ProgramID      string `json:"program_id"`
 	Goal           Goal   `json:"goal"`
-	SearchStrategy string `json:"search_strategy"` // grid / random
+	SearchStrategy string `json:"search_strategy"` // grid / random / auto（空 = auto）
 	Rounds         int    `json:"rounds"`
+	// GenerationLimits 是本任务的产出量配置（每轮至少/至多几个候选、至少/至多几条假设）。
+	//
+	// 用值类型而不是指针：零值天然表示「没配置 → 用默认值」（见
+	// optimizer.NormalizeGenerationLimits），调用方不需要区分「没传」和「传了全 0」。
+	// 归一化与校验在 Runner.Create 里做一次，执行侧只看到合法值。
+	GenerationLimits optimizer.GenerationLimits `json:"generation_limits"`
 }
 
 // goalFromOptimizer 将 optimizer.Goal 转换为 DTO。

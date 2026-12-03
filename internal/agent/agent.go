@@ -69,6 +69,16 @@ type Runner struct {
 	// 用空串而不是再加一个 bool：空串天然是「没指定」的零值，所有构造方式都会落到自动判定，
 	// 不会因为漏调一个 setter 就静默停在 once。
 	evalMode benchmark.EvalMode
+
+	// searchStrategy 是**用户在界面上显式选择**的搜索算法（grid / random / auto）。
+	// 空字符串与 auto 等价：表示用户没有偏好，算法完全由 strategies 里的 ACTIVE 策略决定。
+	// 见 SetSearchStrategy / effectiveSearchAlgorithm 的优先级说明。
+	searchStrategy string
+
+	// genLimits 是「模型每轮必须产出多少」的下限/上限（每轮候选数、假设数）。
+	// 零值 = 未配置 → generationLimits() 会填成 optimizer.DefaultGenerationLimits()。
+	// 见 SetGenerationLimits 与 enforce* 系列函数。
+	genLimits optimizer.GenerationLimits
 }
 
 // agentMaxCandidateNotes 是单个候选最多展开的数据可信度提示条数。
@@ -119,6 +129,42 @@ func (r *Runner) SetRounds(rounds int) {
 	}
 }
 
+// SetSearchStrategy 设置**用户在界面上显式选择**的搜索算法（grid / random / auto）。
+//
+// 为什么需要这个 setter（真实缺陷）：controlplane 收到 CreateTaskRequest.SearchStrategy 后，
+// 只在「无模型 → 规则化 Engine」那条分支读了它；agent 路径从头到尾没有读过这个字段。
+// 后果是任务走 LLM 多 Agent 自回归时（正常情况），界面上那个搜索策略选择**完全不生效**，
+// 走到规则兜底时用的还是注册表 ACTIVE 策略，而整个界面没有任何提示 ——
+// 又一个「操作看起来成功、实际没生效」的例子。
+//
+// 优先级（见 effectiveSearchAlgorithm，实现集中在 optimizer.ResolveSearchStrategy）：
+// 用户显式指定 > Meta-Optimizer 的 ACTIVE search_algorithm 策略 > 默认 grid。
+// 用户选 auto / 未传时不会削弱策略进化：算法照旧由 ACTIVE 策略决定。
+// 无法识别的值按 auto 处理（与 ResolveSearchStrategy 一致），归一化在这里不做报错 ——
+// 校验属于入口层（controlplane.Create 会对非法值直接返回 400）。
+func (r *Runner) SetSearchStrategy(s string) {
+	r.searchStrategy = strings.ToLower(strings.TrimSpace(s))
+}
+
+// SetGenerationLimits 设置「模型每轮必须产出多少」的下限/上限（每轮候选数、假设数）。
+//
+// 为什么需要（真实缺陷）：假设数量的要求此前是**写死**在提示词里的字符串
+// （"请提出 2~4 条可验证的优化假设"），事后校验只有「不能为空」。于是模型只返回 1 条
+// 完全合法 —— 用户配不出「至少 3 条」，也看不到「模型偷懒」这件事。
+// 候选数量同理：`propose` 把 n 传给模型，但模型给 1 个也算合格
+// （nonEmptyConfigs 只看 len>0），一轮实验预算因此跑不满。
+//
+// 传零值（未配置）时按 optimizer.DefaultGenerationLimits() 生效：默认下限仍然拦得住
+// 「只给 1 条」这种最极端的偷懒，同时不改变「用户什么都不配」时的行为。
+func (r *Runner) SetGenerationLimits(l optimizer.GenerationLimits) { r.genLimits = l }
+
+// generationLimits 返回本次运行实际使用的产出量配置（未配置 → 默认值）。
+//
+// 归一化用 optimizer.GenerationLimits.Normalized()（而非报错版）：agent 是执行侧，
+// 校验归入口层（controlplane.Create 对非法配置直接返回 400）。执行侧再报一次错只会
+// 让同一个问题出现两个说法。
+func (r *Runner) generationLimits() optimizer.GenerationLimits { return r.genLimits.Normalized() }
+
 // SetArtifactManager 注入产物管理器（源码优化的构建制品/日志/patch 归档）。
 func (r *Runner) SetArtifactManager(m *artifact.Manager) { r.artifactMgr = m }
 
@@ -164,6 +210,9 @@ func (r *Runner) optimizerPrompt() string {
 }
 
 // searchAlgorithm 返回 ACTIVE search_algorithm 策略指定的算法（grid/random，无则空）。
+//
+// 这是**策略进化（Meta-Optimizer）的默认值**，不是用户的选择：用户的选择存在
+// r.searchStrategy 里，两者由 effectiveSearchAlgorithm 按优先级合成。
 func (r *Runner) searchAlgorithm() string {
 	if r.strategies != nil {
 		if s := r.strategies.GetActive(string(meta.StrategySearchAlgorithm)); s != nil {
@@ -173,6 +222,26 @@ func (r *Runner) searchAlgorithm() string {
 		}
 	}
 	return ""
+}
+
+// effectiveSearchAlgorithm 返回本次 run **实际使用**的搜索算法（grid / random，永不为空）。
+//
+// 优先级：用户显式指定 > ACTIVE 策略 > 默认 grid。优先级本身的实现只在
+// optimizer.ResolveSearchStrategy 一处，本方法只负责把两个来源喂进去 ——
+// controlplane 的规则化 Engine 路径用同一个函数解析，两条路径的次序不会漂移。
+func (r *Runner) effectiveSearchAlgorithm() string {
+	return optimizer.ResolveSearchStrategy(r.searchStrategy, r.searchAlgorithm())
+}
+
+// searchStrategySource 用人话说清「这次用的算法是谁定的」。
+//
+// 为什么要专门写这个：搜索策略是唯一一个「有两个来源、还可能互相覆盖」的运行参数。
+// 只报算法名的话，用户看到 random 无法判断是自己的选择生效了、还是策略进化给的，
+// 而这两件事的排查方向完全不同（一个是界面/API 传参，一个是策略注册表）。
+// 因此事件流里必须带上来源，且覆盖发生时要点明被覆盖的 ACTIVE 策略值。
+// 文案实现与 controlplane 的规则化路径共用 optimizer.DescribeSearchStrategySource。
+func (r *Runner) searchStrategySource() string {
+	return optimizer.DescribeSearchStrategySource(r.searchStrategy, r.searchAlgorithm())
 }
 
 // exploreRatio 返回 ACTIVE budget_allocation 策略的探索比例（0~1，无则 0）。
@@ -332,9 +401,12 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	if r.optimizerPrompt() != optimizerSystem {
 		r.emit("optimizer", "status", "OPTIMIZING", 0, "已加载 ACTIVE 策略的 prompt（Meta-Optimizer 回灌生效）")
 	}
-	if alg := r.searchAlgorithm(); alg != "" {
-		r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf("已加载 ACTIVE search_algorithm 策略：%s", alg))
-	}
+	// 搜索算法的来源必须显式上报：用户界面上有一个 Grid/Random 选择，若不说清「这次到底
+	// 用没用你选的那个」，用户只能靠猜（此前 agent 路径根本没读这个字段，见 SetSearchStrategy）。
+	// 同时说明它作用在哪一步：候选正常情况下由模型生成，算法只管模型失效时的规则兜底。
+	r.emit("optimizer", "status", "OPTIMIZING", 0,
+		fmt.Sprintf("规则兜底搜索算法：%s（%s）；候选由模型生成，算法仅用于模型不可用时兜底",
+			r.effectiveSearchAlgorithm(), r.searchStrategySource()))
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
 	// F-补4 第 2/3 条事件：候选级「因资源指标不可得被判 INFEASIBLE」与任务级覆盖率告警。
@@ -357,6 +429,22 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf("已加载 ACTIVE budget_allocation 策略：探索比例 %.0f%%", ratio*100))
 	}
 
+	// 产出量配置必须显式报一次：用户配了「每轮 3~5 个候选 / 至少 3 条假设」，
+	// 不主动说明生效值的话，唯一能确认它生效的方式是数事件流里的实验条数。
+	lim := r.generationLimits()
+	r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf("模型产出量配置：%s", lim.Describe()))
+
+	// 配置与预算矛盾时必须提前说清：每轮上限 × 轮数 < 总预算，意味着这一趟跑不满预算。
+	// 不说的话用户只会看到「预算 40，实际测了 16 个」而找不到原因（这是本次新增
+	// 「每轮上限」带来的新可能，必须自己解释自己）。
+	if maxByRounds := lim.CandidatesPerRoundMax * r.rounds; maxByRounds < goal.MaxExperiments {
+		r.emit("optimizer", "error", "OPTIMIZING", 0, fmt.Sprintf(
+			"配置与预算冲突：每轮候选上限 %d 个 × 最多 %d 轮 = 最多 %d 个候选 < 实验预算 %d 个。本次最多只会测 %d 个候选；要跑满预算请调大「每轮候选数上限」或轮数",
+			lim.CandidatesPerRoundMax, r.rounds, maxByRounds, goal.MaxExperiments, maxByRounds))
+	}
+
+	capNoticed := false   // 「每轮候选数被上限收窄」只说明一次，避免每轮重复
+	floorNoticed := false // 「下限被预算限制」同理只说明一次
 	for round := startRound; round <= r.rounds && len(evals) < goal.MaxExperiments; round++ {
 		remaining := goal.MaxExperiments - len(evals)
 		if remaining <= 0 {
@@ -366,16 +454,38 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		if round == 1 {
 			n = firstRoundSize
 		}
+		// 每轮候选数按用户配的上限夹一次（防模型/防预算算出「一轮几十个」把耗时打爆）。
+		// 只在真的改变时说明，且整趟只说明一次 —— 每轮一条同样的话会把事件流刷满。
+		if capped := lim.CapCandidates(n); capped != n {
+			if !capNoticed {
+				r.emit("optimizer", "status", "OPTIMIZING", round, fmt.Sprintf(
+					"每轮候选数按配置收窄：按「预算 ÷ 轮数」算出 %d 个，超过配置上限 %d 个，本轮改为 %d 个（总量可能因此跑不满预算；要跑满请调大每轮候选上限或调小轮数）",
+					n, lim.CandidatesPerRoundMax, capped))
+				capNoticed = true
+			}
+			n = capped
+		}
 		n = minInt(n, remaining)
+		// 用户把下限配得比「本轮能测的数量」还高时要说清：否则他会以为配置没生效。
+		// 默认下限撞上预算耗尽属于正常收尾，不提示（见 DemandExceedsBudget）。
+		if lim.DemandExceedsBudget(n) && !floorNoticed {
+			r.emit("optimizer", "status", "OPTIMIZING", round, fmt.Sprintf(
+				"每轮候选下限配置为 %d 个，但本轮按剩余预算只应测 %d 个：本轮按 %d 个要求模型（下限受预算限制无法满足）",
+				lim.CandidatesPerRoundMin, n, n))
+			floorNoticed = true
+		}
 		stage := "OPTIMIZING"
 		if round > 1 {
 			stage = "ITERATING"
 		}
 		r.emitRoundProgress(round, stage, fmt.Sprintf("第 %d 轮：Optimizer 生成候选配置…", round))
 
-		proposals, err := r.propose(ctx, actx, goal, baseline, space, hyps, evals, n)
+		proposals, err := r.propose(ctx, actx, goal, baseline, space, hyps, evals, n, round)
 		if err != nil {
-			r.emit("optimizer", "status", stage, round, fmt.Sprintf("第 %d 轮候选生成失败：%v，回退规则采样", round, err))
+			// 兜底时点名算法：这是搜索策略唯一真正生效的时刻，不说清就等于用户永远不知道
+			// 自己选的那个算法有没有被用上。
+			r.emit("optimizer", "status", stage, round,
+				fmt.Sprintf("第 %d 轮候选生成失败：%v，回退规则采样（%s）", round, err, r.effectiveSearchAlgorithm()))
 			proposals = r.ruleFallback(space, n)
 		}
 
@@ -720,11 +830,12 @@ func (r *Runner) analyze(ctx context.Context, actx *adapter.Context, goal *optim
 // hypothesize 把瓶颈发现转化为可验证假设（D02 §5.2.3）。
 //
 // 与 analyze 同构：优先 agent（它能自己去核实 findings 里提到的现象），失败回退直连模型。
+//
+// 数量上下限来自 GenerationLimits（此前 2~4 是写死在提示词里的字符串，事后只有
+// 「不能为空」一条校验，模型给 1 条完全合法）。低于下限的处理见 enforceHypothesisCount。
 func (r *Runner) hypothesize(ctx context.Context, actx *adapter.Context, goal *optimizer.Goal, space *optimizer.SearchSpace, findings []finding) ([]hypothesis, error) {
-	// 参数清单也必须给到假设阶段：findings 里会提到参数名，但只有清单能告诉模型该参数的
-	// 默认值与合法范围。缺了它，假设里的「调到 32~64」这类数字只能靠猜。
-	user := fmt.Sprintf("优化目标：最小化 %s。\n瓶颈发现：%s\n可调参数：%s\n请提出 2~4 条可验证的优化假设。",
-		strings.Join(goal.Minimize, "、"), formatFindings(findings), formatSpace(space))
+	lim := r.generationLimits()
+	user := r.hypothesisRequest(goal, space, findings, lim, 0)
 
 	workDir := workDirForAgent(actx)
 	var out hypothesesResult
@@ -737,28 +848,129 @@ func (r *Runner) hypothesize(ctx context.Context, actx *adapter.Context, goal *o
 		return nil
 	})
 	r.emitAgentOutcome("hypothesis", "ANALYZING", "优化假设", "hypothesis", agentErr)
+
+	var got []hypothesis
+	vehicle := "agent 本地诊断"
 	if agentErr == nil {
-		return out.Hypotheses, nil
+		got = out.Hypotheses
+	} else {
+		c := r.clientFor(llm.RoleHypothesis)
+		if c == nil {
+			return nil, fmt.Errorf("hypothesis 角色未配置模型（且 agent 不可用：%v）", agentErr)
+		}
+		out = hypothesesResult{}
+		if err := c.CompleteJSON(ctx, hypothesisSystem, user, &out); err != nil {
+			return nil, err
+		}
+		got = out.Hypotheses
+		vehicle = "模型直连"
 	}
+	return r.enforceHypothesisCount(ctx, goal, space, findings, got, vehicle, lim), nil
+}
+
+// hypothesisRequest 组装假设环节的上下文（提示词）。
+//
+// 数量要求从配置读，不再写死：此前是 `请提出 2~4 条可验证的优化假设` 硬编码在字符串里，
+// 用户既配不出别的区间，也改不动这两个数。lastCount > 0 表示这是**重试**，要把「上次给了
+// 几条、为什么不行」说清楚 —— 只说「再给一次」，模型很可能还是给同样数量。
+//
+// 参数清单也必须给到假设阶段：findings 里会提到参数名，但只有清单能告诉模型该参数的
+// 默认值与合法范围。缺了它，假设里的「调到 32~64」这类数字只能靠猜。
+func (r *Runner) hypothesisRequest(goal *optimizer.Goal, space *optimizer.SearchSpace, findings []finding, lim optimizer.GenerationLimits, lastCount int) string {
+	var ask string
+	if lim.HypothesesMin == lim.HypothesesMax {
+		ask = fmt.Sprintf("请提出恰好 %d 条可验证的优化假设。", lim.HypothesesMin)
+	} else {
+		ask = fmt.Sprintf("请提出 %d~%d 条可验证的优化假设（少于 %d 条视为未完成）。",
+			lim.HypothesesMin, lim.HypothesesMax, lim.HypothesesMin)
+	}
+	if lastCount > 0 {
+		ask += fmt.Sprintf("上一次你只给出了 %d 条，低于下限 %d 条 —— 这次必须给出不少于 %d 条，且每条各自独立、可验证（不要用同一条假设换句话重复凑数）。",
+			lastCount, lim.HypothesesMin, lim.HypothesesMin)
+	}
+	return fmt.Sprintf("优化目标：最小化 %s。\n瓶颈发现：%s\n可调参数：%s\n%s",
+		strings.Join(goal.Minimize, "、"), formatFindings(findings), formatSpace(space), ask)
+}
+
+// enforceHypothesisCount 事后校验假设数量：超上限截断、少于下限按「模型偷懒」处理。
+//
+// # 处理策略：重试一次，绝不补足，仍不足则明确告知并继续
+//
+//  1. **不补足**：假设是「模型对瓶颈的解释」。平台自己拼一条出来就是编造分析结论，
+//     违反 D02「不要臆造证据」。候选可以补（规则采样是确定性的、可复现、可解释的），
+//     假设不能补 —— 这两者的差别不是程度差别，而是「有没有事实来源」的差别。
+//  2. **重试一次**：这是唯一既能逼模型多给几条、又不编造结论的手段。只重试一次是因为
+//     每次重试都是一次完整调用；一个只肯给 1 条的模型第二次大概率还是 1 条，
+//     无限重试会把任务卡死在第一步（而这一步还没有任何实验结果可以依据）。
+//  3. **仍不足不阻断**：假设会在后续实验里被证伪/证实，条数少只影响候选生成的上下文宽度。
+//     为此让整个任务失败，用户连「这条假设对不对」都验证不了 —— 代价远大于收益。
+//
+// 三种结果都必须 emit：达不到用户配的下限而什么都不说，等于配置是装饰。
+func (r *Runner) enforceHypothesisCount(ctx context.Context, goal *optimizer.Goal, space *optimizer.SearchSpace, findings []finding, got []hypothesis, vehicle string, lim optimizer.GenerationLimits) []hypothesis {
+	got = r.truncateHypotheses(got, vehicle, lim)
+	if len(got) >= lim.HypothesesMin {
+		return got
+	}
+
+	r.emit("hypothesis", "error", "ANALYZING", 0, fmt.Sprintf(
+		"模型偷懒：%s 只给出 %d 条假设，低于配置下限 %d 条。平台不会代模型编造假设，改为用模型直连再要一次（只重试一次）",
+		vehicle, len(got), lim.HypothesesMin))
 
 	c := r.clientFor(llm.RoleHypothesis)
 	if c == nil {
-		return nil, fmt.Errorf("hypothesis 角色未配置模型（且 agent 不可用：%v）", agentErr)
+		r.emit("hypothesis", "error", "ANALYZING", 0, fmt.Sprintf(
+			"无法重试：hypothesis 角色未配置模型。按实际 %d 条假设继续（下限 %d 条未达成）", len(got), lim.HypothesesMin))
+		return got
 	}
-	out = hypothesesResult{}
-	if err := c.CompleteJSON(ctx, hypothesisSystem, user, &out); err != nil {
-		return nil, err
+
+	var retry hypothesesResult
+	retryUser := r.hypothesisRequest(goal, space, findings, lim, len(got))
+	if err := c.CompleteJSON(ctx, hypothesisSystem, retryUser, &retry); err != nil {
+		r.emit("hypothesis", "error", "ANALYZING", 0, fmt.Sprintf(
+			"重试失败（%v）。按实际 %d 条假设继续（下限 %d 条未达成）", err, len(got), lim.HypothesesMin))
+		return got
 	}
-	return out.Hypotheses, nil
+
+	// 只在新结果**更多**时替换：条数一样时保留第一次的结果 —— agent 那次是带着本地诊断
+	// 得出的，信息量不低于重试的这一次。
+	if candidate := r.truncateHypotheses(retry.Hypotheses, "模型直连（重试）", lim); len(candidate) > len(got) {
+		got = candidate
+	}
+	if len(got) < lim.HypothesesMin {
+		r.emit("hypothesis", "error", "ANALYZING", 0, fmt.Sprintf(
+			"重试后仍只有 %d 条假设（下限 %d 条）：按实际条数继续，任务不中断。不足的部分不会被平台编造，是否正确由后续实验负责证伪",
+			len(got), lim.HypothesesMin))
+		return got
+	}
+	r.emit("hypothesis", "status", "ANALYZING", 0, fmt.Sprintf(
+		"重试后拿到 %d 条假设（下限 %d 条已满足）", len(got), lim.HypothesesMin))
+	return got
+}
+
+// truncateHypotheses 按上限截断假设，并在真的截断时说明（用户配的 4 条上限必须可见）。
+func (r *Runner) truncateHypotheses(got []hypothesis, vehicle string, lim optimizer.GenerationLimits) []hypothesis {
+	if len(got) <= lim.HypothesesMax {
+		return got
+	}
+	r.emit("hypothesis", "status", "ANALYZING", 0, fmt.Sprintf(
+		"%s给出 %d 条假设，超过配置上限 %d 条：保留前 %d 条，其余 %d 条不进入候选生成的上下文",
+		vehicle, len(got), lim.HypothesesMax, lim.HypothesesMax, len(got)-lim.HypothesesMax))
+	return got[:lim.HypothesesMax]
 }
 
 // propose 生成参数候选配置（D02 §5.2.4）。
 //
 // 优先 agent：它能在程序目录里自己核实「这个参数在当前环境里到底是干什么的」，
 // 而不是只从平台给的文字里推断。失败回退直连模型。
-func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optimizer.Goal, baseline map[string]float64, space *optimizer.SearchSpace, hyps []hypothesis, evals []*optimizer.EvaluatedCandidate, n int) ([]map[string]interface{}, error) {
-	user := fmt.Sprintf("优化目标：最小化 %s。\n基线指标：%s\n可调参数：%s\n优化假设：%s\n历史实验结果：%s\n请提出 %d 个新的候选配置。",
-		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), formatSpace(space), formatHypotheses(hyps), formatEvals(evals), n)
+//
+// n 是本轮**应测候选数**（上游已按预算与 GenerationLimits 夹好），round 只用于事件归属。
+// 返回的切片可能被 enforceCandidateCount 调整过（补足下限 / 截断超量），调用方直接执行即可。
+func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optimizer.Goal, baseline map[string]float64, space *optimizer.SearchSpace, hyps []hypothesis, evals []*optimizer.EvaluatedCandidate, n, round int) ([]map[string]interface{}, error) {
+	lim := r.generationLimits()
+	// 提示词里把要求说清（含下限），但不说明"达不到会被补足"：那等于告诉模型
+	// 它可以少给、平台会替它补 —— 正是要防的那种偷懒。
+	user := fmt.Sprintf("优化目标：最小化 %s。\n基线指标：%s\n可调参数：%s\n优化假设：%s\n历史实验结果：%s\n请提出 %d 个新的候选配置（少于 %d 个视为未完成）。",
+		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), formatSpace(space), formatHypotheses(hyps), formatEvals(evals), n, lim.CandidateFloor(n))
 	workDir := workDirForAgent(actx)
 
 	var out proposalsResult
@@ -773,23 +985,107 @@ func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optim
 		return nil
 	})
 	r.emitAgentOutcome("optimizer", "OPTIMIZING", "参数候选生成", "optimizer", agentErr)
+
+	var cfgs []map[string]interface{}
+	vehicle := "agent 本地诊断"
 	if agentErr == nil {
-		return nonEmptyConfigs(out), nil
+		cfgs = nonEmptyConfigs(out)
+	} else {
+		cl := r.clientFor(llm.RoleOptimizerParam)
+		if cl == nil {
+			return nil, fmt.Errorf("optimizer_param 角色未配置模型（且 agent 不可用：%v）", agentErr)
+		}
+		out = proposalsResult{}
+		if err := cl.CompleteJSON(ctx, r.optimizerPrompt(), user, &out); err != nil {
+			return nil, err
+		}
+		cfgs = nonEmptyConfigs(out)
+		if len(cfgs) == 0 {
+			return nil, fmt.Errorf("模型未返回有效候选")
+		}
+		vehicle = "模型直连"
+	}
+	return r.enforceCandidateCount(space, cfgs, n, round, vehicle, lim, evals), nil
+}
+
+// enforceCandidateCount 事后校验本轮候选数量：超量截断、少于下限补足，并 emit 处理过程。
+//
+// # 为什么「补足」而不是「重试」或「只告警」（这是本次的关键判断）
+//
+//   - 只告警解决不了问题：用户配了下限，就是要这一轮真的测够几个候选。告警完仍然只测
+//     1 个，界面上「预算 40」与实际 8 次实验的差距照旧无解 —— 而这正是客户反馈的原话
+//     「避免模型偷懒」。
+//   - 重试最贵且最不可靠：候选生成这一环在 agent 路径上是一次完整的本地诊断（读源码、
+//     跑命令，几十秒到几分钟），一个只肯给 1 个候选的模型再问一遍大概率还是 1 个。
+//     假设那边选择重试，是因为假设**不能**由平台补（那是编造分析结论）；候选没有这个问题。
+//   - 补足用的是平台已有的确定性机制：规则采样本来就是「模型不可用时的兜底通道」，
+//     此刻正是模型产出不足，语义完全一致。补出来的候选与模型候选**走完全相同的
+//     apply → benchmark → rollback → 评价流程**，不会被直接采纳；从哪来、补了几个，
+//     都写在事件里（静默降级是明令禁止的）。
+//
+// 上限截断同样必要：循环内不再检查剩余预算，模型一次返回 50 个候选就会把本轮预算顶穿，
+// 让「最多跑 N 次实验」这条承诺失效。
+func (r *Runner) enforceCandidateCount(space *optimizer.SearchSpace, cfgs []map[string]interface{}, n, round int, vehicle string, lim optimizer.GenerationLimits, evals []*optimizer.EvaluatedCandidate) []map[string]interface{} {
+	if n < 1 { // 防御：n 由上游保证 >=1，这里只是不让截断变成全丢
+		n = 1
+	}
+	if len(cfgs) > n {
+		r.emit("optimizer", "status", "OPTIMIZING", round, fmt.Sprintf(
+			"候选数超过本轮应测数：%s 返回 %d 个，本轮按预算只测 %d 个，已截断（多出的 %d 个不进入实验，避免顶穿实验预算）",
+			vehicle, len(cfgs), n, len(cfgs)-n))
+		cfgs = cfgs[:n]
 	}
 
-	cl := r.clientFor(llm.RoleOptimizerParam)
-	if cl == nil {
-		return nil, fmt.Errorf("optimizer_param 角色未配置模型（且 agent 不可用：%v）", agentErr)
+	floor := lim.CandidateFloor(n)
+	if len(cfgs) >= floor {
+		return cfgs
 	}
-	out = proposalsResult{}
-	if err := cl.CompleteJSON(ctx, r.optimizerPrompt(), user, &out); err != nil {
-		return nil, err
+	given := len(cfgs)
+	filled := r.fillCandidates(space, cfgs, floor, evals)
+	r.emit("optimizer", "error", "OPTIMIZING", round, fmt.Sprintf(
+		"模型偷懒：%s 只给出 %d 个候选，低于本轮下限 %d 个；已用规则采样（%s）补足到 %d 个 —— 补足的候选与模型候选走同样的实验与评价，不会被直接采纳",
+		vehicle, given, floor, r.effectiveSearchAlgorithm(), len(filled)))
+	if len(filled) < floor {
+		r.emit("optimizer", "error", "OPTIMIZING", round, fmt.Sprintf(
+			"规则采样只能补到 %d 个候选（其余采样点与已测/已有配置重复），仍低于下限 %d 个：本轮实验数会少于预期",
+			len(filled), floor))
 	}
-	cfgs := nonEmptyConfigs(out)
-	if len(cfgs) == 0 {
-		return nil, fmt.Errorf("模型未返回有效候选")
+	return filled
+}
+
+// fillCandidates 用规则采样把候选补到 floor 个，跳过与「已测配置 / 本轮已有候选」重复的点。
+//
+// 为什么要去重：小参数空间里网格点很容易与已测配置重合，补进来的重复点会在 Run 里被
+// `tested` 直接跳过 —— 结果就是「补了但没测」，仍然达不到下限，只是多了一条看着成功的日志。
+func (r *Runner) fillCandidates(space *optimizer.SearchSpace, cfgs []map[string]interface{}, floor int, evals []*optimizer.EvaluatedCandidate) []map[string]interface{} {
+	need := floor - len(cfgs)
+	if need <= 0 {
+		return cfgs
 	}
-	return cfgs, nil
+	seen := make(map[string]bool, len(evals)+len(cfgs)+need)
+	for _, ev := range evals {
+		if ev == nil || ev.Candidate == nil {
+			continue
+		}
+		seen[configKey(ev.Candidate.Config)] = true
+	}
+	for _, cfg := range cfgs {
+		seen[configKey(normalizeConfig(cfg, space))] = true
+	}
+	// 多取一些再筛：网格采样在 need 很小时可能整批都被去重掉（比如空间里只有 3 个点）。
+	out := cfgs
+	for _, cfg := range r.ruleFallback(space, need*3+3) {
+		if len(out) >= floor {
+			break
+		}
+		key := configKey(cfg)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, cfg)
+	}
+	return out
 }
 
 // nonEmptyConfigs 过滤掉空 config 的候选（空 config 等于「什么都不改」，不是候选）。
@@ -1285,14 +1581,12 @@ func coerceParam(v interface{}, p optimizer.Parameter) interface{} {
 }
 
 // ruleFallback 在模型生成失败时用规则采样兜底（保证闭环不中断）。
-// 若 ACTIVE search_algorithm 策略指定 random，则用随机采样，否则用网格采样。
+//
+// 算法来源经 effectiveSearchAlgorithm 解析：用户显式选择 > ACTIVE 策略 > 默认 grid。
+// 旧实现只读 ACTIVE 策略，用户界面上选的 Grid/Random 在这条路径上同样不生效 ——
+// 而「模型生成失败」恰恰是用户最需要兜底行为符合预期的时候。
 func (r *Runner) ruleFallback(space *optimizer.SearchSpace, n int) []map[string]interface{} {
-	if r.searchAlgorithm() == "random" {
-		g := optimizer.NewRandomSearch(time.Now().UnixNano())
-		return g.Propose(space, n)
-	}
-	g := optimizer.GridSearch{}
-	return g.Propose(space, n)
+	return optimizer.NewSearcher(r.effectiveSearchAlgorithm(), time.Now().UnixNano()).Propose(space, n)
 }
 
 // ---- 格式化助手 ----
