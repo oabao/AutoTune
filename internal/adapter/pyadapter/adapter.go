@@ -109,12 +109,9 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
-	if ctx.Configuration == nil {
-		ctx.Configuration = make(map[string]interface{})
-	}
-	for k, v := range cfg {
-		ctx.Configuration[k] = v
-	}
+	// 合并进**新 map**（不原地改 ctx.Configuration）：配置在整轮任务里被多个环节共享，
+	// 原地改会让后面的候选 / 源码优化继承前面的值。理由详见 adapter.ApplyConfig。
+	adapter.ApplyConfig(ctx, cfg)
 	return adapter.NewSuccessResult(), nil
 }
 

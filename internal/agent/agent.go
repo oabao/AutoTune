@@ -198,6 +198,14 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	unlock := adapter.LockAdapter(r.adapter)
 	defer unlock()
 
+	// 任务开始时的**原始配置**快照（深拷贝）。
+	//
+	// 为什么需要它：actx.Configuration 在整轮任务里被反复改写（每个候选 ApplyConfiguration、
+	// 适配器 Build 写入派生键）。而「候选配置」的语义是**相对程序原始状态的一组覆盖** ——
+	// 没有这份快照，第二候选就是在第一候选改过的 map 上继续合并，源码优化也会继承
+	// 最后一个候选的值，于是「收益」里混进了配置差异。
+	baselineConfig := adapter.CloneConfiguration(actx.Configuration)
+
 	ctx, cancel := context.WithTimeout(context.Background(), agentRunTimeout())
 	defer cancel()
 
@@ -353,7 +361,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			}
 			tested[key] = true
 
-			applied, aerr := r.adapter.ApplyConfiguration(actx, cfg)
+			applied, aerr := applyCandidateConfig(r.adapter, actx, baselineConfig, cfg)
 			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 				// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
 				r.rollback.Rollback(r.adapter, actx)
@@ -398,7 +406,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	}
 
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。
-	if err := r.runSourceOptimization(ctx, goal, baseline, actx, cm, &evals, mode); err != nil {
+	if err := r.runSourceOptimization(ctx, goal, baseline, baselineConfig, actx, cm, &evals, mode); err != nil {
 		r.emit("optimizer", "status", "OPTIMIZING", 0, "源码优化跳过: "+err.Error())
 	}
 
@@ -789,10 +797,15 @@ func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseli
 // mode 必须传进来：源码候选和参数候选必须用**同一套打分口径**。serve 模式下若源码候选
 // 仍走 once 自测量，它的指标名（latency_ms / memory_bytes）与基线（latency_p99_ms 等）
 // 完全对不上，evaluator 的回归判定会整段跳过 —— 一个明显变慢的源码候选会被判 VALID。
-func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode) error {
+func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, baselineConfig map[string]interface{}, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode) error {
 	sa, ok := r.adapter.(adapter.SourceOptimizationAdapter)
 	if !ok {
 		return fmt.Errorf("adapter 不支持源码优化")
+	}
+	// baselineConfig 为空表示调用方没有提供「任务原始配置」（直接调用本函数的场景）。
+	// 此时把当前配置当作基线 —— 语义上等价于「没有发生过候选改写」，后续断言仍然成立。
+	if baselineConfig == nil {
+		baselineConfig = adapter.CloneConfiguration(actx.Configuration)
 	}
 	if r.clientFor(llm.RoleOptimizerSource) == nil {
 		return fmt.Errorf("optimizer_source 未配置模型")
@@ -814,11 +827,24 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	}
 
 	// 创建独立 worktree：后续热点定位/应用 Patch/构建/测试/Benchmark 均在副本上，原文件只读。
-	root, cleanup, wtCtx, werr := r.createSourceWorktree(actx, parse.Data, file)
+	root, cleanup, wtCtx, werr := r.createSourceWorktree(actx, parse.Data, file, baselineConfig)
 	if werr != nil {
 		return werr
 	}
 	defer cleanup()
+
+	// 第 3 层（可观测）：让配置污染可见。
+	//
+	// 源码候选的指标要和基线比，前提是两次压测的**配置完全相同**。这个前提此前没有任何
+	// 断言，只能靠人肉发现（真机上表现成「源码补丁看起来快了 20 倍」）。这里直接拦：
+	// 不一致就报错并说明差在哪，而不是产出一个漂亮的假收益。
+	if diffs := adapter.DiffConfiguration(baselineConfig, wtCtx.Configuration); len(diffs) > 0 {
+		msg := "源码优化的压测配置与基线不一致，候选收益不可信：" + strings.Join(diffs, "；")
+		r.emit("optimizer", "error", "OPTIMIZING", 0, msg)
+		return fmt.Errorf("%s", msg)
+	}
+	r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf(
+		"源码优化压测口径校验通过：压测配置与基线逐字段一致（%d 项）", len(baselineConfig)))
 
 	// 采集性能证据。这里**不再是「拿一个热点函数名」**：证据包括调用树、按位置归因、
 	// 在算/在等的拆分与原始样本，落盘成 agent 可以直接读的文件。
@@ -956,7 +982,7 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 //     examples/js-demo，指向一个不存在的目录；
 //   - 未声明 root：行为与历史完全一致（基目录 = WorkDir，保留 SourceDir，副本沿用原结构），
 //     零回归。
-func (r *Runner) createSourceWorktree(actx *adapter.Context, parseData map[string]interface{}, file string) (string, func(), adapter.Context, error) {
+func (r *Runner) createSourceWorktree(actx *adapter.Context, parseData map[string]interface{}, file string, baselineConfig map[string]interface{}) (string, func(), adapter.Context, error) {
 	base, flat, err := sourceProjectRoot(actx, parseData)
 	if err != nil {
 		return "", nil, adapter.Context{}, fmt.Errorf("创建 worktree 失败: %w", err)
@@ -966,7 +992,7 @@ func (r *Runner) createSourceWorktree(actx *adapter.Context, parseData map[strin
 	if werr != nil {
 		return "", nil, adapter.Context{}, fmt.Errorf("创建 worktree 失败: %w", werr)
 	}
-	wtCtx := cloneContext(actx, root, flat)
+	wtCtx := cloneContext(actx, root, flat, baselineConfig)
 
 	// worktree 默认只带「目标源文件 + 工程清单」，测试用例不在里面 —— 那样 agent 没法
 	// 自己跑测试，平台也没法比对测试是否被改动（防篡改会退化成「无文件可比」）。
@@ -1148,16 +1174,19 @@ var worktreeDirName = filepath.Join(".rsi", "worktrees")
 //
 // Build 必须深拷贝：`wt := *actx` 只复制了 *BuildSpec 指针，直接改 wt.Build.SourceDir
 // 会把原任务上下文的 SourceDir 一起改掉 —— 那会让影子副本反过来污染真实任务。
-func cloneContext(actx *adapter.Context, workDir string, clearSourceDir bool) adapter.Context {
+// cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根。
+//
+// config 非 nil 时用它覆盖副本的 Configuration —— 源码优化必须传「任务开始时的原始配置」，
+// 不能沿用 actx 当前值（当前值可能带着最后一个参数候选的改动）。见 runSourceOptimization。
+func cloneContext(actx *adapter.Context, workDir string, clearSourceDir bool, config map[string]interface{}) adapter.Context {
 	wt := *actx
 	wt.WorkDir = workDir
-	if actx.Configuration != nil {
-		cfg := make(map[string]interface{}, len(actx.Configuration))
-		for k, v := range actx.Configuration {
-			cfg[k] = v
-		}
-		wt.Configuration = cfg
+	src := actx.Configuration
+	if config != nil {
+		src = config
 	}
+	// 深拷贝：副本里的适配器（Build 等）会往 Configuration 写派生键，浅拷贝会连带改到源头。
+	wt.Configuration = adapter.CloneConfiguration(src)
 	if actx.Build != nil {
 		build := *actx.Build
 		if clearSourceDir {

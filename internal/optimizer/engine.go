@@ -339,6 +339,14 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	defer e.reportRollback()
 	defer e.rollback.Rollback(e.adapter, actx)
 
+	// 任务开始时的原始配置快照（深拷贝）：每个候选都要从它出发重新合并。
+	//
+	// 原因与 agent 侧一致（见 adapter.ApplyConfig 的注释）：候选配置是「相对程序原始状态
+	// 的一组覆盖」，若不重置，第二个候选就在第一个候选改过的 map 上继续合并 ——
+	// 「未指定的参数保持程序当前值」会悄悄变成「保持上一个候选的值」，
+	// 于是候选之间的差异被稀释，回归判定与改善率都不可信。
+	baselineConfig := adapter.CloneConfiguration(actx.Configuration)
+
 	// 1. 分析程序 + 发现参数（D07 §3.3）。
 	e.emit("planner", "status", "DISCOVERING", "正在分析程序并发现可调参数…")
 	program, err := AnalyzeProgram(e.adapter, actx)
@@ -381,6 +389,8 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	var coverage ResourceCoverage
 	for _, cfg := range configs {
 		// 应用候选配置（幂等覆盖）。检查结构化结果状态，失败则跳过该候选。
+		// 先把上下文恢复成原始配置，保证每个候选的「基座」相同。
+		adapter.ResetConfiguration(actx, baselineConfig)
 		applied, err := e.adapter.ApplyConfiguration(actx, cfg)
 		if err != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 			// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。

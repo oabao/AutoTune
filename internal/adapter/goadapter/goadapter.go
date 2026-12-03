@@ -116,12 +116,8 @@ func (g *GoAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]inte
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
-	if ctx.Configuration == nil {
-		ctx.Configuration = make(map[string]interface{})
-	}
-	for k, v := range cfg {
-		ctx.Configuration[k] = v
-	}
+	// 合并进**新 map**（不原地改 ctx.Configuration，理由见 adapter.ApplyConfig）。
+	adapter.ApplyConfig(ctx, cfg)
 	return adapter.NewSuccessResult(), nil
 }
 

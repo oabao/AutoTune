@@ -74,7 +74,7 @@ func TestRealDocker_RunSourceOptimization(t *testing.T) {
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
 
-	if err := runner.runSourceOptimization(context.Background(), goal, map[string]float64{"cpu_seconds": 0.001}, actx, cm, &evals, benchmark.EvalModeOnce); err != nil {
+	if err := runner.runSourceOptimization(context.Background(), goal, map[string]float64{"cpu_seconds": 0.001}, nil, actx, cm, &evals, benchmark.EvalModeOnce); err != nil {
 		t.Fatalf("源码优化失败（关键：错误里不应再出现 could not find Cargo.toml）: %v\n事件:\n%s", err, strings.Join(events, "\n"))
 	}
 	if len(evals) != 1 {
@@ -226,7 +226,7 @@ func TestLocalSourceWorktreeStaysOutOfProject(t *testing.T) {
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
 
-	err = runner.runSourceOptimization(context.Background(), goal, map[string]float64{"cpu_seconds": 0.001}, actx, cm, &evals, benchmark.EvalModeOnce)
+	err = runner.runSourceOptimization(context.Background(), goal, map[string]float64{"cpu_seconds": 0.001}, nil, actx, cm, &evals, benchmark.EvalModeOnce)
 
 	// 零回归第一断言：工程目录里不得出现 worktree 目录。
 	if entries, readErr := os.ReadDir(filepath.Join(repoRoot, ".rsi", "worktrees")); readErr == nil && len(entries) != 0 {
