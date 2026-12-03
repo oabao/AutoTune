@@ -668,7 +668,13 @@ func SyncPrograms(reg *Registry, repo *store.Repository) error {
 	for _, def := range builtinPrograms() {
 		def.Builtin = true
 		def.CreatedAt = now
-		rec := programRecordFromDef(def, nil, now)
+		// 第二个参数是 BuildSpec，必须传 def.BuildSpec（不能传 nil）：
+		// 传 nil 会让 DB 里的 build_spec 为空，而「DB 是程序注册表的唯一事实源」——
+		// 任何从 DB 重建内存的路径（重启、SyncPrograms 回读、集群内其它实例）都会丢
+		// SourceDir。丢了 SourceDir 的直接后果是 adapter.ContractWorkDir 退回 WorkDir，
+		// 源码优化拼出的目标文件路径整体错位（真实事故：创建 worktree 失败）。
+		// 之前没炸，只是因为同一次进程内还留着代码里的默认值兜底，属于巧合而非设计。
+		rec := programRecordFromDef(def, def.BuildSpec, now)
 		if err := repo.EnsureRegistryProgram(rec); err != nil {
 			return fmt.Errorf("内置程序 %s 落库失败: %w", def.ID, err)
 		}
@@ -678,6 +684,12 @@ func SyncPrograms(reg *Registry, repo *store.Repository) error {
 	if err != nil {
 		return fmt.Errorf("读取程序注册表失败: %w", err)
 	}
+	builtinSpecs := make(map[string]*adapter.BuildSpec, len(records))
+	for _, def := range builtinPrograms() {
+		if def.BuildSpec != nil {
+			builtinSpecs[def.ID] = def.BuildSpec
+		}
+	}
 	users := make([]programDef, 0, len(records))
 	userSpecs := make(map[string]*adapter.BuildSpec, len(records))
 	for i := range records {
@@ -685,6 +697,20 @@ func SyncPrograms(reg *Registry, repo *store.Repository) error {
 		if def.Builtin {
 			if def.Environments != nil {
 				reg.SetProgramEnvironments(def.ID, def.Environments)
+			}
+			// 内置程序的构建契约以代码为事实源：DB 里为空（历史遗留的 nil 写入）
+			// 就按代码补齐，否则「DB 是唯一事实源」不成立 —— 一旦内存是从 DB 重建的，
+			// SourceDir 就丢了，源码优化的目标文件路径会整体错位。
+			//
+			// 只补空值、不覆盖已有值：用户可以给内置程序改构建契约（例如换构建命令），
+			// 那属于用户配置，代码不得覆盖（与上面 environments 的处理一致）。
+			if len(buildSpecToAny(spec)) == 0 {
+				if filled := builtinSpecs[def.ID]; filled != nil {
+					if uerr := repo.UpdateRegistryProgramBuildSpec(def.ID, buildSpecToAny(filled)); uerr != nil {
+						return fmt.Errorf("内置程序 %s 构建契约回填失败: %w", def.ID, uerr)
+					}
+					spec = filled
+				}
 			}
 			if spec != nil {
 				reg.SetBuildSpec(def.ID, spec)

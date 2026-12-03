@@ -118,6 +118,9 @@ type Candidate struct {
 	Classification string                 `json:"classification"`
 	Metrics        map[string]float64     `json:"metrics"`
 	Correctness    bool                   `json:"correctness"`
+	// Reason 是分类的可读原因（非 VALID 时才有值），来自评价落库的 correctness_result.reason。
+	// 前端据此把「候选无效」展开成「为什么无效」，不必再去后台翻日志。
+	Reason string `json:"reason,omitempty"`
 }
 
 // MetricStats 是单指标统计量。

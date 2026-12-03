@@ -699,6 +699,19 @@ func (r *Repository) EnsureRegistryProgram(row *model.ProgramRegistry) error {
 	}).Create(row).Error
 }
 
+// UpdateRegistryProgramBuildSpec 只更新 build_spec 字段。
+//
+// 为什么单独开一个方法而不是复用 SaveRegistryProgram：SyncPrograms 对内置程序的原则是
+// 「绝不覆盖用户配置」（environments 等字段用户可改）。全量 upsert 会把这些字段一起写回
+// 代码里的默认值，等于把用户的配置抹掉。这里只修 build_spec 这一个字段，
+// 用途是修复「历史版本把 nil 写进了 build_spec」留下的空值。
+func (r *Repository) UpdateRegistryProgramBuildSpec(id string, spec map[string]interface{}) error {
+	return r.db.Model(&model.ProgramRegistry{}).
+		Where("id = ?", id).
+		Updates(map[string]interface{}{"build_spec": spec, "updated_at": time.Now().UTC()}).
+		Error
+}
+
 // SaveRegistryProgram 全量 upsert 程序注册记录（用户程序创建/更新走这里）。
 func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {
 	return r.db.Clauses(clause.OnConflict{

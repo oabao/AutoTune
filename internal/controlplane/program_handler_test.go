@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -586,5 +587,74 @@ func TestBuiltinEnvironmentSurvivesRestart(t *testing.T) {
 	}
 	if got, want := len(reg2.Programs()), len(builtinPrograms()); got != want {
 		t.Fatalf("内置程序数量应仍为 %d，实际 %d", want, got)
+	}
+}
+
+// TestSyncProgramsPersistsBuiltinBuildSpec 守住「内置程序的构建契约必须落库」这条不变量。
+//
+// 真实事故：SyncPrograms 落库时把 BuildSpec 传成了 nil，DB 里所有内置程序的 build_spec
+// 全是空。同一次进程内因为内存里还有代码默认值兜着，症状没显现；但只要内存是从 DB
+// 重建的（重启、回读、集群内其它实例），SourceDir 就丢了 —— adapter.ContractWorkDir
+// 退回 WorkDir，源码优化拼出的目标文件路径整体错位，报「源文件不存在: <repo>/index.js」。
+//
+// 本用例覆盖三件事：
+//  1. 首次同步：内置程序的 build_spec 必须非空；
+//  2. 历史空值修复：DB 里已被写成空 build_spec 的内置程序，下次同步要按代码补齐；
+//  3. 用户改过的 build_spec 不得被代码覆盖（内置程序的构建契约用户可改）。
+func TestSyncProgramsPersistsBuiltinBuildSpec(t *testing.T) {
+	db, err := store.Open(store.TestDSNControlPlane)
+	if err != nil {
+		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
+	}
+	if err := store.Migrate(db); err != nil {
+		t.Fatalf("Migrate 失败: %v", err)
+	}
+	if err := store.ResetDB(db); err != nil {
+		t.Fatalf("ResetDB 失败: %v", err)
+	}
+	repo := store.NewRepository(db)
+
+	// 1. 首次同步：js-demo 的 SourceDir 必须已经落库。
+	reg := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	if err := SyncPrograms(reg, repo); err != nil {
+		t.Fatalf("首次同步失败: %v", err)
+	}
+	row, gerr := repo.GetRegistryProgram("js-demo")
+	if gerr != nil {
+		t.Fatalf("读取 js-demo 记录失败: %v", gerr)
+	}
+	spec, _ := row.BuildSpec["source_dir"].(string)
+	if filepath.ToSlash(spec) != "examples/js-demo" {
+		t.Fatalf("js-demo 的 build_spec.source_dir 应落库为 examples/js-demo，实际 %v（这就是源码优化找不到源文件的根因）", row.BuildSpec)
+	}
+
+	// 2. 模拟历史脏数据：把 build_spec 清空，再次同步必须按代码补齐。
+	if uerr := repo.UpdateRegistryProgramBuildSpec("js-demo", nil); uerr != nil {
+		t.Fatalf("构造空 build_spec 失败: %v", uerr)
+	}
+	reg2 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	if err := SyncPrograms(reg2, repo); err != nil {
+		t.Fatalf("第二次同步失败: %v", err)
+	}
+	row2, _ := repo.GetRegistryProgram("js-demo")
+	if spec2, _ := row2.BuildSpec["source_dir"].(string); filepath.ToSlash(spec2) != "examples/js-demo" {
+		t.Fatalf("空 build_spec 应按代码回填，实际 %v", row2.BuildSpec)
+	}
+	if got := reg2.GetBuildSpec("js-demo"); got == nil || got.SourceDir == "" {
+		t.Fatalf("内存里的构建契约也应恢复，实际 %+v", got)
+	}
+
+	// 3. 用户改过的构建契约不得被覆盖。
+	custom := map[string]interface{}{"source_dir": "examples/js-demo", "build_command": "node build-custom.js"}
+	if uerr := repo.UpdateRegistryProgramBuildSpec("js-demo", custom); uerr != nil {
+		t.Fatalf("写入用户构建契约失败: %v", uerr)
+	}
+	reg3 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	if err := SyncPrograms(reg3, repo); err != nil {
+		t.Fatalf("第三次同步失败: %v", err)
+	}
+	row3, _ := repo.GetRegistryProgram("js-demo")
+	if cmd, _ := row3.BuildSpec["build_command"].(string); cmd != "node build-custom.js" {
+		t.Fatalf("用户的构建契约被代码覆盖了，实际 %v", row3.BuildSpec)
 	}
 }
