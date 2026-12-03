@@ -13,6 +13,28 @@ type Parameter struct {
 	Step    float64     `json:"step,omitempty"`
 	Enum    []string    `json:"enum,omitempty"`
 	Default interface{} `json:"default,omitempty"`
+
+	// 以下四个字段是 Adapter 在 ParameterSchema 里声明的**语义信息**，原样透传。
+	//
+	// # 为什么必须透传，而不是「搜索算法用不到就丢掉」
+	//
+	// 候选配置不是算法生成的，是**模型判断出来的**（RSI 的本质：调哪些参数、调成什么、
+	// 梯度多大，由模型在归因阶段自己决定，平台不写死收敛策略）。而模型要判断，就必须
+	// 知道每个参数是什么：
+	//
+	//	dc_interval(integer:0~10000000)                              ← 只有类型边界
+	//	gc_interval(integer:0~10000000, 默认0, risk=medium, static)   ← 能判断「它是什么」
+	//	  — 强制 GC 间隔（分配次数；0 表示交给 V8 自适应）
+	//
+	// 前者模型完全无法判断该不该动它；实测中模型因此倾向于「每个参数都填一个值」，
+	// 把预算摊在 16 个参数上，其中大部分与目标无关。
+	//
+	// 这四个字段**不参与任何搜索计算**（grid/random 兜底路径不看它们），
+	// 它们只影响「候选是怎么被想出来的」，因此放在这里不会改变任何既有算法行为。
+	Description string `json:"description,omitempty"`
+	Scope       string `json:"scope,omitempty"`
+	Mutability  string `json:"mutability,omitempty"`
+	Risk        string `json:"risk,omitempty"`
 }
 
 // SearchSpace 是统一搜索空间（D07 §3）。
@@ -51,6 +73,11 @@ func BuildSpace(schemas []adapter.ParameterSchema) (*SearchSpace, error) {
 			Default: s.Default,
 			Min:     toFloat(s.Minimum),
 			Max:     toFloat(s.Maximum),
+			// 语义信息透传（见 Parameter 的字段注释）：模型据此判断「值不值得调」。
+			Description: s.Description,
+			Scope:       s.Scope,
+			Mutability:  s.Mutability,
+			Risk:        s.Risk,
 		}
 		space.Parameters = append(space.Parameters, p)
 	}
