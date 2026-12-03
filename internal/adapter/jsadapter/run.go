@@ -16,8 +16,10 @@ import (
 // 本文件负责「运行目标程序」：把统一参数模型翻译为 Node 的启动形态。
 //
 // 关键设计：
-//  1. V8 引擎参数同时写入 NODE_OPTIONS 与命令行；命令行保证主进程一定生效，
-//     NODE_OPTIONS 保证 cluster / child_process fork 出的子进程继承同样的堆配置。
+//  1. V8 引擎参数**全部**写入命令行（主进程一定生效），其中 Node 白名单内的子集额外
+//     写入 NODE_OPTIONS 供 cluster / child_process fork 出的子进程继承。
+//     不能把全部 flag 都塞进 NODE_OPTIONS：Node 对它有白名单校验，非法项会让 node
+//     直接拒绝启动（详见 v8Flag 的注释与真实事故记录）。
 //  2. 并发参数（workers / UV_THREADPOOL_SIZE）只能走环境变量：Node 不认识额外命令行参数。
 //  3. 命令通过 adapter.RunSpecified 执行（`sh -c` 语义），因此环境变量以
 //     `KEY=VALUE` 前缀形式内联，天然适配 local 与 docker 两类执行环境。
@@ -69,33 +71,109 @@ func v8SettingsOf(ctx *adapter.Context) v8Settings {
 	return s
 }
 
-// flags 返回 V8 命令行参数列表（顺序固定，保证同一配置产出同一命令，便于复现）。
-func (s v8Settings) flags() []string {
-	var out []string
+// v8Flag 是一个 V8/Node 参数，带「能否写进 NODE_OPTIONS」这一元数据。
+//
+// # 为什么每个 flag 必须自己声明 inherit
+//
+// Node 对 NODE_OPTIONS 做**白名单校验**：不在名单里的 flag 不会「被忽略」，而是让
+// node 直接拒绝启动（exit 9，stderr 打 `node: --xxx is not allowed in NODE_OPTIONS`）。
+// 实测（node v22.23.4）：
+//
+//	--max-old-space-size / --max-semi-space-size / --expose-gc / --jitless  允许
+//	--gc-interval / --optimize-for-size                                     拒绝
+//
+// 真实事故：`nodeOptions()` 曾经把所有 flag 拼进 NODE_OPTIONS，于是候选只要配了
+// gc_interval 或 optimize_for_size，程序**一行都不会跑**，Benchmark 拿不到任何指标，
+// 候选被静默判成 INVALID（无指标）。而这两个参数是被 SearchSpace 声明为可调的，
+// 优化器必然会把预算花在它们身上 —— 参数优化每轮白扔约 1/3 的实验。
+//
+// 把 whitelist 做进数据结构（而不是散在拼接逻辑里的 if）有两个好处：
+//  1. 加新 flag 时**必然**要回答「能不能进 NODE_OPTIONS」，不会漏；
+//  2. 可以让真机测试遍历这张表逐个验证（见 run_nodeoptions_test.go）：
+//     将来 Node 换了版本、白名单变了，测试会红，而不是等线上候选全废才发现。
+type v8Flag struct {
+	// Name 是 flag 名（含前导 --，不含 =value）。
+	Name string
+	// Value 是 flag 值（无值 flag 为空串）。
+	Value string
+	// Inherit 表示该 flag 允许写进 NODE_OPTIONS（Node 白名单内）。
+	Inherit bool
+}
+
+// String 返回命令行形态（`--name=value` 或 `--name`）。
+func (f v8Flag) String() string {
+	if f.Value == "" {
+		return f.Name
+	}
+	return f.Name + "=" + f.Value
+}
+
+// v8Flags 返回本次配置的**全部** V8 参数（主进程命令行必须全带上）。
+//
+// 顺序固定，保证同一配置产出同一命令，便于复现。
+func (s v8Settings) v8Flags() []v8Flag {
+	var out []v8Flag
 	if s.OldSpaceSet && s.OldSpaceMB > 0 {
-		out = append(out, fmt.Sprintf("--max-old-space-size=%d", s.OldSpaceMB))
+		// 堆上限：非常常用，且允许进 NODE_OPTIONS（fork/cluster 子进程需要继承）。
+		out = append(out, v8Flag{Name: "--max-old-space-size", Value: strconv.Itoa(s.OldSpaceMB), Inherit: true})
 	}
 	if s.SemiSpaceSet && s.SemiSpaceMB > 0 {
-		out = append(out, fmt.Sprintf("--max-semi-space-size=%d", s.SemiSpaceMB))
+		out = append(out, v8Flag{Name: "--max-semi-space-size", Value: strconv.Itoa(s.SemiSpaceMB), Inherit: true})
 	}
 	if s.GCIntervalSet && s.GCInterval > 0 {
-		out = append(out, fmt.Sprintf("--gc-interval=%d", s.GCInterval))
+		// ✗ 不在 NODE_OPTIONS 白名单：写进去会让 node 拒绝启动（exit 9）。
+		// 只进命令行，主进程照样生效；代价是 fork 出的子进程拿不到这个值。
+		out = append(out, v8Flag{Name: "--gc-interval", Value: strconv.Itoa(s.GCInterval)})
 	}
 	if s.OptimizeForSize {
-		out = append(out, "--optimize-for-size")
+		// ✗ 同上：不是 NODE_OPTIONS 合法项。
+		out = append(out, v8Flag{Name: "--optimize-for-size"})
 	}
 	if s.Jitless {
-		out = append(out, "--jitless")
+		out = append(out, v8Flag{Name: "--jitless", Inherit: true})
 	}
 	if s.ExposeGC {
-		out = append(out, "--expose-gc")
+		out = append(out, v8Flag{Name: "--expose-gc", Inherit: true})
 	}
 	return out
 }
 
-// nodeOptions 返回写入 NODE_OPTIONS 的 V8 参数（供 cluster 子进程继承）。
+// flags 返回 V8 命令行参数列表（**全部** flag，不做任何过滤）。
+//
+// 命令行没有白名单限制，所以这里必须带上全部：过滤掉任何一个都会让该参数静默失效，
+// 而「参数被忽略」比「程序起不来」更难排查（指标看不出差别，结论却是错的）。
+func (s v8Settings) flags() []string {
+	items := s.v8Flags()
+	out := make([]string, 0, len(items))
+	for _, f := range items {
+		out = append(out, f.String())
+	}
+	return out
+}
+
+// nodeOptionsFlags 返回**可以**写进 NODE_OPTIONS 的 V8 参数子集。
+//
+// 只保留 Node 白名单内的 flag：NODE_OPTIONS 的唯一用途是让 cluster / child_process
+// fork 出的子进程继承堆配置，主进程本来就能从命令行拿到全部参数。因此这里少放两个
+// flag 的代价只是「子进程拿不到 gc-interval / optimize-for-size」，而收益是
+// 「程序一定起得来」——后者显然优先。
+func (s v8Settings) nodeOptionsFlags() []string {
+	items := s.v8Flags()
+	out := make([]string, 0, len(items))
+	for _, f := range items {
+		if f.Inherit {
+			out = append(out, f.String())
+		}
+	}
+	return out
+}
+
+// nodeOptions 返回写入 NODE_OPTIONS 的 V8 参数（供 cluster / fork 子进程继承）。
+//
+// 绝不能退化成「拼上全部 flags」：那会让含 gc_interval / optimize_for_size 的候选
+// 起不来（Node 拒绝启动），候选被静默判成「无指标 INVALID」。
 func (s v8Settings) nodeOptions() string {
-	return strings.Join(s.flags(), " ")
+	return strings.Join(s.nodeOptionsFlags(), " ")
 }
 
 // runSpec 是一次「可执行命令」的完整描述。
