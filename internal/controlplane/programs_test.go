@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,12 +10,16 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/bootstrap"
+	"rsi-platform/internal/benchmark"
 )
 
 func TestBuiltinProgramsDeclarative(t *testing.T) {
 	ps := builtinPrograms()
-	if len(ps) != 10 {
-		t.Fatalf("期望 10 个内置程序，实际 %d", len(ps))
+	// 10 个原有内置程序 + js-serve-demo（serve 评测载体，设计 F2）。
+	// 这个数字刻意写死：新增内置程序必须先想清楚「它进 /api/v1/programs 后前端如何展示」，
+	// 顺手加一条而漏配 AdapterID / Environments 的代价是「任务静默走错评价路径」。
+	if len(ps) != 11 {
+		t.Fatalf("期望 11 个内置程序，实际 %d", len(ps))
 	}
 	byID := map[string]programDef{}
 	for _, p := range ps {
@@ -303,4 +308,324 @@ func TestBuiltinProgramsResolveAdapter(t *testing.T) {
 			}
 		}
 	}
+}
+
+// ---- js-serve-demo（T05：serve 评测的真机载体，设计 F2 / B7）----
+//
+// 下面这组用例守的是同一件事的两个面：
+//
+//	1. js-serve-demo **真的**能判成 serve（配置对了）；
+//	2. js-demo **仍然**判成 once 且配置逐字段未变（零回归）。
+//
+// 只断言 1 不够：把 js-demo 的 Environments 也改成 docker，1 依然绿，但一次性
+// 破坏了 4 个 demo 验证脚本与多条验收断言的基准 —— 那才是最贵的回归。
+
+// jsServeDemoImageRuntime / jsServeDemoImageClient 是期望的镜像引用。
+//
+// 用常量而不是散落字面量：真机验证脚本与文档都要提这两个镜像，
+// 两处各写一份字符串，改一边就会变成「配置与验收记录不一致」。
+const (
+	jsServeDemoImageRuntime = "docker.1ms.run/library/node:20-alpine"
+	jsServeDemoImageClient  = "alpine:latest"
+)
+
+// builtinProgramByID 返回指定 ID 的内置程序定义（不存在则直接失败）。
+func builtinProgramByID(t *testing.T, id string) programDef {
+	t.Helper()
+	for _, p := range builtinPrograms() {
+		if p.ID == id {
+			return p
+		}
+	}
+	t.Fatalf("缺少内置程序 %s", id)
+	return programDef{}
+}
+
+// TestJSServeDemoProgramDeclared 断言 js-serve-demo 的声明式配置满足 serve 载体要求。
+func TestJSServeDemoProgramDeclared(t *testing.T) {
+	p := builtinProgramByID(t, "js-serve-demo")
+
+	if p.AdapterID != "js-adapter" {
+		t.Errorf("AdapterID = %q，期望 js-adapter（serve 能力只能由 js 适配器声明）", p.AdapterID)
+	}
+	if p.ProgramType != "service" || p.SourceType != "source" {
+		t.Errorf("ProgramType/SourceType = %q/%q，期望 service/source", p.ProgramType, p.SourceType)
+	}
+	// 复用源码：SourceDir 必须与 js-demo 完全一致，且仓库里不该出现第二份源码副本。
+	if p.BuildSpec == nil || p.BuildSpec.SourceDir != "examples/js-demo" {
+		t.Fatalf("BuildSpec.SourceDir 必须复用 examples/js-demo，实际 %+v", p.BuildSpec)
+	}
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("解析仓库根目录失败: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(repoRoot, "examples", "js-serve-demo")); statErr == nil {
+		t.Errorf("examples/js-serve-demo 不应存在：serve 载体必须复用 examples/js-demo 源码（复制一份会让探针契约漂移）")
+	}
+
+	// Environments 是 serve 判定的第三重条件，必须非 nil 且 runtime/client 都是 docker。
+	if p.Environments == nil {
+		t.Fatal("Environments 不能为 nil：否则 ResolveEvalMode 永远判 once，这个程序就失去意义")
+	}
+	if p.Environments.Runtime == nil {
+		t.Fatal("Environments.Runtime 不能为 nil：serve 需要可被外部访问的长驻容器")
+	}
+	if got := p.Environments.Runtime.Kind; got != adapter.EnvDocker {
+		t.Errorf("Runtime.Kind = %q，期望 docker", got)
+	}
+	if got := p.Environments.Runtime.Image; got != jsServeDemoImageRuntime {
+		t.Errorf("Runtime.Image = %q，期望 %q", got, jsServeDemoImageRuntime)
+	}
+	if p.Environments.Client == nil {
+		t.Fatal("Environments.Client 不能为 nil：压测客户端必须与被测程序隔离，否则平台自身负载污染延迟指标")
+	}
+	if got := p.Environments.Client.Kind; got != adapter.EnvDocker {
+		t.Errorf("Client.Kind = %q，期望 docker（docker×docker 才会走任务专属压测网络）", got)
+	}
+	if got := p.Environments.Client.Image; got != jsServeDemoImageClient {
+		t.Errorf("Client.Image = %q，期望 %q", got, jsServeDemoImageClient)
+	}
+
+	// ContextConfig：mode_flag / entry 是 serve 命令的硬依赖，size 必须比 once 小一档。
+	cfg := p.ContextConfig
+	if cfg == nil {
+		t.Fatal("ContextConfig 不能为空：entry / mode_flag 缺失时 serve 命令拼不出来")
+	}
+	if got := cfg["mode_flag"]; got != "--mode" {
+		t.Errorf("mode_flag = %v，期望 --mode（serve 命令靠它带 --mode=serve，缺了容器会跑完即退）", got)
+	}
+	if got := cfg["entry"]; got != "index.js" {
+		t.Errorf("entry = %v，期望 index.js", got)
+	}
+	size, ok := cfg["size"].(int)
+	if !ok {
+		t.Fatalf("size 必须是 int，实际 %T(%v)", cfg["size"], cfg["size"])
+	}
+	// 每请求都真跑一次 size×rounds：单请求越短，8s 窗口内能采到的请求越多，size 必须调小。
+	if size >= 1000000 {
+		t.Errorf("size = %d，必须小于 once 的 1000000（serve 每请求都跑一遍完整负载，过大则窗口样本不足）", size)
+	}
+	if size != 100000 {
+		t.Errorf("size = %d，期望 100000（1 核容器实测单请求均值约 0.27s 对应的取值）", size)
+	}
+	rounds, ok := cfg["rounds"].(int)
+	if !ok {
+		t.Fatalf("rounds 必须是 int，实际 %T(%v)", cfg["rounds"], cfg["rounds"])
+	}
+	// js 适配器声明的负载维度里 rounds 只有 1/5/10：落在维度之外会让矩阵调优取不到值。
+	if rounds != 5 {
+		t.Errorf("rounds = %d，期望 5（与 js-demo 同量级，且在 js 适配器的 rounds 维度取值 1/5/10 内）", rounds)
+	}
+	if p.WarmupSeconds < 3 {
+		t.Errorf("WarmupSeconds = %d，期望 >= 3（设计 F6 的预热下限，低于它前几个窗口抓到的是冷启动）", p.WarmupSeconds)
+	}
+}
+
+// TestJSServeDemoMinimizeUsesServeMetricNames 断言 Minimize 里全是 serve 口径、
+// 且「越小越好」的指标名。
+//
+// 两类错误的后果都是静默的：
+//   - 用 once 名字（latency_ms / memory_bytes）→ serve 结果里没有这些键 → evaluator 的
+//     回归判定查不到基线指标，整段跳过，报告看起来「无回归」；
+//   - 把 throughput 放进 Minimize → evaluator 的 `cand > base*(1+阈值)` 判定会把
+//     「更快」读成「更差」，方向直接反了（设计 B5 第 3 条约束：throughput 只能进 Constraints）。
+func TestJSServeDemoMinimizeUsesServeMetricNames(t *testing.T) {
+	p := builtinProgramByID(t, "js-serve-demo")
+	if len(p.Minimize) == 0 {
+		t.Fatal("Minimize 不能为空")
+	}
+	seen := make(map[string]bool, len(p.Minimize))
+	for _, name := range p.Minimize {
+		if seen[name] {
+			t.Errorf("Minimize 里 %q 重复", name)
+		}
+		seen[name] = true
+		if name == "throughput" {
+			t.Errorf("Minimize 不能包含 throughput：它是「越大越好」的指标，只能进 Constraints")
+		}
+		// 内置压测通路（rsi-loadgen + 平台资源采样）真正能产出的指标名白名单。
+		if !adapter.IsBuiltinLoadMetric(name) {
+			t.Errorf("Minimize 里的 %q 不是 serve 能产出的指标名（白名单见 adapter.builtinLoadMetricNames）", name)
+		}
+	}
+	// 延迟与 CPU 是 serve 评价的两个主维度，缺任一个都说明配置没按设计落地。
+	if !seen["latency_p99_ms"] {
+		t.Errorf("Minimize 缺少 latency_p99_ms，实际 %v", p.Minimize)
+	}
+	if !seen[benchmark.MetricCPUSeconds] {
+		t.Errorf("Minimize 缺少 %s，实际 %v", benchmark.MetricCPUSeconds, p.Minimize)
+	}
+}
+
+// TestJSServeDemoResolvesToServeMode 是本任务的核心断言：配置真能判成 serve。
+//
+// 判不出来（mode=once）就意味着 Environments 白配了 —— 那比「没加这个程序」更糟，
+// 因为报告里会出现一份「看起来是 serve 评测」的 once 数据。
+func TestJSServeDemoResolvesToServeMode(t *testing.T) {
+	workDir, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("解析仓库根目录失败: %v", err)
+	}
+	reg := NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"), bootstrap.Builtins())
+
+	res, resErr := reg.Resolve("js-serve-demo")
+	if resErr != nil {
+		t.Fatalf("解析 js-serve-demo 失败: %v", resErr)
+	}
+	if res.Primary == nil {
+		t.Fatal("js-serve-demo 没有可用的 Adapter")
+	}
+	actx := reg.Context("js-serve-demo")
+	if actx.Environments == nil {
+		t.Fatal("Context 里没有带出 Environments：Registry.Context 必须把程序环境透传给适配器")
+	}
+	// 三重条件：LoadDriver + ServeEndpoint + runtime=docker。第二重由 js 适配器恒声明（8080），
+	// 这里显式断言一次——它是「换个适配器就静默失效」的那一重。
+	if drv, ok := adapter.LoadDriverOf(res.Primary, actx); !ok || drv == nil {
+		t.Fatal("js 适配器未提供 LoadDriver，serve 判定第一重条件不满足")
+	}
+	if adapter.ServeEndpointOf(res.Primary, actx) == nil {
+		t.Fatal("js 适配器未声明 ServeEndpoint，serve 判定第二重条件不满足")
+	}
+
+	decision := benchmark.ResolveEvalMode(res.Primary, actx, false)
+	if !decision.IsServe() {
+		t.Fatalf("js-serve-demo 应判 serve，实际 mode=%q reason=%q（配置失效）", decision.Mode, decision.Reason)
+	}
+	if decision.Reason != "" {
+		t.Errorf("走 serve 时 reason 必须为空，实际 %q", decision.Reason)
+	}
+
+	// 第四条闸：worker 分发可用时 serve 必须主动放弃（分发请求不携带执行环境）。
+	// 这里断言 reason 具体是哪一条，避免「判 once 了但没人知道为什么」。
+	dispatched := benchmark.ResolveEvalMode(res.Primary, actx, true)
+	if dispatched.IsServe() {
+		t.Error("worker 分发启用时不得判 serve（serve 不支持分布式）")
+	}
+	if dispatched.Reason != benchmark.ReasonWorkerDispatchEnabled {
+		t.Errorf("分发启用时应给出 ReasonWorkerDispatchEnabled，实际 %q", dispatched.Reason)
+	}
+}
+
+// TestJSDemoStaysOnceMode 是零回归证明：js-demo 的判定结果必须还是 once。
+//
+// 一旦它变成 serve，4 个 demo 验证脚本与多条验收断言全部失去基准（设计 F2 的核心禁令）。
+func TestJSDemoStaysOnceMode(t *testing.T) {
+	workDir, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("解析仓库根目录失败: %v", err)
+	}
+	reg := NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"), bootstrap.Builtins())
+
+	res, resErr := reg.Resolve("js-demo")
+	if resErr != nil {
+		t.Fatalf("解析 js-demo 失败: %v", resErr)
+	}
+	if res.Primary == nil {
+		t.Fatal("js-demo 没有可用的 Adapter")
+	}
+	actx := reg.Context("js-demo")
+	if actx.Environments != nil {
+		t.Fatalf("js-demo 的 Context 不应带 Environments，实际 %+v", actx.Environments)
+	}
+	decision := benchmark.ResolveEvalMode(res.Primary, actx, false)
+	if decision.Mode != benchmark.EvalModeOnce {
+		t.Fatalf("js-demo 必须判 once，实际 mode=%q", decision.Mode)
+	}
+	// 具体原因必须是「未配置 runtime 环境」：这样一旦有人给 js-demo 补了 Environments，
+	// 失败信息会立刻指出是哪一重条件被打开，而不是只报「不是 once」。
+	if decision.Reason != benchmark.ReasonNoRuntimeEnv {
+		t.Errorf("js-demo 判 once 的原因应为 ReasonNoRuntimeEnv，实际 %q", decision.Reason)
+	}
+}
+
+// TestJSDemoConfigUnchanged 把 js-demo 的声明**逐字段**钉死。
+//
+// 为什么用完整字面量而不是「只断言 Environments 为 nil」：设计 F2 要求的是「不动 js-demo」，
+// 而「不动」包含 ContextConfig（size/rounds/mode_flag 是 demo 脚本的输入）、BuildSpec
+// （SourceDir 是工程根）与 Minimize（指标口径）。只盯 Environments 会漏掉这三处。
+func TestJSDemoConfigUnchanged(t *testing.T) {
+	got := builtinProgramByID(t, "js-demo")
+
+	want := programDef{
+		ID:            "js-demo",
+		Name:          "JavaScript 示例程序（并行求和负载）",
+		Language:      "JavaScript",
+		AdapterID:     "js-adapter",
+		Minimize:      []string{"cpu_seconds", "memory_bytes"},
+		Workers:       4,
+		WarmupSeconds: 1,
+		ProgramType:   "service",
+		SourceType:    "source",
+		ContextConfig: map[string]interface{}{
+			"entry":              "index.js",
+			"mode_flag":          "--mode",
+			"size":               1000000,
+			"workers":            4,
+			"uv_threadpool_size": 4,
+			"rounds":             5,
+		},
+		BuildSpec: &adapter.BuildSpec{
+			SourceDir:           "examples/js-demo",
+			BuildSystem:         "npm",
+			BuildCommand:        "npm run build --if-present",
+			BuildTimeoutSeconds: 300,
+		},
+		// 刻意保留 nil：全本机执行 + ResolveEvalMode 判 once 是 js-demo 的既定契约。
+		Environments: nil,
+	}
+
+	if got.ID != want.ID || got.Name != want.Name || got.Language != want.Language || got.AdapterID != want.AdapterID {
+		t.Errorf("js-demo 身份字段被改动: got=%+v want=%+v", got, want)
+	}
+	if got.Workers != want.Workers || got.WarmupSeconds != want.WarmupSeconds {
+		t.Errorf("Workers/WarmupSeconds 被改动: got=%d/%d want=%d/%d",
+			got.Workers, got.WarmupSeconds, want.Workers, want.WarmupSeconds)
+	}
+	if got.ProgramType != want.ProgramType || got.SourceType != want.SourceType {
+		t.Errorf("ProgramType/SourceType 被改动: got=%q/%q want=%q/%q",
+			got.ProgramType, got.SourceType, want.ProgramType, want.SourceType)
+	}
+	if strings.Join(got.Minimize, ",") != strings.Join(want.Minimize, ",") {
+		t.Errorf("Minimize 被改动: got=%v want=%v", got.Minimize, want.Minimize)
+	}
+	if diff := diffContextConfig(want.ContextConfig, got.ContextConfig); diff != "" {
+		t.Errorf("ContextConfig 被改动: %s", diff)
+	}
+	if got.Environments != nil {
+		t.Errorf("js-demo 的 Environments 必须保持 nil（改成 docker 会连带一批回归），实际 %+v", got.Environments)
+	}
+	if got.BuildSpec == nil {
+		t.Fatal("js-demo 的 BuildSpec 被清空")
+	}
+	// CorrectnessCheck 是切片，结构体不可直接比较，因此逐字段比（这里只关心这四项）。
+	gb, wb := got.BuildSpec, want.BuildSpec
+	if gb.SourceDir != wb.SourceDir || gb.BuildSystem != wb.BuildSystem ||
+		gb.BuildCommand != wb.BuildCommand || gb.BuildTimeoutSeconds != wb.BuildTimeoutSeconds {
+		t.Errorf("BuildSpec 被改动: got=%+v want=%+v", *gb, *wb)
+	}
+}
+
+// diffContextConfig 比较两份 ContextConfig，返回人类可读的差异（相同返回空串）。
+//
+// 单独写一个而不是用 reflect.DeepEqual：失败信息要指出**哪个键**变了，
+// 否则读日志的人只知道「map 不相等」，还得自己翻代码找。
+func diffContextConfig(want, got map[string]interface{}) string {
+	var diffs []string
+	for k, wv := range want {
+		gv, ok := got[k]
+		if !ok {
+			diffs = append(diffs, "缺少键 "+k)
+			continue
+		}
+		if fmt.Sprint(wv) != fmt.Sprint(gv) {
+			diffs = append(diffs, fmt.Sprintf("键 %s: want=%v got=%v", k, wv, gv))
+		}
+	}
+	for k := range got {
+		if _, ok := want[k]; !ok {
+			diffs = append(diffs, "多出键 "+k)
+		}
+	}
+	return strings.Join(diffs, "; ")
 }
