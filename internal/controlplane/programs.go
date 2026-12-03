@@ -165,6 +165,98 @@ func builtinPrograms() []programDef {
 		// 跨包一致性由 csharpadapter/programs_contract_test.go 守住。
 		{ID: "csharp-demo", Name: "C# 示例程序（并行求和负载）", Language: "C#", AdapterID: "csharp-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 8, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 8, "iterations": 5}, BuildSpec: &adapter.BuildSpec{SourceDir: "examples/csharp-demo", BuildSystem: "dotnet", BuildCommand: "dotnet publish -c Release -o bin/rsi-publish", BuildTimeoutSeconds: 600}},
 		{ID: "js-demo", Name: "JavaScript 示例程序（并行求和负载）", Language: "JavaScript", AdapterID: "js-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 4, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"entry": "index.js", "mode_flag": "--mode", "size": 1000000, "workers": 4, "uv_threadpool_size": 4, "rounds": 5}, BuildSpec: &adapter.BuildSpec{SourceDir: "examples/js-demo", BuildSystem: "npm", BuildCommand: "npm run build --if-present", BuildTimeoutSeconds: 300}},
+		// js-serve-demo 是 serve 评测（平台在客户端环境独立发压）的**真机载体**（设计 F2 / B7）。
+		//
+		// # 为什么另立一个 program ID，而不是给 js-demo 配 Environments
+		//
+		// js-demo 的 `Environments == nil`（全本机执行 → ResolveEvalMode 判 once）不是
+		// 「忘了配」，而是**被断言保护的现状**：4 个 demo 验证脚本 + 多条验收断言都以它
+		// 的 once 行为为基准。改它的 Environments 会让那些脚本集体回归。独立 ID 换来
+		// 独立的 workDir / 容器名 / 指标口径，两条评价路径互不干扰（设计 F2 明令不动 js-demo）。
+		//
+		// # 为什么复用 examples/js-demo 的源码而不复制一份
+		//
+		// 该工程的 `/healthz` 与 `GET /`（每次真跑一轮负载并回自校验字段）是 jsadapter
+		// 的 ServeEndpoint（8080）+ VerifyProbe 语义的**唯一契约来源**。复制一份源码就等于
+		// 让两份实现各自漂移：探针契约一破，serve 正确性门禁会在「看起来正常」的情况下失效。
+		//
+		// # 为什么 Environments 必须非 nil 且 runtime=docker
+		//
+		// ResolveEvalMode 的三重条件是「Adapter 实现 LoadDriver + 声明 ServeEndpoint +
+		// runtime 是 docker」。js 适配器已满足前两条（恒声明 8080），唯独第三条要由程序
+		// 配置给出来；不配的话判定永远回退 once（reason=未配置 runtime 环境），这个程序
+		// 就成了第二个 js-demo，白加。
+		//
+		// client 也配 docker 的理由：serve 的语义是「长驻稳态 + 压测与观测量隔离」，压测
+		// 客户端跑在宿主会与平台自身负载争抢 CPU（IsolationWarning 的原始动机）；且只有
+		// docker×docker 才会走任务专属压测网络（adapter.NeedsEvalNetwork），这条链路是
+		// T05 真机验证里必须被真跑的路径。
+		//
+		// 镜像刻意用本机已存在的引用（运行时 node:20-alpine 镜像 / 客户端仅需 sh + 静态
+		// 的 rsi-loadgen，故用 alpine）：内网环境拉不动公共仓库，配置成拉不到的镜像会让
+		// 真机验证变成「环境问题」而不是「代码问题」。
+		//
+		// # 为什么 Minimize 是 serve 口径的指标名
+		//
+		// serve 产出的是 latency_p99_ms / cpu_seconds / error_rate（见 benchmark 的
+		// serve 指标常量与 adapter 的内置压测指标白名单），**不是** once 的 latency_ms /
+		// memory_bytes。用错名字的后果是 evaluator 的回归判定查不到基线指标而整段跳过——
+		// 报告看起来「没有回归」，实际是没判。
+		// throughput **只能**进 Constraints（如 throughput >= X）：evaluator 的
+		// `cand > base*(1+阈值)` 判定假设 Minimize 里全是「越小越好」的指标，把吞吐放进来
+		// 会把「变快」判成「变差」（设计 B5 第 3 条约束）。
+		{
+			ID:            "js-serve-demo",
+			Name:          "JavaScript serve 示例程序（长驻 HTTP 服务，serve 评测载体）",
+			Language:      "JavaScript",
+			AdapterID:     "js-adapter",
+			Minimize:      []string{"latency_p99_ms", "cpu_seconds"},
+			Workers:       4,
+			WarmupSeconds: 3, // 设计 F6：预热下限 3s（低于它容器 JIT/连接池还没进入稳态，前几个窗口会失真）
+			ProgramType:   "service",
+			SourceType:    "source",
+			ContextConfig: map[string]interface{}{
+				// entry / mode_flag 必须保留：serve 命令靠 `--mode=serve` 才进入长驻 HTTP 分支，
+				// 缺了它 js-demo 会按 once 跑完就退出，容器随即消失（就绪门禁会如实失败）。
+				"entry":     "index.js",
+				"mode_flag": "--mode",
+				// size 从 js-demo 的 1000000 调到 100000：serve 模式每次 `GET /` 都真跑一次
+				// size×rounds 的并行求和，单请求越短 → 单位窗口能采到的请求越多。
+				//
+				// 实测口径（T05 真机验证，1 核容器 `docker run --cpus=1`，顺序 10 次 GET /）：
+				// 均值 0.266s / min 0.212s / p90 0.315s / max 0.379s ⇒ 顺序吞吐约 3.8 req/s。
+				// 因此默认 8s 窗口只够采到 **约 20 个请求**（并发能提高吞吐，但压测端与
+				// 被测端争抢同一颗核，总量不会数量级变化），并不是"数百个"。
+				// 这个样本量足以让 p99 作为**方向性**指标使用，但不足以做精细统计——
+				// 已在验收报告里记为已知限制（要更细就调大 CPULimit 或减小 rounds，属后续调优，
+				// 不在程序声明里预先调掉，避免把未经验证的参数写进产品配置）。
+				// 1e6×5 时单请求长 5 倍以上，窗口内样本更少，p99 基本没有统计意义。
+				"size": 100000,
+				// rounds 保持 5（与 js-demo 同量级，便于两个程序横向对照），仍在 js 适配器
+				// 声明的负载维度取值内（1/5/10），因此矩阵调优时也能正常枚举。
+				"rounds":             5,
+				"workers":            4,
+				"uv_threadpool_size": 4,
+			},
+			BuildSpec: &adapter.BuildSpec{SourceDir: "examples/js-demo", BuildSystem: "npm", BuildCommand: "npm run build --if-present", BuildTimeoutSeconds: 300},
+			Environments: &adapter.ProgramEnvironments{
+				Runtime: &adapter.Environment{
+					Kind:  adapter.EnvDocker,
+					Image: "docker.1ms.run/library/node:20-alpine",
+					// CPU 限 1 核：让 cpu_seconds 与 p99 的对照有稳定分母（多核下同一份负载的
+					// 排队情况随平台负载漂移，跨候选不可比）。实测的 0.27s/请求就是 1 核。
+					CPULimit: 1,
+					// 刻意不设内存上限（0 = 不限）：js 适配器的可调维度里有 max_old_space_size
+					// （默认 2048MB），设一个偏紧的 cgroup 上限会让「堆调大了」的候选因 OOM 被
+					// 淘汰，而报告会显示成「性能更差」——评价结论被环境配置污染。
+					// 资源侧仍能采到 memory_peak_bytes（cgroup 计数器与是否设上限无关）。
+				},
+				Client: &adapter.Environment{
+					Kind:  adapter.EnvDocker,
+					Image: "alpine:latest",
+				},
+			},
+		},
 		{ID: "rust-demo", Name: "Rust 示例程序（并行求和负载）", Language: "Rust", AdapterID: "rust-adapter", Minimize: []string{"cpu_seconds", "binary_bytes"}, Workers: 8, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 8, "iterations": 5}, BuildSpec: &adapter.BuildSpec{SourceDir: "examples/rust-demo", BuildSystem: "cargo", BuildCommand: "cargo build --release", BuildTimeoutSeconds: 600}},
 		{ID: "php-demo", Name: "PHP 示例程序（求和负载）", Language: "PHP", AdapterID: "php-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"entry": "index.php", "size": 1000000, "rounds": 5}, BuildSpec: &adapter.BuildSpec{SourceDir: "examples/php-demo", BuildSystem: "composer", BuildCommand: "composer install --no-interaction --no-dev || true", BuildTimeoutSeconds: 300}},
 		{ID: "starrocks", Name: "StarRocks 4.0.11（OLAP 数据库）", Language: "C++", AdapterID: "starrocks-adapter", Minimize: []string{"query_latency_ms", "base_compaction_cost_time_ms"}, ProgramType: "distributed", SourceType: "docker", DomainAdapter: "starrocks-adapter"},
