@@ -219,6 +219,11 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		if err := validateGoalHash(resume.goalHash, goal); err != nil {
 			return nil, err
 		}
+		// 配置校验必须在复用 baseline 之前：baseline 是在**当时那份配置**下测的，
+		// 配置变了还沿用它，回归判定会把「配置差异」当成「优化收益」。
+		if err := validateConfigHash(resume.configHash, baselineConfig); err != nil {
+			return nil, err
+		}
 		r.emit("planner", "status", "RESUMING", 0, fmt.Sprintf(
 			"从检查点续跑：已恢复第 %d 轮的 %d 个候选结果，下一轮为第 %d 轮",
 			resume.round, len(resume.evals), resume.round+1))
@@ -415,7 +420,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		}
 
 		// 本轮结束：落库检查点（未注入 CheckpointStore 时 no-op，保存失败只记日志）。
-		r.saveCheckpoint(goal, round, evals, tested, baseline)
+		r.saveCheckpoint(goal, round, evals, tested, baseline, baselineConfig)
 	}
 
 	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
