@@ -1,6 +1,9 @@
 package optimizer
 
 import (
+	"fmt"
+	"strings"
+
 	"rsi-platform/internal/benchmark"
 )
 
@@ -27,6 +30,13 @@ type Evaluation struct {
 	Classification string             `json:"classification"`
 	Metrics        map[string]float64 `json:"metrics"`
 	Correctness    bool               `json:"correctness"`
+	// Reason 是「为什么得到这个分类」的可读原因（分类为 VALID 时为空）。
+	//
+	// 必须透出的理由：只报「INVALID」而不给原因，用户看到的就是「候选无效（无指标）」，
+	// 完全无法判断是被测程序的问题、候选配置的问题还是平台注入的问题 ——
+	// 真实事故（node 拒绝启动因为 NODE_OPTIONS 里有非法 flag）就是因此被误读成
+	// 「模型生成的候选质量差」，实际是平台 bug，白白浪费了几轮实验预算。
+	Reason string `json:"reason,omitempty"`
 }
 
 // Evaluate 按评价六步对单个候选做独立评价（D02 §9.2）。
@@ -42,15 +52,26 @@ func Evaluate(res *benchmark.BenchmarkResult, baseline map[string]float64, goal 
 	// 1. Correctness Check（D02 §9.2）。
 	if !res.Correctness.Passed {
 		eval.Classification = ClassInvalid
+		eval.Reason = strings.TrimSpace(res.Correctness.Reason)
+		if eval.Reason == "" {
+			// 适配器没给原因：明确说出来，而不是留空让读报告的人以为「没有原因可查」。
+			eval.Reason = "正确性校验未通过（适配器未给出具体原因）"
+		}
 		return eval
 	}
 
 	// 2. Constraint Check（硬约束，D02 §9.2 / D07 §2.3）。
 	for _, c := range goal.Constraints {
 		v, ok := eval.Metrics[c.Metric]
-		if !ok || !c.Check(v) {
+		if !ok {
 			// 指标缺失或约束不满足：保守判 INFEASIBLE（不能证明满足硬约束）。
 			eval.Classification = ClassInfeasible
+			eval.Reason = fmt.Sprintf("缺少约束所需指标 %s（无法证明满足硬约束）", c.Metric)
+			return eval
+		}
+		if !c.Check(v) {
+			eval.Classification = ClassInfeasible
+			eval.Reason = fmt.Sprintf("约束不满足：%s=%.4f", c.Metric, v)
 			return eval
 		}
 	}
@@ -62,6 +83,8 @@ func Evaluate(res *benchmark.BenchmarkResult, baseline map[string]float64, goal 
 			cand, candOK := eval.Metrics[m]
 			if baseOK && candOK && cand > base*(1+regressionThreshold) {
 				eval.Classification = ClassRegression
+				eval.Reason = fmt.Sprintf("指标 %s 相对基线退化 %.1f%%（基线 %.4f → 候选 %.4f，阈值 %.0f%%）",
+					m, (cand/base-1)*100, base, cand, regressionThreshold*100)
 				return eval
 			}
 		}
@@ -70,6 +93,7 @@ func Evaluate(res *benchmark.BenchmarkResult, baseline map[string]float64, goal 
 	// 4. Statistical Confidence：轮次不足标记 PROMISING（D02 §9.3 / D04 §11.2 初筛 3 轮）。
 	if res.Rounds < 3 {
 		eval.Classification = ClassPromising
+		eval.Reason = fmt.Sprintf("采样轮次不足（%d < 3），暂无法做统计判定", res.Rounds)
 		return eval
 	}
 

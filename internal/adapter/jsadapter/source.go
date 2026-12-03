@@ -1,7 +1,6 @@
 package jsadapter
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -103,7 +102,14 @@ func (a *Adapter) ParseSource(ctx *adapter.Context) (*adapter.Result, error) {
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
 		Data: map[string]interface{}{
-			"file":       rel,
+			"file": rel,
+			// root 告诉调用方「我算 file 时用的基目录是哪个」（接口约定见 adapter.SourceOptimizationAdapter）。
+			//
+			// 本适配器的工程根是 ContractWorkDir（= WorkDir + Build.SourceDir），而不是 WorkDir：
+			// 有 SourceDir 的工程（examples/js-demo）里两者不同。调用方必须用
+			// <WorkDir>/<root>/<file> 才能拼回真实文件；只给 file 而让调用方假定基目录是
+			// WorkDir，就会拼出 <WorkDir>/index.js —— 那个文件不存在。
+			"root":       rootRel(ctx, proj),
 			"source":     src,
 			"language":   lang,
 			"functions":  funcs,
@@ -111,6 +117,25 @@ func (a *Adapter) ParseSource(ctx *adapter.Context) (*adapter.Result, error) {
 			"typescript": proj.TypeScript,
 		},
 	}, nil
+}
+
+// rootRel 返回工程根相对 ctx.WorkDir 的表达（用 '/' 分隔；工程根就是 WorkDir 时返回空串）。
+//
+// 与 ParseSource 的 file 字段配套使用：调用方按 filepath.Join(WorkDir, root, file) 还原目标文件。
+// 返回空串而不是 "." 是有意的：零值天然表示「没有额外层级」，调用方不需要特判两种写法。
+func rootRel(ctx *adapter.Context, proj *project) string {
+	if ctx == nil || proj == nil {
+		return ""
+	}
+	workDir, err := filepath.Abs(ctx.WorkDir)
+	if err != nil || strings.TrimSpace(ctx.WorkDir) == "" {
+		return ""
+	}
+	rel, rerr := filepath.Rel(workDir, proj.Root)
+	if rerr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }
 
 // AnalyzeSource 分析源码（MVP：函数列表 + 行数 + 语言统计）。
@@ -131,13 +156,19 @@ func (a *Adapter) AnalyzeSource(ctx *adapter.Context) (*adapter.Result, error) {
 }
 
 // LocateHotspots 定位热点函数（D03 §10.4：优先 Profile 驱动，回退命名启发式）。
+//
+// Data 里的 diagnostics_path / diagnostics_rel 会透传给上游：热点函数名只够做「函数级替换」，
+// 而真正让 agent 自己判断问题所在的是诊断文件。两者必须同时给到，缺一个都会退化成猜。
 func (a *Adapter) LocateHotspots(ctx *adapter.Context) (*adapter.Result, error) {
-	if res, err := a.CollectProfile(ctx); err == nil && res.Status == adapter.StatusSuccess {
+	if res, err := a.CollectProfile(ctx); err == nil && res != nil && res.Status == adapter.StatusSuccess {
 		if hs, ok := res.Data["hotspots"].([]string); ok && len(hs) > 0 {
-			return &adapter.Result{
-				Status: adapter.StatusSuccess,
-				Data:   map[string]interface{}{"hotspots": hs, "source": "cpuprofile"},
-			}, nil
+			data := map[string]interface{}{"hotspots": hs, "source": "cpuprofile"}
+			for _, k := range []string{"diagnostics_path", "diagnostics_rel", "evidence_dir", "summary"} {
+				if v, ok := res.Data[k]; ok {
+					data[k] = v
+				}
+			}
+			return &adapter.Result{Status: adapter.StatusSuccess, Data: data}, nil
 		}
 	}
 	r, err := a.ParseSource(ctx)
@@ -184,51 +215,28 @@ func heuristicHotspots(funcs []string) []string {
 	return out
 }
 
-// CollectProfile 用 Node 内置 `--cpu-prof` 采集 CPU Profile 并解析热点函数（D03 §10.4）。
+// CollectProfile 采集性能画像并解析热点函数（D03 §10.4）。
+//
+// 历史实现只跑一次 `node --cpu-prof` 并返回函数名列表，存在两个致命盲区（实测确认）：
+//   - `--cpu-prof` 只采**主线程**，Node 不为每个 worker 单独产出 profile，
+//     于是「worker 里在算什么」在主线程火焰图上是空白；
+//   - CPU 时间衡量不了「等待」——线程创建/阻塞等待期间主线程是 (idle)，
+//     真实墙钟开销在 CPU profile 里几乎不可见。
+//
+// 现在委托给 CollectEvidence：它做主线程观测 + 两次运行 + 完整 profile 解析，
+// 既返回热点函数名（保持本方法的对外契约），也落盘结构化诊断文件。
 func (a *Adapter) CollectProfile(ctx *adapter.Context) (*adapter.Result, error) {
-	spec, err := a.newRunSpec(ctx, runModeBench)
-	if err != nil {
-		return adapter.NewFailedResult(err.Error()), nil
+	res, err := a.CollectEvidence(ctx)
+	if err != nil || res == nil || res.Status != adapter.StatusSuccess {
+		return res, err
 	}
-	tmpDir, terr := os.MkdirTemp("", "rsi-jscpu-")
-	if terr != nil {
-		return adapter.NewFailedResult("创建临时目录失败: " + terr.Error()), nil
-	}
-	defer os.RemoveAll(tmpDir)
-
-	const profileName = "rsi.cpuprofile"
-	profFlags := []string{"--cpu-prof", "--cpu-prof-dir=" + tmpDir, "--cpu-prof-name=" + profileName}
-	args := make([]string, 0, len(spec.Args)+len(profFlags))
-	insertAt := 0
-	if spec.UsesNode {
-		// V8 flag 必须在入口文件之前、--cpu-prof 之前插入不影响语义，保持命令行可读性。
-		insertAt = len(v8SettingsOf(ctx).flags())
-	}
-	args = append(args, spec.Args[:insertAt]...)
-	args = append(args, profFlags...)
-	args = append(args, spec.Args[insertAt:]...)
-
-	profSpec := &runSpec{Dir: spec.Dir, Bin: spec.Bin, Args: args, Env: spec.Env, Entry: spec.Entry, UsesNode: spec.UsesNode}
-	out, runErr := adapter.RunSpecified(context.Background(), ctx.RuntimeEnvironment(), profSpec.Dir, profSpec.command(), programTimeoutSeconds(ctx))
-	if runErr != nil {
-		return adapter.NewFailedResult("profile 采集失败: " + runErr.Error() + "\n" + truncateText(string(out), 800)), nil
-	}
-
-	profPath := filepath.Join(tmpDir, profileName)
-	data, rerr := os.ReadFile(profPath)
-	if rerr != nil {
-		return adapter.NewFailedResult("读取 .cpuprofile 失败: " + rerr.Error()), nil
-	}
-	hotspots, perr := parseCPUProfile(data)
-	if perr != nil {
-		return adapter.NewFailedResult("解析 .cpuprofile 失败: " + perr.Error()), nil
-	}
+	hotspots, _ := res.Data["hotspots"].([]string)
 	if len(hotspots) == 0 {
 		return adapter.NewFailedResult("未从 .cpuprofile 解析到热点函数"), nil
 	}
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
-		Data:   map[string]interface{}{"hotspots": hotspots, "profile": profPath},
+		Data:   res.Data,
 	}, nil
 }
 
@@ -493,17 +501,16 @@ func spliceFunction(src, masked string, matchStart, bodyOpen int, newCode string
 
 // ---- Profile 解析 ----
 
-// cpuProfileFile 是 V8 `.cpuprofile` 的结构子集（只取热点解析需要的字段）。
+// cpuProfileFile 是 V8 `.cpuprofile` 的结构（节点形态见 cpuProfileNodeFile）。
+//
+// Samples / StartTime / EndTime 只有「完整解析」（cpuprofile.go）会用到，但它们必须
+// 和节点一起反序列化：profile 是一次性 JSON 解析，分两次读同一段字节纯属浪费。
 type cpuProfileFile struct {
-	Nodes []struct {
-		ID        int `json:"id"`
-		HitCount  int `json:"hitCount"`
-		CallFrame struct {
-			FunctionName string `json:"functionName"`
-			URL          string `json:"url"`
-			LineNumber   int    `json:"lineNumber"`
-		} `json:"callFrame"`
-	} `json:"nodes"`
+	Nodes      []cpuProfileNodeFile `json:"nodes"`
+	Samples    []int                `json:"samples"`
+	TimeDeltas []int64              `json:"timeDeltas"`
+	StartTime  float64              `json:"startTime"`
+	EndTime    float64              `json:"endTime"`
 }
 
 // cpuProfileInternalNames 是 V8 内部/非业务节点的函数名，解析时过滤掉。

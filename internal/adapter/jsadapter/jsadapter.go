@@ -5,7 +5,7 @@
 //	工程发现：package.json / tsconfig.json / 锁文件 → 语言、包管理器、入口文件、依赖规模
 //	依赖安装：node_modules 缺失时按锁文件走 npm ci / pnpm / yarn（计入构建超时）
 //	构建：TS 走 scripts.build 或 tsc；纯 JS 直接运行；可选 esbuild bundle/minify
-//	运行：node [V8 flags] <entry>，V8 参数同时写入 NODE_OPTIONS 供 cluster 子进程继承
+//	运行：node [V8 flags] <entry>，V8 参数全量进命令行，NODE_OPTIONS 只带 Node 白名单内的子集（见 run.go v8Flag）
 //	指标：目标程序 stdout 输出结构化 JSON（cpu_seconds / memory_bytes / throughput…）；
 //	      未输出 JSON 时回退到 Adapter 侧实测 wall_ms（保证非侵入式程序也可观测）
 //	Profile：node --cpu-prof 产出 .cpuprofile，解析 hitCount 得到热点函数

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"rsi-platform/internal/adapter"
@@ -200,7 +201,13 @@ func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
 
 		ev := model.NewEvaluation(taskID, ec.Candidate.ID)
 		ev.EvaluationStatus = ec.Evaluation.Classification
-		ev.CorrectnessResult = map[string]interface{}{"passed": ec.Evaluation.Correctness}
+		// correctness_result 必须带上 reason：只有 {"passed": false} 时，UI 上除了
+		// 「候选无效」再也看不到任何信息，排查只能靠人工复跑（真实事故的定位成本就在这里）。
+		correctness := map[string]interface{}{"passed": ec.Evaluation.Correctness}
+		if reason := strings.TrimSpace(ec.Evaluation.Reason); reason != "" {
+			correctness["reason"] = reason
+		}
+		ev.CorrectnessResult = correctness
 		ev.PerformanceResult = metricsToAny(ec.Evaluation.Metrics)
 		ev.ParetoStatus = ec.Evaluation.Classification
 		if err := p.repo.Create(ev); err != nil {
@@ -385,6 +392,7 @@ func (p *Persister) loadCandidates(taskID string) []Candidate {
 				dto.Classification = ev.EvaluationStatus
 				dto.Metrics = metricsFromAny(ev.PerformanceResult)
 				dto.Correctness = boolFromAny(ev.CorrectnessResult["passed"])
+				dto.Reason, _ = ev.CorrectnessResult["reason"].(string)
 				break // 取最新一条评价
 			}
 		}

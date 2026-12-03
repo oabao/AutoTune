@@ -100,7 +100,7 @@ func TestRealDocker_SourceWorktreeVisibleInContainer(t *testing.T) {
 		t.Fatalf("worktree 缺少 Cargo.toml（这正是 could not find Cargo.toml 的成因）: %v", err)
 	}
 
-	wtCtx := cloneContext(actx, root)
+	wtCtx := cloneContext(actx, root, false) // rust-demo 的 file 相对 WorkDir，布局保持原结构
 	a := rustadapter.New()
 	res, err := a.Build(&wtCtx)
 	if err != nil || res == nil || res.Status != adapter.StatusSuccess {

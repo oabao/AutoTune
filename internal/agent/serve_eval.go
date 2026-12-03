@@ -109,6 +109,43 @@ func (r *Runner) evaluateCandidate(actx *adapter.Context, jobID string, mode ben
 	return candidateEval{result: res}
 }
 
+// evaluateSourceCandidate 评价一个**源码候选**（worktree 副本上改过源码的候选）。
+//
+// 与 evaluateCandidate 的两点差异，都来自「worktree 是宿主本地副本」这个事实：
+//
+//  1. **必须与参数候选同口径**：serve 模式下走 optimizer.ServeEvaluator。
+//     否则源码候选拿到的是程序自报的 latency_ms，而基线是压测客户端产出的
+//     latency_p99_ms —— 名字对不上，evaluator 的回归判定（cand > base*1.3）整段跳过，
+//     一个明显变慢的候选会被判 VALID。源码优化出来的成果无法被证明，等于白跑。
+//
+//  2. **绝不走分布式分发**：worktree 只存在于宿主磁盘，远端 worker 上没有这个目录。
+//     分发过去只会得到「入口文件不存在」的二次失败，看起来像候选的问题、
+//     实际是接线问题。因此这里刻意不复用 runCandidate 的分发分支。
+func (r *Runner) evaluateSourceCandidate(actx *adapter.Context, jobID string, mode benchmark.EvalMode) candidateEval {
+	if mode == benchmark.EvalModeServe && r.serveRunner != nil {
+		out := r.serveEvaluation(actx)
+		switch {
+		case out.Err != nil:
+			return candidateEval{
+				skipReason: fmt.Sprintf("serve 评测无法执行（跳过源码候选，不是任务失败）：%v", out.Err),
+				notes:      out.Notes,
+			}
+		case out.InsufficientErr != nil:
+			return candidateEval{
+				skipReason: fmt.Sprintf("serve 采样数据不可比（跳过源码候选，不是任务失败；已执行 %d 个窗口）：%v",
+					out.Windows, out.InsufficientErr),
+				notes: out.Notes,
+			}
+		}
+		return candidateEval{result: out.Result, notes: out.Notes}
+	}
+	res, err := r.runExperiment(actx, jobID)
+	if err != nil {
+		return candidateEval{skipReason: fmt.Sprintf("实验执行失败（跳过源码候选）：%v", err)}
+	}
+	return candidateEval{result: res}
+}
+
 // serveEvaluation 调用统一的 serve 执行器（生命周期不在这里，见文件头）。
 func (r *Runner) serveEvaluation(actx *adapter.Context) optimizer.ServeOutcome {
 	ev := optimizer.ServeEvaluator{

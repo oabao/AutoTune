@@ -369,12 +369,18 @@ func TestShellQuoteAndMultiFlagNodeOptions(t *testing.T) {
 		t.Errorf("空串应引用为 ''，实际 %s", got)
 	}
 
+	// 用两个都在 Node 白名单内的 flag 来构造「多 flag 的 NODE_OPTIONS」。
+	//
+	// ★ 这里原本用的是 --gc-interval：那条断言等于把 bug 写进了测试
+	//   （NODE_OPTIONS 里带 --gc-interval 会让 node 直接 exit 9）。
+	//   现在改为 max-old-space + max-semi-space（白名单内），
+	//   「被拒 flag 不得进 NODE_OPTIONS」由 TestNodeOptionsContainsOnlyInheritableFlags 专门守住。
 	ctx := &adapter.Context{Configuration: map[string]interface{}{
-		paramMaxOldSpaceSize: 2048,
-		paramGCInterval:      1000,
+		paramMaxOldSpaceSize:  2048,
+		paramMaxSemiSpaceSize: 4,
 	}}
 	opts := v8SettingsOf(ctx).nodeOptions()
-	if opts != "--max-old-space-size=2048 --gc-interval=1000" {
+	if opts != "--max-old-space-size=2048 --max-semi-space-size=4" {
 		t.Errorf("NODE_OPTIONS 拼接错误: %q", opts)
 	}
 	env := runtimeEnv(ctx, v8SettingsOf(ctx))

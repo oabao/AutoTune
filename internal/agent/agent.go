@@ -15,10 +15,12 @@ package agent
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -284,7 +286,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 
 	// 4. Hypothesis：把 Finding 转化为可验证假设（D02 §5.2.3）。
 	r.emit("hypothesis", "status", "ANALYZING", 0, "AI 形成优化假设…")
-	hyps, err := r.hypothesize(ctx, goal, findings)
+	hyps, err := r.hypothesize(ctx, goal, space, findings)
 	if err != nil {
 		return nil, fmt.Errorf("Hypothesis 生成失败: %w", err)
 	}
@@ -374,7 +376,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			ev := optimizer.Evaluate(run.result, baseline, goal)
 			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
 			r.emit("evaluator", "evaluation", "EVALUATING", round,
-				fmt.Sprintf("候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+				evaluationSummary("候选 "+shortID(c.ID), ev))
 			// 资源指标不可得导致的 INFEASIBLE 必须单独说清（F-补4 第 2 条）：
 			// 否则用户只会看到「候选不满足约束」，误以为是被测程序的问题。
 			if msg := coverage.Observe("候选 "+shortID(c.ID)+" ", run.result, goal, ev.Classification); msg != "" {
@@ -396,7 +398,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	}
 
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。
-	if err := r.runSourceOptimization(ctx, goal, baseline, actx, cm, &evals); err != nil {
+	if err := r.runSourceOptimization(ctx, goal, baseline, actx, cm, &evals, mode); err != nil {
 		r.emit("optimizer", "status", "OPTIMIZING", 0, "源码优化跳过: "+err.Error())
 	}
 
@@ -575,7 +577,14 @@ const hypothesisSystem = `你是 RSI 平台的 Hypothesis Agent，负责把性�
 const optimizerSystem = `你是 RSI 平台的 Optimizer Agent，负责生成参数候选配置。必须说明修改原因、预期影响、风险与验证方法；不得把候选直接视为有效优化。
 只输出一个 JSON 对象，不要输出其它文字。格式：
 {"candidates":[{"config":{参数名:值},"rationale":"原因","expected_impact":"预期影响","risk":"风险","verification":"验证方法"}]}
-config 只能使用给定参数名，值必须是合法类型且在范围内。`
+config 只能使用给定参数名，值必须是合法类型且在范围内。
+
+关于「调哪些参数」：
+- 你**可以只为其中一部分参数指定取值**；未指定的参数保持程序当前值（即列表里的默认值）。
+- 不要为了填满而给参数随便取值。只调你有依据认为会影响目标的参数，其余留空。
+- 每个参数都附带了说明、默认值、风险等级与可变性，请据此判断它是否值得调整、以及调到什么量级。
+- 判断依据请写进 rationale：为什么选这个参数、为什么是这个值（引用证据或参数说明），
+  以及为什么其它参数不需要动。平台只用 rationale 做归档，不会据此限制你。`
 
 const sourceOptimizerSystem = `你是 RSI 平台的 Optimizer Agent（源码优化）。基于当前源码与性能基线，生成一个函数级的源码优化 Patch。
 只输出一个 JSON 对象，不要输出其它文字。格式：
@@ -616,13 +625,15 @@ func (r *Runner) analyze(ctx context.Context, goal *optimizer.Goal, baseline map
 	return out.Findings, nil
 }
 
-func (r *Runner) hypothesize(ctx context.Context, goal *optimizer.Goal, findings []finding) ([]hypothesis, error) {
+func (r *Runner) hypothesize(ctx context.Context, goal *optimizer.Goal, space *optimizer.SearchSpace, findings []finding) ([]hypothesis, error) {
 	c := r.clientFor(llm.RoleHypothesis)
 	if c == nil {
 		return nil, fmt.Errorf("hypothesis 角色未配置模型")
 	}
-	user := fmt.Sprintf("优化目标：最小化 %s。\n瓶颈发现：%s\n请提出 2~4 条可验证的优化假设。",
-		strings.Join(goal.Minimize, "、"), formatFindings(findings))
+	// 参数清单也必须给到假设阶段：findings 里会提到参数名，但只有清单能告诉模型该参数的
+	// 默认值与合法范围。缺了它，假设里的「调到 32~64」这类数字只能靠猜。
+	user := fmt.Sprintf("优化目标：最小化 %s。\n瓶颈发现：%s\n可调参数：%s\n请提出 2~4 条可验证的优化假设。",
+		strings.Join(goal.Minimize, "、"), formatFindings(findings), formatSpace(space))
 	var out hypothesesResult
 	if err := c.CompleteJSON(ctx, hypothesisSystem, user, &out); err != nil {
 		return nil, err
@@ -682,10 +693,15 @@ func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseli
 
 // runSourceOptimization 执行 L3 源码优化（D02 §7.2「源码级优化 = LLM Hypothesis + Patch Search」）。
 //
-// 流程：读源码 → 创建独立 worktree → 定位热点 → optimizer_source 生成函数 Patch →
-// 在 worktree 副本上应用/构建/正确性验证/Benchmark → 评价。
+// 流程：读源码 → 创建独立 worktree → **采集性能证据** → 委托编码 agent 自主诊断并改码
+// （无 agent 时回退 optimizer_source 生成函数 Patch）→ 在 worktree 副本上构建/正确性验证/
+// Benchmark → 评价。
 // 所有写操作都在 worktree 副本上（D03 §6.2 Step 2「创建独立 Worktree」），原文件只读、不污染。
-func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate) error {
+//
+// mode 必须传进来：源码候选和参数候选必须用**同一套打分口径**。serve 模式下若源码候选
+// 仍走 once 自测量，它的指标名（latency_ms / memory_bytes）与基线（latency_p99_ms 等）
+// 完全对不上，evaluator 的回归判定会整段跳过 —— 一个明显变慢的源码候选会被判 VALID。
+func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode) error {
 	sa, ok := r.adapter.(adapter.SourceOptimizationAdapter)
 	if !ok {
 		return fmt.Errorf("adapter 不支持源码优化")
@@ -710,30 +726,34 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	}
 
 	// 创建独立 worktree：后续热点定位/应用 Patch/构建/测试/Benchmark 均在副本上，原文件只读。
-	// baseDir 决定 worktree 建在哪里：容器执行时必须落在宿主 workDir 之下，否则容器内看不到源码。
-	root, cleanup, err := sourceutil.CreateWorktreeIn(actx.WorkDir, file, worktreeBaseDir(actx))
-	if err != nil {
-		return fmt.Errorf("创建 worktree 失败: %w", err)
+	root, cleanup, wtCtx, werr := r.createSourceWorktree(actx, parse.Data, file)
+	if werr != nil {
+		return werr
 	}
 	defer cleanup()
-	wtCtx := cloneContext(actx, root)
 
-	var hotspots []string
-	if h, herr := sa.LocateHotspots(&wtCtx); herr == nil && h.Status == adapter.StatusSuccess {
-		hotspots, _ = h.Data["hotspots"].([]string)
-	}
-	if len(hotspots) == 0 {
-		hotspots = []string{"parallelSum"}
-	}
+	// 采集性能证据。这里**不再是「拿一个热点函数名」**：证据包括调用树、按位置归因、
+	// 在算/在等的拆分与原始样本，落盘成 agent 可以直接读的文件。
+	//
+	// 关键设计：绝不在这里塞入任何方向性结论。热点的选择、问题的判断全部交给 agent，
+	// 平台只负责「把客观观测值放到它手边」。历史上的实现把 parallelSum 这类具体函数名
+	// 硬编码进来，对别的语言/别的程序是纯粹的错误信息，同时把 agent 限制在「只改那一个
+	// 函数」的框里 —— 那是在限制模型，不是在帮它。
+	evidence := r.collectSourceEvidence(sa, &wtCtx, root)
+	hotspots := evidence.Hotspots
 
-	r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf("进入源码优化阶段（热点：%s，worktree 隔离执行）", strings.Join(hotspots, ", ")))
+	r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf(
+		"进入源码优化阶段（worktree 隔离执行；%s）", evidence.describe()))
 
 	// 编码环节：优先委托本地 coding agent 在 worktree 副本上自主改码；
 	// 无 agent 时回退「直接调 DeepSeek 生成函数级 patch + 平台 ApplyPatch」。
-	patchFn := strings.Join(hotspots, ",")
+	//
+	// candidateLabel 是候选标签（写进配置与事件），不再复用「热点函数名拼接」：
+	// 热点可能为空（profile 没命中业务代码），拼出来会是空串，候选名变成 "source-"。
+	candidateLabel := ""
 	var agentSummary, sourceDiff string
 	if r.codingAgent != nil {
-		task := buildSourceTask(goal, baseline, hotspots, model, file)
+		task := buildSourceTask(goal, baseline, evidence, model, file)
 		r.emit("optimizer", "status", "OPTIMIZING", 0, "委托本地 coding agent 在 worktree 副本上自主优化源码…")
 		summary, err := r.codingAgent.OptimizeSource(ctx, root, task)
 		if err != nil {
@@ -745,16 +765,24 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		if newBytes, err := os.ReadFile(filepath.Join(root, file)); err == nil {
 			sourceDiff = diffSource(src, string(newBytes), file)
 		}
+		candidateLabel = "coding-agent"
 	} else {
-		patch, err := r.proposeSource(ctx, goal, baseline, src, model, hotspots, *evals)
-		if err != nil {
-			return err
+		// 无编码 agent 的回退路径只支持「函数级 Patch」，因此必须先有热点函数名。
+		// 拿不到热点就**明确报错**，不猜：以前这里会硬编码一个具体函数名兜底，
+		// 对非该程序的工程是把 agent 指向一个不存在的函数，比失败更糟。
+		if len(hotspots) == 0 {
+			return fmt.Errorf("未定位到热点函数，无法生成函数级源码 Patch：profile 未命中目标程序自身的代码。" +
+				"请确认程序能以 bench 模式正常跑完；若需要「读源码自行定位」的能力，请启用编码 agent 模式")
+		}
+		patch, perr := r.proposeSource(ctx, goal, baseline, src, model, hotspots, *evals)
+		if perr != nil {
+			return perr
 		}
 		r.emit("optimizer", "hypothesis", "OPTIMIZING", 0, fmt.Sprintf("生成源码 Patch：%s（%s）", patch.Function, patch.Rationale))
-		if _, err := sa.ApplyPatch(&wtCtx, map[string]interface{}{"function": patch.Function, "code": patch.Code}); err != nil {
-			return fmt.Errorf("应用 Patch 失败: %w", err)
+		if _, aerr := sa.ApplyPatch(&wtCtx, map[string]interface{}{"function": patch.Function, "code": patch.Code}); aerr != nil {
+			return fmt.Errorf("应用 Patch 失败: %w", aerr)
 		}
-		patchFn = patch.Function
+		candidateLabel = patch.Function
 	}
 
 	buildRes, err := sa.Build(&wtCtx)
@@ -777,12 +805,15 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		return fmt.Errorf("正确性验证失败: %s", resultError(res, err))
 	}
 
-	res, err := r.runExperiment(&wtCtx, "source-"+patchFn)
-	if err != nil {
-		return fmt.Errorf("Benchmark 失败: %w", err)
+	// 源码候选评价与参数候选同口径（serve 模式走 ServeEvaluator），但不走分布式分发：
+	// worktree 只存在于宿主，远端 worker 上没有它，分发过去必然「入口文件不存在」。
+	run := r.evaluateSourceCandidate(&wtCtx, "source-"+candidateLabel, mode)
+	if run.result == nil {
+		return fmt.Errorf("源码候选未计入打分：%s", run.skipReason)
 	}
+	r.emitNotes(0, "源码候选", run.notes)
 
-	cfg := map[string]interface{}{"source_patch": patchFn, "rationale": "源码优化候选"}
+	cfg := map[string]interface{}{"source_patch": candidateLabel, "rationale": "源码优化候选"}
 	if sourceDiff != "" {
 		cfg["source_diff"] = sourceDiff
 	}
@@ -792,38 +823,76 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	c := cm.Add(cfg, "")
 	// 归档构建制品/日志/源码 patch（D03 §6.2 Step 10 归档和清理）。
 	r.archiveBuildArtifacts(c.ID, br, sourceDiff)
-	ev := optimizer.Evaluate(res, baseline, goal)
-	*evals = append(*evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
+	evaluation := optimizer.Evaluate(run.result, baseline, goal)
+	*evals = append(*evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: evaluation})
 	r.emit("evaluator", "evaluation", "EVALUATING", 0,
-		fmt.Sprintf("源码候选 %s → %s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
+		evaluationSummary("源码候选 "+shortID(c.ID), evaluation))
 	return nil
 }
 
-// buildSourceTask 生成给本地 coding agent 的明确优化任务。
-func buildSourceTask(goal *optimizer.Goal, baseline map[string]float64, hotspots []string, model *sourceutil.ProgramModel, file string) string {
-	var deps []string
-	if model != nil {
-		for _, d := range model.Dependencies {
-			deps = append(deps, d.Name)
-		}
+// createSourceWorktree 在 worktree 副本上重建目标程序，返回副本根与指向副本的上下文。
+//
+// # 为什么不能直接用 actx.WorkDir 当基目录（真实事故）
+//
+// 适配器的 ParseSource 返回的 file 是**相对于它自己的工程根**表达的。对 js-demo 来说，
+// 工程根是 <repo>/examples/js-demo（BuildSpec.SourceDir 非空），file 是 "index.js"；
+// 而旧实现拿 actx.WorkDir（= <repo>）去拼，拼出 <repo>/index.js —— 文件不存在：
+//
+//	源码优化跳过: 创建 worktree 失败: 源文件不存在: <repo>/index.js
+//
+// 这个 bug 长期没暴露，是因为其余 demo 的 SourceDir 为空，两个基目录恰好重合。
+// 修法不是「在 agent 里写死 ContractWorkDir」——那样反而会打断那些 file 相对 WorkDir
+// 表达的适配器（go/cpp/java/py/rust 都是如此）；正确做法是让适配器**自己声明**工程根
+// （Data["root"]，见 adapter.SourceOptimizationAdapter 的契约），调用方按声明拼路径。
+//
+// # worktree 的布局
+//
+//   - 适配器声明了 root（工程根 ≠ WorkDir）：以工程根为基目录复制，副本的**根就是工程根**，
+//     因此副本上下文的 Build.SourceDir 必须清空，否则 ContractWorkDir 会再拼一层
+//     examples/js-demo，指向一个不存在的目录；
+//   - 未声明 root：行为与历史完全一致（基目录 = WorkDir，保留 SourceDir，副本沿用原结构），
+//     零回归。
+func (r *Runner) createSourceWorktree(actx *adapter.Context, parseData map[string]interface{}, file string) (string, func(), adapter.Context, error) {
+	base, flat, err := sourceProjectRoot(actx, parseData)
+	if err != nil {
+		return "", nil, adapter.Context{}, fmt.Errorf("创建 worktree 失败: %w", err)
 	}
-	return fmt.Sprintf(`你是资深性能优化工程师。请优化目标程序的源码，降低性能指标。
+	// baseDir 决定 worktree 建在哪里：容器执行时必须落在宿主 workDir 之下，否则容器内看不到源码。
+	root, cleanup, werr := sourceutil.CreateWorktreeIn(base, file, worktreeBaseDir(actx))
+	if werr != nil {
+		return "", nil, adapter.Context{}, fmt.Errorf("创建 worktree 失败: %w", werr)
+	}
+	wtCtx := cloneContext(actx, root, flat)
+	return root, cleanup, wtCtx, nil
+}
 
-优化目标：最小化 %s
-基线指标：%s
-热点函数：%s
-目标源码文件：%s
-依赖：%s
-
-要求：
-1. 只修改目标源码文件（必要时可增删 import/依赖），不要改动无关代码。
-2. 优先优化热点函数，可采用算法改进（闭式解、更优数据结构）、减少内存分配、并发优化等手段。
-3. 保持函数签名与对外语义不变，确保功能正确。
-4. 修改后运行编译/语法检查和正确性验证，确保不破坏功能。
-5. 完成后用简洁中文说明：改了什么、为什么更快、验证结果（命令与退出码）。
-
-请开始优化。`,
-		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), strings.Join(hotspots, ", "), file, strings.Join(deps, ", "))
+// sourceProjectRoot 解析「适配器眼里的工程根」，返回（基目录绝对路径, 是否压平布局）。
+//
+// 压平（flat）= 工程根与 WorkDir 不同 ⇒ 副本根就是工程根 ⇒ 副本上下文必须清空 SourceDir。
+func sourceProjectRoot(actx *adapter.Context, parseData map[string]interface{}) (string, bool, error) {
+	workDir := ""
+	if actx != nil {
+		workDir = strings.TrimSpace(actx.WorkDir)
+	}
+	if workDir == "" {
+		return "", false, fmt.Errorf("work_dir 为空，无法定位工程根")
+	}
+	raw, _ := parseData["root"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "." {
+		// 适配器未声明工程根（或工程根就是 WorkDir）：沿用历史行为。
+		return workDir, false, nil
+	}
+	// 越界与绝对路径一律拒绝：root 由适配器给出，一旦是 "../../etc" 这类值，
+	// worktree 就会复制到工程之外 —— 宁可失败也不做越界 IO。
+	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "..") {
+		return "", false, fmt.Errorf("适配器声明的工程根非法（必须是 work_dir 之下的相对路径）: %q", raw)
+	}
+	abs := filepath.Join(workDir, filepath.FromSlash(raw))
+	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
+		return "", false, fmt.Errorf("适配器声明的工程根不存在或不是目录: %s", abs)
+	}
+	return abs, true, nil
 }
 
 // truncate 截断过长的文本（用于事件展示），按 rune 边界截断，避免切在多字节 UTF-8 字符中间。
@@ -952,9 +1021,15 @@ func worktreeBaseDir(actx *adapter.Context) string {
 // 因此 worktree 副本不会被当成新的候选源码文件而污染发现/解析结果。
 var worktreeDirName = filepath.Join(".rsi", "worktrees")
 
-// cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根，Configuration 深拷贝。
+// cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根，Configuration 与 Build 深拷贝。
 // 用于源码优化的隔离执行：在 worktree 副本上操作，不污染原上下文。
-func cloneContext(actx *adapter.Context, workDir string) adapter.Context {
+//
+// clearSourceDir 为 true 时把 Build.SourceDir 清空：worktree 是「以工程根为基目录」复制的，
+// 副本根就是工程根，再拼一次 SourceDir 会指向不存在的目录（真实事故，见 createSourceWorktree）。
+//
+// Build 必须深拷贝：`wt := *actx` 只复制了 *BuildSpec 指针，直接改 wt.Build.SourceDir
+// 会把原任务上下文的 SourceDir 一起改掉 —— 那会让影子副本反过来污染真实任务。
+func cloneContext(actx *adapter.Context, workDir string, clearSourceDir bool) adapter.Context {
 	wt := *actx
 	wt.WorkDir = workDir
 	if actx.Configuration != nil {
@@ -963,6 +1038,13 @@ func cloneContext(actx *adapter.Context, workDir string) adapter.Context {
 			cfg[k] = v
 		}
 		wt.Configuration = cfg
+	}
+	if actx.Build != nil {
+		build := *actx.Build
+		if clearSourceDir {
+			build.SourceDir = ""
+		}
+		wt.Build = &build
 	}
 	return wt
 }
@@ -1024,6 +1106,25 @@ func (r *Runner) ruleFallback(space *optimizer.SearchSpace, n int) []map[string]
 
 // ---- 格式化助手 ----
 
+// evaluationSummary 生成候选评价的一行事件文案。
+//
+// 非 VALID 分类**必须带原因**：只写「候选 x → INVALID（(无指标)）」等于把唯一可排查的
+// 线索丢掉。真实事故里，就是因为事件流没带原因，「平台把 Node 不认的 flag 注进
+// NODE_OPTIONS 导致进程 exit 9」被误读成「模型生成的候选质量差」，
+// 白烧了两轮实验预算才靠人工复跑定位。
+func evaluationSummary(subject string, ev *optimizer.Evaluation) string {
+	if ev == nil {
+		return subject + " → 无评价结果"
+	}
+	line := fmt.Sprintf("%s → %s（%s）", subject, ev.Classification, formatMetrics(ev.Metrics))
+	if reason := strings.TrimSpace(ev.Reason); reason != "" {
+		// 原因可能来自子进程 stderr（多行、带缩进）。事件是「一行消息」的展示位，
+		// 换行会把一条事件拆成好几条读起来像噪声，因此压成空格；原文仍完整落库。
+		line += "；原因：" + strings.Join(strings.Fields(reason), " ")
+	}
+	return line
+}
+
 func formatMetrics(m map[string]float64) string {
 	if len(m) == 0 {
 		return "(无指标)"
@@ -1040,19 +1141,109 @@ func formatMetrics(m map[string]float64) string {
 	return strings.Join(parts, ", ")
 }
 
+// formatSpace 把搜索空间渲染成「模型能据此做判断」的参数清单。
+//
+// # 渲染原则：写参数是什么，不写平台希望它怎么调
+//
+// 这段文本是模型决定「调哪些参数、调成什么值」的唯一依据。因此它必须回答模型真正会问的
+// 四个问题，而不只是「取值范围是多少」：
+//
+//	类型与范围   —— 合法值域（不合法会被 coerceParam 修正，白花一次实验）
+//	默认值       —— 不动它时程序在什么状态（这决定了「调它意味着偏离什么」）
+//	风险/可变性  —— 改了要不要重启、代价多大（static 参数改错影响面更大）
+//	说明         —— 它到底是什么（没有说明时，模型只能靠参数名猜）
+//
+// 这里**刻意不写**任何「建议调整范围 / 推荐梯度 / 优先调哪些」。哪些参数值得动是模型的
+// 判断（RSI 的本质），平台一旦给了梯度就是在替它做主，也就不再是「按证据归因」了。
+//
+// 每行一个参数（而不是逗号连成一行）：16 个参数连成一行时，模型对中段参数的注意力会
+// 明显下降，而「说明」等信息恰恰在行尾。
 func formatSpace(space *optimizer.SearchSpace) string {
-	parts := make([]string, 0, len(space.Parameters))
-	for _, p := range space.Parameters {
-		switch p.Type {
-		case "enum":
-			parts = append(parts, fmt.Sprintf("%s(enum:%s)", p.Name, strings.Join(p.Enum, "/")))
-		case "integer", "float":
-			parts = append(parts, fmt.Sprintf("%s(%s:%v~%v)", p.Name, p.Type, p.Min, p.Max))
-		default:
-			parts = append(parts, fmt.Sprintf("%s(%s)", p.Name, p.Type))
-		}
+	if space == nil || len(space.Parameters) == 0 {
+		return "（无）"
 	}
-	return strings.Join(parts, ", ")
+	lines := make([]string, 0, len(space.Parameters))
+	for _, p := range space.Parameters {
+		lines = append(lines, "- "+formatParameterLine(p))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// formatParamNumber 渲染参数边界值。
+//
+// 为什么不用 %v 直接打印 float64：整数边界会变成科学计数法（1e+07），
+// 而参数边界几乎全是整数（0~10000000）。模型读到 1e+07 还要自己换算，
+// 换算错了就会给出「超出范围」的值，白花一次实验。
+func formatParamNumber(v float64) string {
+	if v == math.Trunc(v) && math.Abs(v) < 1e15 {
+		return strconv.FormatInt(int64(v), 10)
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+// formatParamValue 渲染默认值/枚举值。
+//
+// 空串必须显示成 ""，不能渲染成空：`ts_target` 的枚举里 "" 是**有含义的取值**
+// （「留空使用 tsconfig.json」），渲染成空会变成 `enum: /ES5/...`、`默认=`，
+// 模型会以为这是数据缺失，从而误判该参数不可用。
+func formatParamValue(v interface{}) string {
+	if s, ok := v.(string); ok {
+		if s == "" {
+			return `""`
+		}
+		return s
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+// formatEnumValues 逐个渲染枚举值（空串同样显示为 ""）。
+func formatEnumValues(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		out = append(out, formatParamValue(v))
+	}
+	return out
+}
+
+// formatParameterLine 渲染单个参数的一行描述（详见 formatSpace 的渲染原则）。
+func formatParameterLine(p optimizer.Parameter) string {
+	// 1. 名称与值域
+	head := p.Name
+	switch p.Type {
+	case "enum":
+		head += fmt.Sprintf("(enum: %s)", strings.Join(formatEnumValues(p.Enum), "/"))
+	case "integer", "float":
+		head += fmt.Sprintf("(%s: %s~%s)", p.Type, formatParamNumber(p.Min), formatParamNumber(p.Max))
+	default:
+		head += "(" + p.Type + ")"
+	}
+
+	// 2. 属性（默认值 / 风险 / 可变性 / 作用域），只输出适配器真的声明了的项。
+	//    用 nil 判断而不是「零值判断」：boolean 参数的默认值 false 是**有效信息**，
+	//    按零值过滤会把「默认关闭」这个关键事实吞掉。
+	var attrs []string
+	if p.Default != nil {
+		attrs = append(attrs, "默认="+formatParamValue(p.Default))
+	}
+	if p.Risk != "" {
+		attrs = append(attrs, "risk="+p.Risk)
+	}
+	if p.Mutability != "" {
+		attrs = append(attrs, "mutability="+p.Mutability)
+	}
+	if p.Scope != "" {
+		attrs = append(attrs, "scope="+p.Scope)
+	}
+	if len(attrs) > 0 {
+		head += ", " + strings.Join(attrs, ", ")
+	}
+
+	// 3. 说明。没有说明时不能留下孤零零的 " — " 尾巴（那会让模型以为说明缺失是「空描述」，
+	//    也会让整段文本变得难读）。
+	if desc := strings.TrimSpace(p.Description); desc != "" {
+		return head + " — " + desc
+	}
+	return head
 }
 
 func formatFindings(fs []finding) string {
