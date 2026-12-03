@@ -196,6 +196,21 @@ type serveRunPlan struct {
 	actx *adapter.Context
 	// target 是客户端可达的被测服务地址。
 	target adapter.LoadTarget
+	// probeTarget 是**平台侧**正确性探针可达的地址。
+	//
+	// # 为什么需要两个 target（T05 真机验证发现的 P0 缺口）
+	//
+	// 探针（checkServeProbe）由平台在自己的进程里用 http.Client 发起，平台主机**不在**
+	// 任务网络里；而 client=docker 时 ResolveLoadTarget 给出的是 `http://<容器名>:<port>`
+	// （docker 内置 DNS 只对同网络容器有效）。真机实测（T05，OrbStack/arm64）：
+	// 宿主按容器名请求得到 `upstream connect failed: failed to resolve the address`
+	// ⇒ 正确性前检必然失败 ⇒ **一个采样窗口都不会跑**，整个 serve+client 隔离场景作废。
+	//
+	// 修法取最小面：C10-1 保证 serve 容器一定把端口发布到 127.0.0.1:<HostPort>，
+	// 而那是同一个容器同一个进程，因此探针改走「客户端在宿主」时的那个地址即可；
+	// 压测窗口仍走 target（客户端口径）。两者语义等价、互不干扰，且不需要在客户端
+	// 容器里起第二个执行器。
+	probeTarget adapter.LoadTarget
 	// probePath 是正确性探针路径（已归一为 / 开头）。
 	probePath string
 	// workDir 是客户端可见的工程目录。
@@ -320,7 +335,7 @@ func (e *Engine) RunServe(ctx context.Context, a adapter.Adapter, actx *adapter.
 	summary.Degraded = append(summary.Degraded, isolationWarnings(actx)...)
 
 	// 前置正确性检查（Part B5：两次探针 + 字节确定性 + VerifyProbe）。
-	pre := checkServeProbe(ctx, plan.driver, actx, plan.target, plan.probePath)
+	pre := checkServeProbe(ctx, plan.driver, actx, plan.probeTarget, plan.probePath)
 	if !pre.Passed {
 		summary.Correctness = pre
 		summary.Benchmark.Correctness = pre
@@ -366,7 +381,7 @@ func (e *Engine) RunServe(ctx context.Context, a adapter.Adapter, actx *adapter.
 	}
 
 	// 后置正确性复查（防「压测把服务压坏」：采样结束后实例必须仍能给出确定性响应）。
-	post := checkServeProbe(ctx, plan.driver, actx, plan.target, plan.probePath)
+	post := checkServeProbe(ctx, plan.driver, actx, plan.probeTarget, plan.probePath)
 	if !post.Passed {
 		summary.Correctness = post
 		summary.Benchmark.Correctness = post
@@ -400,6 +415,22 @@ func newServeRunPlan(driver adapter.LoadDriver, actx *adapter.Context, h *adapte
 		return nil, fmt.Errorf("serve 评测拒绝执行：%w", err)
 	}
 
+	// 平台侧探针的地址（见 serveRunPlan.probeTarget 的长注释）。
+	probeTarget := target
+	if target.Mode == adapter.LoadTargetModeDockerNetwork {
+		if h != nil && h.Container != nil && h.Container.HostPort > 0 {
+			probeTarget = adapter.LoadTarget{
+				BaseURL: fmt.Sprintf("http://127.0.0.1:%d", h.Container.HostPort),
+				Host:    "127.0.0.1",
+				Port:    h.Container.HostPort,
+				Mode:    adapter.LoadTargetModeLocalLoopback,
+			}
+		}
+		// HostPort 为 0 时不改写：这种情况只可能出现在假执行器/自定义 ServeHandle 的
+		// 单测里（真机由 C10-1 保证端口发布）。此时保持原 target，让"探针打容器名"
+		// 的失败如实暴露，而不是被这里静默改成另一个地址掩盖过去。
+	}
+
 	workDir := strings.TrimSpace(spec.Load.WorkDir)
 	if workDir == "" && actx != nil {
 		workDir = strings.TrimSpace(actx.WorkDir)
@@ -409,6 +440,7 @@ func newServeRunPlan(driver adapter.LoadDriver, actx *adapter.Context, h *adapte
 		driver:        driver,
 		actx:          actx,
 		target:        target,
+		probeTarget:   probeTarget,
 		probePath:     probePath,
 		workDir:       workDir,
 		networkName:   strings.TrimSpace(spec.NetworkName),
@@ -532,12 +564,24 @@ func (e *Engine) sampleServeWindows(ctx context.Context, h *adapter.ServeHandle,
 		out.executed++
 		load, res := runServeWindowPair(ctx, plan.windowRequest(loadPlan, plan.windowSeconds), h, windowDur)
 
+		// serve 死活的检查**每个窗口都做**，而不是只在「窗口失败」时才做。
+		//
+		// # 为什么（T05 真机验证发现的 P0 缺口）
+		//
+		// 压测客户端把「连接被拒」记为请求失败，仍会产出合法协议输出（error_rate=1、
+		// throughput=0）。于是 `windowFailureReason` 认为窗口成功（它只看协议层错误），
+		// 原来的实现只在窗口失败分支里查健康 ⇒ serve 已经死了，3 个窗口却全被记成
+		// 「有效」，最后靠**后置探针**才失败，报告里留下 Rounds=3 与一堆零值指标
+		// （真机实测：容器被 kill 后 summary.Windows=3 且 err=nil）。
+		// 设计 B6 对这个场景的要求是「CheckServeHealth 判 UNHEALTHY → 中止；已完成的
+		// 窗口不可比，不进 Pareto」——那要求的是「每窗口都确认它还活着」，不是「失败才查」。
+		if status, detail, ok := serveHealthProbe(ctx, h); ok && status == adapter.HealthUnhealthy {
+			return out, fmt.Errorf("采样第 %d 个窗口时 serve 已不健康，中止本候选（已完成的窗口不可比，不进 Pareto）：%s", i, detail)
+		}
+
 		if reason := windowFailureReason(load); reason != "" {
 			consecutive++
 			out.degraded = append(out.degraded, fmt.Sprintf("第 %d/%d 个采样窗口失败：%s", i, spec.Rounds, reason))
-			if status, detail, ok := serveHealthStatus(ctx, h); ok && status == adapter.HealthUnhealthy {
-				return out, fmt.Errorf("采样第 %d 个窗口时 serve 已不健康，中止本候选（已完成的窗口不可比，不进 Pareto）：%s", i, detail)
-			}
 			if consecutive >= serveMaxConsecutiveWindowFailures {
 				return out, fmt.Errorf("连续 %d 个采样窗口失败（第 %d 个起），中止本候选：%s", consecutive, i-consecutive+1, reason)
 			}
@@ -578,6 +622,20 @@ func windowFailureReason(load loadWindowOutcome) string {
 	}
 	if msg := strings.TrimSpace(load.report.Error); msg != "" {
 		return "压测客户端自报失败：" + msg
+	}
+	// 全部请求失败的窗口没有任何有效样本，必须算失败窗口。
+	//
+	// # 为什么（T05 真机验证发现的 P0 缺口）
+	//
+	// 目标不可达时压测客户端并不报协议错误：它把每次连接失败记为一次错误请求，最后
+	// 输出一份**完全合法**的报告（requests=N, errors=N, error_rate=1, throughput=0）。
+	// 于是「一个请求都没打通」的窗口被当成有效窗口，`valid` 凑够 3 个后引擎返回 nil
+	// error + 一堆零值指标（真机实测：客户端容器不在任务网络里时 summary.Windows=3、
+	// err=nil、throughput=0）。这正是设计 B6「客户端不可达 → 有效窗口不足 → 跳过候选」
+	// 想拦住的情况，靠 error_rate 当指标是拦不住的（error_rate 只在**部分**失败时才是数据）。
+	if load.report.Requests > 0 && load.report.Errors >= load.report.Requests {
+		return fmt.Sprintf("窗口内 %d 个请求全部失败（error_rate=1），没有任何有效样本",
+			load.report.Requests)
 	}
 	return ""
 }
@@ -778,6 +836,15 @@ func containerHandleOf(h *adapter.ServeHandle) *adapter.ContainerHandle {
 	}
 	return h.Container
 }
+
+// serveHealthProbe 是「serve 是否还活着」的采样入口（**可替换的测试缝**）。
+//
+// 为什么要这层间接：健康判定是「采样中途崩溃」与「矩阵路径与单路径一致」这两条不变量
+// 的唯一判据，而它的真实现绑定执行器（docker inspect / 进程 Signal(0)）。没有缝的话，
+// 这两条不变量只能靠 RSI_REAL_DOCKER 门禁的真机用例守——CI 的常规 go test 里真机用例
+// 是 SKIP，回归可以静默通过（T05 复核实测：禁用每窗口健康检查后，非 docker 测试全绿）。
+// 与同文件既有的 serveResourceSampler 采用同一手法，是既有约定。
+var serveHealthProbe = serveHealthStatus
 
 // serveHealthStatus 探活 serve（返回 ok=false 表示该句柄没有可探的对象）。
 //
@@ -1020,6 +1087,24 @@ func (r *serveCaseRunner) RunCase(ctx context.Context, c LoadCase) (*CaseResult,
 		}
 		r.windows++
 		load, sample := runServeWindowPair(ctx, r.plan.windowRequest(loadPlan, r.plan.windowSeconds), r.h, windowDur)
+
+		// serve 死活的检查必须与单一路径**完全一致**（设计 B6：「连续失败**或** serve 不健康
+		// → 中止」）。原先矩阵路径只有「连续失败」那一半信号：矩阵模式下 serve 崩了，
+		// 压测客户端仍会输出合法协议（error_rate=1），窗口一路「成功」，于是这条链路既不中止
+		// 也不报不健康，失败诊断与单路径分叉——同一个故障在两条路径上给出不同的错误文案，
+		// 排障的人会以为是两个不同的 bug。
+		// 成本：每个窗口一次 docker inspect / 进程存活检查（真机实测 ~34ms），可忽略。
+		if status, detail, ok := serveHealthProbe(ctx, r.h); ok && status == adapter.HealthUnhealthy {
+			// 降级提示里也留一条：RunMatrix 会把「用例失败」汇总成
+			// 「全部 N 个用例均未成功，无法聚合」，那条汇总错误**丢掉了具体原因**。
+			// 不在这里留痕的话，矩阵模式下用户只看得到「用例失败」，看不到
+			// 「serve 在第 2 个窗口后崩了」——正是单路径与矩阵路径诊断不一致的根源。
+			msg := fmt.Sprintf("用例 %q 采样第 %d 个窗口时 serve 已不健康，放弃该用例（已完成的窗口不可比，不进 Pareto）：%s",
+				caseDisplayName(c), i+1, detail)
+			r.degraded = appendDegraded(r.degraded, msg)
+			return nil, errors.New(msg)
+		}
+
 		if reason := windowFailureReason(load); reason != "" {
 			consecutive++
 			r.degraded = append(r.degraded, fmt.Sprintf("用例 %q 第 %d/%d 个采样窗口失败：%s", caseDisplayName(c), i+1, r.rounds, reason))
