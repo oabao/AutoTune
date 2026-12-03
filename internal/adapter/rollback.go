@@ -118,28 +118,42 @@ func (t *RollbackTracker) Reset() {
 	t.mu.Unlock()
 }
 
-// Rollback 执行一次回滚并累计结果。
+// Rollback 执行一次回滚，累计结果，并**返回本次回滚的错误**（适配器不支持 / 未出错时为 nil）。
 //
-// 语义约定：
-//   - 适配器不支持回滚 → 直接返回（no-op），不记错误；
-//   - 回滚出错 → 记录错误，**不返回 error**：回滚是收尾动作，不能让原本成功的任务变成失败；
+// # 为什么返回值不能省（真实数据可信度问题）
+//
+// 历史实现返回 void，错误只累计进 t.errs 供任务结束时汇总。这在**收尾**场景是对的
+// ——回滚是收尾动作，不能让原本成功的任务变成失败。
+//
+// 但在**候选循环里**它是错的：适配器改写工程文件后（rust 改 Cargo.toml / csharp 写
+// runtimeconfig.json / php 写 ini / js 的 bundle 产物），一旦回滚失败，工程就停留在
+// 「上一个候选」的状态。此时循环继续，后续每个候选都在脏工程上测量，而基线来自原始工程
+// ⇒ 所有后续指标系统性偏移，分类（VALID / PARETO_OPTIMAL）全假；而报错只在任务结束
+// 才出现，那时报告已经生成 —— 典型的「有数、有结论、报错在最后」。
+//
+// 所以改为返回错误，**由调用方按场景决定**：
+//   - 任务收尾处（defer）：忽略返回值，保持「回滚失败不判任务失败」的原语义；
+//   - 候选循环中：立即中止并 emit（脏工程上的测量没有意义）。
+//
+// 其余约定不变：
+//   - 适配器不支持回滚 → no-op，返回 nil，不记错误；
 //   - 多次调用安全：适配器侧无快照时不会重复改动文件。
-func (t *RollbackTracker) Rollback(a Adapter, ctx *Context) {
+func (t *RollbackTracker) Rollback(a Adapter, ctx *Context) error {
 	if t == nil {
-		return
+		return nil
 	}
 	out, err := RollbackConfiguration(a, ctx)
 	if !out.Supported {
-		return
+		return nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err != nil {
 		t.errs = append(t.errs, err.Error())
-		return
+		return err
 	}
 	if len(out.RestoredFiles) == 0 {
-		return
+		return nil
 	}
 	if t.files == nil {
 		t.files = make(map[string]struct{}, len(out.RestoredFiles))
@@ -147,6 +161,7 @@ func (t *RollbackTracker) Rollback(a Adapter, ctx *Context) {
 	for _, f := range out.RestoredFiles {
 		t.files[f] = struct{}{}
 	}
+	return nil
 }
 
 // Message 返回面向用户的一段汇总文案；没有任何需要报告的内容时返回空串。

@@ -231,7 +231,9 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 失败原因」作为一条系统事件告知用户；回滚失败不影响任务结果。
 	r.rollback.Reset()
 	defer r.reportRollback()
-	defer r.rollback.Rollback(r.adapter, actx)
+	// 任务收尾：**忽略**回滚错误（保持原语义 —— 回滚是收尾动作，不能让原本成功的任务
+	// 变成失败）。候选循环里的回滚则会检查返回值并中止，两处语义不同是刻意的。
+	defer func() { _ = r.rollback.Rollback(r.adapter, actx) }()
 
 	// serve 容器孤儿回收（L3 兜底，见 serve_gc.go）。
 	//
@@ -364,7 +366,19 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			applied, aerr := applyCandidateConfig(r.adapter, actx, baselineConfig, cfg)
 			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 				// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
-				r.rollback.Rollback(r.adapter, actx)
+				// 但这里的回滚失败要中止 —— 工程脏了，后面每个候选都会测出假数据。
+				if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
+					return nil, r.abortByRollbackFailure(round, rerr)
+				}
+				// ★ 撤掉「已测」标记：这个配置**从未被测量过**，只是应用阶段就失败了。
+				// 若保留标记，本轮后续轮次会跳过它（`if tested[key] { continue }`），
+				// 续跑时也会跳过（tested 进检查点），最终报告里它等价于「测了但没结果」——
+				// 而实际情况是「根本没测」。delete 只作用于本次 run 的 map（续跑时是恢复出来的
+				// 那份，同样只影响本 run），语义正是「这次没测成，下次还能试」。
+				delete(tested, key)
+				// 跳过必须带原因（文案与规则引擎共用，避免两处执行体措辞漂移）。
+				r.emit("experiment", "error", "EXPERIMENTING", round,
+					optimizer.CandidateApplyFailed(resultError(applied, aerr)))
 				continue
 			}
 			r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("执行实验：%s", formatConfig(cfg)))
@@ -375,7 +389,9 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				// evaluateCandidate 组装成可直接展示的文案，绝不静默 continue。
 				r.emit("experiment", "experiment", "EXPERIMENTING", round,
 					fmt.Sprintf("候选未计入打分：%s", run.skipReason))
-				r.rollback.Rollback(r.adapter, actx)
+				if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
+					return nil, r.abortByRollbackFailure(round, rerr)
+				}
 				continue
 			}
 			c := cm.Add(cfg, "")
@@ -392,7 +408,10 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			}
 			// 候选评价完即回滚：下一个候选（以及后续源码优化）必须从干净的工程状态出发，
 			// 否则后续候选是在上一个候选改过的 Cargo.toml/profile 上做实验，基线不可信。
-			r.rollback.Rollback(r.adapter, actx)
+			// 回滚失败 ⇒ 后面全是脏数据，直接中止（理由见 abortByRollbackFailure）。
+			if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
+				return nil, r.abortByRollbackFailure(round, rerr)
+			}
 		}
 
 		// 本轮结束：落库检查点（未注入 CheckpointStore 时 no-op，保存失败只记日志）。
@@ -1253,6 +1272,19 @@ func (r *Runner) ruleFallback(space *optimizer.SearchSpace, n int) []map[string]
 }
 
 // ---- 格式化助手 ----
+
+// abortByRollbackFailure 记录「回滚失败 → 中止」的事件并构造返回给上层的错误。
+//
+// 为什么中止整个 Run 而不是「跳过后续候选、出个部分报告」：
+//  1. 回滚失败说明**用户的工程文件可能没恢复**，这是需要人立刻知道的事故，
+//     不该被一份「看起来正常、只是候选少了点」的报告盖住；
+//  2. 源码优化会从当前工程复制 worktree，脏工程会被一起复制进去，后续测量同样无效；
+//  3. 部分报告正是这次要消灭的模式 —— 有数、有结论、没人知道它是错的。
+func (r *Runner) abortByRollbackFailure(round int, cause error) error {
+	msg := optimizer.CandidateRollbackFailed(cause)
+	r.emit("experiment", "error", "EXPERIMENTING", round, msg)
+	return fmt.Errorf("%s", msg)
+}
 
 // evaluationSummary 生成候选评价的一行事件文案。
 //

@@ -1,0 +1,293 @@
+package agent
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/llm"
+	"rsi-platform/internal/optimizer"
+)
+
+// 本文件是「候选应用失败 / 回滚失败」两条路径的行为验收（审计 R1 / R2）。
+//
+// 这两条都属于「指标有数、结论有、报错在最后或根本没有」的类型，所以用例不看实现细节，
+// 只看两件用户能感知的事：**事件里说清楚了没有**、**脏数据有没有被继续生产**。
+
+// ---- 假适配器：可配置「前 N 次应用失败」与「回滚是否失败」 ----
+
+type flakyAdapter struct {
+	adapter.Adapter
+
+	failApplyTimes int  // 前 N 次 ApplyConfiguration 返回失败
+	failRollback   bool // RollbackConfig 返回失败
+	applyCalls     int
+	rollbackCalls  int
+	failReason     string
+}
+
+func (a *flakyAdapter) Discover(*adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"language": "fake"}}, nil
+}
+
+func (a *flakyAdapter) Inspect(*adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{}}, nil
+}
+
+func (a *flakyAdapter) DiscoverParameters(*adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{
+		Status: adapter.StatusSuccess,
+		Parameters: []adapter.ParameterSchema{
+			{Name: "workers", Type: "integer", Default: 4, Minimum: 1, Maximum: 8,
+				Description: "worker 数", Scope: "env", Mutability: "dynamic", Risk: "low"},
+		},
+	}, nil
+}
+
+func (a *flakyAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
+	a.applyCalls++
+	if a.applyCalls <= a.failApplyTimes {
+		reason := a.failReason
+		if reason == "" {
+			reason = "参数 workers=2 不被该程序接受"
+		}
+		return adapter.NewFailedResult(reason), nil
+	}
+	adapter.ApplyConfig(ctx, cfg)
+	return adapter.NewSuccessResult(), nil
+}
+
+func (a *flakyAdapter) ValidateCorrectness(*adapter.Context) (*adapter.Result, error) {
+	return adapter.NewSuccessResult(), nil
+}
+
+func (a *flakyAdapter) Benchmark(*adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{
+		Status:  adapter.StatusSuccess,
+		Metrics: map[string]adapter.MetricValue{"latency_ms": {Value: 10, Unit: "ms"}},
+	}, nil
+}
+
+// RollbackConfig 让本适配器实现 adapter.ConfigRollbacker（否则回滚是 no-op，测不到 R2）。
+func (a *flakyAdapter) RollbackConfig(*adapter.Context) (*adapter.Result, error) {
+	a.rollbackCalls++
+	if a.failRollback {
+		return adapter.NewFailedResult("恢复工程文件失败: permission denied"), nil
+	}
+	return adapter.NewSuccessResult(), nil
+}
+
+// multiShapeLLM 是和五段式提示对接的模型桩：按 system prompt 里的角色名返回对应 JSON。
+func multiShapeLLM(t *testing.T, workers int) llm.Resolver {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		sys := ""
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				sys = m.Content
+			}
+		}
+		var content string
+		switch {
+		case strings.Contains(sys, "Analyst Agent"):
+			content = `{"findings":[{"finding_id":"f1","type":"latency_high","metric":"latency_ms","observation":"o","evidence":"e","confidence":0.8}]}`
+		case strings.Contains(sys, "Hypothesis Agent"):
+			content = `{"hypotheses":[{"hypothesis":"h","reasoning":"r","confidence":"high","expected":"e","risk":"r","verification":"v"}]}`
+		default:
+			cfg, _ := json.Marshal(map[string]interface{}{
+				"candidates": []map[string]interface{}{{
+					"config":          map[string]interface{}{"workers": workers},
+					"rationale":       "r",
+					"expected_impact": "e",
+					"risk":            "r",
+					"verification":    "v",
+				}},
+			})
+			content = string(cfg)
+		}
+		resp, _ := json.Marshal(map[string]interface{}{
+			"choices": []map[string]interface{}{{"message": map[string]string{"role": "assistant", "content": content}}},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(resp)
+	}))
+	t.Cleanup(srv.Close)
+	return llm.NewGateway(map[string]llm.Config{llm.RoleDefault: {
+		BaseURL: srv.URL + "/v1", APIKey: "stub", Model: "stub", APIFormat: llm.FormatOpenAI,
+	}})
+}
+
+// runWithAdapter 用给定适配器跑一次 agent.Run（2 轮 × 1 个候选），返回报告、错误与事件。
+func runWithAdapter(t *testing.T, ad adapter.Adapter) (*optimizer.Report, error, *[]string) {
+	t.Helper()
+	r := New(multiShapeLLM(t, 2), ad, benchmark.NewEngineWithRounds(2), benchmark.Workload{},
+		benchmark.RunSpec{TaskID: "task-skip"})
+	r.SetTaskID("task-skip")
+	var events []string
+	r.SetObserver(func(e optimizer.Event) { events = append(events, e.Message) })
+
+	actx := &adapter.Context{ProgramID: "fake", TaskID: "task-skip", WorkDir: t.TempDir()}
+	report, err := r.Run(&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 2}, actx)
+	return report, err, &events
+}
+
+// ---- R1：应用失败必须 emit，且必须能被后续轮次重试 ----
+
+// TestCandidateApplyFailureIsReportedAndRetryable 是 R1 的核心验收。
+//
+// 两个缺陷一起验：
+//  1. 事件流里必须出现「候选配置应用失败」，且**文案与规则引擎共用同一份**；
+//  2. 失败的那次不能占用「已测」标记 —— 下一轮同一配置必须被重新尝试并测出结果。
+func TestCandidateApplyFailureIsReportedAndRetryable(t *testing.T) {
+	ad := &flakyAdapter{failApplyTimes: 1, failReason: "参数 workers=2 不被该程序接受"}
+	report, err, events := runWithAdapter(t, ad)
+	if err != nil {
+		t.Fatalf("Run 不应整体失败（单个候选应用失败是可跳过的）：%v", err)
+	}
+
+	// 1. 事件必须存在，且与共享文案逐字一致。
+	want := optimizer.CandidateApplyFailed(ad.failReason)
+	// 逐字相等而不是 contains：两处执行体的文案必须完全一致，差一个字也算漂移。
+	if !hasExactEvent(*events, want) {
+		t.Fatalf("缺少应用失败事件（期望文案 %q），实际事件：\n%s", want, strings.Join(*events, "\n"))
+	}
+	// 2. 必须真的重试：第一次失败 + 第二次成功 = 2 次应用。
+	if ad.applyCalls != 2 {
+		t.Fatalf("失败后应被重试一次（共 2 次应用），实际 %d 次 —— tested 标记没有被撤销", ad.applyCalls)
+	}
+	// 3. 最终报告里必须有这个候选（它第二次跑成了）。
+	if report == nil || len(report.Candidates) != 1 {
+		n := 0
+		if report != nil {
+			n = len(report.Candidates)
+		}
+		t.Fatalf("重试成功的候选应进入报告，实际 %d 个\n事件：\n%s", n, strings.Join(*events, "\n"))
+	}
+}
+
+// ---- R2：回滚失败必须中止，不得继续生产脏数据 ----
+
+// TestRollbackFailureAbortsRun 验证「回滚失败 → 立即中止」。
+func TestRollbackFailureAbortsRun(t *testing.T) {
+	ad := &flakyAdapter{failRollback: true}
+	report, err, events := runWithAdapter(t, ad)
+
+	if err == nil {
+		t.Fatalf("回滚失败必须中止 Run（否则后续候选都在脏工程上测），实际成功返回")
+	}
+	if !strings.Contains(err.Error(), "已中止优化") {
+		t.Fatalf("错误信息应说明已中止，实际：%v", err)
+	}
+	if report != nil {
+		t.Fatalf("中止时不应返回报告（部分报告会被当成正常结果），实际 %d 个候选", len(report.Candidates))
+	}
+	// 事件里必须能看到「为什么停」。
+	if !containsEvent(*events, "回滚失败") {
+		t.Fatalf("缺少回滚失败事件，实际事件：\n%s", strings.Join(*events, "\n"))
+	}
+	// 中止意味着不再测后续候选：只应有一次应用（第一个候选）。
+	if ad.applyCalls != 1 {
+		t.Fatalf("回滚失败后应停止测试后续候选，实际应用了 %d 次", ad.applyCalls)
+	}
+}
+
+// TestRollbackFailureDuringApplyFailureAlsoAborts 覆盖「应用失败 + 回滚也失败」的组合：
+// 这条路径同样不能再往下跑。
+func TestRollbackFailureDuringApplyFailureAlsoAborts(t *testing.T) {
+	ad := &flakyAdapter{failApplyTimes: 99, failRollback: true}
+	_, err, events := runWithAdapter(t, ad)
+	if err == nil || !strings.Contains(err.Error(), "已中止优化") {
+		t.Fatalf("应用失败后回滚也失败时必须中止，实际 err=%v", err)
+	}
+	if !containsEvent(*events, "回滚失败") {
+		t.Fatalf("缺少回滚失败事件，实际：\n%s", strings.Join(*events, "\n"))
+	}
+}
+
+// hasExactEvent 判断事件流里是否有与 want **逐字相同**的记录。
+func hasExactEvent(events []string, want string) bool {
+	for _, e := range events {
+		if e == want {
+			return true
+		}
+	}
+	return false
+}
+
+// containsEvent 判断事件流里是否有包含 want 的记录。
+func containsEvent(events []string, want string) bool {
+	for _, e := range events {
+		if strings.Contains(e, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestCandidateApplyFailedMessageIsShared 是「防漂移」的静态守卫。
+//
+// 审计发现的正是这种漂移：engine 有这条事件、agent 没有。抽出共享文案后，
+// 只要有人在 agent 侧内联一个手写字符串（比如改措辞忘了同步），这条就红。
+func TestCandidateApplyFailedMessageIsShared(t *testing.T) {
+	for _, file := range []string{"agent.go", "../optimizer/engine.go"} {
+		src := readSourceFile(t, file)
+		if !strings.Contains(src, "CandidateApplyFailed(") {
+			t.Errorf("%s 没有使用共享的 CandidateApplyFailed 文案（两处执行体措辞会漂移）", file)
+		}
+	}
+}
+
+// readSourceFile 读取本包/相邻包的源文件（测试 cwd 即包目录）。
+func readSourceFile(t *testing.T, rel string) string {
+	t.Helper()
+	data, err := os.ReadFile(rel)
+	if err != nil {
+		t.Fatalf("读取 %s 失败: %v", rel, err)
+	}
+	return string(data)
+}
+
+// TestRunKeepsRollbackSemanticsAtTaskEnd 验证任务收尾处「回滚失败不判任务失败」的原语义没被破坏。
+//
+// 收尾 defer 忽略返回值：即使回滚失败，只要优化本身跑完了，Run 仍返回成功。
+// （与候选循环里的「立即中止」是两种刻意不同的语义。）
+func TestRunKeepsRollbackSemanticsAtTaskEnd(t *testing.T) {
+	// 让回滚只在**最后一次**（任务收尾）失败：第 1 次（候选后）成功。
+	ad := &tailFailRollbackAdapter{flakyAdapter: &flakyAdapter{}, failAtCall: 2}
+	report, err, _ := runWithAdapter(t, ad)
+	if err != nil {
+		t.Fatalf("任务收尾回滚失败不得让 Run 失败（原语义），实际：%v", err)
+	}
+	if report == nil || len(report.Candidates) != 1 {
+		t.Fatalf("应正常产出报告，实际 %+v", report)
+	}
+	if ad.rollbackCalls < 2 {
+		t.Fatalf("前置条件不成立：应至少发生 2 次回滚（候选后 + 收尾），实际 %d", ad.rollbackCalls)
+	}
+}
+
+// tailFailRollbackAdapter 只在第 failAtCall 次回滚时失败（模拟「收尾那次失败」）。
+type tailFailRollbackAdapter struct {
+	*flakyAdapter
+	failAtCall int
+}
+
+func (a *tailFailRollbackAdapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) {
+	a.rollbackCalls++
+	if a.rollbackCalls == a.failAtCall {
+		return adapter.NewFailedResult("恢复工程文件失败: permission denied"), nil
+	}
+	return adapter.NewSuccessResult(), nil
+}
