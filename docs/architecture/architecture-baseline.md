@@ -31,26 +31,32 @@
                     ┌─────────┼─────────┐
                     ▼         ▼         ▼
               Agent Runtime  Experiment  Knowledge
-              (Python)       Scheduler   Service
+              (Go)           Scheduler   Service
                                  │
                             Worker (Go)
                                  │
                               Adapter
 ```
 
+> Agent Runtime 是 Go 实现（`internal/agent`，与 `internal/optimizer` 协作），不是独立的 Python 服务。
+
 ## 3. 模块依赖（internal/ 包划分）
 
 ```text
-controlplane ──► optimizer ──► experiment ──► adapter
-     │              │               │
-     │              ▼               ▼
+controlplane ──► agent ──► optimizer ──► benchmark ──► adapter
+     │              │            │
+     │              ▼            ▼
      └────────► evaluator ◄── candidate
                     │
                     ▼
-                knowledge
+                knowledge ──► store ──► model
 ```
 
 依赖规则：上层依赖下层；`adapter` 为最底层，不依赖其他 internal 模块。
+
+> **本图反映代码现状**（2026-12-03 核实，commit `736ccf7`），设计意图见 D01。与早期版本的两处差异：
+> `internal/experiment` 包虽存在（314 行 + 完整生命周期状态机）但**生产侧零引用**，未接入任何编排路径，故不画在依赖链上（见 P3-03）；
+> `evaluator` / `candidate` 是 `internal/optimizer` 内的文件级组件（`evaluator.go` / `candidate.go`），不是独立包。
 
 ## 4. 核心数据流
 
