@@ -201,8 +201,14 @@ func buildSourceTask(goal *optimizer.Goal, baseline map[string]float64, ev *sour
 	sb.WriteString("1. 先说明你从证据里读到了什么：哪些数字与你预期不符、它们对应到哪个文件与行号。\n")
 	sb.WriteString("2. 再动手改；只改与结论直接相关的代码，不要顺手重构无关部分。\n")
 	sb.WriteString("3. 保持对外行为不变：函数签名、stdout 输出 JSON 的字段与语义、退出码、确定性（checksum 不能变）。\n")
-	sb.WriteString("4. 改完必须自己跑一遍（同上命令），确认 correctness 仍为 true，并给出改动前后的同一个指标对比。\n")
-	sb.WriteString("5. 最后用中文回答：看到什么证据 → 判断问题是什么 → 改了哪里（关键 diff）→ 验证结果（命令与关键输出）。\n")
+	sb.WriteString("4. 改完必须**自己跑一次项目的测试 / 正确性校验**（不是只看代码）：确认输出 JSON 里的 ")
+	sb.WriteString("correctness 仍为 true，并在回答里给出命令与关键输出。")
+	sb.WriteString("平台随后会用固定用例独立复验一遍，以平台结果为准。\n")
+	sb.WriteString("5. **不要修改任何测试用例文件**（测试、fixture、断言配置都算）。")
+	sb.WriteString("平台会在你动手前后比对测试文件的 hash，有任何改动即拒掉这个候选——")
+	sb.WriteString("测试是判据的一部分，不属于可以优化的代码。\n")
+	sb.WriteString("6. 最后用中文回答：看到什么证据 → 判断问题是什么 → 改了哪里（关键 diff）→ ")
+	sb.WriteString("你自己跑的验证命令与结果。\n")
 
 	return sb.String()
 }

@@ -202,3 +202,86 @@ func copyFile(src, dst string) error {
 	}
 	return os.WriteFile(dst, b, 0o644)
 }
+
+// CopyExtraLimits 是 CopyMatchingFiles 的规模上限。
+//
+// 必须设上限：worktree 是**临时副本**，用户工程里可能存在巨大的测试数据目录
+// （录制流量、模型文件、数据集）。没有上限时一个极端工程能把磁盘写满，
+// 而「复制测试资产」只是为了让 agent 能跑测试，不值这个代价。
+type CopyExtraLimits struct {
+	MaxFiles int
+	MaxBytes int64
+}
+
+// DefaultCopyExtraLimits 是默认上限（2000 个文件 / 64MB）。
+var DefaultCopyExtraLimits = CopyExtraLimits{MaxFiles: 2000, MaxBytes: 64 << 20}
+
+// CopyMatchingFiles 把 srcRoot 下满足 match 的文件按相对路径复制到 dstRoot。
+//
+// 用途：worktree 默认只复制「目标源文件 + 工程清单」，对需要**运行测试**的场景不够 ——
+// 测试文件不在副本里，agent 就没法自己跑测试，平台也没法比对测试文件是否被改动。
+//
+// 策略（match 由调用方提供）：本函数只管文件系统机制，不判断「什么算测试文件」——
+// 那是调用方的领域知识，放在这里会让 sourceutil 依赖上层语义。
+//
+// 超限时**停止复制并如实返回**（copied/skipped），不静默成功：调用方需要知道
+// 「副本里的测试资产是不完整的」，否则会得出「测试没改动」这种看似正常、实则没校验的结论。
+func CopyMatchingFiles(srcRoot, dstRoot string, match func(rel string) bool, limits CopyExtraLimits) (copied int, skipped int, err error) {
+	if strings.TrimSpace(srcRoot) == "" || strings.TrimSpace(dstRoot) == "" || match == nil {
+		return 0, 0, fmt.Errorf("复制附加文件需要源目录、目标目录与匹配函数")
+	}
+	if limits.MaxFiles <= 0 {
+		limits = DefaultCopyExtraLimits
+	}
+	var totalBytes int64
+	walkErr := filepath.WalkDir(srcRoot, func(path string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			// 跳过依赖/构建/版本库目录，避免把 node_modules 里的测试文件也搬过来。
+			if skipCopyDirs[name] || (strings.HasPrefix(name, ".") && name != "." && name != "..") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, rerr := filepath.Rel(srcRoot, path)
+		if rerr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if !match(rel) {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			skipped++
+			return nil
+		}
+		if copied >= limits.MaxFiles || totalBytes+info.Size() > limits.MaxBytes {
+			skipped++
+			return nil
+		}
+		dst := filepath.Join(dstRoot, filepath.FromSlash(rel))
+		if merr := os.MkdirAll(filepath.Dir(dst), 0o755); merr != nil {
+			return merr
+		}
+		if cerr := copyFile(path, dst); cerr != nil {
+			skipped++
+			return nil
+		}
+		copied++
+		totalBytes += info.Size()
+		return nil
+	})
+	return copied, skipped, walkErr
+}
+
+// skipCopyDirs 是复制附加文件时跳过的目录（依赖与构建产物，不是测试用例本体）。
+var skipCopyDirs = map[string]bool{
+	".git": true, ".rsi": true, ".hg": true, ".svn": true,
+	"node_modules": true, "vendor": true, "dist": true, "build": true,
+	"target": true, ".venv": true, "venv": true, "__pycache__": true,
+	".next": true, ".nuxt": true, "coverage": true,
+}

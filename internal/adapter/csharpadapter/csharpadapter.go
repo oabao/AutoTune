@@ -197,10 +197,12 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
+	normalized := make(map[string]interface{}, len(cfg))
 	for name, value := range cfg {
 		if err := validateParameter(name, value); err != nil {
 			return adapter.NewFailedResult(err.Error()), nil
 		}
+		normalized[name] = normalizeValue(name, value)
 	}
 	a.mu.Lock()
 	// 只在「本轮第一次应用」时拍快照：连续应用多个候选时回滚目标是进入调优前的原始配置。
@@ -210,12 +212,8 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	}
 	a.mu.Unlock()
 
-	if ctx.Configuration == nil {
-		ctx.Configuration = make(map[string]interface{}, len(cfg))
-	}
-	for name, value := range cfg {
-		ctx.Configuration[name] = normalizeValue(name, value)
-	}
+	// 合并进**新 map**（不原地改 ctx.Configuration，理由见 adapter.ApplyConfig）。
+	adapter.ApplyConfig(ctx, normalized)
 	if target, err := writeRuntimeConfig(outputDirOf(ctx), ctx.Configuration); err != nil {
 		return adapter.NewFailedResult("固化 runtimeconfig.json 失败: " + err.Error()), nil
 	} else if target != "" {

@@ -198,7 +198,15 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	unlock := adapter.LockAdapter(r.adapter)
 	defer unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// 任务开始时的**原始配置**快照（深拷贝）。
+	//
+	// 为什么需要它：actx.Configuration 在整轮任务里被反复改写（每个候选 ApplyConfiguration、
+	// 适配器 Build 写入派生键）。而「候选配置」的语义是**相对程序原始状态的一组覆盖** ——
+	// 没有这份快照，第二候选就是在第一候选改过的 map 上继续合并，源码优化也会继承
+	// 最后一个候选的值，于是「收益」里混进了配置差异。
+	baselineConfig := adapter.CloneConfiguration(actx.Configuration)
+
+	ctx, cancel := context.WithTimeout(context.Background(), agentRunTimeout())
 	defer cancel()
 
 	// 0. 断点续跑：消费 ResumeFrom 注入的检查点状态（一次性）。
@@ -276,7 +284,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 
 	// 3. Analyst：读基线指标，输出带证据的 Finding（D02 §5.2.2）。
 	r.emit("analyst", "status", "ANALYZING", 0, "AI 分析基线指标，定位性能瓶颈…")
-	findings, err := r.analyze(ctx, goal, baseline, space)
+	findings, err := r.analyze(ctx, actx, goal, baseline, space)
 	if err != nil {
 		return nil, fmt.Errorf("Analyst 分析失败: %w", err)
 	}
@@ -286,7 +294,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 
 	// 4. Hypothesis：把 Finding 转化为可验证假设（D02 §5.2.3）。
 	r.emit("hypothesis", "status", "ANALYZING", 0, "AI 形成优化假设…")
-	hyps, err := r.hypothesize(ctx, goal, space, findings)
+	hyps, err := r.hypothesize(ctx, actx, goal, space, findings)
 	if err != nil {
 		return nil, fmt.Errorf("Hypothesis 生成失败: %w", err)
 	}
@@ -339,7 +347,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		}
 		r.emitRoundProgress(round, stage, fmt.Sprintf("第 %d 轮：Optimizer 生成候选配置…", round))
 
-		proposals, err := r.propose(ctx, goal, baseline, space, hyps, evals, n)
+		proposals, err := r.propose(ctx, actx, goal, baseline, space, hyps, evals, n)
 		if err != nil {
 			r.emit("optimizer", "status", stage, round, fmt.Sprintf("第 %d 轮候选生成失败：%v，回退规则采样", round, err))
 			proposals = r.ruleFallback(space, n)
@@ -353,7 +361,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			}
 			tested[key] = true
 
-			applied, aerr := r.adapter.ApplyConfiguration(actx, cfg)
+			applied, aerr := applyCandidateConfig(r.adapter, actx, baselineConfig, cfg)
 			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 				// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
 				r.rollback.Rollback(r.adapter, actx)
@@ -398,7 +406,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	}
 
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。
-	if err := r.runSourceOptimization(ctx, goal, baseline, actx, cm, &evals, mode); err != nil {
+	if err := r.runSourceOptimization(ctx, goal, baseline, baselineConfig, actx, cm, &evals, mode); err != nil {
 		r.emit("optimizer", "status", "OPTIMIZING", 0, "源码优化跳过: "+err.Error())
 	}
 
@@ -566,25 +574,46 @@ type sourcePatchProposal struct {
 	ExpectedImpact string `json:"expected_impact"`
 }
 
-const analystSystem = `你是 RSI 平台的 Analyst Agent，负责分析性能瓶颈。基于给定基线指标与可调参数，定位最可能影响优化目标的瓶颈。
-只输出一个 JSON 对象，不要输出其它文字。格式：
-{"findings":[{"finding_id":"finding-001","type":"cpu_hotspot|memory_high|latency_high|throughput_low","metric":"指标名","observation":"观察事实","evidence":"证据（基线数值）","confidence":0.0~1.0}]}`
+// jsonOnlyInstruction 是「直连模型」路径的格式约束。
+//
+// 它**不能**出现在 agent 任务的 prompt 里：agent 的输出方式是「写文件」，要求它
+// 「不要输出其它文字」会让它以为连诊断过程都不能打印，反而更容易不写文件。
+const jsonOnlyInstruction = `只输出一个 JSON 对象，不要输出其它文字。格式：`
 
-const hypothesisSystem = `你是 RSI 平台的 Hypothesis Agent，负责把性能瓶颈转化为可验证的优化假设。不要臆造证据，预期收益只能作为搜索优先级参考。
-只输出一个 JSON 对象，不要输出其它文字。格式：
-{"hypotheses":[{"hypothesis":"...","reasoning":"...","confidence":"high|medium|low","expected":"预期影响","risk":"潜在风险","verification":"验证方法"}]}`
+// 三个环节的 JSON 结构（schema）单独抽出来：直连模型路径拼进 system prompt，
+// agent 路径拼进 task prompt。两边**共用同一份 schema** —— 否则一旦有人只改一边，
+// 两条路径产出的东西就对不上；而回退路径平时不跑，这种错会藏很久。
+const analystJSONShape = `{"findings":[{"finding_id":"finding-001","type":"cpu_hotspot|memory_high|latency_high|throughput_low","metric":"指标名","observation":"观察事实","evidence":"证据（基线数值）","confidence":0.0~1.0}]}`
 
-const optimizerSystem = `你是 RSI 平台的 Optimizer Agent，负责生成参数候选配置。必须说明修改原因、预期影响、风险与验证方法；不得把候选直接视为有效优化。
-只输出一个 JSON 对象，不要输出其它文字。格式：
-{"candidates":[{"config":{参数名:值},"rationale":"原因","expected_impact":"预期影响","risk":"风险","verification":"验证方法"}]}
-config 只能使用给定参数名，值必须是合法类型且在范围内。
+const hypothesisJSONShape = `{"hypotheses":[{"hypothesis":"...","reasoning":"...","confidence":"high|medium|low","expected":"预期影响","risk":"潜在风险","verification":"验证方法"}]}`
 
-关于「调哪些参数」：
+const optimizerJSONShape = `{"candidates":[{"config":{参数名:值},"rationale":"原因","expected_impact":"预期影响","risk":"风险","verification":"验证方法"}]}`
+
+const analystRole = `你是 RSI 平台的 Analyst Agent，负责分析性能瓶颈。基于给定基线指标与可调参数，定位最可能影响优化目标的瓶颈。`
+
+const analystSystem = analystRole + "\n" + jsonOnlyInstruction + "\n" + analystJSONShape
+
+const hypothesisRole = `你是 RSI 平台的 Hypothesis Agent，负责把性能瓶颈转化为可验证的优化假设。不要臆造证据，预期收益只能作为搜索优先级参考。`
+
+const hypothesisSystem = hypothesisRole + "\n" + jsonOnlyInstruction + "\n" + hypothesisJSONShape
+
+const optimizerRole = `你是 RSI 平台的 Optimizer Agent，负责生成参数候选配置。必须说明修改原因、预期影响、风险与验证方法；不得把候选直接视为有效优化。`
+
+const optimizerConfigRule = `config 只能使用给定参数名，值必须是合法类型且在范围内。`
+
+// optimizerPartialGuidance 把「调哪些参数」的决定权交还模型。
+//
+// 平台只提供参数语义（见 formatSpace），不定义收敛策略、不给梯度 —— 那是模型在归因
+// 阶段该自己判断的事。这段指令同时对回退路径与 agent 路径生效。
+const optimizerPartialGuidance = `关于「调哪些参数」：
 - 你**可以只为其中一部分参数指定取值**；未指定的参数保持程序当前值（即列表里的默认值）。
 - 不要为了填满而给参数随便取值。只调你有依据认为会影响目标的参数，其余留空。
 - 每个参数都附带了说明、默认值、风险等级与可变性，请据此判断它是否值得调整、以及调到什么量级。
 - 判断依据请写进 rationale：为什么选这个参数、为什么是这个值（引用证据或参数说明），
   以及为什么其它参数不需要动。平台只用 rationale 做归档，不会据此限制你。`
+
+const optimizerSystem = optimizerRole + "\n" + jsonOnlyInstruction + "\n" + optimizerJSONShape +
+	"\n" + optimizerConfigRule + "\n\n" + optimizerPartialGuidance
 
 const sourceOptimizerSystem = `你是 RSI 平台的 Optimizer Agent（源码优化）。基于当前源码与性能基线，生成一个函数级的源码优化 Patch。
 只输出一个 JSON 对象，不要输出其它文字。格式：
@@ -611,57 +640,124 @@ func stageNames(stages []planStage) []string {
 	return out
 }
 
-func (r *Runner) analyze(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, space *optimizer.SearchSpace) ([]finding, error) {
-	c := r.clientFor(llm.RoleAnalyst)
-	if c == nil {
-		return nil, fmt.Errorf("analyst 角色未配置模型")
-	}
+// analyze 让 Analyst 定位瓶颈（D02 §5.2.2）。
+//
+// 执行载体优先 agent：agent 在程序目录里能自己读源码、跑命令、看运行表现，结论才可能
+// 落在事实上。agent 未产出可用结论时回退到直连模型，并 emit 事件说明原因（不能静默）。
+func (r *Runner) analyze(ctx context.Context, actx *adapter.Context, goal *optimizer.Goal, baseline map[string]float64, space *optimizer.SearchSpace) ([]finding, error) {
 	user := fmt.Sprintf("优化目标：最小化 %s。\n基线指标：%s\n可调参数：%s\n请定位 2~4 个与目标最相关的瓶颈。",
 		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), formatSpace(space))
+
+	workDir := workDirForAgent(actx)
 	var out findingsResult
+	agentErr := r.tryAgentStage(ctx, workDir, agentStage{
+		Name: "analyst", Role: analystRole, Shape: analystJSONShape, Context: user,
+	}, &out, func() error {
+		if len(out.Findings) == 0 {
+			return fmt.Errorf("agent 输出的 findings 为空")
+		}
+		return nil
+	})
+	r.emitAgentOutcome("analyst", "ANALYZING", "瓶颈分析", "analyst", agentErr)
+	if agentErr == nil {
+		return out.Findings, nil
+	}
+
+	c := r.clientFor(llm.RoleAnalyst)
+	if c == nil {
+		return nil, fmt.Errorf("analyst 角色未配置模型（且 agent 不可用：%v）", agentErr)
+	}
+	out = findingsResult{}
 	if err := c.CompleteJSON(ctx, analystSystem, user, &out); err != nil {
 		return nil, err
 	}
 	return out.Findings, nil
 }
 
-func (r *Runner) hypothesize(ctx context.Context, goal *optimizer.Goal, space *optimizer.SearchSpace, findings []finding) ([]hypothesis, error) {
-	c := r.clientFor(llm.RoleHypothesis)
-	if c == nil {
-		return nil, fmt.Errorf("hypothesis 角色未配置模型")
-	}
+// hypothesize 把瓶颈发现转化为可验证假设（D02 §5.2.3）。
+//
+// 与 analyze 同构：优先 agent（它能自己去核实 findings 里提到的现象），失败回退直连模型。
+func (r *Runner) hypothesize(ctx context.Context, actx *adapter.Context, goal *optimizer.Goal, space *optimizer.SearchSpace, findings []finding) ([]hypothesis, error) {
 	// 参数清单也必须给到假设阶段：findings 里会提到参数名，但只有清单能告诉模型该参数的
 	// 默认值与合法范围。缺了它，假设里的「调到 32~64」这类数字只能靠猜。
 	user := fmt.Sprintf("优化目标：最小化 %s。\n瓶颈发现：%s\n可调参数：%s\n请提出 2~4 条可验证的优化假设。",
 		strings.Join(goal.Minimize, "、"), formatFindings(findings), formatSpace(space))
+
+	workDir := workDirForAgent(actx)
 	var out hypothesesResult
+	agentErr := r.tryAgentStage(ctx, workDir, agentStage{
+		Name: "hypothesis", Role: hypothesisRole, Shape: hypothesisJSONShape, Context: user,
+	}, &out, func() error {
+		if len(out.Hypotheses) == 0 {
+			return fmt.Errorf("agent 输出的 hypotheses 为空")
+		}
+		return nil
+	})
+	r.emitAgentOutcome("hypothesis", "ANALYZING", "优化假设", "hypothesis", agentErr)
+	if agentErr == nil {
+		return out.Hypotheses, nil
+	}
+
+	c := r.clientFor(llm.RoleHypothesis)
+	if c == nil {
+		return nil, fmt.Errorf("hypothesis 角色未配置模型（且 agent 不可用：%v）", agentErr)
+	}
+	out = hypothesesResult{}
 	if err := c.CompleteJSON(ctx, hypothesisSystem, user, &out); err != nil {
 		return nil, err
 	}
 	return out.Hypotheses, nil
 }
 
-func (r *Runner) propose(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, space *optimizer.SearchSpace, hyps []hypothesis, evals []*optimizer.EvaluatedCandidate, n int) ([]map[string]interface{}, error) {
-	cl := r.clientFor(llm.RoleOptimizerParam)
-	if cl == nil {
-		return nil, fmt.Errorf("optimizer_param 角色未配置模型")
-	}
+// propose 生成参数候选配置（D02 §5.2.4）。
+//
+// 优先 agent：它能在程序目录里自己核实「这个参数在当前环境里到底是干什么的」，
+// 而不是只从平台给的文字里推断。失败回退直连模型。
+func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optimizer.Goal, baseline map[string]float64, space *optimizer.SearchSpace, hyps []hypothesis, evals []*optimizer.EvaluatedCandidate, n int) ([]map[string]interface{}, error) {
 	user := fmt.Sprintf("优化目标：最小化 %s。\n基线指标：%s\n可调参数：%s\n优化假设：%s\n历史实验结果：%s\n请提出 %d 个新的候选配置。",
 		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), formatSpace(space), formatHypotheses(hyps), formatEvals(evals), n)
+	workDir := workDirForAgent(actx)
+
 	var out proposalsResult
+	agentErr := r.tryAgentStage(ctx, workDir, agentStage{
+		Name: "optimizer", Role: optimizerRole, Shape: optimizerJSONShape,
+		Guidance: optimizerConfigRule + "\n\n" + optimizerPartialGuidance,
+		Context:  user,
+	}, &out, func() error {
+		if len(nonEmptyConfigs(out)) == 0 {
+			return fmt.Errorf("agent 输出的 candidates 里没有有效 config")
+		}
+		return nil
+	})
+	r.emitAgentOutcome("optimizer", "OPTIMIZING", "参数候选生成", "optimizer", agentErr)
+	if agentErr == nil {
+		return nonEmptyConfigs(out), nil
+	}
+
+	cl := r.clientFor(llm.RoleOptimizerParam)
+	if cl == nil {
+		return nil, fmt.Errorf("optimizer_param 角色未配置模型（且 agent 不可用：%v）", agentErr)
+	}
+	out = proposalsResult{}
 	if err := cl.CompleteJSON(ctx, r.optimizerPrompt(), user, &out); err != nil {
 		return nil, err
 	}
+	cfgs := nonEmptyConfigs(out)
+	if len(cfgs) == 0 {
+		return nil, fmt.Errorf("模型未返回有效候选")
+	}
+	return cfgs, nil
+}
+
+// nonEmptyConfigs 过滤掉空 config 的候选（空 config 等于「什么都不改」，不是候选）。
+func nonEmptyConfigs(out proposalsResult) []map[string]interface{} {
 	cfgs := make([]map[string]interface{}, 0, len(out.Candidates))
 	for _, cand := range out.Candidates {
 		if len(cand.Config) > 0 {
 			cfgs = append(cfgs, cand.Config)
 		}
 	}
-	if len(cfgs) == 0 {
-		return nil, fmt.Errorf("模型未返回有效候选")
-	}
-	return cfgs, nil
+	return cfgs
 }
 
 // proposeSource 让 optimizer_source 槽位的模型基于当前源码生成一个函数级优化 Patch。
@@ -701,10 +797,15 @@ func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseli
 // mode 必须传进来：源码候选和参数候选必须用**同一套打分口径**。serve 模式下若源码候选
 // 仍走 once 自测量，它的指标名（latency_ms / memory_bytes）与基线（latency_p99_ms 等）
 // 完全对不上，evaluator 的回归判定会整段跳过 —— 一个明显变慢的源码候选会被判 VALID。
-func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode) error {
+func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, baselineConfig map[string]interface{}, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode) error {
 	sa, ok := r.adapter.(adapter.SourceOptimizationAdapter)
 	if !ok {
 		return fmt.Errorf("adapter 不支持源码优化")
+	}
+	// baselineConfig 为空表示调用方没有提供「任务原始配置」（直接调用本函数的场景）。
+	// 此时把当前配置当作基线 —— 语义上等价于「没有发生过候选改写」，后续断言仍然成立。
+	if baselineConfig == nil {
+		baselineConfig = adapter.CloneConfiguration(actx.Configuration)
 	}
 	if r.clientFor(llm.RoleOptimizerSource) == nil {
 		return fmt.Errorf("optimizer_source 未配置模型")
@@ -726,11 +827,24 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	}
 
 	// 创建独立 worktree：后续热点定位/应用 Patch/构建/测试/Benchmark 均在副本上，原文件只读。
-	root, cleanup, wtCtx, werr := r.createSourceWorktree(actx, parse.Data, file)
+	root, cleanup, wtCtx, werr := r.createSourceWorktree(actx, parse.Data, file, baselineConfig)
 	if werr != nil {
 		return werr
 	}
 	defer cleanup()
+
+	// 第 3 层（可观测）：让配置污染可见。
+	//
+	// 源码候选的指标要和基线比，前提是两次压测的**配置完全相同**。这个前提此前没有任何
+	// 断言，只能靠人肉发现（真机上表现成「源码补丁看起来快了 20 倍」）。这里直接拦：
+	// 不一致就报错并说明差在哪，而不是产出一个漂亮的假收益。
+	if diffs := adapter.DiffConfiguration(baselineConfig, wtCtx.Configuration); len(diffs) > 0 {
+		msg := "源码优化的压测配置与基线不一致，候选收益不可信：" + strings.Join(diffs, "；")
+		r.emit("optimizer", "error", "OPTIMIZING", 0, msg)
+		return fmt.Errorf("%s", msg)
+	}
+	r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf(
+		"源码优化压测口径校验通过：压测配置与基线逐字段一致（%d 项）", len(baselineConfig)))
 
 	// 采集性能证据。这里**不再是「拿一个热点函数名」**：证据包括调用树、按位置归因、
 	// 在算/在等的拆分与原始样本，落盘成 agent 可以直接读的文件。
@@ -754,12 +868,28 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	var agentSummary, sourceDiff string
 	if r.codingAgent != nil {
 		task := buildSourceTask(goal, baseline, evidence, model, file)
+		// 编码前取测试文件快照：agent 能改文件，就可能把测试改松来「通过」验证。
+		// 快照必须在 agent 动手**之前**取，否则改动已经被吸收进基线，比对永远相等。
+		guard := newTDDGuard(root)
 		r.emit("optimizer", "status", "OPTIMIZING", 0, "委托本地 coding agent 在 worktree 副本上自主优化源码…")
 		summary, err := r.codingAgent.OptimizeSource(ctx, root, task)
 		if err != nil {
 			return fmt.Errorf("coding agent 优化失败: %w", err)
 		}
 		r.emit("optimizer", "hypothesis", "OPTIMIZING", 0, "coding agent 完成改码："+truncate(summary, 200))
+		// 平台复验之前先做防篡改校验：测试被改过就说明「通过」不可信，直接拒掉候选，
+		// 不必再花时间构建与压测。
+		if changed := guard.verify(); len(changed) > 0 {
+			r.emit("optimizer", "error", "OPTIMIZING", 0, tddViolationError(changed).Error())
+			return tddViolationError(changed)
+		}
+		if guard.tracked() == 0 {
+			r.emit("optimizer", "status", "OPTIMIZING", 0,
+				"该工程未发现测试用例文件，本次跳过防篡改校验（正确性以平台契约检查为准）")
+		} else {
+			r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf(
+				"防篡改校验通过：%d 个测试用例文件在编码前后完全一致", guard.tracked()))
+		}
 		agentSummary = summary
 		// 计算 worktree 副本 vs 原源码的 diff，随候选持久化（D03 §6.2 Step 10 归档源码 Patch）。
 		if newBytes, err := os.ReadFile(filepath.Join(root, file)); err == nil {
@@ -852,7 +982,7 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 //     examples/js-demo，指向一个不存在的目录；
 //   - 未声明 root：行为与历史完全一致（基目录 = WorkDir，保留 SourceDir，副本沿用原结构），
 //     零回归。
-func (r *Runner) createSourceWorktree(actx *adapter.Context, parseData map[string]interface{}, file string) (string, func(), adapter.Context, error) {
+func (r *Runner) createSourceWorktree(actx *adapter.Context, parseData map[string]interface{}, file string, baselineConfig map[string]interface{}) (string, func(), adapter.Context, error) {
 	base, flat, err := sourceProjectRoot(actx, parseData)
 	if err != nil {
 		return "", nil, adapter.Context{}, fmt.Errorf("创建 worktree 失败: %w", err)
@@ -862,7 +992,22 @@ func (r *Runner) createSourceWorktree(actx *adapter.Context, parseData map[strin
 	if werr != nil {
 		return "", nil, adapter.Context{}, fmt.Errorf("创建 worktree 失败: %w", werr)
 	}
-	wtCtx := cloneContext(actx, root, flat)
+	wtCtx := cloneContext(actx, root, flat, baselineConfig)
+
+	// worktree 默认只带「目标源文件 + 工程清单」，测试用例不在里面 —— 那样 agent 没法
+	// 自己跑测试，平台也没法比对测试是否被改动（防篡改会退化成「无文件可比」）。
+	// 因此把测试资产按原相对结构补进副本。
+	//
+	// 两种布局都按 base → root 的相同相对路径复制：
+	//   - 压平布局（flat）：base 是工程根、root 就是该工程的副本，测试落在 root 下；
+	//   - 非压平：base 是 WorkDir、root 镜像 WorkDir 结构，测试仍落在原来那层子目录。
+	// 超限时如实记录数量，不假装覆盖完整（否则「没发现改动」会变成假结论）。
+	if copied, skipped, cerr := sourceutil.CopyMatchingFiles(base, root, isTestPath, sourceutil.DefaultCopyExtraLimits); cerr != nil {
+		return "", nil, adapter.Context{}, fmt.Errorf("复制测试资产到 worktree 失败: %w", cerr)
+	} else if copied > 0 || skipped > 0 {
+		r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf(
+			"已把 %d 个测试用例文件复制进 worktree（超限跳过 %d 个）", copied, skipped))
+	}
 	return root, cleanup, wtCtx, nil
 }
 
@@ -1029,16 +1174,19 @@ var worktreeDirName = filepath.Join(".rsi", "worktrees")
 //
 // Build 必须深拷贝：`wt := *actx` 只复制了 *BuildSpec 指针，直接改 wt.Build.SourceDir
 // 会把原任务上下文的 SourceDir 一起改掉 —— 那会让影子副本反过来污染真实任务。
-func cloneContext(actx *adapter.Context, workDir string, clearSourceDir bool) adapter.Context {
+// cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根。
+//
+// config 非 nil 时用它覆盖副本的 Configuration —— 源码优化必须传「任务开始时的原始配置」，
+// 不能沿用 actx 当前值（当前值可能带着最后一个参数候选的改动）。见 runSourceOptimization。
+func cloneContext(actx *adapter.Context, workDir string, clearSourceDir bool, config map[string]interface{}) adapter.Context {
 	wt := *actx
 	wt.WorkDir = workDir
-	if actx.Configuration != nil {
-		cfg := make(map[string]interface{}, len(actx.Configuration))
-		for k, v := range actx.Configuration {
-			cfg[k] = v
-		}
-		wt.Configuration = cfg
+	src := actx.Configuration
+	if config != nil {
+		src = config
 	}
+	// 深拷贝：副本里的适配器（Build 等）会往 Configuration 写派生键，浅拷贝会连带改到源头。
+	wt.Configuration = adapter.CloneConfiguration(src)
 	if actx.Build != nil {
 		build := *actx.Build
 		if clearSourceDir {

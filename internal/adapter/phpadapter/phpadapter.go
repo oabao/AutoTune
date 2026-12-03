@@ -196,12 +196,8 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 		a.snapshot = copyConfig(ctx.Configuration)
 		a.hasSnapshot = true
 	}
-	if ctx.Configuration == nil {
-		ctx.Configuration = make(map[string]interface{})
-	}
-	for k, v := range cfg {
-		ctx.Configuration[k] = v
-	}
+	// 合并进**新 map**（不原地改 ctx.Configuration，理由见 adapter.ApplyConfig）。
+	adapter.ApplyConfig(ctx, cfg)
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
 		Data: map[string]interface{}{

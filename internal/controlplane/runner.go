@@ -498,7 +498,8 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 	goal := goalToOptimizer(req.Goal)
 
 	// 回放工件采集（可选，Recorder 为 nil 时 no-op）：必须在 engine 执行前深拷贝初始配置，
-	// 因为 ApplyConfiguration 会原地改写 actx.Configuration，执行完的 ctx 已不是「初始配置」。
+	// 因为候选会逐次改写 actx.Configuration（每次合并产出一个新 map 并替换掉旧的），
+	// 执行完的 ctx 已不是「初始配置」。
 	var initSnapshot *replayConfigSnapshot
 	if r.recorder != nil {
 		initSnapshot = &replayConfigSnapshot{

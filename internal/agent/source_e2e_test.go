@@ -36,6 +36,9 @@ type sourceE2EAdapter struct {
 
 	file string
 	src  string
+	// root 是「工程根相对 WorkDir」的声明（为空表示工程根就是 WorkDir）。
+	// 与真实适配器的契约一致（见 adapter.SourceOptimizationAdapter 的 ParseSource 说明）。
+	root string
 
 	parseCalls  int
 	buildCalls  int
@@ -52,7 +55,7 @@ func (a *sourceE2EAdapter) ParseSource(*adapter.Context) (*adapter.Result, error
 	a.parseCalls++
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
-		Data:   map[string]interface{}{"file": a.file, "source": a.src, "language": "javascript"},
+		Data:   map[string]interface{}{"file": a.file, "root": a.root, "source": a.src, "language": "javascript"},
 	}, nil
 }
 
@@ -196,7 +199,7 @@ func TestRunSourceOptimizationUsesServeEvaluationInServeMode(t *testing.T) {
 	var evals []*optimizer.EvaluatedCandidate
 
 	if err := r.runSourceOptimization(context.Background(), goal,
-		map[string]float64{"latency_p99_ms": 10},
+		map[string]float64{"latency_p99_ms": 10}, nil,
 		actx, cm, &evals, benchmark.EvalModeServe); err != nil {
 		t.Fatalf("源码优化失败: %v\n事件:\n%s", err, strings.Join(events, "\n"))
 	}
@@ -245,7 +248,7 @@ func TestRunSourceOptimizationOnceModeKeepsSelfMeasurement(t *testing.T) {
 	// onceStub 的行为由适配器决定；这里用真实 jsadapter 不合适（无 node 依赖），
 	// 因此只断言「不触达 serve」这条硬约束：自测量具体产出什么由 benchmark 决定。
 	if err := r.runSourceOptimization(context.Background(), goal,
-		map[string]float64{"cpu_seconds": 0.01},
+		map[string]float64{"cpu_seconds": 0.01}, nil,
 		actx, cm, &evals, benchmark.EvalModeOnce); err != nil {
 		t.Fatalf("once 模式源码优化失败: %v", err)
 	}
@@ -279,7 +282,7 @@ func TestRunSourceOptimizationWithoutHotspotsFailsClearly(t *testing.T) {
 
 	err := r2.runSourceOptimization(context.Background(),
 		&optimizer.Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1},
-		map[string]float64{"cpu_seconds": 0.01},
+		map[string]float64{"cpu_seconds": 0.01}, nil,
 		actx, cm, &evals, benchmark.EvalModeOnce)
 
 	if err == nil {
