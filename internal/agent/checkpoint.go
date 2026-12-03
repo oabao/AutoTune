@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/optimizer"
 )
 
@@ -45,6 +46,14 @@ type Checkpoint struct {
 	Tested   []string                        `json:"tested"`
 	Baseline map[string]float64              `json:"baseline"`
 	GoalHash string                          `json:"goal_hash"`
+	// ConfigHash 是检查点记录时「程序原始配置」的哈希（见 ConfigHash 函数）。
+	//
+	// 为什么除 GoalHash 之外还要它：Baseline 是在**当时的程序配置**下测出来的。
+	// 如果任务中断期间程序配置被改过（改 workers / 换镜像 / 调超时），续跑沿用旧 baseline
+	// 去比新候选的指标，回归判定（cand > base*1.3）与改善率全部失真 —— 而事件流只会显示
+	// 「从检查点续跑：已恢复第 N 轮的 M 个候选结果」，看起来完全正常。
+	// 空哈希视为「历史检查点未记录」，放行（与 GoalHash 同一兼容策略）。
+	ConfigHash string `json:"config_hash,omitempty"`
 }
 
 // CheckpointStore 是检查点存储接口（由 controlplane 实现，agent 不依赖具体存储）。
@@ -62,9 +71,11 @@ type CheckpointStore interface {
 type resumeState struct {
 	round    int
 	goalHash string
-	evals    []*optimizer.EvaluatedCandidate
-	tested   map[string]bool
-	baseline map[string]float64
+	// configHash 是检查点记录时程序原始配置的哈希；Run 在复用 baseline 之前用它校验配置没变。
+	configHash string
+	evals      []*optimizer.EvaluatedCandidate
+	tested     map[string]bool
+	baseline   map[string]float64
 }
 
 // GoalHash 计算优化目标的稳定哈希（用于续跑时校验目标没变）。
@@ -107,6 +118,52 @@ func GoalHash(goal *optimizer.Goal) string {
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// ConfigHash 计算「程序原始配置」的稳定哈希（用于续跑时校验配置没变）。
+//
+// # 为什么需要（与 GoalHash 并列的第二个前提）
+//
+// 检查点里的 Baseline 是在**当时的程序配置**下测出来的。续跑时如果程序配置已经变了
+// （改了 workers / 换了镜像 / 调了超时 / 加了环境变量），就会出现：
+//
+//	baseline ← 旧配置测的
+//	新候选   ← 新配置测的
+//
+// 两者的差里混进了「配置变化」这一项，而 Evaluator 会把它当成「优化的收益」。
+// 回归判定 `cand > base*1.3` 与改善率全部失真，且事件流只显示「从检查点续跑：已恢复
+// 第 N 轮的 M 个候选结果」，看起来完全正常 —— 又一个「指标有数、结论有、没人知道是错的」。
+//
+// 「稳定」的含义与 GoalHash 一致：与 map 遍历顺序无关（JSON 编码对 key 排序）、
+// 与数值表示无关（int(4) 与 float64(4) 归一成同一个 JSON 数字）。
+func ConfigHash(cfg map[string]interface{}) string {
+	// 复用 adapter 侧已经处理过「int 4 vs float64 4」归一化的 JSON 口径：
+	// 配置从 DB 读出来是 float64，从代码写进去可能是 int，不归一会把同一份配置算成两个哈希。
+	canonical := adapter.CanonicalConfigJSON(cfg)
+	b, err := json.Marshal(struct {
+		Config string `json:"config"`
+	}{canonical})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// ErrConfigChanged 表示检查点记录的程序配置与当前配置不一致。
+var ErrConfigChanged = errors.New("程序配置已变更，检查点不能复用")
+
+// validateConfigHash 校验检查点记录的配置哈希与当前配置是否一致（空哈希视为「未记录」，放行）。
+func validateConfigHash(ckptHash string, cfg map[string]interface{}) error {
+	if strings.TrimSpace(ckptHash) == "" {
+		return nil
+	}
+	want := ConfigHash(cfg)
+	if ckptHash != want {
+		return fmt.Errorf("%w：检查点配置哈希 %s，当前配置哈希 %s（基线是在旧配置下测的，继续用会让收益失真）",
+			ErrConfigChanged, ckptHash, want)
+	}
+	return nil
 }
 
 // validateGoalHash 校验检查点记录的目标哈希与当前目标是否一致（空哈希视为「未记录」，放行）。
@@ -199,11 +256,12 @@ func (r *Runner) ResumeFrom(ckpt *Checkpoint, goal ...*optimizer.Goal) error {
 	}
 
 	r.resume = &resumeState{
-		round:    ckpt.Round,
-		goalHash: ckpt.GoalHash,
-		evals:    evals,
-		tested:   tested,
-		baseline: cloneMetrics(ckpt.Baseline),
+		round:      ckpt.Round,
+		goalHash:   ckpt.GoalHash,
+		configHash: ckpt.ConfigHash,
+		evals:      evals,
+		tested:     tested,
+		baseline:   cloneMetrics(ckpt.Baseline),
 	}
 	return nil
 }
@@ -230,7 +288,7 @@ func (r *Runner) takeResume() *resumeState {
 //
 // 铁律：保存失败只记日志，绝不让优化任务失败——检查点是加速恢复的手段，不是正确性前提。
 func (r *Runner) saveCheckpoint(goal *optimizer.Goal, round int, evals []*optimizer.EvaluatedCandidate,
-	tested map[string]bool, baseline map[string]float64) {
+	tested map[string]bool, baseline map[string]float64, baselineConfig map[string]interface{}) {
 	if r.ckptStore == nil {
 		return
 	}
@@ -252,6 +310,8 @@ func (r *Runner) saveCheckpoint(goal *optimizer.Goal, round int, evals []*optimi
 		Tested:   keys,
 		Baseline: cloneMetrics(baseline),
 		GoalHash: GoalHash(goal),
+		// 记录「测出这个 Baseline 时程序是什么配置」：续跑时据此拒绝配置已变的复用。
+		ConfigHash: ConfigHash(baselineConfig),
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), checkpointSaveTimeout)

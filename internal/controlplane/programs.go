@@ -302,21 +302,24 @@ func (r *Registry) programDTO(p *programDef) Program {
 		updatedAt = p.UpdatedAt.UTC().Format(time.RFC3339)
 	}
 	return Program{
-		ID:             p.ID,
-		Name:           p.Name,
-		Language:       p.Language,
-		Minimize:       p.Minimize,
-		Status:         "READY",
-		Adapter:        adapterID,
-		AdapterID:      p.AdapterID,
-		Workers:        p.Workers,
-		WarmupSeconds:  p.WarmupSeconds,
-		ProgramType:    p.ProgramType,
-		SourceType:     p.SourceType,
-		DomainAdapter:  p.DomainAdapter,
-		ContextConfig:  copyConfig(p.ContextConfig),
-		Environments:   p.Environments,
-		BuildSpec:      r.buildSpecs[p.ID],
+		ID:            p.ID,
+		Name:          p.Name,
+		Language:      p.Language,
+		Minimize:      p.Minimize,
+		Status:        "READY",
+		Adapter:       adapterID,
+		AdapterID:     p.AdapterID,
+		Workers:       p.Workers,
+		WarmupSeconds: p.WarmupSeconds,
+		ProgramType:   p.ProgramType,
+		SourceType:    p.SourceType,
+		DomainAdapter: p.DomainAdapter,
+		ContextConfig: copyConfig(p.ContextConfig),
+		// 与 Registry.Context 同一理由：不要把注册表对象的指针交出去。
+		// DTO 目前只用于序列化（只读），但「只读」是靠调用方自觉，不是靠类型保证 ——
+		// 某个 handler 顺手改一下 dto.BuildSpec 就会回写注册表。拷贝成本可忽略。
+		Environments:   adapter.CloneEnvironments(p.Environments),
+		BuildSpec:      adapter.CloneBuildSpec(r.buildSpecs[p.ID]),
 		LoadMatrix:     p.LoadMatrix,
 		LoadDimensions: loadDimensionsOf(r.registry, p.AdapterID, p.DomainAdapter, adapterID, p.ID+"-adapter"),
 		Builtin:        p.Builtin,
@@ -670,12 +673,16 @@ func (r *Registry) Context(programID string) *adapter.Context {
 		}
 	}
 	r.mu.RUnlock()
+	// Build / Environments 必须拷贝后交给任务：它们指回注册表对象（r.buildSpecs / p.Environments），
+	// 直接交出去等于把一个「任何任务都能写的进程级单例」暴露给任务层。细节见
+	// adapter.CloneBuildSpec 的注释（一旦有人写 ctx.Build.Timeout = x 就会永久改掉注册表，
+	// 之后该程序所有任务都用被改过的契约）。拷贝成本可忽略。
 	return &adapter.Context{
 		ProgramID:     programID,
 		WorkDir:       r.workDir,
 		Configuration: cfg,
-		Build:         build,
-		Environments:  envs,
+		Build:         adapter.CloneBuildSpec(build),
+		Environments:  adapter.CloneEnvironments(envs),
 	}
 }
 

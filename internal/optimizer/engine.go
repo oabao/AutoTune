@@ -337,7 +337,9 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// LIFO：先回滚，再由 reportRollback 把结果作为一条系统事件告知用户。
 	e.rollback.Reset()
 	defer e.reportRollback()
-	defer e.rollback.Rollback(e.adapter, actx)
+	// 任务收尾：忽略回滚错误（回滚失败不判任务失败，保持原语义）。
+	// 候选循环里的回滚会检查返回值并中止 —— 两处语义不同是刻意的。
+	defer func() { _ = e.rollback.Rollback(e.adapter, actx) }()
 
 	// 任务开始时的原始配置快照（深拷贝）：每个候选都要从它出发重新合并。
 	//
@@ -394,13 +396,16 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		applied, err := e.adapter.ApplyConfiguration(actx, cfg)
 		if err != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 			// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
-			e.rollback.Rollback(e.adapter, actx)
+			// 回滚失败 ⇒ 工程脏了，后续候选都会测出假数据 ⇒ 立即中止。
+			if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
+				return nil, e.abortByRollbackFailure(rerr)
+			}
 			reason := resultMessage(applied)
 			if err != nil {
 				reason = err.Error()
 			}
 			// 跳过必须带原因：静默 continue 会让用户看到「候选少了一个」却无从定位。
-			e.emit("experiment", "status", "EVALUATING", "候选配置应用失败，已跳过（不影响其余候选）："+reason)
+			e.emit("experiment", "status", "EVALUATING", CandidateApplyFailed(reason))
 			continue
 		}
 		// 候选先登记再执行：这样跳过/失败的事件里能带上候选 ID，
@@ -412,7 +417,9 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		if run.result == nil {
 			// 三种结果里的两种「跳过」都在这里：窗口不足（数据不可比）与基础设施失败。
 			// 两者的原因已由 runCandidate 组装成可直接展示的文案，绝不静默 continue。
-			e.rollback.Rollback(e.adapter, actx)
+			if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
+				return nil, e.abortByRollbackFailure(rerr)
+			}
 			e.emit("evaluator", "status", "EVALUATING", fmt.Sprintf("候选 %s 未计入打分：%s", shortID(c.ID), run.skipReason))
 			continue
 		}
@@ -432,7 +439,10 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			e.emit("evaluator", "error", "EVALUATING", msg)
 		}
 		// 评价完即回滚：下一个候选必须从干净的工程状态出发，否则基线不可信。
-		e.rollback.Rollback(e.adapter, actx)
+		// 回滚失败 ⇒ 后续候选全在脏工程上测 ⇒ 中止（理由见 abortByRollbackFailure）。
+		if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
+			return nil, e.abortByRollbackFailure(rerr)
+		}
 	}
 
 	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
@@ -601,4 +611,15 @@ func shortID(id string) string {
 		return id
 	}
 	return id[:8]
+}
+
+// abortByRollbackFailure 记录「回滚失败 → 中止」的事件并返回错误。
+//
+// 与 agent 侧同一策略：回滚失败说明工程可能没恢复，后续每个候选的指标都会被污染，
+// 而基线是原始工程测的 —— 那批数据的偏差不是噪声而是系统性错误。宁可中止，
+// 也不要输出一份「看起来正常」的报告。
+func (e *Engine) abortByRollbackFailure(cause error) error {
+	msg := CandidateRollbackFailed(cause)
+	e.emit("experiment", "error", "EVALUATING", msg)
+	return fmt.Errorf("%s", msg)
 }

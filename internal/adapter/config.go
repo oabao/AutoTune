@@ -140,6 +140,15 @@ func jsonOf(v interface{}) string {
 	return string(b)
 }
 
+// CanonicalConfigJSON 是 jsonOf 的导出形式，供 agent 等上层计算配置哈希。
+//
+// 为什么导出而不是让上层自己 json.Marshal：跨存储形态的归一化规则只能有一份。
+// 配置从 DB 读出来数值是 float64，从代码写进去可能是 int；两边各自实现一遍，
+// 迟早会漂成「同一份配置算出两个哈希」，于是续跑被误拒（或更糟：该拒的没拒）。
+func CanonicalConfigJSON(cfg map[string]interface{}) string {
+	return jsonOf(cfg)
+}
+
 // ResetConfiguration 把 ctx.Configuration 恢复成 base 的深拷贝。
 //
 // 每个候选开始前必须调用它：候选配置是「相对**程序原始状态**的一组覆盖」，
@@ -153,4 +162,74 @@ func ResetConfiguration(ctx *Context, base map[string]interface{}) {
 		return
 	}
 	ctx.Configuration = CloneConfiguration(base)
+}
+
+// CloneBuildSpec 深拷贝一份构建契约（nil 返回 nil）。
+//
+// # 为什么 ctx.Build 必须拷贝才能交给任务（埋雷，不是已发生的 bug）
+//
+// controlplane.Registry.Context 历史上直接把注册表里的 *BuildSpec 交给任务 ctx：
+//
+//	return &adapter.Context{ Build: r.buildSpecs[programID], Environments: p.Environments }
+//
+// 目前全仓没有任何地方写 ctx.Build.<字段>，所以还没有出错。但这个指针**指回注册表本身** ——
+// 只要将来有人为了「给这一个任务单独调超时/加环境」写一句
+//
+//	ctx.Build.BuildTimeoutSeconds = 120
+//
+// 就会**永久改掉注册表**：之后该程序的所有任务都用被改过的契约，重启后若被持久化则更久。
+// 这类 bug 极难排查（只有某些任务表现异常，且「重启就好了」的直觉是错的）。
+//
+// 拷贝成本可以忽略（一个结构体 + 一个 slice + 一个 map），所以直接拷贝，
+// 把「注册表对象只读」这条约束交给类型系统保证，而不是靠人记得。
+func CloneBuildSpec(spec *BuildSpec) *BuildSpec {
+	if spec == nil {
+		return nil
+	}
+	cp := *spec // 其余字段都是 string / int，值拷贝即可
+	cp.Env = CloneEnvironment(spec.Env)
+	if spec.Checks != nil {
+		cp.Checks = make([]CorrectnessCheck, len(spec.Checks))
+		copy(cp.Checks, spec.Checks)
+	}
+	return &cp
+}
+
+// CloneEnvironments 深拷贝一份程序环境声明（nil 返回 nil）。
+//
+// 与 CloneBuildSpec 同一理由：Registry.Context 把 p.Environments 的指针直接交给任务，
+// 而 ProgramEnvironments 内部还有三个 *Environment，修改任何一个子字段都会回写注册表。
+// 典型触发：某个任务想单独给 runtime 加一个环境变量 → ctx.Environments.Runtime.Env["X"]=...
+// → 该程序后续所有任务都带上这个变量。
+func CloneEnvironments(envs *ProgramEnvironments) *ProgramEnvironments {
+	if envs == nil {
+		return nil
+	}
+	return &ProgramEnvironments{
+		Build:   CloneEnvironment(envs.Build),
+		Runtime: CloneEnvironment(envs.Runtime),
+		Client:  CloneEnvironment(envs.Client),
+	}
+}
+
+// CloneEnvironment 深拷贝一份环境声明（nil 返回 nil）。
+//
+// Mounts 与 Env 必须逐元素复制：它们是 slice / map，浅拷贝会让两份 Environment
+// 共享同一份底层数组 / 哈希表，加了挂载或环境变量会同时出现在两边。
+func CloneEnvironment(env *Environment) *Environment {
+	if env == nil {
+		return nil
+	}
+	cp := *env // Kind / Image / WorkDir / CPULimit / MemLimitMB / Network / Host 都是值类型
+	if env.Mounts != nil {
+		cp.Mounts = make([]EnvMount, len(env.Mounts))
+		copy(cp.Mounts, env.Mounts)
+	}
+	if env.Env != nil {
+		cp.Env = make(map[string]string, len(env.Env))
+		for k, v := range env.Env {
+			cp.Env[k] = v
+		}
+	}
+	return &cp
 }

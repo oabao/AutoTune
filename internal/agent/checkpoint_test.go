@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/optimizer"
 )
 
@@ -254,7 +256,7 @@ func TestSaveCheckpoint_WritesSnapshot(t *testing.T) {
 	evals := sampleEvals()
 	tested := map[string]bool{configKey(evals[0].Candidate.Config): true, "b-key": true, "a-key": true}
 	baseline := map[string]float64{"cpu_seconds": 2.5}
-	r.saveCheckpoint(sampleGoal(), 2, evals, tested, baseline)
+	r.saveCheckpoint(sampleGoal(), 2, evals, tested, baseline, nil)
 
 	if len(store.saved) != 1 {
 		t.Fatalf("应写入 1 个检查点，实际 %d", len(store.saved))
@@ -292,7 +294,7 @@ func TestSaveCheckpoint_FailureIsNonFatal(t *testing.T) {
 	store.saveErr = errors.New("db down")
 	r := &Runner{taskID: "task-1", ckptStore: store}
 
-	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil) // 不应 panic
+	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil) // 不应 panic
 	if len(store.saved) != 0 {
 		t.Error("失败时不应记录快照")
 	}
@@ -302,11 +304,11 @@ func TestSaveCheckpoint_FailureIsNonFatal(t *testing.T) {
 // 即「未启用检查点的行为与引入前一致」。
 func TestSaveCheckpoint_NoStoreOrNoTaskIDIsNoop(t *testing.T) {
 	r := &Runner{}
-	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil)
+	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil)
 
 	store := newFakeCheckpointStore()
 	r2 := &Runner{ckptStore: store} // taskID 与 spec.TaskID 均为空
-	r2.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil)
+	r2.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil)
 	if len(store.saved) != 0 {
 		t.Error("任务 ID 为空时不应落库")
 	}
@@ -321,7 +323,7 @@ func TestSaveCheckpoint_FallsBackToSpecTaskID(t *testing.T) {
 	r := &Runner{ckptStore: store}
 	r.spec.TaskID = "task-from-spec"
 
-	r.saveCheckpoint(sampleGoal(), 3, sampleEvals(), map[string]bool{}, nil)
+	r.saveCheckpoint(sampleGoal(), 3, sampleEvals(), map[string]bool{}, nil, nil)
 	if len(store.saved) != 1 || store.saved[0].TaskID != "task-from-spec" {
 		t.Fatalf("应回退 RunSpec.TaskID: %+v", store.saved)
 	}
@@ -331,7 +333,7 @@ func TestSaveCheckpoint_FallsBackToSpecTaskID(t *testing.T) {
 func TestSetCheckpointStoreNilDisablesResume(t *testing.T) {
 	r := &Runner{taskID: "task-1"}
 	r.SetCheckpointStore(nil)
-	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil)
+	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil)
 	if r.ckptStore != nil {
 		t.Fatal("nil 注入了非 nil 存储")
 	}
@@ -354,5 +356,194 @@ func TestValidateResumeGoal(t *testing.T) {
 	// 空 GoalHash 视为未记录，放行（兼容早期无哈希的检查点）。
 	if err := ValidateResumeGoal(&Checkpoint{}, other); err != nil {
 		t.Fatalf("空哈希应放行，got %v", err)
+	}
+}
+
+// TestSaveCheckpointRecordsConfigHash 验证检查点记录了配置哈希。
+//
+// 没有它，续跑就无法知道「Baseline 是在哪份配置下测出来的」——配置变了还沿用它，
+// 回归判定会把配置差异当成优化收益。
+func TestSaveCheckpointRecordsConfigHash(t *testing.T) {
+	store := newFakeCheckpointStore()
+	r := &Runner{taskID: "task-1", ckptStore: store}
+	cfg := map[string]interface{}{"workers": 4, "size": 100000}
+
+	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{}, nil, cfg)
+
+	if len(store.saved) != 1 {
+		t.Fatalf("应写入 1 个检查点，实际 %d", len(store.saved))
+	}
+	if got := store.saved[0].ConfigHash; got != ConfigHash(cfg) {
+		t.Fatalf("检查点应记录配置哈希 %s，实际 %q", ConfigHash(cfg), got)
+	}
+	if store.saved[0].ConfigHash == "" {
+		t.Fatal("配置非空时不应记录空哈希")
+	}
+}
+
+// TestConfigHashIsStableAndSensitive 验证配置哈希的两个关键性质：
+//   - 稳定：键顺序、int/float 表示不同但语义相同的配置，哈希一致；
+//   - 敏感：任一字段的值变化，哈希必须变。
+func TestConfigHashIsStableAndSensitive(t *testing.T) {
+	a := map[string]interface{}{"workers": 4, "size": 100000, "name": "x"}
+	b := map[string]interface{}{"name": "x", "size": 100000, "workers": 4} // 顺序不同
+	if ConfigHash(a) != ConfigHash(b) {
+		t.Fatal("键顺序不同不应影响哈希")
+	}
+
+	// 跨存储形态：DB 读出来是 float64，代码里写的是 int
+	c := map[string]interface{}{"workers": float64(4), "size": float64(100000), "name": "x"}
+	if ConfigHash(a) != ConfigHash(c) {
+		t.Fatalf("int 4 与 float64 4 应归一成同一哈希：%s vs %s", ConfigHash(a), ConfigHash(c))
+	}
+
+	// 值变了 → 必须变
+	d := map[string]interface{}{"workers": 8, "size": 100000, "name": "x"}
+	if ConfigHash(a) == ConfigHash(d) {
+		t.Fatal("workers 从 4 改成 8，哈希必须变化")
+	}
+
+	// 增删键 → 必须变
+	e := map[string]interface{}{"workers": 4, "size": 100000, "name": "x", "extra": 1}
+	if ConfigHash(a) == ConfigHash(e) {
+		t.Fatal("新增字段必须让哈希变化")
+	}
+}
+
+// TestResumeRejectsConfigChanged 验证续跑时配置变化会被拒绝。
+//
+// 这是「配置变了不能复用 baseline」的最后一道闸。三组对照：
+//   - 哈希相同 → 放行
+//   - 哈希不同 → 拒绝，且错误必须可被 errors.Is 识别为 ErrConfigChanged
+//   - 空哈希（历史检查点）→ 放行（与 GoalHash 的兼容策略一致）
+func TestResumeRejectsConfigChanged(t *testing.T) {
+	cfg := map[string]interface{}{"workers": 4}
+	other := map[string]interface{}{"workers": 8}
+
+	if err := validateConfigHash(ConfigHash(cfg), cfg); err != nil {
+		t.Fatalf("配置未变应放行，实际 %v", err)
+	}
+
+	err := validateConfigHash(ConfigHash(cfg), other)
+	if err == nil {
+		t.Fatal("配置已变必须拒绝续跑")
+	}
+	if !errors.Is(err, ErrConfigChanged) {
+		t.Fatalf("错误应可被识别为 ErrConfigChanged，实际 %v", err)
+	}
+
+	// 历史检查点没有 ConfigHash → 放行（否则所有旧检查点都无法续跑）
+	if err := validateConfigHash("", other); err != nil {
+		t.Fatalf("空哈希应放行（历史检查点兼容），实际 %v", err)
+	}
+}
+
+// TestResumeFromCarriesConfigHash 验证 ResumeFrom 把检查点里的 ConfigHash 传进续跑状态。
+// 少了这一步，Run 里的校验拿到的是空串，等于校验从未生效。
+func TestResumeFromCarriesConfigHash(t *testing.T) {
+	r := &Runner{taskID: "task-1"}
+	ckpt := &Checkpoint{
+		TaskID:     "task-1",
+		Round:      1,
+		ConfigHash: "abc123",
+		Evals:      nil,
+		Baseline:   map[string]float64{"cpu_seconds": 1},
+	}
+	if err := r.ResumeFrom(ckpt); err != nil {
+		t.Fatalf("ResumeFrom 失败: %v", err)
+	}
+	if r.resume == nil {
+		t.Fatal("应留下续跑状态")
+	}
+	if r.resume.configHash != "abc123" {
+		t.Fatalf("续跑状态应带上配置哈希，实际 %q", r.resume.configHash)
+	}
+}
+
+// TestRunRejectsResumeWhenConfigChanged 是 R4 的核心验收：**直接驱动 Run**，
+// 而不是只测 validateConfigHash 函数。
+//
+// 为什么必须在 Run 上验：只测函数的话，把 Run 里那行校验删掉测试依然绿 ——
+// 而这行才是真正保护 baseline 复用语义的地方（曾经的漏测就是这么发生的）。
+//
+// 场景：检查点记录的配置是 {workers:4}，当前任务 ctx 的配置是 {workers:8}。
+// baseline 是在 workers=4 下测的，配置变了还沿用它，回归判定会把配置差异当成优化收益。
+func TestRunRejectsResumeWhenConfigChanged(t *testing.T) {
+	store := newFakeCheckpointStore()
+	store.latest["task-cfg"] = &Checkpoint{
+		TaskID:     "task-cfg",
+		Round:      1,
+		Baseline:   map[string]float64{"latency_ms": 10},
+		GoalHash:   GoalHash(&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 2}),
+		ConfigHash: ConfigHash(map[string]interface{}{"workers": 4}),
+	}
+
+	r := New(multiShapeLLM(t, 2), &flakyAdapter{}, benchmark.NewEngineWithRounds(2),
+		benchmark.Workload{}, benchmark.RunSpec{TaskID: "task-cfg"})
+	r.SetTaskID("task-cfg")
+	r.SetCheckpointStore(store)
+
+	// 续跑状态必须由 ResumeFrom 注入（Run 只消费，不自己去读 store）。
+	if err := r.ResumeFrom(store.latest["task-cfg"]); err != nil {
+		t.Fatalf("ResumeFrom 失败: %v", err)
+	}
+
+	// 当前配置与检查点不同 → Run 必须在复用 baseline 之前拒绝。
+	actx := &adapter.Context{
+		ProgramID:     "fake",
+		TaskID:        "task-cfg",
+		WorkDir:       t.TempDir(),
+		Configuration: map[string]interface{}{"workers": 8},
+	}
+	_, err := r.Run(&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 2}, actx)
+	if err == nil {
+		t.Fatal("配置已变时必须拒绝续跑，实际 Run 成功返回")
+	}
+	if !errors.Is(err, ErrConfigChanged) {
+		t.Fatalf("错误应可被识别为 ErrConfigChanged，实际 %v", err)
+	}
+}
+
+// TestRunAcceptsResumeWhenConfigUnchanged 是对照组：配置一致时必须正常续跑。
+// 少了它，把校验改成「永远拒绝」也能让上一条测试通过。
+func TestRunAcceptsResumeWhenConfigUnchanged(t *testing.T) {
+	cfg := map[string]interface{}{"workers": 4}
+	store := newFakeCheckpointStore()
+	store.latest["task-same"] = &Checkpoint{
+		TaskID:     "task-same",
+		Round:      1,
+		Baseline:   map[string]float64{"latency_ms": 10},
+		GoalHash:   GoalHash(&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 2}),
+		ConfigHash: ConfigHash(cfg),
+	}
+
+	r := New(multiShapeLLM(t, 2), &flakyAdapter{}, benchmark.NewEngineWithRounds(2),
+		benchmark.Workload{}, benchmark.RunSpec{TaskID: "task-same"})
+	r.SetTaskID("task-same")
+	if err := r.ResumeFrom(store.latest["task-same"]); err != nil {
+		t.Fatalf("ResumeFrom 失败: %v", err)
+	}
+
+	actx := &adapter.Context{
+		ProgramID:     "fake",
+		TaskID:        "task-same",
+		WorkDir:       t.TempDir(),
+		Configuration: map[string]interface{}{"workers": 4},
+	}
+	var events []string
+	r.SetObserver(func(e optimizer.Event) { events = append(events, e.Message) })
+
+	if _, err := r.Run(&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 2}, actx); err != nil {
+		t.Fatalf("配置未变应允许续跑，实际 %v", err)
+	}
+	found := false
+	for _, m := range events {
+		if strings.Contains(m, "从检查点续跑") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("应出现「从检查点续跑」事件")
 	}
 }
