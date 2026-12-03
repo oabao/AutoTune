@@ -13,6 +13,9 @@ web/vite.config.ts.timestamp-*.mjs
 # 任务异常中断时可能残留，禁止入库）
 .rsi/worktrees/
 
+# agent 三个判断环节的结构化输出（运行时产物，任务结束即弃；禁止入库）
+.rsi/agent-out/
+
 # Go 构建产物
 /bin/
 /examples/go-demo/

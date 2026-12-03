@@ -36,6 +36,9 @@ type sourceE2EAdapter struct {
 
 	file string
 	src  string
+	// root 是「工程根相对 WorkDir」的声明（为空表示工程根就是 WorkDir）。
+	// 与真实适配器的契约一致（见 adapter.SourceOptimizationAdapter 的 ParseSource 说明）。
+	root string
 
 	parseCalls  int
 	buildCalls  int
@@ -52,7 +55,7 @@ func (a *sourceE2EAdapter) ParseSource(*adapter.Context) (*adapter.Result, error
 	a.parseCalls++
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
-		Data:   map[string]interface{}{"file": a.file, "source": a.src, "language": "javascript"},
+		Data:   map[string]interface{}{"file": a.file, "root": a.root, "source": a.src, "language": "javascript"},
 	}, nil
 }
 

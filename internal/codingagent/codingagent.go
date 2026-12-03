@@ -121,6 +121,34 @@ func (c *Client) Timeout() time.Duration {
 // workDir 应为隔离的 worktree 副本目录（agent 的改动只落在副本上，不污染原文件）。
 // timeout <= 0 时不叠加自身超时，完全依赖上游 ctx 的取消（支持长跑改码）。
 func (c *Client) OptimizeSource(ctx context.Context, workDir, task string) (string, error) {
+	// 源码优化会附带代码索引上下文（有索引时），帮助 agent 跨文件理解调用关系；
+	// 无索引时 withIndexContext 原样返回，行为不变。
+	return c.run(ctx, workDir, c.withIndexContext(task))
+}
+
+// RunTask 在 workDir 上执行一个**通用**任务，返回 agent 的文本输出。
+//
+// # 为什么需要它（而不复用 OptimizeSource）
+//
+// 平台有三个环节（瓶颈分析 / 策略规划 / 候选生成）本质上是「请判断一下，然后按约定格式
+// 交出结论」。以前这三处直接调模型 API（CompleteJSON），模型看不到任何本地事实：
+//
+//   - 看不到源码，只能从平台拼好的一段摘要里猜；
+//   - 看不到运行环境，判断「并发度该给多少」时没有依据；
+//   - 不能自己跑命令验证，任何结论都只是语言层面的推断。
+//
+// 而 RSI 的本质是「按证据归因」：证据该由**判断者自己**去取。这个函数把 agent 放进程序
+// 工作目录（cmd.Dir = workDir），它能自己读文件、跑命令、执行程序、采集系统信息 ——
+// 平台不预设「该查什么」。
+//
+// 与 OptimizeSource 的唯一差别：不附带代码索引上下文（这三个环节要判断的是运行表现，
+// 不是跨文件调用关系；把索引塞进去只会挤占上下文，且与「不预设查什么」冲突）。
+func (c *Client) RunTask(ctx context.Context, workDir, task string) (string, error) {
+	return c.run(ctx, workDir, task)
+}
+
+// run 是两条对外入口（OptimizeSource / RunTask）共用的执行体。
+func (c *Client) run(ctx context.Context, workDir, task string) (string, error) {
 	if c == nil || c.bin == "" {
 		return "", fmt.Errorf("coding agent 不可用")
 	}
@@ -132,9 +160,10 @@ func (c *Client) OptimizeSource(ctx context.Context, workDir, task string) (stri
 		ctx, cancel = context.WithTimeout(ctx, c.timeout)
 		defer cancel()
 	}
-	task = c.withIndexContext(task) // 有索引时附带跨文件上下文；无索引时原样返回
 	args := []string{"-p", task, "--dangerously-skip-permissions", "--output-format", "text"}
 	cmd := exec.CommandContext(ctx, c.bin, args...)
+	// ★ 工作目录决定 agent 能看到什么：workDir 是程序的工作目录，agent 在这里可以
+	// 读源码、跑命令、执行目标程序，自行决定需要哪些事实。
 	cmd.Dir = workDir
 	if len(c.env) > 0 {
 		cmd.Env = append(os.Environ(), c.env...)

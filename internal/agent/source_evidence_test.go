@@ -81,8 +81,15 @@ func TestBuildSourceTaskGivesCoordinates(t *testing.T) {
 	if !strings.Contains(task, "先说明你从证据里读到了什么") {
 		t.Error("task 必须要求先陈述证据再动手")
 	}
-	if !strings.Contains(task, "改完必须自己跑一遍") {
+	if !strings.Contains(task, "自己跑一次") {
 		t.Error("task 必须要求改完自行验证")
+	}
+	// 5. TDD 安全底线：必须明确禁止改测试用例文件（平台会在编码前后比对 hash）。
+	if !strings.Contains(task, "不要修改任何测试用例文件") {
+		t.Error("task 必须明确禁止修改测试用例文件（否则 agent 可能改松测试骗过验证）")
+	}
+	if !strings.Contains(task, "hash") {
+		t.Error("task 必须说明「会比对测试文件 hash」，让 agent 知道这条约束是被强制的")
 	}
 	if !strings.Contains(task, "correctness") {
 		t.Error("task 必须点明正确性判据（correctness 字段）")
