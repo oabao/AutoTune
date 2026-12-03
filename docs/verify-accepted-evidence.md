@@ -892,3 +892,29 @@ $ grep -c "ACCEPTED" TASKS.md              → 54  ← 多出的 1 次是第 3 �
 | P8-04 | ACCEPTED | IMPLEMENTED | `Allocate` 已接入；`Controller` 零调用 |
 | P8-05 | ACCEPTED | IMPLEMENTED | Placement 零实现；`SLOGuard` 零调用 |
 | P9-05 | ACCEPTED | IMPLEMENTED | 晋级完整；回滚零端点零调用 |
+
+---
+
+## 附录 E：行号勘误（2026-12-03 复核）
+
+`93f31be` 的 commit message 与本文件早期草稿里，`tests/p6_e2e_test.go` 有 4 处行号引用不够精确（**结论不变**，仅行号需修正）。实测行号：
+
+| 内容 | 早期引用（不准） | 实测行号 |
+|---|---|---|
+| `t.Skipf("StarRocks 不可用…")` | `:30` | **`:31`**（`:30` 是 `if err != nil \|\| dr.Status != adapter.StatusSuccess {`，整体引用应为 `:30-31`） |
+| `optimizer.BuildSpace(schemas)` | `:54-64` | **`:57`** |
+| `optimizer.NewRandomSearch(42)` | `:66` | **`:63`** |
+| 候选评价手写循环 | `:83` | **`:84-95`**（`RunBenchmark` 基线在 `:69`、循环内在 `:88`） |
+
+`tests/p6_pulsar_e2e_test.go` 的 skip 同为 `:30-31`。
+
+**反向校验**（比列举调用链更有力，补记于此）：
+
+```
+$ grep -rn "optimizer.Engine\|Engine.Run\|controlplane.NewRunner\|controlplane.Runner\|agent.New(" tests/*.go
+→ 0 命中（exit 1）
+```
+
+两个 e2e 测试自身**从不实例化 Core、也不驱动 Core 的编排循环**。因此 P6-04「完整优化任务」的缺口是整条链路——候选生成 → 配置下发 → benchmark → 评估 → 失败回滚 → 知识沉淀——没有任何一段被端到端覆盖。
+
+> 说明：A 类（15 项）统计的是「库零生产引用」。P6-04 的问题性质不同（e2e 绕过编排），**未计入那 15 项**，计数无误。
