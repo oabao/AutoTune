@@ -100,6 +100,25 @@ func (r *Runner) SetDispatcher(d *worker.Dispatcher) { r.dispatcher = d }
 // SetCodingAgent 注入本地 coding agent（源码优化「编码」环节委托给它自主改码）。
 func (r *Runner) SetCodingAgent(c *codingagent.Client) { r.codingAgent = c }
 
+// SetRounds 设置**优化迭代轮数**（不是压测轮数，两者是不同的东西）。
+//
+//	优化迭代轮数：跑几轮「分析→假设→生成候选→实验→评估」闭环。每轮都可能调用一次
+//	              agent 生成候选，是任务耗时的主要来源。上限 3 轮时启用「每轮重新分析」。
+//	压测轮数：   单个候选在一次实验里跑几次采样（benchmark.NewEngineWithRounds）。
+//	              它决定指标统计的样本量，不影响迭代次数。
+//
+// 为什么需要显式设置（真实困惑）：Runner 构造时把迭代轮数写死成 3，
+// 而 CreateTaskRequest.Rounds 只传给了压测引擎。于是用户传 rounds=1 期待「只迭代一轮」，
+// 实际却跑满 3 轮、调用 agent 3 次，任务耗时 10 分钟起步 —— 参数名一样、语义不同，
+// 用户没有任何办法察觉。现在由 controlplane 用同一个值同时设置两处，并在此说明差异。
+//
+// rounds <= 0 时忽略（保持构造时的默认值），避免调用方漏传就把轮数设成 0。
+func (r *Runner) SetRounds(rounds int) {
+	if rounds > 0 {
+		r.rounds = rounds
+	}
+}
+
 // SetArtifactManager 注入产物管理器（源码优化的构建制品/日志/patch 归档）。
 func (r *Runner) SetArtifactManager(m *artifact.Manager) { r.artifactMgr = m }
 

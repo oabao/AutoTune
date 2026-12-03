@@ -558,6 +558,10 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 		ar := agent.New(r.resolver, a, be, wl, spec)
 		ar.SetObserver(r.observer(task.TaskID))
 		ar.SetStrategyRegistry(r.strategies)
+		// req.Rounds 同时是两个东西：压测引擎的采样轮数（已在上面 NewEngineWithRounds 设过）
+		// 与优化迭代轮数。不设后者的话，Runner 会停在构造时的默认 3 轮 —— 用户传 rounds=1
+		// 却跑满 3 轮、调用 3 次 agent，任务耗时翻数倍且毫无提示。见 SetRounds 的说明。
+		ar.SetRounds(rounds)
 		ar.SetWorkerScheduler(r.workerMgr, r.workerID)
 		ar.SetDispatcher(r.dispatcher)
 		ar.SetCodingAgent(r.codingAgent)

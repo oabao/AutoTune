@@ -6,6 +6,11 @@
 web/vite.config.ts.timestamp-*.mjs
 
 # 运行时产物（Artifact 存储）
+#
+# 前缀 ** 是必须的：agent 与适配器会在**被测程序自己的工程目录**下写运行时产物
+# （例如 examples/js-demo/.rsi/agent-out/、<worktree>/.rsi/evidence/）。
+# 只写 `.rsi/artifacts/` 这种根目录相对路径只会匹配仓库根的 .rsi，
+# 结果就是跑一次任务后用户工程里多出未跟踪文件（真机已验证会发生）。
 .rsi/artifacts/
 .rsi/plugins/
 .rsi/project-state.yaml
@@ -13,8 +18,15 @@ web/vite.config.ts.timestamp-*.mjs
 # 任务异常中断时可能残留，禁止入库）
 .rsi/worktrees/
 
+# 任意深度的 .rsi 运行时产物（见上：被测程序目录下也会有）
+**/.rsi/artifacts/
+**/.rsi/plugins/
+**/.rsi/worktrees/
 # agent 三个判断环节的结构化输出（运行时产物，任务结束即弃；禁止入库）
 .rsi/agent-out/
+**/.rsi/agent-out/
+# 运行时性能证据（诊断文件 + cpuprofile，任务结束即弃）
+**/.rsi/evidence/
 
 # Go 构建产物
 /bin/
