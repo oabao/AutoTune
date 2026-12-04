@@ -462,6 +462,14 @@ func main() {
 	replayExecutor := replay.NewReplayExecutor(replay.ExecutorOpts{
 		Worker:   replayWorkerManager,
 		WorkerID: "replay-worker",
+		// 回放的降级/回落说明：既要进服务日志（运维排查用），也会随
+		// controlplane.MetaIterationResult.ReplayNotices 上到界面 —— 回放没有任务级
+		// 事件流（它跑在 Meta 迭代里，不挂在某个用户任务上），日志是这份信息的
+		// 运维出口，迭代结果是用户出口，两者都不能少：只有日志 = 用户在界面上
+		// 看不到「这次回放其实降级了」。
+		Emit: func(taskID, message string) {
+			log.Printf("[回放] task=%s %s", taskID, message)
+		},
 	})
 	shadowEvaluator := replay.NewShadowEvaluator()
 

@@ -277,6 +277,15 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		return nil, err
 	}
 
+	// 指标级实际效应量门槛（DEC-014）：由 Adapter Manifest 声明，未声明的指标回落平台缺省。
+	//
+	// 与 engine 侧同一口径：Adapter 是唯一知道「这个指标的 10% 算不算大」的一方，
+	// 在 Run 的入口取一次就接进了整条评价链（参数候选与源码候选都用它）。
+	// 用副本不改写入参：GoalHash 与报告要看到用户原样提交的 Goal。
+	evalGoal := goal.WithPracticalEffects(r.adapter.Describe().PracticalEffects())
+	r.emit("evaluator", "status", "EVALUATING", 0,
+		optimizer.PracticalEffectsSummary(evalGoal.PracticalEffects))
+
 	// 并发安全（真机事故根因）：Adapters 是进程级单例，而「apply → 实验 → rollback」
 	// 依赖适配器实例上的快照（snapshot / tomlBackups）。两个任务并发跑同一 Adapter 时，
 	// A 的 rollback 会把 B 的快照与备份一起清掉 —— B 的工程文件永远回不来，且 B 的实验
@@ -364,13 +373,23 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	r.emitEvalMode(decision)
 	mode := decision.Mode
 	var baseline map[string]float64
+	// baselineStats 是基线的每指标采样分布：统计显著判定（D02 §9.4）是双样本检验，
+	// 只有均值做不了 —— 少了它，所有候选都会因为「基线样本不足」被判 PROMISING。
+	var baselineStats map[string]benchmark.MetricStats
 	if resume != nil && len(resume.baseline) > 0 {
 		baseline = cloneMetrics(resume.baseline)
+		baselineStats = cloneMetricStats(resume.baselineStats)
 		r.emit("experiment", "status", "BASELINING", 0,
 			fmt.Sprintf("复用检查点基线指标（免重复采集）：%s", formatMetrics(baseline)))
+		if len(baselineStats) == 0 {
+			// 静默降级禁止：历史检查点没存分布时，本轮所有候选都只能判「无法判定」，
+			// 用户必须知道这不是候选的问题。
+			r.emit("experiment", "status", "BASELINING", 0,
+				"检查点未记录基线采样分布（旧版本检查点），本轮无法做统计显著判定：候选的退化判定将一律为 PROMISING（需重跑基线才能恢复判定能力）")
+		}
 	} else {
 		r.emit("experiment", "status", "BASELINING", 0, "开始采集基线指标…")
-		baseline, err = r.runBaselineFor(actx, mode)
+		baseline, baselineStats, err = r.runBaselineForWithStats(actx, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -531,7 +550,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			c := cm.Add(cfg, "")
 			// 可信度提示在拿到候选 ID 之后透出，事件里才能对应上「是哪一个候选的数据降级了」。
 			r.emitNotes(round, "候选 "+shortID(c.ID)+" ", run.notes)
-			ev := optimizer.Evaluate(run.result, baseline, goal)
+			ev := optimizer.EvaluateWithBaselineStats(run.result, baseline, baselineStats, evalGoal)
 			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
 			r.emit("evaluator", "evaluation", "EVALUATING", round,
 				evaluationSummary("候选 "+shortID(c.ID), ev))
@@ -549,7 +568,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		}
 
 		// 本轮结束：落库检查点（未注入 CheckpointStore 时 no-op，保存失败只记日志）。
-		r.saveCheckpoint(goal, round, evals, tested, baseline, baselineConfig)
+		r.saveCheckpoint(goal, round, evals, tested, baseline, baselineStats, baselineConfig)
 	}
 
 	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
@@ -559,7 +578,9 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	}
 
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。
-	if err := r.runSourceOptimization(ctx, goal, baseline, baselineConfig, actx, cm, &evals, mode); err != nil {
+	// 源码候选与参数候选必须用同一份带阈值的目标：否则「源码改动」这条路径会退回
+	// 平台缺省门槛，而报告里两条路径的 REGRESSION 看起来同样权威 —— 静默降级。
+	if err := r.runSourceOptimization(ctx, evalGoal, baseline, baselineStats, baselineConfig, actx, cm, &evals, mode); err != nil {
 		r.emit("optimizer", "status", "OPTIMIZING", 0, "源码优化跳过: "+err.Error())
 	}
 
@@ -583,7 +604,12 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		f.Evaluation.Classification = optimizer.ClassParetoOptimal
 	}
 
-	return optimizer.BuildReport(goal, baseline, evals, front), nil
+	// PracticalEffects 从**评价用的那份 goal**（evalGoal）解算：报告里的 Goal 是用户
+	// 原样提交的那份（用户端未开放阈值声明，见 optimizer.Goal.PracticalEffects），
+	// 只有 evalGoal 知道这次判定实际按什么门槛判的（含回落的平台缺省）。
+	report := optimizer.BuildReport(goal, baseline, evals, front)
+	report.PracticalEffects = evalGoal.EffectivePracticalEffects()
+	return report, nil
 }
 
 // runExperiment 执行一次实验（D04 §16.3）。
@@ -657,21 +683,30 @@ func containsStr(list []string, target string) bool {
 
 // runBaseline 采集基线指标。
 func (r *Runner) runBaseline(actx *adapter.Context) (map[string]float64, error) {
+	means, _, err := r.runBaselineWithStats(actx)
+	return means, err
+}
+
+// runBaselineWithStats 采集基线指标，并同时返回**每指标的采样分布**。
+//
+// 分布是统计显著判定（D02 §9.4）的输入；只保留均值会让候选的退化判定退化成
+// 「基线样本不足 → 一律 PROMISING」（见 optimizer.EvaluateWithBaselineStats）。
+func (r *Runner) runBaselineWithStats(actx *adapter.Context) (map[string]float64, map[string]benchmark.MetricStats, error) {
 	res, err := r.runExperiment(actx, "baseline")
 	if err != nil {
-		return nil, fmt.Errorf("基线采集失败: %w", err)
+		return nil, nil, fmt.Errorf("基线采集失败: %w", err)
 	}
 	if !res.Correctness.Passed {
 		if reason := strings.TrimSpace(res.Correctness.Reason); reason != "" {
-			return nil, fmt.Errorf("基线正确性校验失败: %s", reason)
+			return nil, nil, fmt.Errorf("基线正确性校验失败: %s", reason)
 		}
-		return nil, fmt.Errorf("基线正确性校验失败")
+		return nil, nil, fmt.Errorf("基线正确性校验失败")
 	}
 	out := make(map[string]float64, len(res.Metrics))
 	for name, stats := range res.Metrics {
 		out[name] = stats.Mean
 	}
-	return out, nil
+	return out, optimizer.ExtractMetricStats(res), nil
 }
 
 // ---- 结构化 Agent 输出（对齐 D02 §5.2 各角色输出契约）----
@@ -1136,7 +1171,7 @@ func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseli
 // mode 必须传进来：源码候选和参数候选必须用**同一套打分口径**。serve 模式下若源码候选
 // 仍走 once 自测量，它的指标名（latency_ms / memory_bytes）与基线（latency_p99_ms 等）
 // 完全对不上，evaluator 的回归判定会整段跳过 —— 一个明显变慢的源码候选会被判 VALID。
-func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, baselineConfig map[string]interface{}, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode) error {
+func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, baselineStats map[string]benchmark.MetricStats, baselineConfig map[string]interface{}, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode) error {
 	sa, ok := r.adapter.(adapter.SourceOptimizationAdapter)
 	if !ok {
 		return fmt.Errorf("adapter 不支持源码优化")
@@ -1292,7 +1327,7 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	c := cm.Add(cfg, "")
 	// 归档构建制品/日志/源码 patch（D03 §6.2 Step 10 归档和清理）。
 	r.archiveBuildArtifacts(c.ID, br, sourceDiff)
-	evaluation := optimizer.Evaluate(run.result, baseline, goal)
+	evaluation := optimizer.EvaluateWithBaselineStats(run.result, baseline, baselineStats, goal)
 	*evals = append(*evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: evaluation})
 	r.emit("evaluator", "evaluation", "EVALUATING", 0,
 		evaluationSummary("源码候选 "+shortID(c.ID), evaluation))

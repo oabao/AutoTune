@@ -225,6 +225,13 @@ func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
 		correctness := map[string]interface{}{"passed": ec.Evaluation.Correctness}
 		if reason := strings.TrimSpace(ec.Evaluation.Reason); reason != "" {
 			correctness["reason"] = reason
+			// 分类为 VALID 时 Reason **不是失败原因**，而是统计判定的补充说明
+			// （例如「统计显著退化 0.5%，未达最小实际效应 5%，不判退化」，见 optimizer.DEC-013）。
+			// 用 reason_kind 把它们区分开：否则 UI 会把一条统计说明显示在「正确性」区块下，
+			// 让人误以为候选算错了。字段是附加的，旧读法（只看 reason）行为不变。
+			if ec.Evaluation.Classification == optimizer.ClassValid {
+				correctness["reason_kind"] = "statistical_note"
+			}
 		}
 		ev.CorrectnessResult = correctness
 		ev.PerformanceResult = metricsToAny(ec.Evaluation.Metrics)

@@ -37,6 +37,9 @@ type serveStubAdapter struct {
 	handle     *adapter.ServeHandle
 }
 
+// Describe 返回空 Manifest（理由同 flakyAdapter：接口方法必须显式实现，见 DEC-014）。
+func (a *serveStubAdapter) Describe() *adapter.Manifest { return &adapter.Manifest{} }
+
 // Start 记录调用并按预设返回（默认成功并登记一个 docker 句柄）。
 func (a *serveStubAdapter) Start(*adapter.Context) (*adapter.Result, error) {
 	a.startCalls++
@@ -237,6 +240,9 @@ func TestAgentServeBranchSkipsDistributedDispatch(t *testing.T) {
 type onceStubAdapter struct {
 	adapter.Adapter
 }
+
+// Describe 返回空 Manifest（理由同 serveStubAdapter）。
+func (onceStubAdapter) Describe() *adapter.Manifest { return &adapter.Manifest{} }
 
 // ValidateCorrectness 返回失败结果（RunBenchmark 会在前置检查处带着结果返回）。
 func (onceStubAdapter) ValidateCorrectness(*adapter.Context) (*adapter.Result, error) {

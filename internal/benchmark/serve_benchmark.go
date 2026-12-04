@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -1000,22 +1001,197 @@ func matrixResourceSrc(degraded []string) string {
 	return ""
 }
 
-// applyMatrixAggregate 把矩阵聚合值搬进 BenchmarkResult.Metrics。
+// applyMatrixAggregate 把矩阵聚合值搬进 BenchmarkResult.Metrics，并**保留分布**。
 //
-// ★ 重要口径（必须写清，否则 Mean 会被误读）：矩阵路径下每个指标的 Values
-// **只有 1 个元素**，它就是「跨用例聚合值」（weighted_mean / worst_case）。
-// 因此 Mean == 该聚合值，而不是「多窗口均值」——多窗口均值已经在每个 case 内部
-// 由 computeStats 算掉了（见 serveCaseRunner.RunCase）。Median / StdDev 同理
-// 只对这个单元素有意义（等于自身 / 0），不要拿它们做跨候选比较。
+// # 语义陷阱（这是本函数存在的全部理由）
+//
+// 聚合值（weighted_mean / worst_case）只有**一个数**，但「一个数」不等于「只有一个样本」：
+// 每个用例内部都跑了 spec.Rounds 个采样窗口（serveCaseRunner.RunCase，窗口值经 computeStats
+// 统计后存进 CaseResult.MetricStats）。统计检验要的是**测量噪声**，而噪声只存在于
+// 「同一条件内的重复采样」里：
+//
+//   - ✅ 用例内部的窗口分布 = 测量噪声（可以传播、可以做检验）；
+//   - ❌ 跨用例的取值分布 = 不同负载下的差异（**不是噪声**，拿它做检验会把
+//     「负载差异」当成「抖动」，任何候选都会「显著」）。
+//
+// 因此这里**不**把各用例的值拼成一个序列（那是错的），而是把各用例的内部方差
+// **传播**成聚合指标的「均值标准误」，再换算成一个等效的 (StdDev, Samples) 对，
+// 交给 optimizer 的统计检验按 se = StdDev/sqrt(Samples) 使用。
+//
+// 加权平均的方差传播：agg = Σ wᵢ·x̄ᵢ / Σ wᵢ ⇒ Var(agg) = Σ wᵢ²·(sᵢ²/nᵢ) / (Σ wᵢ)²。
+// 等效样本数取各贡献用例 nᵢ 的**最小值**（保守：样本最少的用例决定自由度）。
+//
+// # 原来的实现与它的后果
+//
+// 早先这里是 `Values: []float64{value}, StdDev: 0` —— 于是 optimizer 拿到的候选是
+// 「n=1、方差为 0」的假样本：固定阈值判据下还能凑合，一旦改成统计检验，
+// 矩阵路径要么永远判「样本不足」，要么（更糟）因方差为 0 而得出荒谬的显著结论。
+// 抹平方差 = 把可做的统计变成不能做，所以必须在这里根本修掉。
 func applyMatrixAggregate(res *BenchmarkResult, matrix *MatrixResult) {
 	if res == nil || matrix == nil {
 		return
 	}
 	metrics := make(map[string]*MetricStats, len(matrix.Aggregate))
 	for name, value := range matrix.Aggregate {
-		metrics[name] = &MetricStats{Values: []float64{value}, Mean: value, Median: value, StdDev: 0}
+		metrics[name] = aggregateMetricStats(name, value, matrix)
 	}
 	res.Metrics = metrics
+}
+
+// matrixContributor 是一个用例对某个聚合指标的贡献（权重 + 该用例内部的分布）。
+type matrixContributor struct {
+	weight float64
+	// n 是该用例内部的独立采样窗口数（<2 表示这个用例没有可用的分布信息）。
+	n int
+	// sd 是该用例内部窗口值的**样本**标准差（n-1 为分母）。
+	sd float64
+	// value 是该用例的指标值（聚合值的组成部分，用于识别 worst_case 的来源用例）。
+	value float64
+}
+
+// aggregateMetricStats 用矩阵内部各用例的分布还原聚合指标的统计量。
+func aggregateMetricStats(name string, value float64, matrix *MatrixResult) *MetricStats {
+	contributors := matrixContributors(matrix, name)
+	if len(contributors) == 0 {
+		// 理论上不可达（aggregate 的每个键必然来自至少一个成功用例）；
+		// 兜底仍标注 n=1，让统计检验如实判「样本不足」而不是假装有分布。
+		return &MetricStats{Values: []float64{value}, Mean: value, Median: value}
+	}
+
+	if matrix.Evaluation == EvalWorstCase {
+		// worst_case 的聚合值**就是某一个用例的值** ⇒ 该用例的窗口分布就是聚合指标的分布，
+		// 不需要任何传播。找不到来源用例（浮点比较意外失配）时退回加权平均传播。
+		if src, ok := worstCaseSource(contributors, value); ok && src.n >= 2 {
+			return &MetricStats{Mean: value, Median: value, StdDev: src.sd, Samples: src.n}
+		}
+	}
+
+	return propagateWeightedMean(value, contributors)
+}
+
+// propagateWeightedMean 把各用例的内部方差传播到加权平均上。
+//
+// 没有可用分布（n<2）的用例对**方差**没有贡献（它的噪声未知），但仍计入权重 ——
+// 那会让区间偏窄，所以等效样本数只在「有分布的用例」里取最小值，并在
+// 全都没有分布时如实返回 Samples=0（optimizer 会判「样本不足」）。
+func propagateWeightedMean(value float64, contributors []matrixContributor) *MetricStats {
+	sumWeight := 0.0
+	variance := 0.0
+	minN := 0
+	for _, c := range contributors {
+		sumWeight += c.weight
+		if c.n < 2 {
+			continue
+		}
+		// Var(wᵢ·x̄ᵢ) = wᵢ²·sᵢ²/nᵢ
+		variance += c.weight * c.weight * (c.sd * c.sd / float64(c.n))
+		if minN == 0 || c.n < minN {
+			minN = c.n
+		}
+	}
+	if sumWeight <= 0 || minN < 2 {
+		// 没有任何用例提供分布：如实标注「只有一个聚合值」，回归判定会判样本不足。
+		return &MetricStats{Values: []float64{value}, Mean: value, Median: value}
+	}
+	se := math.Sqrt(variance) / sumWeight
+	// 换算回「等效单次采样标准差」：se = sd/sqrt(n) ⇒ sd = se*sqrt(n)。
+	sd := se * math.Sqrt(float64(minN))
+	return &MetricStats{Mean: value, Median: value, StdDev: sd, Samples: minN}
+}
+
+// matrixContributors 收集某个指标在矩阵里的全部「成功用例贡献」。
+//
+// 必须与 RunMatrix 的聚合口径**逐条对齐**（成功判定、权重退化、缺指标跳过），
+// 否则传播出来的方差对应的不是同一个聚合值：
+//   - 只有成功用例（无 Error 且正确性通过）参与聚合；
+//   - 全部成功用例权重和 ≤0 时，RunMatrix 会退化为等权（weight=1）；
+//   - 没有该指标的用例不参与该指标的加权（分子分母都不计）。
+func matrixContributors(matrix *MatrixResult, metric string) []matrixContributor {
+	successes := make([]CaseResult, 0, len(matrix.Cases))
+	for i := range matrix.Cases {
+		if caseSucceeded(&matrix.Cases[i]) {
+			successes = append(successes, matrix.Cases[i])
+		}
+	}
+	if len(successes) == 0 {
+		return nil
+	}
+	total := 0.0
+	for i := range successes {
+		total += successes[i].Case.Weight
+	}
+	equalWeight := total <= 0
+
+	out := make([]matrixContributor, 0, len(successes))
+	for i := range successes {
+		res := &successes[i]
+		val, ok := res.Metrics[metric]
+		if !ok {
+			continue
+		}
+		weight := res.Case.Weight
+		if equalWeight {
+			weight = 1
+		}
+		if weight <= 0 {
+			continue
+		}
+		c := matrixContributor{weight: weight, value: val}
+		if st, ok := res.MetricStats[metric]; ok {
+			c.n = len(st.Values)
+			if st.Samples > c.n {
+				c.n = st.Samples
+			}
+			if c.n >= 2 {
+				c.sd = sampleStdDevOf(st.Values, st.Mean)
+				if c.sd == 0 && st.StdDev > 0 {
+					// 只有摘要统计的 CaseRunner：用它的 StdDev 兜底
+					// （总体标准差 → 样本标准差：×sqrt(n/(n-1))）。
+					c.sd = st.StdDev * math.Sqrt(float64(c.n)/float64(c.n-1))
+				}
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// worstCaseSource 找出 worst_case 聚合值的来源用例（值等于聚合值的那一个）。
+//
+// 用值相等来识别而不依赖 lowerIsBetter：聚合值是某个用例值的**直接拷贝**，
+// 因此数值上必然相等；这比再传一遍方向表更不容易错（方向表传错会让它永远匹配不上，
+// 表现为「矩阵路径永远判样本不足」这种难查的静默降级）。
+func worstCaseSource(contributors []matrixContributor, value float64) (matrixContributor, bool) {
+	tolerance := math.Abs(value) * 1e-12
+	if tolerance == 0 {
+		tolerance = 1e-12
+	}
+	best := matrixContributor{}
+	found := false
+	for _, c := range contributors {
+		if math.Abs(c.value-value) > tolerance {
+			continue
+		}
+		if !found || c.n > best.n {
+			best = c
+			found = true
+		}
+	}
+	return best, found
+}
+
+// sampleStdDevOf 计算样本标准差（n-1 为分母），中心用给定均值。
+func sampleStdDevOf(values []float64, mean float64) float64 {
+	n := len(values)
+	if n < 2 {
+		return 0
+	}
+	sum := 0.0
+	for _, v := range values {
+		d := v - mean
+		sum += d * d
+	}
+	return math.Sqrt(sum / float64(n-1))
 }
 
 // serveCaseRunner 是第一个真正驱动 RunMatrix 的 CaseRunner 实现（设计 A5 / B6）。

@@ -60,9 +60,29 @@ type ReplayArtifact struct {
 	File            string             `json:"-"` // 落盘 URI（artifact.Manager.StorageURI）
 	SHA256          string             `json:"-"` // 工件字节的 sha256
 	CapturedAt      time.Time          `json:"captured_at"`
+
+	// PracticalEffects 是任务当时**实际生效**的指标门槛表（指标名 → 比例，含平台缺省）。
+	//
+	// # 为什么必须存进工件
+	//
+	// 阈值是**运行时**从 Adapter Manifest 派生的，不在用户提交的 Goal 里（用户端未
+	// 开放声明，见 optimizer.Goal.PracticalEffects）。于是同一个工件在 Adapter 版本
+	// 变化后重放，就会用到不同阈值 —— 而回放存在的意义就是「可复现地重放历史」，
+	// 不是「拿今天的手册重判昨天的数据」。存下来之后，回放用的阈值与当初判定用的
+	// 阈值逐字相同。
+	//
+	// # 字段名与向后兼容
+	//
+	// json 名 `practical_effects` 与 optimizer.Goal.PracticalEffects、
+	// optimizer.Report.PracticalEffects 一致（同一件事的三个视角：历史快照 /
+	// 输入契约 / 生效快照），读工件的人不必记两套名字。
+	// `omitempty` + 缺失容错：**老工件没有这个键**，反序列化后为零值 nil，
+	// 此时回放回落当前 Adapter 声明并 emit 说明（见 ReplayExecutor.Execute）——
+	// 不允许静默，因为那种情况下「可复现」已经降级成「可重跑」。
+	PracticalEffects map[string]float64 `json:"practical_effects,omitempty"`
 }
 
-// CaptureSpec 是 Recorder.Capture 的输入（六要素 + 策略上下文）。
+// CaptureSpec 是 Recorder.Capture 的输入（六要素 + 策略上下文 + 生效门槛）。
 type CaptureSpec struct {
 	TaskID           string
 	ProgramID        string
@@ -77,6 +97,14 @@ type CaptureSpec struct {
 	Goal             *optimizer.Goal
 	Baseline         map[string]float64
 	ActiveStrategies map[string]int
+
+	// PracticalEffects 是本次任务**实际生效**的指标门槛表（含平台缺省）。
+	//
+	// 由采集方（controlplane 的 captureReplayArtifact）从
+	// optimizer.Report.PracticalEffects 取 —— 那是判定时真正用的那份，
+	// 而不是采集时重新解算的一份，避免「报告里的门槛」与「工件里的门槛」分叉。
+	// 为空时工件不带该字段（老工件形态），回放会回落当前 Adapter 声明并 emit。
+	PracticalEffects map[string]float64
 }
 
 // CloneConfig 深拷贝配置 map（保留原始标量类型，int 不转 float64）。

@@ -232,10 +232,22 @@ func TestRealServeMatrixReusesOneHandle(t *testing.T) {
 	if len(outcome.Result.Metrics) == 0 {
 		t.Fatal("矩阵聚合后必须产出指标")
 	}
-	// 聚合口径：每个指标只应有 1 个值（矩阵聚合值），而不是多轮均值（设计 B6 落地说明）。
+	// 聚合口径：Values 不能是「多轮均值」也不能是假样本（矩阵聚合值无法还原成窗口序列），
+	// 分布必须靠 Samples + StdDev 表达 —— 这是统计显著判定（D02 §9.4）在矩阵路径成立的唯一前提。
 	for name, stats := range outcome.Result.Metrics {
-		if stats == nil || len(stats.Values) != 1 {
-			t.Errorf("指标 %s 的 Values 应只有 1 个元素（矩阵聚合值），实际 %d", name, len(stats.Values))
+		if stats == nil {
+			t.Errorf("指标 %s 的统计量为空", name)
+			continue
+		}
+		if len(stats.Values) > 1 {
+			t.Errorf("指标 %s 的 Values 不应有多个元素（矩阵聚合值不是多轮均值），实际 %d", name, len(stats.Values))
+		}
+		if stats.Samples < 2 {
+			t.Errorf("指标 %s 必须保留用例内部的分布（Samples>=2），实际 Samples=%d"+
+				"（方差被抹平会让统计判定退化成「样本不足」）", name, stats.Samples)
+		}
+		if stats.StdDev <= 0 {
+			t.Errorf("指标 %s 的 StdDev 必须 > 0（由用例内窗口方差传播而来），实际 %v", name, stats.StdDev)
 		}
 	}
 	if !outcome.Result.Correctness.Passed {
@@ -260,7 +272,7 @@ func TestRealServeMatrixReusesOneHandle(t *testing.T) {
 		t.Fatalf("压测命令条数应 >= 用例数 %d（每个 case 至少构建一次计划），实际 %d：%v",
 			len(matrix.Cases), len(commands), commands)
 	}
-	t.Logf("[矩阵×serve] PASS：Start=%d 次、Windows=%d（=%d case × %d 轮）、指标 %d 个、各指标 Values 长度=1、执行事实含 -concurrency 2 与 -concurrency 4",
+	t.Logf("[矩阵×serve] PASS：Start=%d 次、Windows=%d（=%d case × %d 轮）、指标 %d 个、各指标保留 Samples/StdDev、执行事实含 -concurrency 2 与 -concurrency 4",
 		counting.startsCount(), outcome.Windows, len(matrix.Cases), rounds, len(outcome.Result.Metrics))
 
 	// 收尾：Evaluate 内部的 defer 应该已经停掉容器。

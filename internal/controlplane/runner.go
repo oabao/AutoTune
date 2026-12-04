@@ -913,6 +913,9 @@ func (r *Runner) captureReplayArtifact(
 	if report != nil {
 		spec.Baseline = replay.CloneFloatMap(report.Baseline)
 	}
+	// 生效门槛必须随工件落盘（否则 Adapter 版本一变，同一工件的重放结论就会变，
+	// 而工件内容一个字都没改 —— 回放就不再「可复现」）。
+	spec.PracticalEffects = practicalEffectsForArtifact(report, goal, a)
 
 	if _, err := r.recorder.Capture(spec); err != nil {
 		r.emit(task.TaskID, AgentEvent{
@@ -920,6 +923,32 @@ func (r *Runner) captureReplayArtifact(
 			Message: "回放工件采集失败: " + err.Error(),
 		})
 	}
+}
+
+// practicalEffectsForArtifact 取本次任务**实际生效**的指标门槛表（写进回放工件用）。
+//
+// 两个来源，优先级固定：
+//  1. report.PracticalEffects —— 判定时真正用的那份（引擎从评价用的 goal 解算），
+//     用它最忠实：报告怎么判的，工件就记什么，两者不会分叉；
+//  2. 报告缺失（如采集发生在未产出报告的路径）时，按「当前 Adapter 声明 + 平台缺省」
+//     重算 —— 采集点与判定点跑在同一个进程、同一个 Adapter 实例上，重算结果与判定时一致。
+//
+// 两者都拿不到时返回 nil：工件不带该字段（老工件形态），回放侧会 emit 回落说明，
+// 不在这里编一个假值。
+func practicalEffectsForArtifact(
+	report *optimizer.Report, goal *optimizer.Goal, a adapter.Adapter,
+) map[string]float64 {
+	if report != nil && len(report.PracticalEffects) > 0 {
+		return replay.CloneFloatMap(report.PracticalEffects)
+	}
+	if goal == nil {
+		return nil
+	}
+	var declared map[string]float64
+	if a != nil {
+		declared = a.Describe().PracticalEffects()
+	}
+	return goal.WithPracticalEffects(declared).EffectivePracticalEffects()
 }
 
 // hypothesisText 从任务事件中提取 AI 生成的假设（finding/hypothesis 事件），拼接为展示文本。

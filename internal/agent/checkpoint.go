@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/optimizer"
 )
 
@@ -45,12 +46,19 @@ type Checkpoint struct {
 	Evals    []*optimizer.EvaluatedCandidate `json:"evals"`
 	Tested   []string                        `json:"tested"`
 	Baseline map[string]float64              `json:"baseline"`
-	GoalHash string                          `json:"goal_hash"`
+	// BaselineStats 是基线各指标的**采样分布**（均值之外的 Mean/StdDev/Values）。
+	//
+	// 为什么必须持久化：统计显著判定（D02 §9.4）是双样本检验，只有基线均值做不了 ——
+	// 续跑若丢掉分布，续跑后的每个候选都会因为「基线样本不足」被判 PROMISING，
+	// 而报告表面完全正常（有基线指标、有分类），用户只会觉得「续跑后判定变差了」。
+	// 旧检查点没有该字段 ⇒ 为空，Run 会显式告警而不是静默降级。
+	BaselineStats map[string]benchmark.MetricStats `json:"baseline_stats,omitempty"`
+	GoalHash      string                           `json:"goal_hash"`
 	// ConfigHash 是检查点记录时「程序原始配置」的哈希（见 ConfigHash 函数）。
 	//
 	// 为什么除 GoalHash 之外还要它：Baseline 是在**当时的程序配置**下测出来的。
 	// 如果任务中断期间程序配置被改过（改 workers / 换镜像 / 调超时），续跑沿用旧 baseline
-	// 去比新候选的指标，回归判定（cand > base*1.3）与改善率全部失真 —— 而事件流只会显示
+	// 去比新候选的指标，回归判定（统计显著 + 最小实际效应）与改善率全部失真 —— 而事件流只会显示
 	// 「从检查点续跑：已恢复第 N 轮的 M 个候选结果」，看起来完全正常。
 	// 空哈希视为「历史检查点未记录」，放行（与 GoalHash 同一兼容策略）。
 	ConfigHash string `json:"config_hash,omitempty"`
@@ -76,6 +84,8 @@ type resumeState struct {
 	evals      []*optimizer.EvaluatedCandidate
 	tested     map[string]bool
 	baseline   map[string]float64
+	// baselineStats 是基线的每指标采样分布（统计显著判定要用；旧检查点可能为空）。
+	baselineStats map[string]benchmark.MetricStats
 }
 
 // GoalHash 计算优化目标的稳定哈希（用于续跑时校验目标没变）。
@@ -131,7 +141,7 @@ func GoalHash(goal *optimizer.Goal) string {
 //	新候选   ← 新配置测的
 //
 // 两者的差里混进了「配置变化」这一项，而 Evaluator 会把它当成「优化的收益」。
-// 回归判定 `cand > base*1.3` 与改善率全部失真，且事件流只显示「从检查点续跑：已恢复
+// 回归判定（统计显著 + 最小实际效应）与改善率全部失真，且事件流只显示「从检查点续跑：已恢复
 // 第 N 轮的 M 个候选结果」，看起来完全正常 —— 又一个「指标有数、结论有、没人知道是错的」。
 //
 // 「稳定」的含义与 GoalHash 一致：与 map 遍历顺序无关（JSON 编码对 key 排序）、
@@ -256,12 +266,13 @@ func (r *Runner) ResumeFrom(ckpt *Checkpoint, goal ...*optimizer.Goal) error {
 	}
 
 	r.resume = &resumeState{
-		round:      ckpt.Round,
-		goalHash:   ckpt.GoalHash,
-		configHash: ckpt.ConfigHash,
-		evals:      evals,
-		tested:     tested,
-		baseline:   cloneMetrics(ckpt.Baseline),
+		round:         ckpt.Round,
+		goalHash:      ckpt.GoalHash,
+		configHash:    ckpt.ConfigHash,
+		evals:         evals,
+		tested:        tested,
+		baseline:      cloneMetrics(ckpt.Baseline),
+		baselineStats: cloneMetricStats(ckpt.BaselineStats),
 	}
 	return nil
 }
@@ -288,7 +299,8 @@ func (r *Runner) takeResume() *resumeState {
 //
 // 铁律：保存失败只记日志，绝不让优化任务失败——检查点是加速恢复的手段，不是正确性前提。
 func (r *Runner) saveCheckpoint(goal *optimizer.Goal, round int, evals []*optimizer.EvaluatedCandidate,
-	tested map[string]bool, baseline map[string]float64, baselineConfig map[string]interface{}) {
+	tested map[string]bool, baseline map[string]float64, baselineStats map[string]benchmark.MetricStats,
+	baselineConfig map[string]interface{}) {
 	if r.ckptStore == nil {
 		return
 	}
@@ -304,12 +316,13 @@ func (r *Runner) saveCheckpoint(goal *optimizer.Goal, round int, evals []*optimi
 	sort.Strings(keys)
 
 	ckpt := &Checkpoint{
-		TaskID:   taskID,
-		Round:    round,
-		Evals:    append([]*optimizer.EvaluatedCandidate(nil), evals...),
-		Tested:   keys,
-		Baseline: cloneMetrics(baseline),
-		GoalHash: GoalHash(goal),
+		TaskID:        taskID,
+		Round:         round,
+		Evals:         append([]*optimizer.EvaluatedCandidate(nil), evals...),
+		Tested:        keys,
+		Baseline:      cloneMetrics(baseline),
+		BaselineStats: cloneMetricStats(baselineStats),
+		GoalHash:      GoalHash(goal),
 		// 记录「测出这个 Baseline 时程序是什么配置」：续跑时据此拒绝配置已变的复用。
 		ConfigHash: ConfigHash(baselineConfig),
 	}
@@ -332,6 +345,22 @@ func cloneMetrics(in map[string]float64) map[string]float64 {
 	}
 	out := make(map[string]float64, len(in))
 	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// cloneMetricStats 深拷贝每指标统计量（Values 切片必须复制：检查点与内存共用底层
+// 数组时，后续任何一方的追加/排序都会悄悄改写另一方的历史数据）。
+func cloneMetricStats(in map[string]benchmark.MetricStats) map[string]benchmark.MetricStats {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]benchmark.MetricStats, len(in))
+	for k, v := range in {
+		if len(v.Values) > 0 {
+			v.Values = append([]float64(nil), v.Values...)
+		}
 		out[k] = v
 	}
 	return out

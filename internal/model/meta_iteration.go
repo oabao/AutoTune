@@ -28,6 +28,15 @@ type MetaIteration struct {
 	Error        string                 `gorm:"type:text" json:"error"`
 	Rationale    string                 `gorm:"type:text" json:"rationale"`
 	Config       map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"config"`
+	// ReplayNotices 是本轮影子回放中发生的**降级**说明（一条一行、已按任务号去重），
+	// 与 MetaIterationResult.ReplayNotices 同源。
+	//
+	// 为什么要单独一列：Promoted 只回答「结论是什么」，不回答「结论有多可信」。
+	// 回放降级不阻断流程（老工件没记录门槛时回落当前 Adapter 声明），若只留在服务日志，
+	// 历史里就只剩一个「已晋级」的漂亮结论，没人知道它其实是「用今天的手册重跑一遍」
+	// 得来的（不许静默降级）。jsonb + serializer:json 与 Config 一致：
+	// 字符串数组按 JSON 落盘，读写都不依赖分隔符猜测。
+	ReplayNotices []string `gorm:"type:jsonb;serializer:json" json:"replay_notices,omitempty"`
 }
 
 // TableName 固定表名为 meta_iterations。

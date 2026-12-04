@@ -55,8 +55,12 @@
 | P4-04 | Search Space Builder（Continuous/Integer/Categorical/Boolean/Ordinal/Conditional/Derived/Structured/Source） | IMPLEMENTED |
 | P4-05 | Search Engine（Grid/Random 第一批；TPE/LHS 第二批；Evolution/NSGA-II/LLM 第三批）；第一批已接入两条执行路径（agent 规则兜底 + 无模型规则化 Engine），用户选择的策略真正生效、随任务落库、重跑/续跑沿用（见 DEC-010）；界面上已**降级为可折叠的高级选项**（默认 auto，折叠态只说明「只是兜底」，选择器保留，见 DEC-011） | IMPLEMENTED |
 | P4-06 | Candidate Manager（生成/版本/父子/差异/排序/Pareto Front） | IMPLEMENTED |
-| P4-07 | Evaluator（Correctness/Constraint/Performance/Statistical/Regression/Pareto） | IMPLEMENTED |
+| P4-07 | Evaluator（Correctness/Constraint/Performance/Statistical/Regression/Pareto）。**2026-12-04 升级为 ACCEPTED**：原「Statistical」名不副实（只有 `Rounds<3→PROMISING`，Rounds≥3 一律 VALID；退化用固定 30% 阈值），现改为 Bootstrap + Welch 交叉验证的统计显著判定，且已接入两条生产路径（规则化 Engine / LLM Runner，含源码候选）；矩阵路径的方差不再被抹平（用例内方差传播），基线分布线程化并随检查点持久化（见 DEC-013） | ACCEPTED |
 | P4-08 | 模型产出量上下限（`generation_limits`：每轮候选 2~8、假设 2~4 可配；候选少于下限→规则采样补足、假设少于下限→重试一次，均 emit 事件；随任务落库、重跑/续跑沿用、非法配置入口拒绝。见 DEC-012） | IMPLEMENTED |
+| P4-09 | **PROMISING 候选的「多跑一轮」**：统计判定判 PROMISING 后自动追加采样窗口/轮次再判（当前只标记、不加采样，而 Pareto 前沿只收 VALID ⇒ 噪声大的场景下前沿可能变空）。本轮新发现的缺口，需客户拍板（DEC-013-b） | TODO |
+| P4-10 | **指标级实际效应量门槛**（`MetricSchema.PracticalEffectThreshold`）：「多大变化才算实际有意义」由 Adapter 逐指标声明，未声明回落平台缺省 5% 且来源写进 reason + 事件流（`阈值来源：指标声明 / 平台缺省 / 回放工件记录`）；go/js 两个内置 Adapter 已按**实测轮间噪声带**填值（go: 20/20/10/50%；js: 15/20/10/10/10%）；**生效门槛随回放工件落盘并在报告里带出**（Adapter 改阈值不再改变历史工件的重放结论，缺失回落必须 emit）；`SignificanceAlpha` / `BootstrapResamples` / `minRoundsForStatisticalVerdict` 明确不开放配置（理由见 DEC-014 及其补充） | IMPLEMENTED |
+| P4-11 | **`memory_bytes` 的双峰分布问题**：go-demo 的内存指标只有 2840 / 6040 两个取值（相差 3200B ≈ 分配器整块粒度 3.1KB），是双峰而非连续噪声 ⇒ 比例阈值（现 50%，高于实测噪声带 42.5%）只能压住噪声、**几乎无法区分真实退化**。方向：按分配块粒度做量化判定，或换更小粒度的测量方式。**已知缺陷，不是已解决**（见 DEC-014 补充第 2 条 / DEC-014-b） | TODO |
+| P4-12 | **其余 8 个 Adapter 的指标阈值**（py/java/cpp/rust/php/csharp/pulsar/starrocks）：仍是 0（回落 5% 缺省）。pulsar/starrocks 是**领域指标**（topic 积压、compaction 等），噪声结构与语言 Adapter 不同，需单独一轮实测（客户已明确本轮不做，见 DEC-014-a） | TODO |
 
 ## P5：Knowledge & Data Plane
 

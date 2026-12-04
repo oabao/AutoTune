@@ -47,6 +47,9 @@ func (r *Recorder) Capture(spec CaptureSpec) (*ReplayArtifact, error) {
 		Workload:  spec.Workload,
 		Goal:      CloneGoal(spec.Goal),
 		Baseline:  CloneFloatMap(spec.Baseline),
+		// 深拷贝：工件必须与采集方的 map 彻底脱钩（调用方之后改写它不能污染历史记录，
+		// 否则「回放可复现」这个承诺就建立在一个可变引用上）。
+		PracticalEffects: CloneFloatMap(spec.PracticalEffects),
 		StrategyContext: StrategyContext{
 			ReplaySeed:       DeriveReplaySeed(spec.TaskID),
 			ActiveStrategies: CloneStrategyVersions(spec.ActiveStrategies),

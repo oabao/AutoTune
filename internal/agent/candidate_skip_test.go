@@ -31,6 +31,13 @@ type flakyAdapter struct {
 	failReason     string
 }
 
+// Describe 返回一个「没有声明任何指标」的 Manifest。
+//
+// 必须显式实现：Describe 属于 Adapter 接口，靠嵌入 nil 接口「继承」会在任何调用处
+// panic（nil pointer dereference），而 Runner.Run 入口要读 Manifest 的指标声明（DEC-014）。
+// 返回空 Manifest = 没有指标阈值声明 = 全部回落平台缺省，不影响本文件的被测行为。
+func (a *flakyAdapter) Describe() *adapter.Manifest { return &adapter.Manifest{} }
+
 func (a *flakyAdapter) Discover(*adapter.Context) (*adapter.Result, error) {
 	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"language": "fake"}}, nil
 }

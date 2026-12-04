@@ -118,8 +118,11 @@ type Candidate struct {
 	Classification string                 `json:"classification"`
 	Metrics        map[string]float64     `json:"metrics"`
 	Correctness    bool                   `json:"correctness"`
-	// Reason 是分类的可读原因（非 VALID 时才有值），来自评价落库的 correctness_result.reason。
+	// Reason 是分类的可读原因，来自评价落库的 correctness_result.reason。
 	// 前端据此把「候选无效」展开成「为什么无效」，不必再去后台翻日志。
+	//
+	// 非 VALID 时是失败原因；VALID 时若非空，则是统计判定的补充说明
+	// （仓库侧 correctness_result.reason_kind=statistical_note，见 DEC-013）。
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -148,6 +151,14 @@ type Report struct {
 	ParetoFront         []Candidate        `json:"pareto_front"`
 	Improvement         map[string]float64 `json:"improvement"`
 	ClassificationCount map[string]int     `json:"classification_count"`
+
+	// PracticalEffects 是本次判定**实际生效**的指标门槛表（指标名 → 比例，含平台缺省）。
+	//
+	// 与 Goal 里的字段不是一回事：Goal 是**用户提交**的目标（用户端未开放阈值声明，
+	// 所以那里永远没有这个键），这里是平台**实际用的**门槛（Adapter 声明 + 回落缺省）。
+	// 放在报告层而不是 Goal 层，是因为它必须能被前端展示与事后复核 ——
+	// 「这批候选按什么门槛判的」是结论的一部分，不该只存在于服务端日志里。
+	PracticalEffects map[string]float64 `json:"practical_effects,omitempty"`
 }
 
 // AgentEvent 是推送到前端的实时事件。
@@ -267,6 +278,7 @@ func reportFromOptimizer(r *optimizer.Report) *Report {
 		ClassificationCount: r.ClassificationCount,
 		Candidates:          make([]Candidate, 0, len(r.Candidates)),
 		ParetoFront:         make([]Candidate, 0, len(r.ParetoFront)),
+		PracticalEffects:    r.PracticalEffects,
 	}
 	for _, ec := range r.Candidates {
 		out.Candidates = append(out.Candidates, candidateFromOptimizer(ec))

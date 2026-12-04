@@ -403,6 +403,12 @@ export interface MetaIterationResult {
   shadow_reason?: string;
   promoted: boolean;
   version: number;
+  /**
+   * 本轮回放中发生的降级说明（如「回放任务 X：工件未记录生效门槛，已回落当前
+   * Adapter 声明 —— 本次结论的可复现保证降级为可重跑」）。已按任务号去重。
+   * 有值即代表本轮的影子对比**不能**当历史复现用，必须展示给用户。
+   */
+  replay_notices?: string[];
 }
 
 export interface Organization {
