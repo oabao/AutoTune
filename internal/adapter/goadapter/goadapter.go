@@ -356,11 +356,57 @@ func defaultManifest() *adapter.Manifest {
 			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
 			{Name: "buffer_size", Label: "缓冲大小", Unit: "个", Values: []string{"0", "64", "1024"}, Default: "0", Description: "channel 缓冲大小（注入 GODEMO_BUFFER；合法区间 0-1024，默认 0=无缓冲）"},
 		},
+		// 指标声明（含「多大变化才算实际有意义」的指标级门槛，DEC-014）。
+		//
+		// PracticalEffectThreshold 的取值依据是**实测轮间噪声带**（只跑程序本体、
+		// 不含容器与发压客户端）。一共测了两轮，取值以**更差的那一轮**为准：
+		//
+		//	n=10（`for i in $(seq 10); do go-demo --size=1000000; done`）
+		//	  throughput   相对标准差 18.5%（极差 56.9%）
+		//	  latency_ms   相对标准差 17.5%（极差 56.5%）
+		//	  cpu_seconds  相对标准差  8.8%（极差 31.6%）
+		//	  memory_bytes 相对标准差 30.4%（2840 / 6040 两档跳变）
+		//	n=5（复测，用来确认第一轮的结论没有把噪声低估）
+		//	  throughput   相对标准差 17.1%
+		//	  latency_ms   相对标准差 18.5%
+		//	  memory_bytes 相对标准差 42.5%（仍是 2840 / 6040 两档，相差 113%）
+		//
+		// 取值规则：**取噪声带上方的第一个 5% 整数点**（ceil(rel_sd / 5%) × 5%），
+		// 且必须**高于最差一次实测的噪声带**。理由：门槛低于噪声带时它就不再有约束力 ——
+		// 一次 3 轮实验里 3% 的差别根本分辨不出来，把它算作「有实际意义」等于用统计学的
+		// 名义给噪声盖章。这也直接回答了「5% 够不够」：对这个程序的吞吐/延迟，5%
+		// **在噪声带以下**，所以它必须能被指标自己覆盖掉，而不是靠改常量重编译。
+		//
+		// 按规则落到具体指标：throughput 20%（最差 18.5%）、latency_ms 20%（最差 18.5%）、
+		// cpu_seconds 10%（唯一一轮实测 8.8%）。memory_bytes 是**例外**，取 50%，
+		// 理由与它自身的已知缺陷见下面该指标的注释（它的噪声带两次实测就从 30.4% 漂到 42.5%，
+		// 按规则应取 45%，但双峰分布下「45% 还是 50%」没有统计依据，客户拍板取 50%）。
+		//
+		// 已知限制（不要当成严谨的效应量估计）：
+		//   - 测的是「能不能分辨」，不是「值不值得在意」。业务上的可感知量级可能更高，
+		//     这些数是**下界**，有用户反馈后应当上调；
+		//   - 未含容器调度与压测客户端引入的额外抖动 ⇒ 真实噪声只会更大，
+		//     因此平台路径上的门槛不应低于这里的值。
 		MetricSchemas: []adapter.MetricSchema{
-			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
-			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "延迟", LowerIsBetter: true},
-			{Name: "cpu_seconds", Type: "gauge", Unit: "s", Description: "CPU 时间", LowerIsBetter: true},
-			{Name: "memory_bytes", Type: "gauge", Unit: "bytes", Description: "内存分配", LowerIsBetter: true},
+			// 吞吐与延迟在本工作负载下近似互为倒数（固定规模的闭环压测），噪声同源，取值同档。
+			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false, PracticalEffectThreshold: 0.20},
+			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "延迟", LowerIsBetter: true, PracticalEffectThreshold: 0.20},
+			// CPU 秒由程序自报（rusage），噪声显著小于墙上时间类指标。
+			{Name: "cpu_seconds", Type: "gauge", Unit: "s", Description: "CPU 时间", LowerIsBetter: true, PracticalEffectThreshold: 0.10},
+			// 内存分配：实测两档跳变（2840 / 6040，相差 113%），噪声带最宽。
+			// 两次实测的相对标准差分别是 30.4%（n=10）与 42.5%（n=5），
+			// 阈值取 **50%** —— 必须高于最差一次实测的噪声带（30.4% 的 0.35 是不够的）。
+			//
+			// ★ 已知缺陷（**不是「已解决」**，后续项见 TASKS.md P4-11）：
+			// 这个指标在本程序上**只有两个取值** —— 2840 / 6040，二者相差 3200B，
+			// 正好是分配器整块粒度（≈3.1KB）的整数倍对齐。也就是说它是**双峰分布**，
+			// 不是连续噪声。因此比例阈值在这里只能压住噪声、**几乎无法区分真实退化**：
+			// 一次值得在意的内存退化（例如 2.8KB → 5.9KB）与一次噪声跳变在数值上完全重合，
+			// 任何单一比例阈值要么放过真实退化，要么把噪声判成退化。
+			// 正确的方向是「按分配块粒度做量化判定」或换更小粒度的测量方式，
+			// 那是单独一轮的工作；本轮只做一件事：把阈值抬到噪声带之上，
+			// 让判定**不再用一个低于噪声的数字给噪声盖章**。
+			{Name: "memory_bytes", Type: "gauge", Unit: "bytes", Description: "内存分配", LowerIsBetter: true, PracticalEffectThreshold: 0.50},
 		},
 		RuntimeRequirements: adapter.RuntimeRequirements{
 			SupportedOS:            []string{"linux", "darwin"},

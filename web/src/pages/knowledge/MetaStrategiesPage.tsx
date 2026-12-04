@@ -97,9 +97,25 @@ export default function MetaStrategiesPage() {
             last.promoted ? '已晋级 ACTIVE' : '保持 CANDIDATE 待观察'
           }）`}
           description={
-            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+            <Space direction="vertical" size={8} style={{ width: '100%' }}>
               <MarkdownSummary text={last.rationale} expandLabel="展开完整说明" summaryLines={3} />
               {last.shadow_reason && <Text type="secondary">{last.shadow_reason}</Text>}
+              {(last.replay_notices?.length ?? 0) > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`本次影子回放有 ${last.replay_notices?.length} 处降级：结论只能当「用当前配置重跑」，不能当历史复现`}
+                  description={
+                    <ul style={{ margin: 0, paddingLeft: 18 }}>
+                      {(last.replay_notices ?? []).map((n) => (
+                        <li key={n} style={{ fontSize: 12 }}>
+                          {n}
+                        </li>
+                      ))}
+                    </ul>
+                  }
+                />
+              )}
             </Space>
           }
         />

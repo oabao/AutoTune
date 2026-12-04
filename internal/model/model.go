@@ -179,18 +179,38 @@ func NewGoal(programID, name string, objective, constraint, scope, budget map[st
 
 // OptimizationTask 优化任务（文档 4.2）。
 type OptimizationTask struct {
-	ID                    string                 `gorm:"primaryKey" json:"id"`
-	OrganizationID        string                 `gorm:"index;not null" json:"organization_id"`
-	ProjectID             string                 `gorm:"index;not null" json:"project_id"`
-	ProgramID             string                 `gorm:"index;not null" json:"program_id"`
-	ProgramVersionID      string                 `gorm:"not null" json:"program_version_id"`
-	GoalID                string                 `gorm:"not null" json:"goal_id"`
-	WorkloadID            string                 `gorm:"not null" json:"workload_id"`
-	CorrectnessContractID string                 `gorm:"not null" json:"correctness_contract_id"`
-	TaskName              string                 `gorm:"size:128;not null" json:"task_name"`
-	Status                string                 `gorm:"size:32;not null;default:CREATED" json:"status"`
-	ExecutionMode         string                 `gorm:"size:32;not null" json:"execution_mode"`
-	StrategyVersionID     string                 `json:"strategy_version_id"`
+	ID                    string `gorm:"primaryKey" json:"id"`
+	OrganizationID        string `gorm:"index;not null" json:"organization_id"`
+	ProjectID             string `gorm:"index;not null" json:"project_id"`
+	ProgramID             string `gorm:"index;not null" json:"program_id"`
+	ProgramVersionID      string `gorm:"not null" json:"program_version_id"`
+	GoalID                string `gorm:"not null" json:"goal_id"`
+	WorkloadID            string `gorm:"not null" json:"workload_id"`
+	CorrectnessContractID string `gorm:"not null" json:"correctness_contract_id"`
+	TaskName              string `gorm:"size:128;not null" json:"task_name"`
+	Status                string `gorm:"size:32;not null;default:CREATED" json:"status"`
+	ExecutionMode         string `gorm:"size:32;not null" json:"execution_mode"`
+	StrategyVersionID     string `json:"strategy_version_id"`
+	// SearchStrategy / Rounds 是任务的**运行参数**（用户创建任务时选的搜索策略与迭代轮数）。
+	//
+	// 为什么必须落库：两者此前都只活在内存态里，「一键重跑」（Runner.Rerun）从任务行重建
+	// CreateTaskRequest 时拿不到它们，于是重跑静默用默认 grid + 3 轮 —— 用户在两次任务上
+	// 看到不同结果，却没有任何字段能解释这份差异。属于「操作看起来成功、语义已经丢了」。
+	//
+	// 取值：search_strategy ∈ {grid, random, auto}（见 optimizer.NormalizeSearchStrategy）；
+	// rounds 是优化迭代轮数（不是压测采样轮数）。新增列由 store.Migrate 的 AutoMigrate 补齐。
+	SearchStrategy string `gorm:"size:16;not null;default:auto" json:"search_strategy"`
+	Rounds         int    `gorm:"not null;default:0" json:"rounds"`
+	// CandidatesPerRoundMin/Max、HypothesesMin/Max 是「模型每轮最少/最多产出多少」的配置
+	// （见 optimizer.GenerationLimits）。它们与上面两个字段同属「任务运行参数」，一起落库
+	// 的理由也相同：重跑/续跑必须复现同一个配置，否则「同一个实验」只是一句空话。
+	//
+	// 0 表示「未配置 → 用默认值」（老任务行迁移后即为 0）。归一化只在入口
+	// （controlplane.Runner.Create）做一次，执行侧一律用归一化后的值，避免各处各自解释 0。
+	CandidatesPerRoundMin int                    `gorm:"not null;default:0" json:"candidates_per_round_min"`
+	CandidatesPerRoundMax int                    `gorm:"not null;default:0" json:"candidates_per_round_max"`
+	HypothesesMin         int                    `gorm:"not null;default:0" json:"hypotheses_min"`
+	HypothesesMax         int                    `gorm:"not null;default:0" json:"hypotheses_max"`
 	SearchBudget          map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"search_budget"`
 	BudgetConsumed        map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"budget_consumed"`
 	BaselineMetrics       map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"baseline_metrics"`

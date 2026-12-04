@@ -171,7 +171,7 @@ func TestAllThreeStagesUseAgent(t *testing.T) {
 	if err != nil || len(hyps) == 0 {
 		t.Fatalf("hypothesize 失败: %v %+v", err, hyps)
 	}
-	cfgs, err := r.propose(context.Background(), actx, goal, baseline, space, hyps, nil, 2)
+	cfgs, err := r.propose(context.Background(), actx, goal, baseline, space, hyps, nil, 2, 1)
 	if err != nil || len(cfgs) == 0 {
 		t.Fatalf("propose 失败: %v %+v", err, cfgs)
 	}
@@ -454,7 +454,7 @@ func TestRunSourceOptimizationRejectsTamperedTests(t *testing.T) {
 	var evals []*optimizer.EvaluatedCandidate
 	err := r.runSourceOptimization(context.Background(),
 		&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1},
-		map[string]float64{"latency_ms": 120}, map[string]interface{}{},
+		map[string]float64{"latency_ms": 120}, nil, map[string]interface{}{},
 		actx, cm, &evals, benchmark.EvalModeOnce)
 
 	if err == nil {
@@ -491,7 +491,7 @@ func TestRunSourceOptimizationAcceptsUntamperedAgentPatch(t *testing.T) {
 	var evals []*optimizer.EvaluatedCandidate
 	err := r.runSourceOptimization(context.Background(),
 		&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1},
-		map[string]float64{"latency_ms": 120}, map[string]interface{}{},
+		map[string]float64{"latency_ms": 120}, nil, map[string]interface{}{},
 		actx, cm, &evals, benchmark.EvalModeOnce)
 
 	if err != nil {

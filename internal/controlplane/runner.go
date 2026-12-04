@@ -55,6 +55,13 @@ const evalNetworkRemoveTimeout = 20 * time.Second
 // interruptedReason 是服务重启后对遗留运行中任务的中断原因（写 last_error 与事件流）。
 const interruptedReason = "服务重启中断：进程退出时任务仍在运行，执行器已丢失，需要手动重跑"
 
+// defaultOptimizationRounds 是请求未指定轮次时的默认优化迭代轮数。
+//
+// 单独提成常量是因为它现在有四个出口：压测引擎采样轮数、agent 迭代轮数、
+// 内存态任务、落库任务行。散落的字面量 3 很容易只改一处，导致「界面显示 3 轮、
+// 实际跑 2 轮」这类说不清的问题。
+const defaultOptimizationRounds = 3
+
 // 续跑（断点续跑）相关的错误哨兵：HTTP 层据此映射 400/404/503 与稳定的 code。
 var (
 	// ErrUnknownTask 表示任务不存在。
@@ -211,6 +218,30 @@ func (r *Runner) Create(req CreateTaskRequest) (*Task, error) {
 		return nil, err
 	}
 
+	// 搜索策略在入口归一化 + 校验，非法值直接拒绝。
+	//
+	// 绝不能静默回落 grid：本次修复要消灭的正是「用户选了但不生效」，
+	// 用一个静默回落去兜住脏值，等于把同一个病换个地方再犯。空值 = auto（没偏好）。
+	strategy, err := optimizer.NormalizeSearchStrategy(req.SearchStrategy)
+	if err != nil {
+		return nil, err
+	}
+	req.SearchStrategy = strategy
+	if req.Rounds <= 0 {
+		// 归一化到实际会跑的轮数：内存态、落库、重跑三处必须看到同一个值。
+		req.Rounds = defaultOptimizationRounds
+	}
+	// 产出量上下限（每轮候选数、假设数）同样在入口归一化 + 校验。
+	//
+	// 在这里拒绝非法配置（负数、下限 > 上限、超过硬上限）而不是执行时截断：
+	// 截断会让用户以为「我配的 8~2 / 每轮 200 个」生效了，实际跑的是别的数 ——
+	// 与搜索策略那个缺陷同一类（操作看起来成功、语义已经变了）。
+	limits, err := optimizer.NormalizeGenerationLimits(req.GenerationLimits)
+	if err != nil {
+		return nil, err
+	}
+	req.GenerationLimits = limits
+
 	id := r.nextID()
 
 	// 落库（可选）：确保资源链 + 创建持久化任务，成功则用 DB 生成的任务 ID。
@@ -219,19 +250,28 @@ func (r *Runner) Create(req CreateTaskRequest) (*Task, error) {
 		if refs, err := r.persister.EnsureBaseResources(req.ProgramID, r.reg.Name(req.ProgramID), pt, st); err == nil {
 			if mt, err := r.persister.CreateTask(refs, req.Goal, r.reg.Name(req.ProgramID)); err == nil {
 				id = mt.ID
+				// 运行参数落库：不落库则「一键重跑」拿不到用户选的策略、轮次与产出量配置，
+				// 会静默用默认值跑出一个看起来正常、实则不是同一个实验的新任务。
+				if perr := r.persister.SaveTaskRunParams(mt.ID, req.SearchStrategy, req.Rounds, req.GenerationLimits); perr != nil {
+					log.Printf("警告：任务 %s 的运行参数落库失败（不影响执行）: %v", mt.ID, perr)
+				}
 			}
 		}
 	}
 
 	now := time.Now().Format(time.RFC3339)
 	task := &Task{
-		TaskID:      id,
-		ProgramID:   req.ProgramID,
-		ProgramName: r.reg.Name(req.ProgramID),
-		Status:      "CREATED",
-		Goal:        req.Goal,
-		StartedAt:   now,
-		Events:      []AgentEvent{},
+		TaskID:         id,
+		ProgramID:      req.ProgramID,
+		ProgramName:    r.reg.Name(req.ProgramID),
+		Status:         "CREATED",
+		Goal:           req.Goal,
+		StartedAt:      now,
+		SearchStrategy: req.SearchStrategy,
+		Rounds:         req.Rounds,
+		// 存一份副本的指针：Task 是对外 DTO，后续 req 若被复用不应连带改掉已创建任务的配置。
+		GenerationLimits: &req.GenerationLimits,
+		Events:           []AgentEvent{},
 	}
 
 	r.mu.Lock()
@@ -514,7 +554,7 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 
 	rounds := req.Rounds
 	if rounds <= 0 {
-		rounds = 3
+		rounds = defaultOptimizationRounds
 	}
 	be := benchmark.NewEngineWithRounds(rounds)
 
@@ -562,6 +602,14 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 		// 与优化迭代轮数。不设后者的话，Runner 会停在构造时的默认 3 轮 —— 用户传 rounds=1
 		// 却跑满 3 轮、调用 3 次 agent，任务耗时翻数倍且毫无提示。见 SetRounds 的说明。
 		ar.SetRounds(rounds)
+		// 用户的搜索策略必须真正传进 agent：此前这条分支完全没读 req.SearchStrategy，
+		// 于是界面上的 Grid/Random 在 LLM 主路径上静默失效（详见 agent.SetSearchStrategy）。
+		// 优先级由 agent 侧统一解析：用户显式指定 > ACTIVE 策略 > 默认 grid。
+		ar.SetSearchStrategy(req.SearchStrategy)
+		// 产出量上下限（每轮候选数 / 假设数）必须传进 agent：这是「防模型偷懒」的唯一
+		// 生效点 —— 提示词里的数字从它来，事后校验（少于下限 / 多于上限）也用它。
+		// 不接线的后果与搜索策略那次一样：界面上配了 3~5 条假设，实际提示词还是写死的 2~4。
+		ar.SetGenerationLimits(req.GenerationLimits)
 		ar.SetWorkerScheduler(r.workerMgr, r.workerID)
 		ar.SetDispatcher(r.dispatcher)
 		ar.SetCodingAgent(r.codingAgent)
@@ -591,12 +639,25 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 		report, err = ar.Run(goal, actx)
 	} else {
 		// 规则化搜索兜底（无模型时）。
-		var searcher optimizer.Searcher
-		if req.SearchStrategy == "random" {
-			searcher = optimizer.NewRandomSearch(time.Now().UnixNano())
-		} else {
-			searcher = &optimizer.GridSearch{}
+		//
+		// 算法解析与 agent 路径共用 optimizer.ResolveSearchStrategy（用户显式指定 >
+		// ACTIVE 策略 > 默认 grid）：两条路径各写一套判断，迟早会分叉成
+		// 「有模型时你选 random 生效、没模型时又不生效」这种更难查的形态。
+		alg := optimizer.ResolveSearchStrategy(req.SearchStrategy, r.activeSearchAlgorithm())
+		// 让用户看到这条路径用的是哪个算法、谁定的 —— 无模型部署下这是唯一的分支，
+		// 不说清就只能靠猜。
+		r.emit(task.TaskID, AgentEvent{Role: "optimizer", Type: "status", Stage: "CREATED",
+			Message: fmt.Sprintf("未启用模型，使用规则化搜索：%s（%s）",
+				alg, optimizer.DescribeSearchStrategySource(req.SearchStrategy, r.activeSearchAlgorithm()))})
+		// 产出量上下限是本路径**不适用**的配置（规则化 Engine 一次性生成 max_experiments 个
+		// 候选，既没有轮次也没有模型），用户改过就必须说清它在这条路径上不生效 ——
+		// 否则「我配了每轮 3~5 个，怎么没用」会变成又一个说不清的问题。
+		if !req.GenerationLimits.IsDefault() {
+			r.emit(task.TaskID, AgentEvent{Role: "optimizer", Type: "status", Stage: "CREATED",
+				Message: fmt.Sprintf("注意：本条路径不适用「%s」配置（规则化搜索一次性生成 %d 个候选，不分组轮次）；该配置只在启用模型后的多 Agent 路径上生效",
+					req.GenerationLimits.Describe(), goal.MaxExperiments)})
 		}
+		searcher := optimizer.NewSearcher(alg, time.Now().UnixNano())
 		engine := optimizer.NewEngine(a, be, searcher, wl, spec)
 		engine.SetObserver(r.observer(task.TaskID))
 		if evalDecision.IsServe() {
@@ -775,6 +836,23 @@ type replayConfigSnapshot struct {
 	source  *replay.SourceSnapshot
 }
 
+// activeSearchAlgorithm 返回 ACTIVE search_algorithm 策略指定的算法（无则空）。
+//
+// 与 agent.searchAlgorithm 读的是同一张注册表、同一个 key；区别只是本方法的调用方是
+// 「无模型 → 规则化 Engine」这条路径。优先级解析不在两处重复实现：
+// 两边都把 (用户选择, 本方法返回值) 交给 optimizer.ResolveSearchStrategy。
+func (r *Runner) activeSearchAlgorithm() string {
+	if r.strategies == nil {
+		return ""
+	}
+	if s := r.strategies.GetActive(string(meta.StrategySearchAlgorithm)); s != nil {
+		if alg, ok := s.Config["algorithm"].(string); ok {
+			return alg
+		}
+	}
+	return ""
+}
+
 // activeStrategies 返回当前策略注册表中各策略类型的 ACTIVE 版本（审计用）。
 func (r *Runner) activeStrategies() map[string]int {
 	out := map[string]int{}
@@ -835,6 +913,9 @@ func (r *Runner) captureReplayArtifact(
 	if report != nil {
 		spec.Baseline = replay.CloneFloatMap(report.Baseline)
 	}
+	// 生效门槛必须随工件落盘（否则 Adapter 版本一变，同一工件的重放结论就会变，
+	// 而工件内容一个字都没改 —— 回放就不再「可复现」）。
+	spec.PracticalEffects = practicalEffectsForArtifact(report, goal, a)
 
 	if _, err := r.recorder.Capture(spec); err != nil {
 		r.emit(task.TaskID, AgentEvent{
@@ -842,6 +923,32 @@ func (r *Runner) captureReplayArtifact(
 			Message: "回放工件采集失败: " + err.Error(),
 		})
 	}
+}
+
+// practicalEffectsForArtifact 取本次任务**实际生效**的指标门槛表（写进回放工件用）。
+//
+// 两个来源，优先级固定：
+//  1. report.PracticalEffects —— 判定时真正用的那份（引擎从评价用的 goal 解算），
+//     用它最忠实：报告怎么判的，工件就记什么，两者不会分叉；
+//  2. 报告缺失（如采集发生在未产出报告的路径）时，按「当前 Adapter 声明 + 平台缺省」
+//     重算 —— 采集点与判定点跑在同一个进程、同一个 Adapter 实例上，重算结果与判定时一致。
+//
+// 两者都拿不到时返回 nil：工件不带该字段（老工件形态），回放侧会 emit 回落说明，
+// 不在这里编一个假值。
+func practicalEffectsForArtifact(
+	report *optimizer.Report, goal *optimizer.Goal, a adapter.Adapter,
+) map[string]float64 {
+	if report != nil && len(report.PracticalEffects) > 0 {
+		return replay.CloneFloatMap(report.PracticalEffects)
+	}
+	if goal == nil {
+		return nil
+	}
+	var declared map[string]float64
+	if a != nil {
+		declared = a.Describe().PracticalEffects()
+	}
+	return goal.WithPracticalEffects(declared).EffectivePracticalEffects()
 }
 
 // hypothesisText 从任务事件中提取 AI 生成的假设（finding/hypothesis 事件），拼接为展示文本。
@@ -943,7 +1050,11 @@ func (r *Runner) Recover(ctx context.Context) error {
 //
 // 供「服务重启中断」或「任务失败」后人工一键重跑：不修改原任务行，而是创建新任务，
 // 保证原任务的事件流与结论不被覆盖（审计可追溯）。
-// 注意：Rounds / SearchStrategy 未落库，重跑使用默认轮次与策略。
+//
+// 「同参数」包含搜索策略、优化迭代轮数与产出量上下限：三者已随任务落库
+// （model.OptimizationTask 的 search_strategy / rounds / *_min / *_max），重跑时原样复用。
+// 此前它们不落库，重跑会静默换回默认 grid + 3 轮 —— 用户以为在复现同一个实验，
+// 实际跑的是另一个配置。
 func (r *Runner) Rerun(id string) (*Task, error) {
 	old, ok := r.Get(id)
 	if !ok {
@@ -955,7 +1066,18 @@ func (r *Runner) Rerun(id string) (*Task, error) {
 	if !r.reg.Exists(old.ProgramID) {
 		return nil, fmt.Errorf("任务 %s 的程序 %s 已不可用，无法重跑", id, old.ProgramID)
 	}
-	return r.Create(CreateTaskRequest{ProgramID: old.ProgramID, Goal: old.Goal})
+	req := CreateTaskRequest{
+		ProgramID:      old.ProgramID,
+		Goal:           old.Goal,
+		SearchStrategy: old.SearchStrategy,
+		Rounds:         old.Rounds,
+	}
+	// 历史任务（或未经 Create 构造的 DTO）可能没有这份配置 —— 零值 = 用默认值，
+	// 与「用户没配」语义一致，不需要在这里编一个值出来。
+	if old.GenerationLimits != nil {
+		req.GenerationLimits = *old.GenerationLimits
+	}
+	return r.Create(req)
 }
 
 // interruptedReasonFor 生成任务的中断原因：有检查点时注明可从第 N 轮续跑。
@@ -1035,7 +1157,19 @@ func (r *Runner) ResumeTask(ctx context.Context, taskID string) (*Task, error) {
 		return nil, err
 	}
 
-	req := CreateTaskRequest{ProgramID: task.ProgramID, Goal: task.Goal}
+	// 续跑必须沿用原任务的运行参数：策略决定兜底算法、轮次决定还要迭代几轮、
+	// 产出量上下限决定每轮还要模型给几个候选/假设。
+	// 只传 Program+Goal 会让续跑悄悄换算法/轮次/产出量，而检查点里存的是旧参数下的结果，
+	// 续出来的报告与「同一个实验」不是一回事。
+	req := CreateTaskRequest{
+		ProgramID:      task.ProgramID,
+		Goal:           task.Goal,
+		SearchStrategy: task.SearchStrategy,
+		Rounds:         task.Rounds,
+	}
+	if task.GenerationLimits != nil {
+		req.GenerationLimits = *task.GenerationLimits
+	}
 
 	// 重置内存态为可运行：Get 可能返回 DB 历史任务（不在 r.tasks 里），需要先落进内存表，
 	// 否则 goroutine 里 emit 找不到任务、事件流会整段丢失。

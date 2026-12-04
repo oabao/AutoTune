@@ -285,6 +285,44 @@ func (r *Repository) ListAllTasks() ([]model.OptimizationTask, error) {
 	return list, err
 }
 
+// TaskRunParams 是任务的可复现运行参数（创建时确定，执行期间不再变化）。
+//
+// 为什么要在 store 里单独定一个结构体而不是给 SaveTaskRunParams 加参数：这已经是 6 个
+// 同进同出的字段，位置参数（尤其是 4 个 int）极易传错顺序，而错序不会报错，只会让任务
+// 用错配置跑完 —— 属于最难发现的一类缺陷。
+//
+// 这里只用基础类型、不引用 optimizer.GenerationLimits：store 是数据访问层，
+// 让它在编译期依赖优化器领域模型会把「换一种配置表达方式」变成跨层改动。
+type TaskRunParams struct {
+	SearchStrategy        string
+	Rounds                int
+	CandidatesPerRoundMin int
+	CandidatesPerRoundMax int
+	HypothesesMin         int
+	HypothesesMax         int
+}
+
+// SaveTaskRunParams 落库任务的运行参数（搜索策略 / 迭代轮数 / 产出量上下限），单列轻量更新。
+//
+// 独立成一个方法而不是塞进 SaveTask：创建任务时只有这几列有值，其余结果列要等任务跑完
+// 才有内容；把整行 upsert 提前到创建阶段会写入一堆空值，反而掩盖「结果还没产生」。
+//
+// 为什么必须能落库：这些值决定了「用什么算法采样」「迭代几轮」「每轮产出多少」，
+// 是任务可复现性的一部分。不落库则一键重跑必然静默换回默认值，两次任务的差异无迹可循。
+func (r *Repository) SaveTaskRunParams(taskID string, p TaskRunParams) error {
+	return r.db.Model(&model.OptimizationTask{}).
+		Where("id = ?", taskID).
+		Updates(map[string]interface{}{
+			"search_strategy":          p.SearchStrategy,
+			"rounds":                   p.Rounds,
+			"candidates_per_round_min": p.CandidatesPerRoundMin,
+			"candidates_per_round_max": p.CandidatesPerRoundMax,
+			"hypotheses_min":           p.HypothesesMin,
+			"hypotheses_max":           p.HypothesesMax,
+			"updated_at":               gorm.Expr("now()"),
+		}).Error
+}
+
 // SaveTask 幂等 upsert 任务行（含状态/预算/基线/假设/改善率/错误等可变列）。
 //
 // 冲突(id)时只覆盖可变列，不覆盖 created_at，避免重复写入把创建时间刷新成「刚创建」。
@@ -296,8 +334,9 @@ func (r *Repository) SaveTask(t *model.OptimizationTask) error {
 	return r.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"status", "execution_mode", "strategy_version_id", "search_budget",
-			"budget_consumed", "baseline_metrics", "hypothesis", "improvement",
+			"status", "execution_mode", "strategy_version_id", "search_strategy", "rounds",
+			"candidates_per_round_min", "candidates_per_round_max", "hypotheses_min", "hypotheses_max",
+			"search_budget", "budget_consumed", "baseline_metrics", "hypothesis", "improvement",
 			"last_error", "started_at", "completed_at", "updated_at", "version",
 		}),
 	}).Create(t).Error

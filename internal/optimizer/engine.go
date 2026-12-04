@@ -19,6 +19,21 @@ type Report struct {
 	ParetoFront         []*EvaluatedCandidate `json:"pareto_front"`
 	Improvement         map[string]float64    `json:"improvement"` // 最优候选相对基线的改善率
 	ClassificationCount map[string]int        `json:"classification_count"`
+
+	// PracticalEffects 是本次判定**实际生效**的指标门槛表（指标名 → 比例），
+	// 含回落到平台缺省的指标（由 (*Goal).EffectivePracticalEffects 解算）。
+	//
+	// # 为什么报告里必须有它
+	//
+	// 报告里的 Goal 是**用户原样提交**的那份（里面没有阈值：用户端未开放声明，
+	// 见 Goal.PracticalEffects 的注释）。于是只看报告无法回答「这批候选是按什么
+	// 门槛判的」—— 而阈值是运行时从 Adapter Manifest 派生的，Adapter 升级一次，
+	// 同一份数据重算得出的分类就可能不同。把它记在报告里，判定结论才自证：
+	// 同一个 VALID/REGRESSION 背后用的是哪个数，一目了然。
+	//
+	// 字段名与 Goal.PracticalEffects、回放工件的 practical_effects 保持一致，
+	// 三者是同一件事的三个视角：输入契约 / 生效快照 / 历史快照。
+	PracticalEffects map[string]float64 `json:"practical_effects,omitempty"`
 }
 
 // BenchRunner 是「候选评价执行」的 seam：由 controlplane 注入分布式分发实现，
@@ -98,6 +113,15 @@ type Engine struct {
 
 	// rollback 累计本次运行对用户工程文件的回滚情况（结束时统一告知用户）。
 	rollback adapter.RollbackTracker
+
+	// pinnedPracticalEffects 是本次运行**必须沿用**的指标门槛表（回放专用）；
+	// nil/空 = 按当前 Adapter 声明解算（在线路径的行为，与未加此字段前完全一致）。
+	//
+	// 存在的理由：回放的语义是「可复现地重放历史判定」。阈值是运行时从 Adapter
+	// Manifest 派生的，Adapter 版本一变（有人改了 manifest 里的阈值），同一个工件
+	// 重放就会得出不同判定 —— 那样回放只剩「可重跑」，不再「可复现」。
+	// 由回放执行器用工件里的历史生效值注入（SetPinnedPracticalEffects）。
+	pinnedPracticalEffects map[string]float64
 }
 
 // NewEngine 创建优化引擎。
@@ -316,6 +340,48 @@ func (e *Engine) emit(role, typ, stage, msg string) {
 	}
 }
 
+// SetPracticalEffectsPinned 注入「本次运行必须沿用」的指标门槛表（**回放专用**）。
+//
+// 非空时它**优先于** Adapter Manifest 的声明：Run 会把它当作生效门槛，来源标成
+// OriginReplayArtifact（reason / 事件流都写「回放工件记录」）。
+// 传 nil 或空 = 解除钉住，行为回到「按当前 Adapter 声明解算」（在线路径就是这样）。
+//
+// 深拷贝并只保留 >0 的值：
+//   - 深拷贝是因为调用方传的是工件里的 map，引擎不该持有它的引用（回放期间工件
+//     可能被别的 goroutine 读取，共享可变 map 是脏读隐患）；
+//   - 过滤非法值是为了与 practicalEffectFor 的口径一致（<=0 视为未记录，
+//     走平台缺省而不是「任何变化都有意义」）。
+func (e *Engine) SetPracticalEffectsPinned(pinned map[string]float64) {
+	if len(pinned) == 0 {
+		e.pinnedPracticalEffects = nil
+		return
+	}
+	out := make(map[string]float64, len(pinned))
+	for k, v := range pinned {
+		if v > 0 && k != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		e.pinnedPracticalEffects = nil
+		return
+	}
+	e.pinnedPracticalEffects = out
+}
+
+// resolvePracticalEffects 解算本次运行生效的门槛表与来源标签。
+//
+// 优先级固定为：**注入的钉住值 > 当前 Adapter 声明**。
+//
+// 返回 (declared, origin)：declared 交给 goal.WithPracticalEffectsFrom，
+// origin 进事件文案与 reason 的来源标注（空 = 走「声明 / 平台缺省」的默认判定）。
+func (e *Engine) resolvePracticalEffects() (map[string]float64, string) {
+	if len(e.pinnedPracticalEffects) > 0 {
+		return e.pinnedPracticalEffects, OriginReplayArtifact
+	}
+	return e.adapter.Describe().PracticalEffects(), ""
+}
+
 // Run 执行完整优化闭环（plan.md §9.4 MVP 8 步）。
 //
 // 目标 → 基线 → 发现参数 → 构建搜索空间 → 生成候选 → 实验 → 评价 → Pareto → 报告。
@@ -323,6 +389,25 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	if err := goal.Validate(); err != nil {
 		return nil, err
 	}
+
+	// 指标级实际效应量门槛（DEC-014）：由 Adapter Manifest 声明，未声明的指标回落平台缺省。
+	//
+	// # 为什么在这里取、为什么用副本
+	//
+	// Adapter 是唯一知道「这个指标的 10% 算不算大」的一方，而本函数是评价链的最上游，
+	// 在它这里取一次就把声明接进了整条链（下游 Evaluate 只吃 map，不认识 adapter）。
+	// 用副本（WithPracticalEffects 不改入参）是为了不改写调用方提交的目标：
+	// 报告与 GoalHash 要看到用户原样提交的那份 Goal（理由见 Goal.PracticalEffects）。
+	//
+	// 事件流里显式报出生效门槛：否则用户只能逐个从 reason 反推，或者根本不知道
+	// 「这个 5% 是谁定的」——「硬编码不可配置」的质疑正是这么产生的。
+	//
+	// origin 非空（回放：门槛来自工件里的历史生效值）时，文案会把它标出来，
+	// 免得用户以为「改今天的 Adapter 能改变这次历史判定的结论」。
+	declared, effectsOrigin := e.resolvePracticalEffects()
+	evalGoal := goal.WithPracticalEffectsFrom(declared, effectsOrigin)
+	e.emit("evaluator", "status", "EVALUATING",
+		PracticalEffectsSummaryFrom(evalGoal.PracticalEffects, effectsOrigin))
 
 	// 并发安全：Adapters 是进程级单例，「apply → 实验 → rollback」依赖实例上的快照
 	// （snapshot / tomlBackups）。同一实例上的两个任务并发时会互相清快照，导致工程文件
@@ -363,7 +448,7 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	e.emitEvalMode(decision)
 	mode := decision.Mode
 	e.emit("experiment", "status", "BASELINING", "开始采集基线指标…")
-	baseline, baselineNotes, err := e.runBaseline(actx, mode)
+	baseline, baselineStats, baselineNotes, err := e.runBaseline(actx, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +515,7 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 				"候选 %s 正确性校验失败（%s）：这是候选自身的正确性问题，按 INVALID 计入报告而不是丢弃",
 				shortID(c.ID), correctnessHint(run.result)))
 		}
-		ev := Evaluate(run.result, baseline, goal)
+		ev := EvaluateWithBaselineStats(run.result, baseline, baselineStats, evalGoal)
 		evals = append(evals, &EvaluatedCandidate{Candidate: c, Evaluation: ev})
 		e.emit("evaluator", "evaluation", "EVALUATING", fmt.Sprintf("候选 %s 评价完成：%s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
 		// 资源指标不可得导致的 INFEASIBLE 必须单独说清：否则用户只会看到
@@ -482,7 +567,12 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	}
 
 	// 8. 报告。
-	return BuildReport(goal, baseline, evals, front), nil
+	//
+	// PracticalEffects 从**评价用的那份 goal**（evalGoal）解算：报告里的 Goal 是用户
+	// 原样提交的那份（不含阈值），只有 evalGoal 知道这次判定实际按什么门槛判的。
+	report := BuildReport(goal, baseline, evals, front)
+	report.PracticalEffects = evalGoal.EffectivePracticalEffects()
+	return report, nil
 }
 
 // reportRollback 把本次运行的工程文件回滚情况汇总成一条系统事件告知用户。
@@ -500,20 +590,23 @@ func (e *Engine) reportRollback() {
 // once 模式的指标由被测程序**自报**（latency_ms / memory_bytes），serve 模式的指标由平台
 // 压测客户端**独立产出**（latency_p99_ms / error_rate / cpu_seconds），两者名字与量纲都不同。
 // 若基线走 once 而候选走 serve，那么 baseline 里有的键在候选结果里根本不存在，
-// evaluator 的回归判定（cand > base*(1+30%)）会因为「候选指标缺失」整段跳过——
-// 回归判定形同虚设，明显退化的候选也会被判 VALID。所以这里按模式分流。
-func (e *Engine) runBaseline(actx *adapter.Context, mode benchmark.EvalMode) (map[string]float64, []string, error) {
+// evaluator 的回归判定会因为「候选指标缺失」整段跳过 —— 回归判定形同虚设，
+// 明显退化的候选也会被判 VALID。所以这里按模式分流。
+//
+// 除均值外还返回**每指标的采样分布**（baselineStats）：统计显著判定（D02 §9.4）
+// 是双样本检验，只有均值做不了。两者必须来自同一次采集，否则均值与分布讲的不是同一件事。
+func (e *Engine) runBaseline(actx *adapter.Context, mode benchmark.EvalMode) (map[string]float64, map[string]benchmark.MetricStats, []string, error) {
 	res, notes, err := e.baselineResult(actx, mode)
 	if err != nil {
-		return nil, notes, fmt.Errorf("基线采集失败: %w", err)
+		return nil, nil, notes, fmt.Errorf("基线采集失败: %w", err)
 	}
 	if !res.Correctness.Passed {
 		if reason := strings.TrimSpace(res.Correctness.Reason); reason != "" {
-			return nil, notes, fmt.Errorf("基线正确性校验失败: %s", reason)
+			return nil, nil, notes, fmt.Errorf("基线正确性校验失败: %s", reason)
 		}
-		return nil, notes, fmt.Errorf("基线正确性校验失败")
+		return nil, nil, notes, fmt.Errorf("基线正确性校验失败")
 	}
-	return extractMeans(res), notes, nil
+	return extractMeans(res), ExtractMetricStats(res), notes, nil
 }
 
 // baselineResult 按评价模式执行一次基线采集。

@@ -79,12 +79,33 @@ func defaultManifest() *adapter.Manifest {
 			{Name: "uv_threadpool_size", Label: "IO 线程池", Unit: "线程", Values: []string{"1", "4", "8", "16"}, Default: "4", Description: "libuv 线程池大小（注入 UV_THREADPOOL_SIZE，影响 fs/dns/crypto 等 IO 密集路径；合法区间 1-1024，默认 4）"},
 			{Name: "rounds", Label: "负载轮数", Unit: "轮", Values: []string{"1", "5", "10"}, Default: "5", Description: "负载轮数（以 --rounds=N 传给被测程序；合法区间 1-1000，默认 5）"},
 		},
+		// 指标声明（含「多大变化才算实际有意义」的指标级门槛，DEC-014）。
+		//
+		// 取值依据是**实测轮间噪声带**（n=10，`node index.js --size=1000000`；
+		// 只跑程序本体，不含容器与发压客户端）：
+		//
+		//	throughput   相对标准差 14.2%
+		//	latency_ms   相对标准差 16.8%
+		//	cpu_seconds  相对标准差  9.6%
+		//	memory_bytes 相对标准差 10.0%
+		//	wall_ms      相对标准差  5.1%（进程整体墙钟，含 node 启动）
+		//
+		// 取值规则：**取噪声带上方的第一个 5% 整数点**（ceil(rel_sd / 5%) × 5%）。
+		// 理由同 goadapter：门槛低于噪声带就没有约束力，会把噪声盖成「有实际意义」。
+		//
+		// wall_ms 的门槛比 latency_ms 低，是有意的：它是 Adapter 侧实测的**进程墙钟**
+		// （整段运行，包含启动与全部轮次），平均值大且抖动被平均掉；而 latency_ms 是
+		// 程序自报的单次延迟，节点上几十毫秒的抖动会直接放大相对变化。
+		// 两个指标不是一个量级 —— 这正是「门槛必须按指标声明」的直接证据。
+		//
+		// 已知限制：这些数是**下界**（「能不能分辨」而非「值不值得在意」），
+		// 且未含容器/压测客户端抖动，业务可感知量级更高时应上调。
 		MetricSchemas: []adapter.MetricSchema{
-			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
-			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "单次延迟", LowerIsBetter: true},
-			{Name: "cpu_seconds", Type: "gauge", Unit: "s", Description: "CPU 时间", LowerIsBetter: true},
-			{Name: "memory_bytes", Type: "gauge", Unit: "bytes", Description: "峰值内存（RSS）", LowerIsBetter: true},
-			{Name: "wall_ms", Type: "gauge", Unit: "ms", Description: "Adapter 侧实测运行墙钟耗时", LowerIsBetter: true},
+			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false, PracticalEffectThreshold: 0.15},
+			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "单次延迟", LowerIsBetter: true, PracticalEffectThreshold: 0.20},
+			{Name: "cpu_seconds", Type: "gauge", Unit: "s", Description: "CPU 时间", LowerIsBetter: true, PracticalEffectThreshold: 0.10},
+			{Name: "memory_bytes", Type: "gauge", Unit: "bytes", Description: "峰值内存（RSS）", LowerIsBetter: true, PracticalEffectThreshold: 0.10},
+			{Name: "wall_ms", Type: "gauge", Unit: "ms", Description: "Adapter 侧实测运行墙钟耗时", LowerIsBetter: true, PracticalEffectThreshold: 0.10},
 		},
 		RuntimeRequirements: adapter.RuntimeRequirements{
 			SupportedOS:            []string{"linux", "darwin"},

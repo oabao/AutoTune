@@ -35,6 +35,16 @@ type MetricStats struct {
 	Mean   float64   `json:"mean"`
 	Median float64   `json:"median"`
 	StdDev float64   `json:"stddev"`
+	// Samples 是「参与统计的独立重复采样数 n」，仅在 Values **无法**表达 n 时非 0。
+	//
+	// 普通路径（逐轮 / 逐窗口采样）n 就等于 len(Values)，因此这里留 0（不序列化，
+	// 保持既有 JSON 载荷不变）。只有矩阵路径的聚合指标需要它：跨用例加权平均
+	// 无法还原成原始样本序列（见 applyMatrixAggregate 的语义陷阱说明），
+	// 只能用「传播后的方差 + 等效样本数」表达，此时 Values 为空、Samples 为等效 n。
+	//
+	// 语义：StdDev 与 Samples 必须成对解释 —— 统计检验按 se = StdDev/sqrt(Samples) 使用，
+	// 因此 StdDev 在这一路径下是「等效的单次采样标准差」，不是「n 个样本的标准差」。
+	Samples int `json:"samples,omitempty"`
 }
 
 // CorrectnessResult 是正确性检查结果（D04 §10.2）。

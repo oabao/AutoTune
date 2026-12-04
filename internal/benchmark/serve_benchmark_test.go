@@ -564,14 +564,33 @@ func TestServeCaseRunnerDrivesMatrix(t *testing.T) {
 			t.Fatalf("用例 %q 的 Metrics 应被填充", c.Case.Name)
 		}
 	}
-	// 矩阵聚合值进 Benchmark.Metrics 时 Values 只有 1 个元素（口径见 applyMatrixAggregate）。
+	// 矩阵聚合值的口径（见 applyMatrixAggregate）：Mean 等于跨用例聚合值，
+	// 分布用 Samples/StdDev 表达（由各用例内部的窗口方差传播而来），
+	// 且**不伪造 Values** —— 聚合值无法还原成窗口序列，硬凑一个单元素切片就是假样本。
+	propagated := 0
 	for name, stats := range summary.Benchmark.Metrics {
-		if len(stats.Values) != 1 {
-			t.Fatalf("矩阵模式下指标 %q 的 Values 应只有 1 个聚合值，实际 %d 个", name, len(stats.Values))
+		if want, ok := summary.Matrix.Aggregate[name]; ok && stats.Mean != want {
+			t.Fatalf("矩阵模式下指标 %q 的 Mean 应等于聚合值 %v，实际 %v", name, want, stats.Mean)
 		}
-		if stats.Mean != stats.Values[0] {
-			t.Fatalf("矩阵模式下指标 %q 的 Mean 应等于聚合值，实际 mean=%v values=%v", name, stats.Mean, stats.Values)
+		if len(stats.Values) > 1 {
+			t.Fatalf("矩阵模式下指标 %q 不该把多轮均值塞进 Values，实际 %d 个", name, len(stats.Values))
 		}
+		if stats.Samples < minServeRounds {
+			t.Fatalf("矩阵模式下指标 %q 必须保留用例内窗口分布（Samples>=%d），实际 %d"+
+				"（方差被抹平会让优化器的统计判定退化成「样本不足」）", name, minServeRounds, stats.Samples)
+		}
+		// 只在「用例内部的窗口值确实有抖动」时要求 StdDev>0：error_rate 这类量化指标
+		// 每个窗口都相同，传播结果本来就该是 0（optimizer 会用零方差守卫判「无法判定」）。
+		if caseWindowsVary(summary.Matrix.Cases, name) {
+			propagated++
+			if stats.StdDev <= 0 {
+				t.Fatalf("矩阵模式下指标 %q 的用例窗口有抖动，传播后的 StdDev 必须 > 0，实际 %v",
+					name, stats.StdDev)
+			}
+		}
+	}
+	if propagated == 0 {
+		t.Fatal("没有任何指标传播出非零方差：说明方差仍然被抹平了（传播逻辑没生效）")
 	}
 	if summary.Benchmark.Rounds < minServeRounds {
 		t.Fatalf("矩阵模式的 Rounds 也必须 >= %d，实际 %d", minServeRounds, summary.Benchmark.Rounds)
@@ -894,4 +913,24 @@ func metricNames(metrics map[string]*MetricStats) []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+// caseWindowsVary 判断某个指标在各用例内部的窗口值是否**存在抖动**。
+//
+// 用途：矩阵路径的方差传播只对「窗口值有抖动」的指标产生非零 StdDev；
+// 全部窗口值相同时（error_rate 这类量化/阶梯指标）StdDev=0 是**正确结果**，
+// 断言它必须 >0 会把正确实现判红。
+func caseWindowsVary(cases []CaseResult, metric string) bool {
+	for i := range cases {
+		st, ok := cases[i].MetricStats[metric]
+		if !ok || len(st.Values) < 2 {
+			continue
+		}
+		for _, v := range st.Values[1:] {
+			if v != st.Values[0] {
+				return true
+			}
+		}
+	}
+	return false
 }

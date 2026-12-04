@@ -197,6 +197,35 @@ type MetricSchema struct {
 	Description string `json:"description,omitempty"`
 	// LowerIsBetter 表示该指标是否越低越好（用于多目标评价方向）。
 	LowerIsBetter bool `json:"lower_is_better"`
+
+	// PracticalEffectThreshold 是「该指标相对变化达到多少比例才算实际有意义」（如 0.10 = 10%）。
+	//
+	// # ① 这是**指标级**属性，不是全局策略
+	//
+	// P99 延迟的「有意义变化」和吞吐的「有意义变化」不是一个量级，CPU 秒和内存分配
+	// 也不是。把它们压成一个全平台数字，等于用同一把尺子量噪声结构完全不同的指标 ——
+	// 结论在指标之间不可比。因此「多大变化值得在意」由**声明该指标的一方**（Adapter）
+	// 给出，而不是由 Evaluator 里的一个常量决定。
+	//
+	// 「改代码重编译」不算扩展点：真正能扩展的必须是不改代码就能变的东西。
+	//
+	// # ② 0 / 未声明的语义 = 没有声明，回落平台缺省
+	//
+	// 0 表示该 Adapter 没有为这个指标声明阈值，判定时回落到平台缺省
+	// （optimizer.defaultPracticalEffect = 5%），且**必须在判定原因里写明「用的是平台缺省」**
+	// （见 optimizer.practicalEffect.describe，不静默降级）。
+	// 0 **不是**「任何变化都有实际意义」，那不可能是正确的语义：测量本身有噪声。
+	//
+	// # ③ 这个值不可能由统计推断得出
+	//
+	// 显著性问题（「差异是不是噪声」）有客观答案，交给 Bootstrap + Welch 检验；
+	// 效应量问题（「差异值不值得在意」）是**业务判断**，同一份数据、同一个 p 值，
+	// 对延迟敏感的交易链路和离线批处理会得到不同答案。统计只能告诉你差异有多真，
+	// 永远不能告诉你差异有多重要 —— 后者只能由人（或声明该指标的人）给。
+	//
+	// JSON 兼容：omitempty 保证未声明时不改变既有 Manifest 的序列化结果，
+	// 老版本 Adapter 的 manifest 不需要任何改动。
+	PracticalEffectThreshold float64 `json:"practical_effect_threshold,omitempty"`
 }
 
 // RuntimeRequirements 描述 Adapter 运行环境要求（D03 §2.2 / plan.md P2-01）。
@@ -265,6 +294,37 @@ func LowerIsBetterMap(m *Manifest) map[string]bool {
 			continue
 		}
 		out[name] = true
+	}
+	return out
+}
+
+// PracticalEffects 汇总本 Manifest 中**显式声明**的实际效应量门槛（指标名 → 相对变化比例）。
+//
+// 这是「Adapter 声明 → Evaluator 判定」的投影点，只做一件事：把 MetricSchemas 里的
+// 声明摊平成 map，交给不认识 adapter 包的评价层（optimizer 只吃 map[string]float64，
+// 因此本次改动没有把 adapter 类型拖进评价函数的签名）。
+//
+// 只收录**已声明**（> 0）的指标：
+//   - 未声明（0）的指标不出现在 map 里，评价层查不到就回落平台缺省，并在 reason 里
+//     写明「平台缺省」——「没声明」这个事实本身必须可区分于「声明了 0%」；
+//   - 负数同样不收：阈值是比例，负数没有意义，宁可让它走缺省（缺省路径会在 reason 中
+//     暴露出来）也不要接受一个语义不明的值。
+//
+// m 为 nil 或没有任何声明时返回 nil（调用方传 nil 即可，无需判空）。
+func (m *Manifest) PracticalEffects() map[string]float64 {
+	if m == nil {
+		return nil
+	}
+	var out map[string]float64
+	for _, schema := range m.MetricSchemas {
+		name := strings.TrimSpace(schema.Name)
+		if name == "" || schema.PracticalEffectThreshold <= 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]float64, len(m.MetricSchemas))
+		}
+		out[name] = schema.PracticalEffectThreshold
 	}
 	return out
 }

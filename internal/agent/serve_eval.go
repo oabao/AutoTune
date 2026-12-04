@@ -115,7 +115,7 @@ func (r *Runner) evaluateCandidate(actx *adapter.Context, jobID string, mode ben
 //
 //  1. **必须与参数候选同口径**：serve 模式下走 optimizer.ServeEvaluator。
 //     否则源码候选拿到的是程序自报的 latency_ms，而基线是压测客户端产出的
-//     latency_p99_ms —— 名字对不上，evaluator 的回归判定（cand > base*1.3）整段跳过，
+//     latency_p99_ms —— 名字对不上，evaluator 的回归判定整段跳过，
 //     一个明显变慢的候选会被判 VALID。源码优化出来的成果无法被证明，等于白跑。
 //
 //  2. **绝不走分布式分发**：worktree 只存在于宿主磁盘，远端 worker 上没有这个目录。
@@ -165,11 +165,22 @@ func (r *Runner) serveEvaluation(actx *adapter.Context) optimizer.ServeOutcome {
 // 为什么基线也必须分流：once 模式的指标由被测程序**自报**（latency_ms / memory_bytes），
 // serve 模式由压测客户端**独立产出**（latency_p99_ms / error_rate / cpu_seconds），
 // 两者名字与量纲都不同。基线走 once 而候选走 serve 时，baseline 里有的键在候选结果里
-// 根本不存在，evaluator 的回归判定（cand > base*(1+30%)）会整段跳过，明显退化的候选
+// 根本不存在，evaluator 的回归判定会整段跳过，明显退化的候选
 // 也会被判 VALID —— 回归判定形同虚设。
 func (r *Runner) runBaselineFor(actx *adapter.Context, mode benchmark.EvalMode) (map[string]float64, error) {
+	means, _, err := r.runBaselineForWithStats(actx, mode)
+	return means, err
+}
+
+// runBaselineForWithStats 与 runBaselineFor 同源，额外返回**每指标的采样分布**。
+//
+// 为什么需要分布：Evaluator 的性能退化判定已从「固定 30% 阈值」改为统计显著判定
+// （D02 §9.4，Bootstrap + Welch 交叉验证），而那是**双样本**检验 ——
+// 只有基线均值就做不了检验，所有候选都会退化成 PROMISING。
+// 两个返回值必须来自同一次采集（同一批窗口/轮次），否则均值与分布讲的不是同一件事。
+func (r *Runner) runBaselineForWithStats(actx *adapter.Context, mode benchmark.EvalMode) (map[string]float64, map[string]benchmark.MetricStats, error) {
 	if mode != benchmark.EvalModeServe || r.serveRunner == nil {
-		return r.runBaseline(actx)
+		return r.runBaselineWithStats(actx)
 	}
 	out := r.serveEvaluation(actx)
 	r.emitNotes(0, "基线", out.Notes)
@@ -177,25 +188,25 @@ func (r *Runner) runBaselineFor(actx *adapter.Context, mode benchmark.EvalMode) 
 	// 改善率全部以它为参照），因此「窗口不足」在这里也是 error，而不是跳过。
 	switch {
 	case out.Err != nil:
-		return nil, fmt.Errorf("基线采集失败: %w", out.Err)
+		return nil, nil, fmt.Errorf("基线采集失败: %w", out.Err)
 	case out.InsufficientErr != nil:
-		return nil, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"serve 基线采样没有产出足够的有效窗口（已执行 %d 个），没有可信基线就无法判定候选是否退化: %w",
 			out.Windows, out.InsufficientErr)
 	case out.Result == nil:
-		return nil, errors.New("serve 基线采样未返回结果（接线缺陷）")
+		return nil, nil, errors.New("serve 基线采样未返回结果（接线缺陷）")
 	}
 	if !out.Result.Correctness.Passed {
 		if reason := strings.TrimSpace(out.Result.Correctness.Reason); reason != "" {
-			return nil, fmt.Errorf("基线正确性校验失败: %s", reason)
+			return nil, nil, fmt.Errorf("基线正确性校验失败: %s", reason)
 		}
-		return nil, errors.New("基线正确性校验失败")
+		return nil, nil, errors.New("基线正确性校验失败")
 	}
 	means := make(map[string]float64, len(out.Result.Metrics))
 	for name, stats := range out.Result.Metrics {
 		means[name] = stats.Mean
 	}
-	return means, nil
+	return means, optimizer.ExtractMetricStats(out.Result), nil
 }
 
 // emitNotes 把 serve 采样的数据可信度提示透出到事件流（超出上限时合并成一条）。

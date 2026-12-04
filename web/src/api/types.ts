@@ -299,6 +299,12 @@ export interface OptimizationTask {
   finished_at?: string;
   error?: string;
   hypothesis?: string;
+  /** 本任务实际使用的搜索策略（grid / random / auto），重跑与续跑按它复用。 */
+  search_strategy?: SearchStrategy;
+  /** 本任务的优化迭代轮数（不是压测采样轮数）。 */
+  rounds?: number;
+  /** 本任务的模型产出量配置（每轮候选数 / 假设数区间），由后端归一化后回填。 */
+  generation_limits?: GenerationLimits;
   report?: Report;
   candidates?: Candidate[];
   experiments?: Experiment[];
@@ -308,8 +314,43 @@ export interface OptimizationTask {
 export interface CreateTaskRequest {
   program_id: string;
   goal: Goal;
-  search_strategy?: 'grid' | 'random';
+  /**
+   * 搜索策略：
+   * - `grid`   对角网格采样（第 i 个候选的每个参数都取 i/(n−1) 位置，不是全组合网格）
+   * - `random` 每个参数独立均匀随机采样
+   * - `auto`   未指定 / 交给「策略进化」的 ACTIVE 策略决定（无则 grid）
+   *
+   * 不做选择（undefined）等同于 `auto`：后端会把空值归一化为 auto，
+   * 只有显式传 grid/random 才会覆盖策略进化。
+   */
+  search_strategy?: SearchStrategy;
+  /** 优化迭代轮数（不是单候选的压测采样轮数）。不传按后端默认值。 */
   rounds?: number;
+  /** 模型产出量配置：不传（或字段留 0）时后端用默认值（每轮 2~8 个候选、2~4 条假设）。 */
+  generation_limits?: GenerationLimits;
+}
+
+export type SearchStrategy = 'grid' | 'random' | 'auto';
+
+/**
+ * 模型产出量配置 —— 「防模型偷懒」的可配置项。
+ *
+ * 语义（与后端 internal/optimizer.GenerationLimits 一一对应）：
+ * - `candidates_per_round_min` 每轮模型**至少**要给出几个候选。给少了按「模型偷懒」处理：
+ *   用规则采样补足到下限，并在任务事件里写明补了几个（补出来的候选照样要跑完整实验与评价）。
+ * - `candidates_per_round_max` 每轮**至多**几个。它同时约束「预算 ÷ 轮数」算出的每轮目标数，
+ *   模型超量返回时也会按本轮应测数截断，避免单轮把实验预算一次跑穿。
+ * - `hypotheses_min` 假设数量下限。低于它时**重试一次**，仍不足则明确告知并按实际条数继续
+ *   （平台不会代模型编造假设）。
+ * - `hypotheses_max` 假设数量上限，超出部分截断。
+ *
+ * 不配置（undefined / 0）＝ 用后端默认值；下限 > 上限、负数、超出硬上限都会被后端拒绝（400）。
+ */
+export interface GenerationLimits {
+  candidates_per_round_min?: number;
+  candidates_per_round_max?: number;
+  hypotheses_min?: number;
+  hypotheses_max?: number;
 }
 
 /**
@@ -362,6 +403,12 @@ export interface MetaIterationResult {
   shadow_reason?: string;
   promoted: boolean;
   version: number;
+  /**
+   * 本轮回放中发生的降级说明（如「回放任务 X：工件未记录生效门槛，已回落当前
+   * Adapter 声明 —— 本次结论的可复现保证降级为可重跑」）。已按任务号去重。
+   * 有值即代表本轮的影子对比**不能**当历史复现用，必须展示给用户。
+   */
+  replay_notices?: string[];
 }
 
 export interface Organization {

@@ -247,7 +247,7 @@ func TestRunSourceOptimizationOnSourceDirProject(t *testing.T) {
 	var evals []*optimizer.EvaluatedCandidate
 	err := r.runSourceOptimization(context.Background(),
 		&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1},
-		map[string]float64{"latency_ms": 130, "cpu_seconds": 0.5}, nil,
+		map[string]float64{"latency_ms": 130, "cpu_seconds": 0.5}, nil, nil,
 		actx, cm, &evals, benchmark.EvalModeOnce)
 	if err != nil {
 		t.Fatalf("源码优化失败: %v\n事件:\n%s", err, strings.Join(events, "\n"))

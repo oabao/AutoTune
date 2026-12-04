@@ -128,7 +128,7 @@ func TestSourceOptimizationMetricsIndependentOfCandidatePollution(t *testing.T) 
 		// ★ 传 baseCfg 作为基线配置：无论 actx 当前被改成什么，源码压测都必须用它。
 		err := r.runSourceOptimization(context.Background(),
 			&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1},
-			map[string]float64{"latency_ms": 20},
+			map[string]float64{"latency_ms": 20}, nil,
 			adapter.CloneConfiguration(baseCfg), actx, cm, &evals, benchmark.EvalModeOnce)
 		if err != nil {
 			t.Fatalf("源码优化失败（polluted=%v）: %v", polluted, err)
@@ -175,6 +175,9 @@ type recordingAdapter struct {
 	adapter.Adapter
 	seen []map[string]interface{}
 }
+
+// Describe 返回空 Manifest（理由同 flakyAdapter：接口方法必须显式实现，见 DEC-014）。
+func (a *recordingAdapter) Describe() *adapter.Manifest { return &adapter.Manifest{} }
 
 func (a *recordingAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
 	// 复制一份快照：ctx.Configuration 之后会被换成新 map，直接存引用会读到后续状态。

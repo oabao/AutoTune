@@ -256,7 +256,7 @@ func TestSaveCheckpoint_WritesSnapshot(t *testing.T) {
 	evals := sampleEvals()
 	tested := map[string]bool{configKey(evals[0].Candidate.Config): true, "b-key": true, "a-key": true}
 	baseline := map[string]float64{"cpu_seconds": 2.5}
-	r.saveCheckpoint(sampleGoal(), 2, evals, tested, baseline, nil)
+	r.saveCheckpoint(sampleGoal(), 2, evals, tested, baseline, nil, nil)
 
 	if len(store.saved) != 1 {
 		t.Fatalf("应写入 1 个检查点，实际 %d", len(store.saved))
@@ -288,13 +288,66 @@ func TestSaveCheckpoint_WritesSnapshot(t *testing.T) {
 	}
 }
 
+// TestSaveCheckpoint_PersistsBaselineStats 守住「基线采样分布随检查点落库」。
+//
+// 为什么必须持久化：统计显著判定（D02 §9.4）是双样本检验，续跑若丢掉分布，
+// 续跑后的每个候选都会因为「基线样本不足」被判 PROMISING —— 而报告表面完全正常，
+// 用户只会觉得「续跑之后判定变差了」。所以这里既断言落库，也断言**深拷贝**
+// （切片共用底层数组会让后续排序/追加悄悄改写历史快照）。
+func TestSaveCheckpoint_PersistsBaselineStats(t *testing.T) {
+	store := newFakeCheckpointStore()
+	r := &Runner{taskID: "task-1", ckptStore: store}
+
+	baselineStats := map[string]benchmark.MetricStats{
+		"cpu_seconds": {Values: []float64{0.98, 1.0, 1.02}, Mean: 1.0, Median: 1.0, StdDev: 0.0163},
+	}
+	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true},
+		map[string]float64{"cpu_seconds": 1.0}, baselineStats, nil)
+
+	if len(store.saved) != 1 {
+		t.Fatalf("应写入 1 个检查点，实际 %d", len(store.saved))
+	}
+	got := store.saved[0].BaselineStats["cpu_seconds"]
+	if len(got.Values) != 3 || got.Mean != 1.0 {
+		t.Fatalf("检查点必须保存基线采样分布，实际 %+v", got)
+	}
+
+	// 深拷贝：改内存里的切片不得影响已落库快照。
+	baselineStats["cpu_seconds"].Values[0] = 999
+	if store.saved[0].BaselineStats["cpu_seconds"].Values[0] != 0.98 {
+		t.Error("检查点应持有 Values 的拷贝（共用底层数组会让历史快照被后续改动污染）")
+	}
+}
+
+// TestResumeFromRestoresBaselineStats 验证续跑能读回分布（否则续跑后判定能力静默消失）。
+func TestResumeFromRestoresBaselineStats(t *testing.T) {
+	r := &Runner{taskID: "task-1"}
+	ckpt := &Checkpoint{
+		TaskID:   "task-1",
+		Round:    1,
+		Baseline: map[string]float64{"cpu_seconds": 1.0},
+		BaselineStats: map[string]benchmark.MetricStats{
+			"cpu_seconds": {Values: []float64{0.98, 1.0, 1.02}, Mean: 1.0},
+		},
+	}
+	if err := r.ResumeFrom(ckpt); err != nil {
+		t.Fatalf("ResumeFrom 失败: %v", err)
+	}
+	if r.resume == nil {
+		t.Fatal("续跑状态应被记录")
+	}
+	if len(r.resume.baselineStats["cpu_seconds"].Values) != 3 {
+		t.Fatalf("续跑必须恢复基线采样分布，实际 %+v", r.resume.baselineStats)
+	}
+}
+
 // TestSaveCheckpoint_FailureIsNonFatal 验证保存失败只记日志、不 panic、不影响主流程。
 func TestSaveCheckpoint_FailureIsNonFatal(t *testing.T) {
 	store := newFakeCheckpointStore()
 	store.saveErr = errors.New("db down")
 	r := &Runner{taskID: "task-1", ckptStore: store}
 
-	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil) // 不应 panic
+	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil, nil) // 不应 panic
 	if len(store.saved) != 0 {
 		t.Error("失败时不应记录快照")
 	}
@@ -304,11 +357,11 @@ func TestSaveCheckpoint_FailureIsNonFatal(t *testing.T) {
 // 即「未启用检查点的行为与引入前一致」。
 func TestSaveCheckpoint_NoStoreOrNoTaskIDIsNoop(t *testing.T) {
 	r := &Runner{}
-	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil)
+	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil, nil)
 
 	store := newFakeCheckpointStore()
 	r2 := &Runner{ckptStore: store} // taskID 与 spec.TaskID 均为空
-	r2.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil)
+	r2.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil, nil)
 	if len(store.saved) != 0 {
 		t.Error("任务 ID 为空时不应落库")
 	}
@@ -323,7 +376,7 @@ func TestSaveCheckpoint_FallsBackToSpecTaskID(t *testing.T) {
 	r := &Runner{ckptStore: store}
 	r.spec.TaskID = "task-from-spec"
 
-	r.saveCheckpoint(sampleGoal(), 3, sampleEvals(), map[string]bool{}, nil, nil)
+	r.saveCheckpoint(sampleGoal(), 3, sampleEvals(), map[string]bool{}, nil, nil, nil)
 	if len(store.saved) != 1 || store.saved[0].TaskID != "task-from-spec" {
 		t.Fatalf("应回退 RunSpec.TaskID: %+v", store.saved)
 	}
@@ -333,7 +386,7 @@ func TestSaveCheckpoint_FallsBackToSpecTaskID(t *testing.T) {
 func TestSetCheckpointStoreNilDisablesResume(t *testing.T) {
 	r := &Runner{taskID: "task-1"}
 	r.SetCheckpointStore(nil)
-	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil)
+	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{"k": true}, nil, nil, nil)
 	if r.ckptStore != nil {
 		t.Fatal("nil 注入了非 nil 存储")
 	}
@@ -368,7 +421,7 @@ func TestSaveCheckpointRecordsConfigHash(t *testing.T) {
 	r := &Runner{taskID: "task-1", ckptStore: store}
 	cfg := map[string]interface{}{"workers": 4, "size": 100000}
 
-	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{}, nil, cfg)
+	r.saveCheckpoint(sampleGoal(), 1, sampleEvals(), map[string]bool{}, nil, nil, cfg)
 
 	if len(store.saved) != 1 {
 		t.Fatalf("应写入 1 个检查点，实际 %d", len(store.saved))
