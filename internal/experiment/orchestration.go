@@ -200,6 +200,13 @@ type AttemptContext struct {
 	// 调用方重新 NewJumpBudget —— 预算归零，一个永远补不够样本的
 	// 候选可以无限回跳。而「无限回跳」正是预算要防的那件事。
 	jumpBudget *JumpBudget
+
+	// statusAdvancer 把节点推进到阶段状态（N22）。
+	//
+	// 可为 nil（旧调用点）：此时不推进状态，行为与之前一致。
+	// 但**生产路径必须配它** —— 否则状态机只是装饰，
+	// 状态由各调用点自行赋值，跳级无人阻止。
+	statusAdvancer *StatusAdvancer
 }
 
 // DefaultCleanupTimeout 是单个清理动作的默认超时。
@@ -247,6 +254,22 @@ func (c *AttemptContext) SetJumpBudget(b *JumpBudget) {
 		return
 	}
 	c.jumpBudget = b
+}
+
+// SetStatusAdvancer 装配状态推进器（nil 表示不推进）。
+func (c *AttemptContext) SetStatusAdvancer(a *StatusAdvancer) {
+	if c == nil {
+		return
+	}
+	c.statusAdvancer = a
+}
+
+// StatusAdvancer 返回当前推进器（可能为 nil）。
+func (c *AttemptContext) StatusAdvancer() *StatusAdvancer {
+	if c == nil {
+		return nil
+	}
+	return c.statusAdvancer
 }
 
 // IncExecCount 记录一次节点执行（由编排器在每次执行前调用）。

@@ -64,6 +64,7 @@
 | N17 回滚事实落库 | PR #105；`TestDispatcherCompletePersistsRollback` / `TestNoRollbackCapabilityDoesNotRequireIsolation` / `TestSaveExecutionJobIsIdempotentUpsert` |
 | N17 补：重排与隔离门禁 | PR #106；`TestRequeueExpiredJobRecordsUnknownOutcome` / `TestPersistUnknownOutcomeRespectsExistingRecord` / `TestClaimRefusesQuarantinedWorker` |
 | N21 生产派发实现 | PR #109；`TestEndToEndRequestToProjectedState` / `TestDispatchTranslatesRequestToJobSpec` / `TestContextCancelVsExecutionFailure` |
+| N22 状态机接线 | PR #110；`TestPipelineAdvancesStatusPerNode` / `TestAdvancerFailureStopsPipeline` / `TestStatusForNodeCoversAllNodes` |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -147,7 +148,7 @@
 | N19 | **回传前失效的回滚事实未落库**（Agent 崩溃/lease 过期发生在 Complete 之前）| codex 评审 | ④-7j | ✅ PR #106；`persistUnknownOutcomeLocked` 记 UNKNOWN_OUTCOME + 要求隔离 |
 | N20 | **隔离清单不改变调度**（`ListJobsRequiringIsolation` 无生产消费方）| codex 评审 | ④-7j | ✅ PR #106；`Claim` 增加 `isQuarantined` 门禁 |
 | N21 | **④ 的生产 `ExperimentDispatcher` 实现缺失** | codex 评审 | ④-7k | ✅ PR #109；`WorkerExperimentDispatcher`（请求→spec→执行→Stage/Facts）+ 端到端测试 |
-| N22 | **`experiment.CanTransition` 状态机未接入生产状态推进** | codex 评审 | ④-7k | ⏳ |
+| N22 | **`experiment.CanTransition` 状态机未接入生产状态推进** | codex 评审 | ④-7k | ✅ PR #110；`StatusAdvancer` + 管线两处接线 + 非法迁移阻断执行 |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
 `validate_input`(1) / `preflight`(3) / `prepare_inputs`(4) / `generate_conclusion`(17) /

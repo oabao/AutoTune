@@ -148,6 +148,17 @@ func RunPipeline(ctx *AttemptContext, input any, handler NodeHandler) (err error
 			return fmt.Errorf("编排被取消（停在节点 %s）", code)
 		}
 
+		// 状态推进（N22 接线点，与 RunPipelineWithTransitions 同构）。
+		if adv := ctx.StatusAdvancer(); adv != nil {
+			if aerr := adv.AdvanceForNode(code); aerr != nil {
+				_ = ctx.RecordResult(NodeResult{
+					Code: code, Status: NodeBlocked,
+					ErrorCode: "INVALID_STATUS_TRANSITION", Reason: aerr.Error(),
+				})
+				return aerr
+			}
+		}
+
 		started := time.Now()
 		output, status, code2, reason, nodePanic := runNodeSafely(handler, carried, code)
 		elapsed := time.Since(started).Milliseconds()
@@ -365,6 +376,26 @@ func RunPipelineWithTransitions(
 		}
 
 		ctx.IncExecCount(code)
+
+		// 状态推进（N22 接线点）。
+		//
+		// 放在执行**前**：状态表示「这一步正在发生」，
+		// 而不是「这一步已经完成」。放在后会让控制面在整段
+		// 执行期间看到上一个阶段的状态（典型症状：跑了几分钟的
+		// benchmark 期间一直显示 PREPARING）。
+		//
+		// 非法迁移直接返回错误：状态机若只记录问题而不阻止执行，
+		// 它就只是装饰。
+		if adv := ctx.StatusAdvancer(); adv != nil {
+			if aerr := adv.AdvanceForNode(code); aerr != nil {
+				_ = ctx.RecordResult(NodeResult{
+					Code: code, Status: NodeBlocked,
+					ErrorCode: "INVALID_STATUS_TRANSITION", Reason: aerr.Error(),
+				})
+				return aerr
+			}
+		}
+
 		started := time.Now()
 		output, status, code2, reason, tr, nodePanic :=
 			runNodeSafelyWithTransition(handler, carried, code)
