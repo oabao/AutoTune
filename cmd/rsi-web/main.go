@@ -611,6 +611,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildEvolutionEventAuditPlan())
 	})
 
+	// ② 策略/假设层的组协议与五类证据概念（只读）。
+	public.GET("/hypothesis/protocol-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildHypothesisProtocolPlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
