@@ -631,6 +631,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildSearchStrategyPlan())
 	})
 
+	// ② 节点 10-14 与 Evaluator 门禁规则（只读）。
+	public.GET("/hypothesis/evaluator-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildEvaluatorGatePlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))

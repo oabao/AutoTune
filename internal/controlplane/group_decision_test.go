@@ -171,9 +171,21 @@ func TestGroupDecision_RegressionCannotOverwriteBest(t *testing.T) {
 	}
 }
 
-// TestGroupDecision_ConfirmedCanUpdateBest 验证改进组可更新最优。
-func TestGroupDecision_ConfirmedCanUpdateBest(t *testing.T) {
-	run := &EvolutionRun{BestCandidateID: "cand_old"}
+// TestGroupDecision_ConfirmedDoesNotUpdateBestDirectly 验证改进组**不**直接更新最优。
+//
+// 这条测试的语义在 ②-5 被反转了。
+//
+// 原断言是「改进组应更新最优」—— 而那个行为违反 §4.1：
+//
+//	「当前最优只能由 Evaluator 根据可信结果更新」
+//
+// 直接赋值 res.BestCandidateID 意味着任何调用方
+// （③、④、甚至一个 bug）都能改全局最优，且无法回溯凭据。
+//
+// 现在：applyGroupDecision 只负责计数与记录，
+// 推进全局最优的唯一入口是 ApplyEvaluatorDecision（需要五个凭据字段）。
+func TestGroupDecision_ConfirmedDoesNotUpdateBestDirectly(t *testing.T) {
+	run := &EvolutionRun{BestCandidateID: "cand_old", Evidence: NewEvolutionEvidenceState(OriginalBaseline{BaselineID: "b1"})}
 
 	applyGroupDecision(run, HypothesisGroupResult{
 		GroupID:         "g1",
@@ -181,8 +193,17 @@ func TestGroupDecision_ConfirmedCanUpdateBest(t *testing.T) {
 		BestCandidateID: "cand_new",
 	})
 
-	if run.BestCandidateID != "cand_new" {
-		t.Errorf("改进组应更新最优，实际 %s", run.BestCandidateID)
+	// 全局最优不变
+	if run.BestCandidateID != "cand_old" {
+		t.Errorf("applyGroupDecision 不应改全局最优（应仍为 cand_old），实际 %q", run.BestCandidateID)
+	}
+	// 但本组结果必须记录（历史证据）
+	if got := run.Evidence.GroupBest["g1"].CandidateID; got != "cand_new" {
+		t.Errorf("本组最佳应记录为 cand_new，实际 %q", got)
+	}
+	// 计数仍要清零
+	if run.ConsecutiveNoImprovement != 0 {
+		t.Errorf("CONFIRMED 应清零无改进计数，实际 %d", run.ConsecutiveNoImprovement)
 	}
 }
 

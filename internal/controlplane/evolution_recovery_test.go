@@ -317,9 +317,18 @@ func TestGroupLog_RestoredFromDB(t *testing.T) {
 	if run2.ConsecutiveNoImprovement != 0 {
 		t.Errorf("CONFIRMED 组不应计入无改进，实际 %d", run2.ConsecutiveNoImprovement)
 	}
-	// 最优候选不能变
-	if run2.BestCandidateID != "cand_1" {
-		t.Errorf("最优候选应为 cand_1，实际 %q", run2.BestCandidateID)
+	// 全局最优必须由 Evaluator 单独推进（§4.1），重放不推进它。
+	//
+	// 这里曾断言 `BestCandidateID == "cand_1"`，而那是旧语义：
+	// applyGroupDecision 直接赋值。现在重放只恢复「哪些组已应用」
+	// 与「本组证据」，全局最优留在库里由 Evaluator 凭据恢复 ——
+	// 两者分开，才能回答「这个最优是谁判的」。
+	if run2.BestCandidateID != "" {
+		t.Errorf("重放不应推进全局最优（需 Evaluator 凭据），实际 %q", run2.BestCandidateID)
+	}
+	// 但本组证据必须重建
+	if got := run2.Evidence.GroupBest["grp_1"].CandidateID; got != "cand_1" {
+		t.Errorf("重放应重建本组最佳 cand_1，实际 %q", got)
 	}
 	// 库里仍只有一条
 	apps, _ := repo.Load("evo_r1")

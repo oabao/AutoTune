@@ -153,14 +153,26 @@ func applyGroupDecision(run *EvolutionRun, res HypothesisGroupResult) {
 	}
 	log.applied[res.GroupID] = true
 
+	// 先记录本组证据（含退步组）。
+	//
+	// 放在计数之前：即使后面的 switch 出现意外，
+	// 本组结果也已留痕 —— 而「没留痕」会导致
+	// 下一组不知道这个方向试过，再试一遍。
+	run.recordGroupEvidence(res)
+
 	switch res.Decision {
 	case GroupConfirmed:
 		// 有改进：清零连续无改进计数
 		run.ConsecutiveNoImprovement = 0
-		// 更新最优（只在确认组才允许）
-		if res.BestCandidateID != "" {
-			run.BestCandidateID = res.BestCandidateID
-		}
+		// **不更新 BestCandidateID**。
+		//
+		// §4.1：「当前最优只能由 Evaluator 根据可信结果更新」。
+		// 这里曾被写成直接赋值 res.BestCandidateID —— 意味着
+		// 任何调用方（③、④、甚至一个 bug）都能改全局最优，
+		// 且无法回溯「这个最优是谁判的、依据什么证据」。
+		//
+		// 推进全局最优的唯一入口是 ApplyEvaluatorDecision。
+		// 本函数只负责「计数」与「记录」，不负责「认证」。
 
 	case GroupRejected:
 		// 确实试过且全不行：计入连续无改进
