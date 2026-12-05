@@ -636,6 +636,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildEvaluatorGatePlan())
 	})
 
+	// ③ 节点 2/4 的候选身份与哈希规则（只读）。
+	public.GET("/candidate/identity-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildCandidateIdentityPlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
