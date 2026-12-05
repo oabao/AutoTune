@@ -45,6 +45,78 @@ type AdapterInfo struct {
 	ArtifactURI         string                       `json:"artifact_uri,omitempty"` // 外部插件制品地址
 	ErrorReason         string                       `json:"error_reason,omitempty"` // 外部插件运行时错误
 	Compatibility       *adapter.CompatibilityResult `json:"compatibility,omitempty"`
+	// CapabilityPreflight 是能力预检结论（能否优化 / 为什么不能 / 跳过哪些节点）。
+	//
+	// 前端在这里告诉用户「这个 Adapter 能不能用于优化」。
+	// 没有它就是「不可优化」而说不出原因，用户无从下手。
+	CapabilityPreflight *CapabilityPreflightInfo `json:"capability_preflight,omitempty"`
+}
+
+// CapabilityPreflightInfo 是能力预检的对外 DTO。
+//
+// 与 adapter.PreflightResult 分开定义的理由：
+//   - PreflightResult 是领域对象，字段随内部实现演进
+//   - DTO 是对外契约，改动要谨慎（前端依赖它渲染）
+//
+// 混用会让「内部改个字段名，前端就崩」。
+type CapabilityPreflightInfo struct {
+	// Known 表示是否声明了分级能力。false = 未知（不是「不可优化」）。
+	Known bool `json:"known"`
+	// CanOptimize 表示能否进入优化。
+	CanOptimize bool `json:"can_optimize"`
+	// Blockers 是硬性阻断项（缺正确性 / 缺回滚），带可读原因。
+	Blockers []CapabilityBlockerInfo `json:"blockers,omitempty"`
+	// Errors 是声明与实现不一致等配置错误。
+	Errors []string `json:"errors,omitempty"`
+	// SkippedSteps 是需跳过的核心流程节点（空切片而非 nil，便于前端渲染）。
+	SkippedSteps []string `json:"skipped_steps"`
+	// RequiresWaitReady 表示执行前是否必须等待就绪。
+	RequiresWaitReady bool `json:"requires_wait_ready"`
+	// Summary 是一句话可读结论。
+	Summary string `json:"summary"`
+}
+
+// CapabilityBlockerInfo 是一个阻断项。
+type CapabilityBlockerInfo struct {
+	Code   string `json:"code"`
+	Field  string `json:"field"`
+	Reason string `json:"reason"`
+}
+
+// preflightToInfo 把领域预检结果转成 DTO。
+//
+// SkippedSteps 显式转为空切片（而非 nil）：前端拿到 nil 会渲染成
+// "undefined.length" 报错，或者误当空数组但 JSON 里是 null。
+func preflightToInfo(r adapter.PreflightResult) *CapabilityPreflightInfo {
+	out := &CapabilityPreflightInfo{
+		Known:             r.Known,
+		CanOptimize:       r.CanOptimize,
+		Errors:            r.Errors,
+		SkippedSteps:      []string{},
+		RequiresWaitReady: r.RequiresWaitReady,
+		Summary:           r.Summary(),
+	}
+
+	for _, b := range r.Blockers {
+		out.Blockers = append(out.Blockers, CapabilityBlockerInfo{
+			Code:   string(b.Code),
+			Field:  b.Field,
+			Reason: b.Reason,
+		})
+	}
+
+	for _, s := range []adapter.Step{
+		adapter.StepBuild,
+		adapter.StepWorkload,
+		adapter.StepCorrectness,
+		adapter.StepReconciliation,
+	} {
+		if r.SkippedSteps[s] {
+			out.SkippedSteps = append(out.SkippedSteps, string(s))
+		}
+	}
+
+	return out
 }
 
 // AdapterService 是插件治理的统一数据源服务：
@@ -81,8 +153,9 @@ func (s *AdapterService) List(f AdapterFilter) []AdapterInfo {
 		if f.Status != "" && string(status) != f.Status {
 			continue
 		}
-		out = append(out, manifestToInfo(m, status,
-			s.areg.ArtifactURI(m.AdapterID), s.areg.ErrorReason(m.AdapterID), s.areg.Compatibility(m.AdapterID)))
+		out = append(out, manifestToInfoWithPreflight(m, status,
+			s.areg.ArtifactURI(m.AdapterID), s.areg.ErrorReason(m.AdapterID),
+			s.areg.Compatibility(m.AdapterID), s.preflightOf(m.AdapterID)))
 	}
 	return out
 }
@@ -97,9 +170,25 @@ func (s *AdapterService) Get(adapterID string) (*AdapterInfo, error) {
 	if err != nil {
 		status = adapter.StatusEnabled
 	}
-	info := manifestToInfo(m, status,
-		s.areg.ArtifactURI(m.AdapterID), s.areg.ErrorReason(m.AdapterID), s.areg.Compatibility(m.AdapterID))
+	preflight := s.preflightOf(adapterID)
+	info := manifestToInfoWithPreflight(m, status,
+		s.areg.ArtifactURI(m.AdapterID), s.areg.ErrorReason(m.AdapterID),
+		s.areg.Compatibility(m.AdapterID), preflight)
 	return &info, nil
+}
+
+// preflightOf 计算某 Adapter 的能力预检结论。
+//
+// 取不到 Adapter 实例时（可能只注册了 Manifest 未注册实现）返回 nil。
+// 返回 nil 而不是「全阻断」：预检的意义是给出结论，
+// 拿不到实例是「无法判断」，硬造一个阻断会让用户看到虚假原因。
+func (s *AdapterService) preflightOf(adapterID string) *CapabilityPreflightInfo {
+	a, err := s.areg.Get(adapterID)
+	if err != nil || a == nil {
+		return nil
+	}
+	r := adapter.PreflightCapabilities(a)
+	return preflightToInfo(r)
 }
 
 // SetStatus 先落库再改内存：校验合法性 + 存在性 → 持久化 → 同步内存态。
@@ -157,6 +246,15 @@ func (s *AdapterService) SyncFromRegistry() error {
 // manifestToInfo 将内存 Manifest + runtime status + P2 运行时元数据映射为治理层 DTO。
 // 判别位：m.PermissionManifest != nil ⇔ 外部插件。
 func manifestToInfo(m *adapter.Manifest, status adapter.AdapterStatus, uri, errorReason string, compat *adapter.CompatibilityResult) AdapterInfo {
+	return manifestToInfoWithPreflight(m, status, uri, errorReason, compat, nil)
+}
+
+// manifestToInfoWithPreflight 是 manifestToInfo 的完整版，额外接收能力预检结果。
+//
+// 拆成两个函数而不是改签名：manifestToInfo 有多个调用点（List / Get / 测试），
+// 只有 Get 和 List 需要预检（要有 Adapter 实例才能检查接口实现）。
+// 改签名会让所有调用点都要处理这个参数，而它们大多拿不到 Adapter。
+func manifestToInfoWithPreflight(m *adapter.Manifest, status adapter.AdapterStatus, uri, errorReason string, compat *adapter.CompatibilityResult, preflight *CapabilityPreflightInfo) AdapterInfo {
 	info := AdapterInfo{
 		AdapterID:             m.AdapterID,
 		Name:                  m.Name,
@@ -186,6 +284,7 @@ func manifestToInfo(m *adapter.Manifest, status adapter.AdapterStatus, uri, erro
 		info.Source = "builtin"
 		info.Permissions = "内置（无隔离）"
 	}
+	info.CapabilityPreflight = preflight
 	return info
 }
 
