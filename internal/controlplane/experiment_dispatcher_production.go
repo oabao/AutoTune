@@ -96,7 +96,7 @@ func (d *WorkerExperimentDispatcher) Dispatch(ctx context.Context, req Experimen
 		spec.CandidateID = req.CandidateID
 	}
 
-	_, runErr := d.backend.DispatchAndWait(ctx, spec)
+	bench, runErr := d.backend.DispatchAndWait(ctx, spec)
 	if runErr != nil {
 		// **必须区分两类错误**，它们的处置完全相反：
 		//
@@ -115,6 +115,13 @@ func (d *WorkerExperimentDispatcher) Dispatch(ctx context.Context, req Experimen
 		}
 		// 执行失败：记为事实，由 GetResult 翻译
 		d.recordFailure(runErr)
+	} else {
+		// 结果自动回灌（N23）。
+		//
+		// codex 指出：#109 丢弃了 DispatchAndWait 的返回值，
+		// 需要外部调 RecordFacts 才有 Stage/Facts —— 而生产上没人调。
+		// 「谁记得调」不该是正确性的前提。
+		d.recordSuccess(bench, spec.ExperimentID)
 	}
 
 	// 生产实现里状态推进由进度回调驱动；当前先置为 COMPLETED，
@@ -150,6 +157,44 @@ func (d *WorkerExperimentDispatcher) RecordFacts(
 ) {
 	d.lastStage = stage
 	d.lastFacts = facts
+	d.lastRollback = rb
+}
+
+// recordSuccess 把一次成功执行的结果翻译成状态 + 事实。
+//
+// 回滚事实从 backend 读（若有 LastRollback 能力）；读不到时
+// 按「未尝试」处理 —— FactsFromExecution 会判 RollbackSucceeded=false，
+// 进而使 SUCCEEDED 不成立。这是保守方向：
+// **没拿到回滚证据就不宣称回滚成功**。
+func (d *WorkerExperimentDispatcher) recordSuccess(bench *benchmark.BenchmarkResult, experimentID string) {
+	// 正确性事实直接从执行结果取，不从外部传入 ——
+	// 「谁记得传」不该是正确性的前提。
+	var metrics map[string]float64
+	correctnessPassed := false
+	if bench != nil {
+		metrics = make(map[string]float64, len(bench.Metrics))
+		for k, v := range bench.Metrics {
+			if v != nil {
+				metrics[k] = v.Mean
+			}
+		}
+		correctnessPassed = bench.Correctness.Passed
+	}
+
+	var rb worker.RollbackStatus
+	verified := false
+	if lr, ok := d.backend.(interface {
+		LastRollback(string) worker.RollbackStatus
+	}); ok {
+		rb = lr.LastRollback(experimentID)
+		// 只有「尝试且成功」才认为已核验通过；
+		// 真正的核验结果由适配器的 VerifyRolledBack 决定，
+		// 这里拿到的是 worker 侧汇总 —— 保守取 rb.Succeeded。
+		verified = rb.Attempted && rb.Succeeded
+	}
+
+	d.lastStage = experiment.ExperimentCompleted
+	d.lastFacts = FactsFromExecution(metrics, correctnessPassed, rb, verified)
 	d.lastRollback = rb
 }
 
@@ -215,4 +260,39 @@ func (b WorkerDispatcherBackend) DispatchAndWait(ctx context.Context, spec worke
 		return nil, errors.New("worker dispatcher 未配置")
 	}
 	return b.Dispatcher.DispatchAndWait(ctx, spec)
+}
+
+// ConnectProduction 是**唯一的装配入口**（N24）。
+//
+// 为什么必须有它：codex 两轮评审都指出「机制做了但没有生产装配」——
+// `JobSpecSource` 只有接口（唯一实现是测试夹具），
+// `SetStatusAdvancer` 也没有生产调用。
+//
+// 光有接口不算接线。装配入口的意义是：调用方只需提供
+// 「怎么把请求补全成 spec」与「谁来真正执行」，其余由它负责，
+// 于是**不存在「忘了装配某一部分」的可能**。
+//
+// src 的职责（生产实现必须做）：把平台配置填进 spec ——
+// 程序 ID、适配器 ID、轮数、沙箱限制、可执行入口。
+// 这些**不能**由 ③ 传进来：③ 一旦能指定适配器，
+// 就能通过换适配器伪造实验结果。
+func ConnectProduction(backend workerDispatcherBackend, src JobSpecSource) *WorkerExperimentDispatcher {
+	return NewWorkerExperimentDispatcher(backend, src)
+}
+
+// BeginAttempt 创建一个**已装配好状态推进器**的 AttemptContext。
+//
+// 这是 N24 的另一半：`SetStatusAdvancer` 之前只有定义没有生产调用，
+// 与 `JobSpecSource` 同样的病 —— 机制做了，没人装。
+//
+// 为什么由这里创建而不是让调用方自己 New + Set：
+// 「记得调 SetStatusAdvancer」不该是正确性的前提。
+// 装配入口负责把所有必需的部件装齐，调用方拿到的就是**可直接用**的对象。
+func (d *WorkerExperimentDispatcher) BeginAttempt(experimentID, candidateID, logicalID string, retryNo int) (*experiment.AttemptContext, error) {
+	ctx, err := experiment.NewAttemptContext(experimentID, candidateID, logicalID, retryNo)
+	if err != nil {
+		return nil, err
+	}
+	ctx.SetStatusAdvancer(experiment.NewStatusAdvancer())
+	return ctx, nil
 }
