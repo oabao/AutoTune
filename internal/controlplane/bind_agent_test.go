@@ -86,6 +86,35 @@ func registerTestEnv(t *testing.T, r *accessRun) {
 	}
 }
 
+// registerTestEnvAndBind 依次跑节点 2、节点 3，让上下文具备环境与绑定。
+//
+// 节点 4/5 都依赖前序产物，测试必须走完整链路而不是手工构造上下文 ——
+// 手工构造会绕过真实校验，测不出「前序缺失时被拦下」这条约束。
+func registerTestEnvAndBind(t *testing.T, r *accessRun) {
+	t.Helper()
+	registerTestEnv(t, r)
+
+	mgr := worker.NewManager(time.Hour)
+	now := time.Now()
+	if err := mgr.Register(&worker.Worker{
+		ID: "w-default", Status: worker.StatusReady,
+		Resources:    worker.Resources{CPUTotal: 32, CPUAvailable: 32, MemoryTotalMB: 65536, MemoryAvailableMB: 65536},
+		Capabilities: []string{"build", "bench", "sandbox"},
+		Labels:       map[string]string{"zone": "a"},
+		LastHeartbeat: now,
+	}); err != nil {
+		t.Fatalf("注册默认 Worker 失败：%v", err)
+	}
+
+	if _, err := r.Step(AccessNodeBindAgent, &BindAgentInput{
+		Manager:      mgr,
+		Requirements: worker.Requirements{CPU: 4, MemoryMB: 4096, Capabilities: []string{"build"}},
+		AccessRunID:  "run_test",
+	}); err != nil {
+		t.Fatalf("绑定默认 Worker 失败：%v", err)
+	}
+}
+
 // TestBindAgent_SelectsSatisfyingWorker 验证选中满足资源与能力的 Worker。
 func TestBindAgent_SelectsSatisfyingWorker(t *testing.T) {
 	mgr := newTestWorkerManager(t)
