@@ -35,44 +35,78 @@ type CleanupRegistrar func(fn experiment.CleanupFunc)
 
 // StageDeps 是各阶段函数需要的依赖。
 //
-// 用结构体而不是长参数列表：23 个节点将来会用到更多依赖，
-// 参数列表每次加一项都要改所有调用点。
+// 按阶段拆成 6 个子结构（codex 报告 03：『StageDeps 已超过 15 个字段，
+// 已经接近失控，应拆分』）。
+//
+// 拆分方式选的是「按阶段分组」而不是「按接口拆分」：
+//
+//	按接口拆（每个能力一个字段）会让 23 个节点各自依赖 1 个字段，
+//	但调用方要填十几处。按阶段拆时，调用方写
+//	deps.Snapshot = SnapshotDeps{...} 就能一次填完一个阶段的全部依赖，
+//	后续节点间依赖变化也被限制在那个子结构里。
 type StageDeps struct {
+	// Orchestration 是编排基础设施（清理注册与超时）。
+	Orchestration OrchestrationDeps
+	// Materialize 是节点 5 的依赖（③-2）。
+	Materialize MaterializeDeps
+	// Snapshot 是节点 2 的依赖（④-4a）。
+	Snapshot SnapshotDeps
+	// Build 是节点 6 的依赖（④-4b）。
+	Build BuildDeps
+	// Runtime 是节点 7/8/9 的依赖（④-4d）。
+	Runtime RuntimeDeps
+	// Sampling 是节点 10~14 的依赖（④-5a/5b/5c）。
+	Sampling SamplingDeps
+}
+
+// OrchestrationDeps 是编排基础设施。
+type OrchestrationDeps struct {
 	// RegisterCleanup 把清理动作注册到编排上下文（必填）。
 	RegisterCleanup CleanupRegistrar
 	// CleanupContext 提供有超时的清理上下文（可选）。
 	//
-	// 不提供时用 DefaultCleanupTimeout 的无限期-但有上限的
-	// context.Background()+Timeout —— 关键是**有上限**：
+	// 不提供时用 DefaultCleanupTimeout 上限 —— 关键是**有上限**：
 	// 用纯 context.Background() 时 Stop/rollback 卡住会让
 	// 整个实验永久阻塞（codex 评审）。
 	CleanupContext func() (context.Context, context.CancelFunc)
+}
 
-	// Materialize 的输入（③-2，节点 5）
-	MaterializeInput MaterializeInput
-	// MaterializerEnabled 表示是否需要物化候选（纯参数类候选可能不需要）。
-	MaterializerEnabled bool
+// MaterializeDeps 是节点 5（物化候选）的依赖。
+type MaterializeDeps struct {
+	Input MaterializeInput
+	// Enabled 表示是否需要物化（纯参数类候选不碰源码）。
+	Enabled bool
+}
 
-	// Snapshot 的输入（④-4a）
-	SnapshotInput ExperimentSnapshotInput
-	// Build 的输入（④-4b）
-	BuildRequest BuildRequest
-	// Builder 是构建器（为 nil 时构建节点判 BLOCKED）。
+// SnapshotDeps 是节点 2（创建快照）的依赖。
+type SnapshotDeps struct {
+	Input ExperimentSnapshotInput
+}
+
+// BuildDeps 是节点 6（构建/取制品）的依赖。
+type BuildDeps struct {
+	Request BuildRequest
+	// Builder 为 nil 时构建节点判 BLOCKED（不是 FAILED）。
 	Builder Builder
-	// Deploy 的输入（④-4d）
-	DeployRequest DeployRequest
-	// Deployer 是部署适配器（需实现 Start/Stop/HealthCheck）。
-	Deployer any
-	// ConfigApplier 是配置应用适配器（节点 7）。
-	ConfigApplier any
-	// RuntimeConfig 是要应用的配置。
-	RuntimeConfig map[string]interface{}
+}
 
-	// Warmup 的输入（④-5a）
+// RuntimeDeps 是节点 7/8/9（配置/部署/就绪）的依赖。
+type RuntimeDeps struct {
+	// Applier 是配置应用适配器（需 ApplyConfiguration + RollbackConfiguration）。
+	Applier any
+	// Config 是要应用的配置。
+	Config map[string]interface{}
+	// DeployRequest 是部署输入。
+	DeployRequest DeployRequest
+	// Deployer 是部署适配器（需 Start/Stop/HealthCheck）。
+	Deployer any
+}
+
+// SamplingDeps 是节点 10~14（预热/工作负载/采集/对账/正确性）的依赖。
+type SamplingDeps struct {
 	WarmupInput WarmupInput
-	// Warmer 是预热适配器。
-	Warmer any
-	// Workload 是冻结的负载（④-5b）
+	Warmer      any
+	// Workload 是冻结的负载。
 	Workload experiment.WorkloadSnapshot
 	// Rounds 是采集轮次。
 	Rounds int
@@ -80,6 +114,12 @@ type StageDeps struct {
 	RequiredMetrics []string
 	// Samples 是采集结果（由实验执行层填入）。
 	Samples []experiment.MetricSample
+	// Correctness 是正确性校验输入（节点 14）。
+	Correctness CorrectnessInput
+	// ReconcileRequired 表示是否需要依赖对账（节点 13）。
+	ReconcileRequired bool
+	// StatsPolicy 是样本选择策略（nil 用默认：不剔首轮）。
+	StatsPolicy *experiment.StatsSelectionPolicy
 }
 
 // StageOutput 是一个阶段节点的产物。
@@ -93,8 +133,12 @@ type StageOutput struct {
 	Build    *BuildOutput
 	Deploy   *DeployOutput
 	Warmup   *WarmupOutput
-	Workload *experiment.WorkloadSnapshot
-	Samples  []experiment.MetricSample
+	Workload    *experiment.WorkloadSnapshot
+	Samples     []experiment.MetricSample
+	Selection   *experiment.SampleSelection
+	// ScopeNote 记录降级范围归一的原因（报告用）。
+	ScopeNote string
+	Correctness *CorrectnessOutput
 }
 
 // NewStageHandler 构造一个按节点分派的 handler。
@@ -103,11 +147,11 @@ type StageOutput struct {
 // 依据项目铁律：**不得伪造成功**。伪造的后果是后续 PR 补实现时
 // 从报告上看不出「之前其实没做」。
 func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandler {
-	reg := deps.RegisterCleanup
+	reg := deps.Orchestration.RegisterCleanup
 	if reg == nil {
 		reg = func(experiment.CleanupFunc) {}
 	}
-	cleanupCtx := deps.CleanupContext
+	cleanupCtx := deps.Orchestration.CleanupContext
 	if cleanupCtx == nil {
 		cleanupCtx = func() (context.Context, context.CancelFunc) {
 			return context.WithTimeout(context.Background(), experiment.DefaultCleanupTimeout)
@@ -122,7 +166,7 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 
 		switch code {
 		case experiment.NodeCreateSnapshot:
-			out, err := MaterializeExperimentSnapshot(deps.SnapshotInput)
+			out, err := MaterializeExperimentSnapshot(deps.Snapshot.Input)
 			if err != nil {
 				return carried, experiment.NodeFailed, "SNAPSHOT_FAILED", err.Error()
 			}
@@ -135,10 +179,10 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			// 不启动物化时如实 SKIPPED：有些候选只改运行时参数，
 			// 不碰源码文件。判 PASSED 会让报告显示「已物化 1 个候选」，
 			// 而实际一个文件都没写。
-			if !deps.MaterializerEnabled {
+			if !deps.Materialize.Enabled {
 				return carried, experiment.NodeSkipped, "", "本次候选无源码变更，跳过物化"
 			}
-			out, err := MaterializeCandidate(deps.MaterializeInput)
+			out, err := MaterializeCandidate(deps.Materialize.Input)
 			if err != nil {
 				return carried, experiment.NodeFailed, "MATERIALIZE_FAILED", err.Error()
 			}
@@ -146,11 +190,11 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			return carried, experiment.NodePassed, "", ""
 
 		case experiment.NodeBuildOrFetchArtifact:
-			if deps.Builder == nil {
+			if deps.Build.Builder == nil {
 				return carried, experiment.NodeBlocked, "BUILDER_MISSING",
 					"未配置构建器"
 			}
-			out, err := ExecuteBuild(gctx, deps.BuildRequest, deps.Builder)
+			out, err := ExecuteBuild(gctx, deps.Build.Request, deps.Build.Builder)
 			carried.Build = &out
 			if err != nil {
 				return carried, experiment.NodeFailed, codeOfBuildErr(err), err.Error()
@@ -164,13 +208,13 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			// **不重复实现**——它复用同一个 Adapter 方法。
 			// 区别在于编排器路径要显式注册回滚（④-4c 的
 			// ApplyRunRollback 才能接管），而不是依赖 defer。
-			applier, ok := deps.ConfigApplier.(configApplyAndRollback)
+			applier, ok := deps.Runtime.Applier.(configApplyAndRollback)
 			if !ok {
 				// 没有配置应用能力：纯参数化的程序可能不需要 apply。
 				// 如实 SKIPPED，不判失败。
 				return carried, experiment.NodeSkipped, "", "适配器无配置应用能力，跳过"
 			}
-			if _, err := applier.ApplyConfiguration(gctx, deps.RuntimeConfig); err != nil {
+			if _, err := applier.ApplyConfiguration(gctx, deps.Runtime.Config); err != nil {
 				f := ClassifyFailure(err)
 				code := "APPLY_FAILED"
 				if f.CandidateProblem {
@@ -183,7 +227,7 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			reg(func(any) error {
 				ctx2, cancel := cleanupCtx()
 				defer cancel()
-				rep := ApplyRunRollback(ctx2, r, deps.RuntimeConfig)
+				rep := ApplyRunRollback(ctx2, r, deps.Runtime.Config)
 				if !rep.Succeeded {
 					return fmt.Errorf("回滚未成功：%s", rep.Reason)
 				}
@@ -192,13 +236,13 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			return carried, experiment.NodePassed, "", ""
 
 		case experiment.NodeDeployComponents:
-			if deps.DeployRequest.Lifecycle == adapter.LifecycleModeNone {
+			if deps.Runtime.DeployRequest.Lifecycle == adapter.LifecycleModeNone {
 				// 无长驻组件：如实跳过，不算失败
 				out := DeployOutput{Skipped: true, SkippedReadiness: true}
 				carried.Deploy = &out
 				return carried, experiment.NodeSkipped, "", "生命周期模式 NONE，无需部署"
 			}
-			out, run, err := DeployAndWait(gctx, deps.Deployer, deps.DeployRequest)
+			out, run, err := DeployAndWait(gctx, deps.Runtime.Deployer, deps.Runtime.DeployRequest)
 			carried.Deploy = &out
 			// 关键：成功还是失败都要把句柄注册进上下文。
 			// 只在成功时注册的话，失败路径里「启动中途留下的进程」
@@ -233,7 +277,7 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			return carried, experiment.NodePassed, "", ""
 
 		case experiment.NodeWarmup:
-			out, err := RunWarmup(gctx, deps.Warmer, deps.WarmupInput)
+			out, err := RunWarmup(gctx, deps.Sampling.Warmer, deps.Sampling.WarmupInput)
 			carried.Warmup = &out
 			if err != nil {
 				return carried, experiment.NodeFailed, "WARMUP_BLOCKED", err.Error()
@@ -243,13 +287,13 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 		case experiment.NodeRunWorkload:
 			// 采集轮次校验：低于下限只能报错（不能压到下限，
 			// 否则「配置 1 轮」的实验悄悄变成 3 轮，报告里写的是 1 轮）。
-			if _, err := experiment.ValidateRepeatCount(deps.Rounds); err != nil {
+			if _, err := experiment.ValidateRepeatCount(deps.Sampling.Rounds); err != nil {
 				return carried, experiment.NodeFailed, "INVALID_REPEATS", err.Error()
 			}
-			if _, err := deps.Workload.Fingerprint(); err != nil {
+			if _, err := deps.Sampling.Workload.Fingerprint(); err != nil {
 				return carried, experiment.NodeFailed, "INVALID_WORKLOAD", err.Error()
 			}
-			ws := deps.Workload
+			ws := deps.Sampling.Workload
 			carried.Workload = &ws
 			return carried, experiment.NodePassed, "", ""
 
@@ -259,13 +303,13 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 					"缺预热结果，无法确定样本是否可信"
 			}
 			// 采集结果有两个来源：
-			//   ① deps.Samples —— 执行层（worker）跑完工作负载后填入
+			//   ① deps.Sampling.Samples —— 执行层（worker）跑完工作负载后填入
 			//   ② carried.Samples —— 上游节点显式传入（如补充采样节点）
 			// 两者都为空才算「没采到」。只看 carried 会让
 			// 执行层填的结果被忽略 —— 表现为「明明跑了却报没采到」。
 			samples := carried.Samples
 			if len(samples) == 0 {
-				samples = deps.Samples
+				samples = deps.Sampling.Samples
 			}
 			carried.Samples = samples
 			if len(samples) == 0 {
@@ -273,16 +317,45 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 				// 真实原因是根本没采到数据。
 				return carried, experiment.NodeFailed, "NO_SAMPLES", "未采到任何样本"
 			}
-			usable := experiment.UsableSamples(samples)
-			if len(usable) == 0 {
-				// 与「样本不足」区分：全部作废要看原因，不是补采样
+			// 按策略选择进主统计的样本（④-5c）。
+			//
+			// 不可用样本永远排除；预热降级样本默认排除
+			// （codex：标记本身不构成保护，必须真的排除）；
+			// 冷启动首轮只标记不排除（剔了 n=3 只剩 2）。
+			// 用**统一入口**完成「标记 + 选择」。
+			//
+			// 不再分两步（先标记再 SelectSamplesForStats）：那样
+			// 「标记必须早于选择」只是一个隐含前置条件，写反了就
+			// 让降级样本进主统计（本阶段真实犯过）。合成一个函数后
+			// 这个顺序由**结构**保证。
+			warmup := &experiment.WarmupState{
+				Degraded: carried.Warmup.Degraded,
+				Reason:   carried.Warmup.Reason,
+				Scope:    warmupScopeOf(carried.Warmup),
+			}
+			prep := experiment.PrepareSamplesForStats(samples, warmup, deps.Sampling.StatsPolicy)
+			carried.Samples = prep.Samples
+			carried.Selection = &prep.Selection
+			carried.ScopeNote = prep.ScopeNote
+			samples = prep.Samples
+			sel := prep.Selection
+
+			if len(sel.Primary) == 0 && sel.UnusableExcluded == len(samples) {
+				// 全部不可用：要看崩溃/校验失败的原因，不是补采样
 				return carried, experiment.NodeFailed, "ALL_SAMPLES_UNUSABLE",
 					"所有样本都被标记为不可用"
 			}
+			if sel.Verdict(experiment.MinRepeats) != experiment.StatsUsable {
+				// 需要补采样，不是「证据不足」——
+				// 判 INCONCLUSIVE 会让「预热抖了一下」的候选被直接放弃。
+				return carried, experiment.NodeFailed, "NEEDS_SUPPLEMENT",
+					sel.SupplementReason(experiment.MinRepeats)
+			}
+			usable := sel.Primary
 			// 逐轮检查，不只看第 1 轮（codex 评审指出的真实缺陷：
 			// 「第 1 轮完整、第 2 轮缺 throughput」会照样通过，
 			// 而统计层随后会把缺指标的样本混进计算）。
-			if gaps := experiment.SampleMetricGaps(deps.RequiredMetrics, usable); len(gaps) > 0 {
+			if gaps := experiment.SampleMetricGaps(deps.Sampling.RequiredMetrics, usable); len(gaps) > 0 {
 				msgs := make([]string, 0, len(gaps))
 				for _, g := range gaps {
 					msgs = append(msgs, g.String())
@@ -292,19 +365,44 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			}
 			// 按指标分别计数：某指标的有效样本数低于最低要求时，
 			// 那个指标的统计结论不成立 —— 即使总样本数够。
-			counts := experiment.MetricSampleCount(deps.RequiredMetrics, usable)
-			for _, name := range deps.RequiredMetrics {
+			counts := experiment.MetricSampleCount(deps.Sampling.RequiredMetrics, usable)
+			for _, name := range deps.Sampling.RequiredMetrics {
 				if counts[name] < experiment.MinRepeats {
 					return carried, experiment.NodeFailed, "INSUFFICIENT_SAMPLES",
 						fmt.Sprintf("指标 %s 只有 %d 个有效样本（最低 %d）：该指标的统计结论不成立",
 							name, counts[name], experiment.MinRepeats)
 				}
 			}
-			// 预热降级时统一标记，让下游能分层或告警
-			if carried.Warmup.Degraded {
-				carried.Samples = experiment.MarkWarmupDegraded(usable, carried.Warmup.Reason)
-			}
 			return carried, experiment.NodePassed, "", ""
+
+		case experiment.NodeReconcileDependencies:
+			// 节点 13：依赖/数据流对账。
+			//
+			// 无外部依赖时如实 SKIPPED（设计 §6 明确「无依赖则记 SKIPPED」）。
+			// 判 PASSED 会让报告显示「对账通过」，而实际根本没对。
+			if !deps.Sampling.ReconcileRequired {
+				return carried, experiment.NodeSkipped, "", "无外部依赖，跳过对账"
+			}
+			// 带依赖的程序需要真实的对账实现（④-5d）
+			return carried, experiment.NodeBlocked, "NOT_IMPLEMENTED",
+				"依赖对账需拿到依赖的资源事实（④-5d）"
+
+		case experiment.NodeVerifyCorrectness:
+			// 节点 14：正确性验证（含五次同输入一致性）。
+			//
+			// 复用 adapter.ValidateCorrectness（benchmark.Engine 已用它做
+			// run 前后校验），只补引擎没做的「多次一致性」。
+			out := ValidateCorrectnessRuns(deps.Sampling.Correctness)
+			carried.Correctness = &out
+			switch out.Status {
+			case CorrectnessPassed:
+				return carried, experiment.NodePassed, "", out.Reason
+			case CorrectnessBlocked:
+				// 环境问题：BLOCKED 而非 FAILED —— 判 FAILED 会淘汰正常候选
+				return carried, experiment.NodeBlocked, "CORRECTNESS_UNAVAILABLE", out.Reason
+			default:
+				return carried, experiment.NodeFailed, "CORRECTNESS_FAILED", out.Reason
+			}
 
 		default:
 			// 未实现：如实 BLOCKED，不伪造 PASSED
@@ -312,6 +410,45 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 				"节点 " + string(code) + " 尚未实现"
 		}
 	}
+}
+
+// warmupScopeOf 把预热的失败信号映射成影响范围。
+//
+// 判定依据是**失败发生在哪个阶段**：
+//
+//	预热第一轮就失败，后续轮次未受影响 ⇒ FIRST_ROUND
+//	  典型：首轮连接建立慢、首轮 JIT 编译超时
+//	预热失败且原因指向「程序不稳定 / 环境抖动」⇒ ALL
+//	  典型：预热时进程崩溃、依赖间歇不可达
+//	其余（无法判断）⇒ UNKNOWN（按 ALL 处理但标明）
+//
+// 保守方向：认不出时按 UNKNOWN（=ALL），因为「把受污染样本
+// 当干净数据」比「少用几个样本」代价大得多。
+func warmupScopeOf(w *WarmupOutput) experiment.WarmupScope {
+	if w == nil || !w.Degraded {
+		return experiment.WarmupScopeAll
+	}
+	reason := strings.ToLower(w.Reason)
+	// 明确指向「整体不稳定」的
+	for _, k := range []string{
+		"crash", "crashed", "panic", "restart", "flapping",
+		"崩溃", "不稳定", "重连", "抖动",
+	} {
+		if strings.Contains(reason, k) {
+			return experiment.WarmupScopeAll
+		}
+	}
+	// 明确指向「只在首轮」的
+	for _, k := range []string{
+		"first round", "first-round", "initial", "cold",
+		"首轮", "第一次", "首次", "冷启动",
+	} {
+		if strings.Contains(reason, k) {
+			return experiment.WarmupScopeFirstRound
+		}
+	}
+	// 认不出 ⇒ 拿不准影响范围
+	return experiment.WarmupScopeUnknown
 }
 
 // configApplyAndRollback 是节点 7 需要的最小能力组合。

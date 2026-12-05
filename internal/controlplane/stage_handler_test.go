@@ -27,9 +27,11 @@ import (
 func newDeployOnlyDeps(t *testing.T, a any, lifecycle adapter.LifecycleMode, reg CleanupRegistrar) StageDeps {
 	t.Helper()
 	return StageDeps{
-		RegisterCleanup: reg,
-		Deployer:        a,
-		DeployRequest: deployRequest(lifecycle),
+		Orchestration: OrchestrationDeps{RegisterCleanup: reg},
+		Runtime: RuntimeDeps{
+			Deployer:      a,
+			DeployRequest: deployRequest(lifecycle),
+		},
 	}
 }
 
@@ -128,8 +130,7 @@ func TestUnimplementedNodesAreBlocked(t *testing.T) {
 		experiment.NodeValidateInput,
 		experiment.NodePreflight,
 		experiment.NodePrepareInputs,
-		experiment.NodeReconcileDependencies,
-		experiment.NodeVerifyCorrectness,
+
 		experiment.NodeCheckWorkPoint,
 		experiment.NodeRepeatOrSupplement,
 		experiment.NodeGenerateConclusion,
@@ -155,14 +156,14 @@ func TestUnimplementedNodesAreBlocked(t *testing.T) {
 func TestSnapshotHandlerPassesOutputDownstream(t *testing.T) {
 	dir := t.TempDir()
 	deps := StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
-		SnapshotInput: ExperimentSnapshotInput{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Snapshot: SnapshotDeps{Input: ExperimentSnapshotInput{
 			ExperimentID:  "e1",
 			WorkspaceRoot: dir,
 			CandidateFiles: []SnapshotFile{
 				{RelPath: "app.yaml", Content: "x: 1\n"},
 			},
-		},
+		}},
 	}
 	h := NewStageHandler(context.Background(), deps)
 
@@ -185,7 +186,7 @@ func TestSnapshotHandlerPassesOutputDownstream(t *testing.T) {
 // 硬采的话，下游会把冷启动样本当正常样本用。
 func TestCollectMetricsRequiresWarmup(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
 	})
 	_, st, code, _ := h(&StageOutput{Samples: []experiment.MetricSample{
 		experiment.NewMetricSample(1, map[string]float64{"m": 1}),
@@ -198,7 +199,7 @@ func TestCollectMetricsRequiresWarmup(t *testing.T) {
 // TestCollectMetricsRejectsEmptySamples 验证无样本判 FAILED。
 func TestCollectMetricsRejectsEmptySamples(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
 	})
 	_, st, code, _ := h(&StageOutput{Warmup: &WarmupOutput{}}, experiment.NodeCollectMetrics)
 	if st != experiment.NodeFailed || code != "NO_SAMPLES" {
@@ -212,8 +213,8 @@ func TestCollectMetricsRejectsEmptySamples(t *testing.T) {
 // 而报告里它可能显示为「该项未改善」，看起来像候选真的没改善。
 func TestCollectMetricsRejectsIncompleteMetrics(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
-		RequiredMetrics: []string{"latency", "throughput"},
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling:      SamplingDeps{RequiredMetrics: []string{"latency", "throughput"}},
 	})
 	in := &StageOutput{
 		Warmup: &WarmupOutput{},
@@ -239,7 +240,7 @@ func TestCollectMetricsRejectsIncompleteMetrics(t *testing.T) {
 // 否则统计层无法分层，也无法判断偏差是否与候选特征相关。
 func TestCollectMetricsMarksDegradedSamples(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
 	})
 	in := &StageOutput{
 		Warmup: &WarmupOutput{Degraded: true, Reason: "预热抖动，已降级"},
@@ -248,15 +249,20 @@ func TestCollectMetricsMarksDegradedSamples(t *testing.T) {
 			experiment.NewMetricSample(2, map[string]float64{"m": 2}),
 		},
 	}
-	out, st, _, _ := h(in, experiment.NodeCollectMetrics)
-	if st != experiment.NodePassed {
-		t.Fatalf("应通过，实际 %s", st)
+	out, st, code, reason := h(in, experiment.NodeCollectMetrics)
+	// 降级样本全部被排除 ⇒ 主统计为 0 ⇒ NEEDS_SUPPLEMENT。
+	// 「标记生效」的正确表现就是「判定变了」，而不是「照样通过」。
+	if st != experiment.NodeFailed || code != "NEEDS_SUPPLEMENT" {
+		t.Fatalf("降级样本应导致 NEEDS_SUPPLEMENT，实际 %s/%s（%s）", st, code, reason)
 	}
 	so, _ := out.(*StageOutput)
 	for i, s := range so.Samples {
 		if !s.WarmupDegraded {
 			t.Fatalf("第 %d 个样本未标降级（统计层无法分层）", i+1)
 		}
+	}
+	if so.Selection == nil || so.Selection.DegradedExcluded != 2 {
+		t.Fatalf("未记录被排除的降级样本数（报告无法展示剔了几个）: %+v", so.Selection)
 	}
 }
 
@@ -266,9 +272,11 @@ func TestCollectMetricsMarksDegradedSamples(t *testing.T) {
 // 报告里写 1 轮，与实际跑的轮次对不上。
 func TestRunWorkloadRejectsLowRounds(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
-		Rounds:          1,
-		Workload:        experiment.WorkloadSnapshot{ID: "wl", DurationSeconds: 60, Concurrency: 1},
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling: SamplingDeps{
+			Rounds:   1,
+			Workload: experiment.WorkloadSnapshot{ID: "wl", DurationSeconds: 60, Concurrency: 1},
+		},
 	})
 	_, st, code, _ := h(nil, experiment.NodeRunWorkload)
 	if st != experiment.NodeFailed || code != "INVALID_REPEATS" {
@@ -282,7 +290,7 @@ func TestRunWorkloadRejectsLowRounds(t *testing.T) {
 // 判 FAILED 会让候选被记成「构建失败」而淘汰。
 func TestBuildWithoutBuilderIsBlocked(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
 	})
 	_, st, code, _ := h(nil, experiment.NodeBuildOrFetchArtifact)
 	if st != experiment.NodeBlocked || code != "BUILDER_MISSING" {
@@ -299,25 +307,31 @@ func TestStageHandlerEndToEndThroughPipeline(t *testing.T) {
 	dir := t.TempDir()
 	a := &fakeDeployAdapter{}
 	deps := StageDeps{
-		SnapshotInput: ExperimentSnapshotInput{
+		Snapshot: SnapshotDeps{Input: ExperimentSnapshotInput{
 			ExperimentID:   "e1",
 			WorkspaceRoot:  dir,
 			CandidateFiles: []SnapshotFile{{RelPath: "app.yaml", Content: "x: 1\n"}},
+		}},
+		Runtime: RuntimeDeps{
+			Deployer:      a,
+			DeployRequest: deployRequest(adapter.LifecycleModeOneShot),
 		},
-		Deployer: a,
-		DeployRequest: deployRequest(adapter.LifecycleModeOneShot),
-		Builder:        newFakeBuilder(),
-		BuildRequest:   buildRequest(dir),
-		Workload:       experiment.WorkloadSnapshot{ID: "wl", DurationSeconds: 60, Concurrency: 1},
-		Rounds:         3,
-		RequiredMetrics: []string{"latency"},
-		WarmupInput:    WarmupInput{Policy: WarmupPolicyWarnAndContinue},
-		// 3 轮完整样本（MinRepeats 下限）；只给 1 轮会被
-		// INSUFFICIENT_SAMPLES 拦下 —— 那是正确行为，不是为测试放水
-		Samples: []experiment.MetricSample{
-			experiment.NewMetricSample(1, map[string]float64{"latency": 1}),
-			experiment.NewMetricSample(2, map[string]float64{"latency": 1}),
-			experiment.NewMetricSample(3, map[string]float64{"latency": 1}),
+		Build: BuildDeps{
+			Builder: newFakeBuilder(),
+			Request: buildRequest(dir),
+		},
+		Sampling: SamplingDeps{
+			Workload:        experiment.WorkloadSnapshot{ID: "wl", DurationSeconds: 60, Concurrency: 1},
+			Rounds:          3,
+			RequiredMetrics: []string{"latency"},
+			WarmupInput:     WarmupInput{Policy: WarmupPolicyWarnAndContinue},
+			// 3 轮完整样本（MinRepeats 下限）；只给 1 轮会被
+			// INSUFFICIENT_SAMPLES 拦下 —— 那是正确行为，不是为测试放水
+			Samples: []experiment.MetricSample{
+				experiment.NewMetricSample(1, map[string]float64{"latency": 1}),
+				experiment.NewMetricSample(2, map[string]float64{"latency": 1}),
+				experiment.NewMetricSample(3, map[string]float64{"latency": 1}),
+			},
 		},
 	}
 
@@ -325,7 +339,7 @@ func TestStageHandlerEndToEndThroughPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAttemptContext: %v", err)
 	}
-	deps.RegisterCleanup = ctx.RegisterCleanup
+	deps.Orchestration.RegisterCleanup = ctx.RegisterCleanup
 
 	// 前 4 个节点（校验/预检/准备）本 PR 未实现，预置为已完成。
 	// 节点 5 物化在本 PR 接入了，用 MaterializerEnabled=false 让它如实 SKIPPED
@@ -371,12 +385,12 @@ func TestStageHandlerEndToEndThroughPipeline(t *testing.T) {
 func TestSnapshotRejectsWorkspaceEscapeThroughHandler(t *testing.T) {
 	dir := t.TempDir()
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
-		SnapshotInput: ExperimentSnapshotInput{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Snapshot: SnapshotDeps{Input: ExperimentSnapshotInput{
 			ExperimentID:   "e1",
 			WorkspaceRoot:  dir,
 			CandidateFiles: []SnapshotFile{{RelPath: "../escape.yaml", Content: "x"}},
-		},
+		}},
 	})
 	_, st, _, _ := h(nil, experiment.NodeCreateSnapshot)
 	if st == experiment.NodePassed {
@@ -466,8 +480,8 @@ func TestNeverStartedNeverCallsStop(t *testing.T) {
 // 上层无法决定该做什么。
 func TestCollectMetricsRejectsMetricBelowMinSamples(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
-		RequiredMetrics: []string{"latency", "throughput"},
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling:      SamplingDeps{RequiredMetrics: []string{"latency", "throughput"}},
 	})
 	// 3 轮，但只有 2 轮有 throughput
 	in := &StageOutput{
@@ -496,8 +510,8 @@ func TestCollectMetricsRejectsMetricBelowMinSamples(t *testing.T) {
 // 必须被拒（这是 codex 指出的具体缺陷场景）。
 func TestCollectMetricsRejectsPartialRounds(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
-		RequiredMetrics: []string{"latency", "throughput"},
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling:      SamplingDeps{RequiredMetrics: []string{"latency", "throughput"}},
 	})
 	in := &StageOutput{
 		Warmup: &WarmupOutput{},
@@ -564,8 +578,8 @@ func TestCleanupContextIndependentOfBusinessCtx(t *testing.T) {
 // 采集端最常见的错误形态（返回 0/NaN 而不是不返回）。
 func TestCollectMetricsRejectsSparseMetric(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
-		RegisterCleanup: func(experiment.CleanupFunc) {},
-		RequiredMetrics: []string{"latency"},
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling:      SamplingDeps{RequiredMetrics: []string{"latency"}},
 	})
 	in := &StageOutput{
 		Warmup: &WarmupOutput{},
@@ -577,11 +591,13 @@ func TestCollectMetricsRejectsSparseMetric(t *testing.T) {
 		},
 	}
 	_, st, code, reason := h(in, experiment.NodeCollectMetrics)
-	if st != experiment.NodeFailed || code != "INSUFFICIENT_SAMPLES" {
-		t.Fatalf("有效样本不足应 FAILED/INSUFFICIENT_SAMPLES，实际 %s/%s（%s）", st, code, reason)
+	// 不可用样本被排除后主统计不足 ⇒ NEEDS_SUPPLEMENT
+	// （不是 INSUFFICIENT_SAMPLES：后者是「指标缺键」，前者是「样本数不够」）
+	if st != experiment.NodeFailed || code != "NEEDS_SUPPLEMENT" {
+		t.Fatalf("有效样本不足应 FAILED/NEEDS_SUPPLEMENT，实际 %s/%s（%s）", st, code, reason)
 	}
-	if !strings.Contains(reason, "latency") {
-		t.Fatalf("原因应指出指标名: %q", reason)
+	if !strings.Contains(reason, "3") && !strings.Contains(reason, "样本") {
+		t.Fatalf("原因应说明样本数不足: %q", reason)
 	}
 }
 
@@ -637,5 +653,90 @@ func TestPipelineStopsMidwayOnCancel(t *testing.T) {
 	_ = experiment.RunPipeline(actx, nil, handler)
 	if count > 4 {
 		t.Fatalf("取消后仍继续执行（跑了 %d 个节点）", count)
+	}
+}
+
+// ============================================================
+// 13. 正确性 BLOCKED 与对账 SKIPPED（补 M9/M10 变异漏洞）
+// ============================================================
+
+// TestCorrectnessBlockedStaysBlockedInHandler 验证校验执行不了时
+// 节点判 BLOCKED 而不是 FAILED。
+//
+// 首次变异（handler 里把 BLOCKED 改成 FAILED）没被检出 ——
+// 因为所有 handler 测试都没配 Correctness 适配器，走的是
+// 「未实现」的 default 分支，nodes 14 的分支一次都没执行。
+//
+// 为什么必须区分：校验执行不了是环境问题（dotnet 没装、
+// 工具链缺失），判 FAILED 会让一个完全正常的候选被淘汰。
+func TestCorrectnessBlockedStaysBlockedInHandler(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling: SamplingDeps{
+			// 无适配器 ⇒ ValidateCorrectnessRuns 返回 BLOCKED
+			Correctness: CorrectnessInput{Samples: 5},
+		},
+	})
+	_, st, code, _ := h(nil, experiment.NodeVerifyCorrectness)
+	if st != experiment.NodeBlocked {
+		t.Fatalf("校验执行不了应判 BLOCKED，实际 %s（判 FAILED 会淘汰正常候选）", st)
+	}
+	if code != "CORRECTNESS_UNAVAILABLE" {
+		t.Fatalf("错误码应为 CORRECTNESS_UNAVAILABLE，实际 %q", code)
+	}
+}
+
+// TestCorrectnessPassedInHandler 是对照组：校验通过时节点 PASSED。
+func TestCorrectnessPassedInHandler(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling: SamplingDeps{
+			Correctness: CorrectnessInput{
+				Adapter: &fakeCorrectnessAdapter{passes: true, stable: "x"},
+				Context: &adapter.Context{}, Samples: 5,
+			},
+		},
+	})
+	out, st, code, reason := h(nil, experiment.NodeVerifyCorrectness)
+	if st != experiment.NodePassed {
+		t.Fatalf("应通过，实际 %s/%s（%s）", st, code, reason)
+	}
+	so, _ := out.(*StageOutput)
+	if so == nil || so.Correctness == nil {
+		t.Fatal("产物里没有正确性结果")
+	}
+	if !so.Correctness.StableChecked {
+		t.Fatal("5 次却没标「已做稳定性检查」")
+	}
+}
+
+// TestReconcileSkippedWhenNoDependency 验证无依赖时对账判 SKIPPED。
+//
+// 判 PASSED 会让报告显示「对账通过」，而实际根本没对 ——
+// 审计无法区分「对过账」与「没对账」。
+func TestReconcileSkippedWhenNoDependency(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+	})
+	_, st, _, reason := h(nil, experiment.NodeReconcileDependencies)
+	if st != experiment.NodeSkipped {
+		t.Fatalf("无依赖应判 SKIPPED，实际 %s", st)
+	}
+	if reason == "" {
+		t.Fatal("跳过原因缺失")
+	}
+}
+
+// TestReconcileBlockedWhenRequired 验证需要依赖对账但未实现时 BLOCKED。
+//
+// 不能判 PASSED：那会让带依赖的实验看起来「对过账」。
+func TestReconcileBlockedWhenRequired(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling:      SamplingDeps{ReconcileRequired: true},
+	})
+	_, st, code, _ := h(nil, experiment.NodeReconcileDependencies)
+	if st != experiment.NodeBlocked || code != "NOT_IMPLEMENTED" {
+		t.Fatalf("需对账但未实现应 BLOCKED/NOT_IMPLEMENTED，实际 %s/%s", st, code)
 	}
 }
