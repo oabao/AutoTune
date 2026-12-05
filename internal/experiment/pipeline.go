@@ -230,3 +230,230 @@ func failureErrorOf(code NodeCode, status NodeStatus, errorCode, reason string) 
 		return fmt.Errorf("节点 %s %s", code, status)
 	}
 }
+
+// ============================================================
+// 带控制流转移的编排（④-5d）
+// ============================================================
+
+// TransitionHandler 是返回控制流去向的节点执行体。
+//
+// 与 NodeHandler 的区别只是多返回一个 Transition。
+// 保留 NodeHandler 是为了不破坏既有调用方（线性流程足够时
+// 不必关心转移）。
+type TransitionHandler func(input any, code NodeCode) (
+	output any, status NodeStatus, errorCode, reason string, tr Transition)
+
+// RetryRequired 表示本次尝试需要重试。
+//
+// 为什么用专门的错误类型而不是普通 error：
+//
+//	「需要重试」是**结论**，不是故障。上层要据此：
+//	  · 消耗一次重试预算
+//	  · 新建 RetryNo 的 AttemptContext
+//	  · 保留本次失败的证据
+//	而普通 error 会被当成「流程坏了」，可能导致整个实验终止。
+type RetryRequired struct {
+	// FailedNode 是判定需要重试的节点。
+	FailedNode NodeCode
+	// Reason 是重试原因。
+	Reason string
+}
+
+func (e *RetryRequired) Error() string {
+	return fmt.Sprintf("节点 %s 判定需要重试：%s", e.FailedNode, e.Reason)
+}
+
+// asRetryRequired 在错误链里找 *RetryRequired。
+func asRetryRequired(err error, target **RetryRequired) bool {
+	if err == nil {
+		return false
+	}
+	if re, ok := err.(*RetryRequired); ok {
+		*target = re
+		return true
+	}
+	return false
+}
+
+// RunPipelineWithTransitions 按转移推进编排。
+//
+// 与 RunPipeline 的五处差异：
+//
+//	① 节点可返回 Jump ⇒ 回到目标节点重跑（同一 Attempt 内）
+//	② 节点可返回 Abort ⇒ 结束尝试，**不报错**（正常决策）
+//	③ 节点可返回 Retry ⇒ 结束尝试，返回 *RetryRequired
+//	④ 回跳受 JumpBudget 约束（防无限循环）
+//	⑤ 回跳时**重置目标节点及其后续节点**的状态
+//
+// 第 ⑤ 条最容易被漏：回到节点 11 重跑时，节点 11 之后的状态
+// 仍是上一轮的 PASSED ⇒ NextNode 会从节点 16 之后继续，
+// 相当于「回跳了但没重跑」。必须先把目标节点到末尾的状态
+// 重置为 PENDING。
+//
+// 为什么不直接改 NextNode 的索引（codex 提醒）：
+//
+//	索引是**实现细节**，而「回到节点 11」是**语义**。
+//	把语义编码成整数加减后，「哪些节点需要重跑」「哪些产物要保留」
+//	这类规则就散落在索引运算里，无法在类型层面表达与检查。
+func RunPipelineWithTransitions(
+	ctx *AttemptContext, input any, handler TransitionHandler, budget *JumpBudget,
+) (err error) {
+	if ctx == nil {
+		return fmt.Errorf("编排上下文为空")
+	}
+	if handler == nil {
+		return fmt.Errorf("没有节点执行体：拒绝在未执行的情况下报告成功")
+	}
+
+	defer func() {
+		cleanupErr := ctx.RunCleanups(nil)
+		if cleanupErr == nil {
+			return
+		}
+		cleanupErr = fmt.Errorf("清理失败：%w", cleanupErr)
+
+		var pe *PanicError
+		var re *RetryRequired
+		switch {
+		case errors.As(err, &pe):
+			if pe.CleanupErr == nil {
+				pe.CleanupErr = cleanupErr
+			}
+		case errors.As(err, &re):
+			// 重试结论优先：清理失败附在后面，不覆盖「需要重试」
+			err = errors.Join(err, cleanupErr)
+		case err != nil:
+			err = errors.Join(err, cleanupErr)
+		default:
+			err = cleanupErr
+		}
+	}()
+
+	carried := input
+
+	for {
+		code := ctx.NextNode()
+		if code == "" {
+			break
+		}
+
+		if ctx.Canceled() {
+			_ = ctx.RecordResult(NodeResult{
+				Code: code, Status: NodeBlocked,
+				ErrorCode: "CANCELED", Reason: "上下文已取消，停止编排",
+			})
+			return fmt.Errorf("编排被取消（停在节点 %s）", code)
+		}
+
+		started := time.Now()
+		output, status, code2, reason, tr, nodePanic :=
+			runNodeSafelyWithTransition(handler, carried, code)
+		elapsed := time.Since(started).Milliseconds()
+
+		if nodePanic != nil {
+			_ = ctx.RecordResult(NodeResult{
+				Code: code, Status: NodeFailed,
+				ErrorCode: "NODE_PANIC", Reason: fmt.Sprintf("节点 panic：%v", nodePanic),
+				DurationMs: elapsed,
+			})
+			return &PanicError{Node: code, Value: nodePanic}
+		}
+
+		if !status.IsTerminal() {
+			msg := fmt.Sprintf("节点 %s 返回了非终态状态 %q（handler 必须给出终态）", code, status)
+			_ = ctx.RecordResult(NodeResult{
+				Code: code, Status: NodeFailed,
+				ErrorCode: "INVALID_HANDLER_STATUS", Reason: msg,
+				DurationMs: elapsed,
+			})
+			return fmt.Errorf("%s", msg)
+		}
+
+		// 转移合法性：非法转移必须当场报错，不能「找不到下一个就结束」
+		if verr := tr.Validate(); verr != nil {
+			_ = ctx.RecordResult(NodeResult{
+				Code: code, Status: NodeFailed,
+				ErrorCode: "INVALID_TRANSITION", Reason: verr.Error(),
+				DurationMs: elapsed,
+			})
+			return fmt.Errorf("节点 %s 的转移非法：%w", code, verr)
+		}
+
+		if rerr := ctx.RecordResult(NodeResult{
+			Code: code, Status: status,
+			Output: output, ErrorCode: code2, Reason: reason,
+			DurationMs: elapsed,
+		}); rerr != nil {
+			return rerr
+		}
+
+		// 转移优先于状态：某节点可以「成功但要求回跳」
+		// （如补采样判定：本轮通过，但样本仍不足）。
+		switch tr.Kind {
+		case TransitionJump:
+			if !budget.Consume(tr.Target) {
+				// 预算用尽：不再回跳。这是**可解释的结论**，
+				// 不是「卡死」。
+				return fmt.Errorf(
+					"节点 %s 请求回跳到 %s，但回跳预算已用尽（累计 %d 次）："+
+						"候选的样本始终无法满足要求，应判样本不足",
+					code, tr.Target, budget.TotalJumps())
+			}
+			// 重置目标节点及其后续：否则 NextNode 会跳过它们，
+			// 相当于「回跳了但没重跑」。
+			resetFrom(ctx, tr.Target)
+			if output != nil {
+				carried = output
+			}
+			continue
+		case TransitionAbort:
+			// 正常决策，不报错
+			return nil
+		case TransitionRetry:
+			return &RetryRequired{FailedNode: code, Reason: tr.Reason}
+		}
+
+		if status.IsSuccess() {
+			if output != nil {
+				carried = output
+			}
+			continue
+		}
+
+		return failureErrorOf(code, status, code2, reason)
+	}
+
+	return nil
+}
+
+// resetFrom 把 target 及其后续节点的状态重置为 PENDING。
+//
+// 只重置状态与结果，**不动**已注册的清理动作：
+// 回跳不是「重来」，前一轮的部署/配置仍然在生效，
+// 清理由 RunCleanups 在最后统一执行。
+func resetFrom(ctx *AttemptContext, target NodeCode) {
+	startSeq := NodeCodeSeq(target)
+	if startSeq == 0 {
+		return
+	}
+	for _, code := range AllNodeCodes() {
+		if NodeCodeSeq(code) < startSeq {
+			continue
+		}
+		ctx.states[code] = NodePending
+		delete(ctx.details, code)
+	}
+}
+
+// runNodeSafelyWithTransition 执行单节点并把 panic 转成返回值。
+func runNodeSafelyWithTransition(handler TransitionHandler, input any, code NodeCode) (
+	output any, status NodeStatus, errorCode, reason string, tr Transition, panicked any,
+) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = r
+		}
+	}()
+	output, status, errorCode, reason, tr = handler(input, code)
+	return
+}
