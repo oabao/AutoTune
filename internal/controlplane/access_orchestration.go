@@ -256,6 +256,12 @@ func (r *accessRun) applyOutputLocked(output interface{}) {
 		if v != nil {
 			r.ctx.Binding = v.Binding
 		}
+	case FillDependencyOutput:
+		r.ctx.Dependencies = v.Manifest
+	case *FillDependencyOutput:
+		if v != nil {
+			r.ctx.Dependencies = v.Manifest
+		}
 	case EnvironmentSnapshot:
 		r.ctx.Environment = v
 	case *EnvironmentSnapshot:
@@ -640,6 +646,7 @@ func registerBuiltinNodes(r *accessRun) {
 	r.Register(AccessNodeRegisterProgram, runRegisterProgramNode)
 	r.Register(AccessNodeRegisterEnvironment, runRegisterEnvironmentNode)
 	r.Register(AccessNodeBindAgent, runBindAgentNode)
+	r.Register(AccessNodeFillDependency, runFillDependencyNode)
 }
 
 // HasExecutor 判断某节点是否已注册执行器。
