@@ -1,0 +1,466 @@
+package controlplane
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+// 本文件实现 ①-B：程序进化控制入口的状态与模型。
+//
+// 设计依据：docs/design/evolution-core-flow-design.md §1
+//
+// 设计文档对 ①-B 只有一句话：「循环调度 · 不重走 ①-A」。
+// 这不足以实现 —— 没有节点、没有状态枚举、没有持久化模型。
+//
+// 若就这么写一段 for 循环，② 会发现「组级结束」和「全局终止」没有边界，
+// 于是自行实现全局终止，进而与预算、恢复、状态机全部冲突。
+//
+// 因此 ①-B 固化为 **6 个控制节点 + 任务级状态机**。
+//
+// 最关键的一条边界：
+//
+//	② 判定「这一组假设结束了，结果是什么」
+//	①-B 判定「整个进化任务是否继续」
+//
+// 把这两件事分开，② 的实现才不会越权。
+
+// EvolutionControlNode 是 ①-B 的控制节点。
+type EvolutionControlNode string
+
+const (
+	// NodeInitOrResume 从初始或检查点恢复任务。
+	//
+	// 必须校验契约/环境/数据集三方 hash：
+	// 重启期间底层可能已变（环境重装、依赖升级、数据集被替换），
+	// 不校验就继续等于拿新前提解释旧结果。
+	NodeInitOrResume EvolutionControlNode = "INIT_OR_RESUME"
+
+	// NodePreflight 做最终校验：契约仍冻结、能力齐备、预算未耗尽。
+	NodePreflight EvolutionControlNode = "PREFLIGHT"
+
+	// NodeAllocateBudget 为本组分配预算（从任务级总账本切子池）。
+	NodeAllocateBudget EvolutionControlNode = "ALLOCATE_BUDGET"
+
+	// NodeDispatchHypothesis 调用 ② 创建一组假设。
+	//
+	// 只传冻结的上下文与本组预算，不传任何可变的中间状态 ——
+	// ② 若能看到「上一组失败的具体数值」，很容易不自觉地针对它调参，
+	// 那就不是盲测，是在拟合。
+	NodeDispatchHypothesis EvolutionControlNode = "DISPATCH_HYPOTHESIS_GROUP"
+
+	// NodeConsumeGroupDecision 接收 ② 的组级决策，判定是否继续。
+	NodeConsumeGroupDecision EvolutionControlNode = "CONSUME_GROUP_DECISION"
+
+	// NodeFinalize 释放预算、写终态。
+	NodeFinalize EvolutionControlNode = "FINALIZE"
+)
+
+// evolutionControlOrder 是控制节点的固定顺序。
+var evolutionControlOrder = []EvolutionControlNode{
+	NodeInitOrResume,
+	NodePreflight,
+	NodeAllocateBudget,
+	NodeDispatchHypothesis,
+	NodeConsumeGroupDecision,
+	NodeFinalize,
+}
+
+// EvolutionControlNodeOrder 返回控制节点顺序（副本）。
+func EvolutionControlNodeOrder() []EvolutionControlNode {
+	out := make([]EvolutionControlNode, len(evolutionControlOrder))
+	copy(out, evolutionControlOrder)
+	return out
+}
+
+// EvolutionState 是进化任务状态。
+type EvolutionState string
+
+const (
+	// EvolutionStateInit 表示已创建但未开始。
+	EvolutionStateInit EvolutionState = "INIT"
+	// EvolutionStateRunning 表示正在调度假设组。
+	EvolutionStateRunning EvolutionState = "RUNNING"
+	// EvolutionStatePaused 表示暂停（可恢复）。
+	EvolutionStatePaused EvolutionState = "PAUSED"
+	// EvolutionStateCompleted 表示正常完成（终态）。
+	EvolutionStateCompleted EvolutionState = "COMPLETED"
+	// EvolutionStateBlocked 表示因硬条件阻断（终态）。
+	EvolutionStateBlocked EvolutionState = "BLOCKED"
+	// EvolutionStateCancelled 表示被取消（终态）。
+	EvolutionStateCancelled EvolutionState = "CANCELLED"
+)
+
+// IsTerminal 判断是否终态。
+func (s EvolutionState) IsTerminal() bool {
+	switch s {
+	case EvolutionStateCompleted, EvolutionStateBlocked, EvolutionStateCancelled:
+		return true
+	}
+	return false
+}
+
+// legalEvolutionTransitions 是允许的状态迁移。
+//
+// 刻意不支持「运行中 → Init」：
+// 回到初始态会丢掉已完成的工作与预算账，
+// 看起来像「重置」，实际是「账本对不上」。
+var legalEvolutionTransitions = map[EvolutionState][]EvolutionState{
+	EvolutionStateInit:      {EvolutionStateRunning, EvolutionStateBlocked, EvolutionStateCancelled},
+	EvolutionStateRunning:   {EvolutionStatePaused, EvolutionStateCompleted, EvolutionStateBlocked, EvolutionStateCancelled},
+	EvolutionStatePaused:    {EvolutionStateRunning, EvolutionStateCancelled},
+	EvolutionStateCompleted: {},
+	EvolutionStateBlocked:   {},
+	EvolutionStateCancelled: {},
+}
+
+// EvolutionStopReason 是终止原因。
+type EvolutionStopReason string
+
+const (
+	// StopReasonNone 表示尚未终止。
+	StopReasonNone EvolutionStopReason = ""
+	// StopReasonTargetReached 表示达到目标。
+	StopReasonTargetReached EvolutionStopReason = "COMPLETED_TARGET_REACHED"
+	// StopReasonNoImprovement 表示连续多组无改进。
+	StopReasonNoImprovement EvolutionStopReason = "COMPLETED_NO_IMPROVEMENT"
+	// StopReasonBudgetExhausted 表示预算耗尽。
+	StopReasonBudgetExhausted EvolutionStopReason = "COMPLETED_BUDGET_EXHAUSTED"
+	// StopReasonContractInvalid 表示契约/环境/数据集不一致。
+	StopReasonContractInvalid EvolutionStopReason = "BLOCKED_CONTRACT_INVALID"
+	// StopReasonRollbackFailed 表示回滚失败。
+	StopReasonRollbackFailed EvolutionStopReason = "BLOCKED_ROLLBACK_FAILED"
+	// StopReasonCancelled 表示用户取消。
+	StopReasonCancelled EvolutionStopReason = "CANCELLED"
+)
+
+// StopInput 是终止判定的输入。
+type StopInput struct {
+	TargetReached         bool
+	ContractMismatch      bool
+	RollbackFailed        bool
+	CancelRequested       bool
+	BudgetExhausted       bool
+	NoImprovementLimitHit bool
+}
+
+// ResolveStopReason 按固定优先级判定终止原因。
+//
+// 优先级（codex 定案，我认同）：
+//
+//	契约不一致 > 回滚失败 > 取消 > 目标达成 / 预算耗尽 / 无改进
+//
+// 为什么契约不一致排在最高：
+// 它意味着实验前提已经不可信。此时报「达到目标」，
+// 是在用一个不可信的数字宣布成功。
+//
+// 为什么回滚失败排第二：
+// 环境已脏，后续任何结论都建立在污染状态上。
+func ResolveStopReason(in StopInput) EvolutionStopReason {
+	switch {
+	case in.ContractMismatch:
+		return StopReasonContractInvalid
+	case in.RollbackFailed:
+		return StopReasonRollbackFailed
+	case in.CancelRequested:
+		return StopReasonCancelled
+	case in.TargetReached:
+		return StopReasonTargetReached
+	case in.BudgetExhausted:
+		return StopReasonBudgetExhausted
+	case in.NoImprovementLimitHit:
+		return StopReasonNoImprovement
+	default:
+		return StopReasonNone
+	}
+}
+
+// EvolutionRun 是一次进化任务（①-B 的持久化实体）。
+//
+// 与 AccessRun 的关系：
+//
+//	AccessRun     1 ─── 1 EvolutionRun
+//	AccessRun 只提供冻结契约与入口上下文，**不参与后续调度**。
+//
+// 为什么不复用 AccessRun：①-A 是一次性接入流程，
+// 它的状态枚举（PENDING/DONE/BLOCKED）语义是「节点执行到哪」，
+// 与「进化任务的组级进度」完全是两套东西。
+// 混在一起会让两种状态互相污染。
+type EvolutionRun struct {
+	ID          string `json:"id"`
+	AccessRunID string `json:"access_run_id"`
+	ContractID  string `json:"contract_id"`
+	BaselineID  string `json:"baseline_id"`
+
+	// 三方 hash：恢复时必须校验，防「重启期间前提已变」。
+	ContractHash       string `json:"contract_hash"`
+	EnvironmentHash    string `json:"environment_hash"`
+	DatasetVersionHash string `json:"dataset_version_hash"`
+
+	State EvolutionState `json:"state"`
+	// CurrentGroupNo 是当前假设组序号（从 1 开始）。
+	CurrentGroupNo int    `json:"current_group_no"`
+	CurrentGroupID string `json:"current_group_id"`
+
+	// ConsecutiveNoImprovement 是连续无改进组数。
+	//
+	// 归属 ①-B 而非 ②：② 只知道自己这一组的结果，
+	// 判断「连续多组无改进」需要跨组视野。
+	ConsecutiveNoImprovement int `json:"consecutive_no_improvement"`
+
+	// BestCandidateID 是当前全局最优候选。
+	//
+	// 只允许被**改进**覆盖，退步组不得覆盖 ——
+	// 否则「当前最优」会随最后一次尝试波动，失去意义。
+	BestCandidateID string `json:"best_candidate_id,omitempty"`
+
+	StopReason EvolutionStopReason `json:"stop_reason,omitempty"`
+	// Version 是乐观锁版本号，防两个调度器同时推进。
+	Version   int64     `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// NewEvolutionRunFrom 从已进入进化的上下文创建 EvolutionRun。
+//
+// 返回 nil 表示上下文不满足创建条件（未冻结/未审批/无入口）。
+func NewEvolutionRunFrom(ctx AccessContext) *EvolutionRun {
+	if ctx.FrozenContract == nil || ctx.EvolutionEntry == nil {
+		return nil
+	}
+	e := ctx.EvolutionEntry
+	// 入口必须携带基线：没有基线就没有「比较的起点」，
+	// 后续判定「改进」无从谈起。
+	if e.Baseline == nil {
+		return nil
+	}
+	return &EvolutionRun{
+		ID:                 e.EntryID,
+		AccessRunID:        ctx.FrozenContract.Input.ProgramID + ":" + e.ContractID,
+		ContractID:         e.ContractID,
+		BaselineID:         e.Baseline.BaselineID,
+		ContractHash:       e.ContractHash,
+		EnvironmentHash:    ctx.ContractHashes.EnvFingerprint,
+		DatasetVersionHash: ctx.ContractHashes.DatasetVersionHash,
+		State:              EvolutionStateInit,
+		CurrentGroupNo:     0,
+		Version:            1,
+		CreatedAt:          time.Now(),
+		UpdatedAt:          time.Now(),
+	}
+}
+
+// TransitionTo 执行状态迁移。
+//
+// 终态拒绝任何迁移：终态后若还能改状态，预算会被重复释放、
+// 已完成的决策会被覆盖，审计链彻底失效。
+func (r *EvolutionRun) TransitionTo(to EvolutionState) error {
+	if r.State.IsTerminal() {
+		return fmt.Errorf("任务已处于终态 %s，不可迁移到 %s", r.State, to)
+	}
+	allowed, ok := legalEvolutionTransitions[r.State]
+	if !ok {
+		return fmt.Errorf("未知状态 %s", r.State)
+	}
+	for _, s := range allowed {
+		if s == to {
+			r.State = to
+			r.UpdatedAt = time.Now()
+			r.Version++
+			return nil
+		}
+	}
+	return fmt.Errorf("不允许从 %s 迁移到 %s", r.State, to)
+}
+
+// EvolutionCheckpoint 是检查点。
+//
+// 恢复的关键是「从哪个组、什么状态继续」，而不是「重头再来」。
+// 重头来会重复创建已提交的组、重复消耗预算。
+type EvolutionCheckpoint struct {
+	EvolutionRunID     string         `json:"evolution_run_id"`
+	GroupNo            int            `json:"group_no"`
+	GroupID            string         `json:"group_id"`
+	State              EvolutionState `json:"state"`
+	ContractHash       string         `json:"contract_hash"`
+	EnvironmentHash    string         `json:"environment_hash"`
+	DatasetVersionHash string         `json:"dataset_version_hash"`
+	ConsecutiveNoImprovement int      `json:"consecutive_no_improvement"`
+	BestCandidateID    string         `json:"best_candidate_id,omitempty"`
+	Version            int64          `json:"version"`
+	CreatedAt          time.Time      `json:"created_at"`
+}
+
+// Snapshot 生成检查点。
+func (r *EvolutionRun) Snapshot() EvolutionCheckpoint {
+	return EvolutionCheckpoint{
+		EvolutionRunID:           r.ID,
+		GroupNo:                  r.CurrentGroupNo,
+		GroupID:                  r.CurrentGroupID,
+		State:                    r.State,
+		ContractHash:             r.ContractHash,
+		EnvironmentHash:          r.EnvironmentHash,
+		DatasetVersionHash:       r.DatasetVersionHash,
+		ConsecutiveNoImprovement: r.ConsecutiveNoImprovement,
+		BestCandidateID:          r.BestCandidateID,
+		Version:                  r.Version,
+		CreatedAt:                time.Now(),
+	}
+}
+
+// Restore 从检查点恢复（不校验 hash）。
+//
+// 仅用于测试与已确认一致性的场景。
+// 生产恢复路径必须用 RestoreChecked。
+func (r *EvolutionRun) Restore(cp EvolutionCheckpoint) {
+	r.ID = cp.EvolutionRunID
+	r.CurrentGroupNo = cp.GroupNo
+	r.CurrentGroupID = cp.GroupID
+	r.State = cp.State
+	r.ContractHash = cp.ContractHash
+	r.EnvironmentHash = cp.EnvironmentHash
+	r.DatasetVersionHash = cp.DatasetVersionHash
+	r.ConsecutiveNoImprovement = cp.ConsecutiveNoImprovement
+	r.BestCandidateID = cp.BestCandidateID
+	r.Version = cp.Version
+	r.UpdatedAt = time.Now()
+}
+
+// RestoreExpectation 是恢复时的期望值（来自当前实际环境）。
+type RestoreExpectation struct {
+	ContractHash       string
+	EnvironmentHash    string
+	DatasetVersionHash string
+}
+
+// RestoreChecked 带三方 hash 校验的恢复。
+//
+// 恢复场景是「进程重启后继续」。但重启期间底层可能已变：
+// 环境重装、依赖升级、数据集被替换。
+// 不校验就继续，等于拿新前提去解释旧结果 ——
+// 那个「当前最优」可能在新环境下根本不成立。
+func (r *EvolutionRun) RestoreChecked(cp EvolutionCheckpoint, exp *RestoreExpectation) error {
+	if exp == nil {
+		return fmt.Errorf("恢复必须提供期望 hash")
+	}
+	if cp.ContractHash != exp.ContractHash {
+		return fmt.Errorf("契约 hash 不一致（检查点 %s，当前 %s）：重启期间契约已变",
+			cp.ContractHash, exp.ContractHash)
+	}
+	if cp.EnvironmentHash != exp.EnvironmentHash {
+		return fmt.Errorf("环境 hash 不一致（检查点 %s，当前 %s）：重启期间环境已变",
+			cp.EnvironmentHash, exp.EnvironmentHash)
+	}
+	if cp.DatasetVersionHash != exp.DatasetVersionHash {
+		return fmt.Errorf("数据版本 hash 不一致（检查点 %s，当前 %s）：重启期间数据集已变",
+			cp.DatasetVersionHash, exp.DatasetVersionHash)
+	}
+
+	r.Restore(cp)
+	return nil
+}
+
+// EvolutionRunRegistry 管理 EvolutionRun 与 AccessRun 的一一对应。
+type EvolutionRunRegistry struct {
+	mu   sync.Mutex
+	byID map[string]*EvolutionRun
+	// byAccessRun 保证「一个 AccessRun 只能有一个 EvolutionRun」。
+	byAccessRun map[string]string
+}
+
+// NewEvolutionRunRegistry 创建注册表。
+func NewEvolutionRunRegistry() *EvolutionRunRegistry {
+	return &EvolutionRunRegistry{
+		byID:        map[string]*EvolutionRun{},
+		byAccessRun: map[string]string{},
+	}
+}
+
+// CreateFrom 从上下文创建 EvolutionRun。
+//
+// 同一 AccessRun 只能创建一个：①-A 只跑一次，
+// 允许创建多个等于让两份调度并行消耗同一份预算，账会乱。
+func (g *EvolutionRunRegistry) CreateFrom(ctx AccessContext) (*EvolutionRun, error) {
+	run := NewEvolutionRunFrom(ctx)
+	if run == nil {
+		return nil, fmt.Errorf("上下文不满足创建条件：需要已冻结契约与进化入口")
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if existingID, ok := g.byAccessRun[run.AccessRunID]; ok {
+		return nil, fmt.Errorf("该 AccessRun 已存在进化任务 %s：一个接入运行只能创建一个", existingID)
+	}
+
+	g.byID[run.ID] = run
+	g.byAccessRun[run.AccessRunID] = run.ID
+	return run, nil
+}
+
+// GetByAccessRun 按 AccessRunID 取 EvolutionRun。
+func (g *EvolutionRunRegistry) GetByAccessRun(accessRunID string) (*EvolutionRun, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	id, ok := g.byAccessRun[accessRunID]
+	if !ok {
+		return nil, false
+	}
+	r, ok := g.byID[id]
+	return r, ok
+}
+
+// Get 按 ID 取 EvolutionRun。
+func (g *EvolutionRunRegistry) Get(id string) (*EvolutionRun, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r, ok := g.byID[id]
+	return r, ok
+}
+
+// Count 返回任务数量。
+func (g *EvolutionRunRegistry) Count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.byID)
+}
+
+// EvolutionNodeDetail 是单个控制节点的对外表示。
+type EvolutionNodeDetail struct {
+	Order int    `json:"order"`
+	ID    string `json:"id"`
+	Purpose string `json:"purpose"`
+}
+
+// EvolutionPlanResponse 是 GET /api/v1/evolution/plan 的返回体。
+type EvolutionPlanResponse struct {
+	Total int                   `json:"total"`
+	Nodes []EvolutionNodeDetail `json:"nodes"`
+}
+
+// evolutionNodePurposes 是控制节点的用途说明（对外展示）。
+var evolutionNodePurposes = map[EvolutionControlNode]string{
+	NodeInitOrResume:         "初始化或从检查点恢复（校验契约/环境/数据三方 hash）",
+	NodePreflight:            "最终校验：契约仍冻结、能力齐备、预算未耗尽",
+	NodeAllocateBudget:       "为本组分配预算（从任务级总账本切子池）",
+	NodeDispatchHypothesis:   "调用策略层创建一组假设（不传可变中间状态）",
+	NodeConsumeGroupDecision: "接收组级决策，判定整个任务是继续还是终止",
+	NodeFinalize:             "释放未用预算、写终态",
+}
+
+// BuildEvolutionPlanResponse 构造 ①-B 控制节点计划。
+//
+// 这是 ①-B 的对外出口。没有它，控制节点的定义会被 Go 链接器裁掉 ——
+// 那种「实现了但二进制里没有」的情况最难发现。
+func BuildEvolutionPlanResponse() EvolutionPlanResponse {
+	order := EvolutionControlNodeOrder()
+	resp := EvolutionPlanResponse{Total: len(order)}
+	for i, n := range order {
+		resp.Nodes = append(resp.Nodes, EvolutionNodeDetail{
+			Order:   i + 1,
+			ID:      string(n),
+			Purpose: evolutionNodePurposes[n],
+		})
+	}
+	return resp
+}
