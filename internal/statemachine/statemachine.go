@@ -17,16 +17,54 @@ var taskMainStates = []string{
 }
 
 // Machine 状态机，transitions[entity][from][to] 表示合法转换。
+//
+// terminal[entity][state] 标记终态：终态不允许任何出边迁移（见 transition_guard.go）。
+// 用独立的 terminal 集合而不是「查出边是否为空」判断，理由：
+//   - 出边为空可能是「忘了加边」（bug），终态是「刻意不允许」（语义）
+//   - 两者的处理不同：前者要修，后者是正常业务拒绝
+//   - 显式集合让「哪些状态是终态」可读、可测、可审计
 type Machine struct {
 	transitions map[string]map[string]map[string]bool
+	terminal    map[string]map[string]bool
 }
 
 func New() *Machine {
-	m := &Machine{transitions: map[string]map[string]map[string]bool{}}
+	m := &Machine{
+		transitions: map[string]map[string]map[string]bool{},
+		terminal:    map[string]map[string]bool{},
+	}
 	m.initTask()
 	m.initCandidate()
 	m.initExperiment()
+	m.initTerminals()
 	return m
+}
+
+// markTerminal 把一个状态登记为终态。
+func (m *Machine) markTerminal(entity, state string) {
+	if m.terminal[entity] == nil {
+		m.terminal[entity] = map[string]bool{}
+	}
+	m.terminal[entity][state] = true
+}
+
+// initTerminals 登记三个实体的终态集合（设计文档 §11.1）。
+//
+// 与迁移表分开维护的原因：终态是「语义声明」，应当集中可见。
+// 若只靠「出边为空」推断，一旦有人误加一条终态出边，终态保护就静默失效。
+func (m *Machine) initTerminals() {
+	// Task 终态：正常完成 / 取消 / 失败 / 预算耗尽
+	for _, s := range []string{"COMPLETED", "CANCELLED", "FAILED", "BUDGET_EXCEEDED"} {
+		m.markTerminal(EntityTask, s)
+	}
+	// Candidate 终态：采纳 / 拒绝
+	for _, s := range []string{"ACCEPTED", "REJECTED"} {
+		m.markTerminal(EntityCandidate, s)
+	}
+	// Experiment 终态：成功 / 失败 / 无效
+	for _, s := range []string{"SUCCEEDED", "FAILED", "INVALID"} {
+		m.markTerminal(EntityExperiment, s)
+	}
 }
 
 func (m *Machine) add(entity, from, to string) {
