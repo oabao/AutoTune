@@ -621,6 +621,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildBottleneckAnalysisPlan())
 	})
 
+	// ② 节点 3-6 的假设校验规则（只读）。
+	public.GET("/hypothesis/validation-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildHypothesisValidationPlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
