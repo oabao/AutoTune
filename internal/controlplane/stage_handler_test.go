@@ -153,6 +153,10 @@ var implementedNodes = map[experiment.NodeCode]bool{
 	experiment.NodeValidateInput:        true,
 	experiment.NodePreflight:            true,
 	experiment.NodeCreateRetryIdentity:  true,
+	experiment.NodePrepareInputs:        true,
+	experiment.NodeAbandonCandidate:     true,
+	experiment.NodePersistEvidence:      true,
+	experiment.NodeSubmitToCandidateMgr: true,
 }
 
 func TestUnimplementedNodesAreBlocked(t *testing.T) {

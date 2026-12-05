@@ -55,6 +55,7 @@
 | N15 部分（17/20/21） | PR #98；`TestNode17AggregatesNodeFacts` / `TestNode20DoesNotExecuteCleanup` / `TestNode21ReadsRollbackReport` |
 | N16 覆盖测试双向对账 | PR #98；`TestUnimplementedNodesAreBlocked`（变异 G1/G2 均检出） |
 | N15 部分（1/3/18） | PR #99；`TestNode1RejectsHardConstraintViolation` / `TestNode3BlocksOnMissingCapability` / `TestNode18CreatesRetryIdentity` |
+| N15 部分（4/19/22/23） | PR #100；`TestNode4DeclaresDelegationNotVerification` / `TestNode19AbandonsWhenRetryNotAllowed` / `TestNode22PersistsEvidenceAndIsReadableBack` / `TestNode23SubmitsRoundAndIsReadableBack` |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -81,7 +82,7 @@
 | F8 | `ExecuteBuild` 的制品来源与可执行入口 | 报告 02 §5.4 | ④-7 | ⏳ |
 | F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-6 | ⏳ |
 | F10 | 预算、隔离实例、清理失败后的恢复与人工介入 | 报告 02 §5.4 | ④-7 | ⏳ |
-| F11 | 23 节点中 7 个未实现（1/3/4/17/18/19/22/23） | 报告 04 §4.4 | ④-6 / ④-7 | ⏳ ④-5d 完成 13/15/16 |
+| F11 | 23 节点未实现 | 报告 04 §4.4 | ④-6 / ④-7 | ✅ PR #96–#100；23 节点全部实现（`TestUnimplementedNodesAreBlocked` 双向对账） |
 | F12 | `WarmupScope` 判定靠关键词（与 ④-3 同源问题） | 报告 04 §6.3 | ④-7（随结构化 Code 一起） | ⏳ |
 
 ## 三、已解决（保留记录，防止回退）
@@ -131,7 +132,7 @@
 | N12 | **`ConfigApplier` 是控制面自造的接口**（`RollbackConfiguration(ctx context.Context)`），真实适配器只实现 `RollbackConfig(ctx *adapter.Context)` ⇒ 生产路径上 `ApplyRunRollback` 拿不到任何真实适配器。15 个 rollback 测试全绿是因为**夹具实现了虚构签名**。 | ④-7 自查发现 | ④-7 | ✅ PR #97；`TestApplyRunRollbackAcceptsRealAdapter` / `TestConfigApplyAndRollbackMatchesRealAdapter` |
 | N13 | **`F11` 的「7 个未实现节点」计数错误**，实际是 10 个：漏了 `cleanup_and_restore`（20）与 `verify_rollback`（21） | codex 第七轮评审 | ④-7 | ⏳ 见下方 F11 修正 |
 | N14 | **`adapter.Context` 不持有 `context.Context`**，取消语义无法传到适配器回调内部。当前 `ApplyRunRollback` 只能构造空 `adapter.Context`。若将来有适配器需按 ProgramID/WorkDir 定位快照，必须改签名显式传入。 | ④-7 自查发现 | ④-8（随 L3 真实程序验证评估） | ⏳ |
-| N15 | **F11 剩余节点未实现** | ④-7b 后重算 | ④-7c/7d | 🟡 ④-7c 完成 1/3/18（PR #99）；剩 4/19/22/23 |
+| N15 | **F11 剩余节点未实现** | ④-7b 后重算 | ④-7c/7d | ✅ ④-7c 完成 1/3/18（PR #99）；④-7d 完成 4/19/22/23（PR #100）。**23 节点全部实现** |
 | N16 | **`TestUnimplementedNodesAreBlocked` 名单手写**，每实现一个节点都要记得删一行，删错了会静默少测 | ④-7b 自查发现 | ④-7b | ✅ PR #98；改为 `AllNodeCodes()` 反推 + 双向对账（G1/G2 变异均检出） |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
