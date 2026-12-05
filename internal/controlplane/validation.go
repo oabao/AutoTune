@@ -215,10 +215,21 @@ func (r *accessRun) applyValidationOutputLocked(v ValidationOutput) {
 		}
 	case CorrectnessVerification:
 		r.ctx.Validation.Correctness = pl
+	case BaselineOutput:
+		r.ctx.Baseline = &pl.Baseline
+	case EnterEvolutionOutput:
+		e := pl.Entry
+		r.ctx.EvolutionEntry = &e
 	case FreezeContractOutput:
 		r.ctx.FrozenContract = &pl.Frozen
-		if r.ctx.ContractApproval != nil {
-			r.ctx.ContractApproval.Status = ContractApprovalApproved
+		// 审批记录必须一并落位：节点 24 的 CanEnterEvolution 会检查它。
+		// 只在 FrozenContract 里存审批人是不够的 ——
+		// 「有没有被批准」是独立事实，不该从「有冻结契约」推断。
+		r.ctx.ContractApproval = &ContractApproval{
+			Status:       ContractApprovalApproved,
+			ContractHash: pl.Frozen.ContractHash,
+			ApprovedBy:   pl.Frozen.ApprovedBy,
+			ApprovedAt:   pl.Frozen.ApprovedAt,
 		}
 	case VerifyHashOutput:
 		r.ctx.ContractHashes = pl.Hashes

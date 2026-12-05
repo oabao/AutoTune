@@ -736,6 +736,8 @@ func registerBuiltinNodes(r *accessRun) {
 	r.Register(AccessNodeVerifyRollback, runVerifyRollbackNode)
 	r.Register(AccessNodeVerifyHash, runVerifyHashNode)
 	r.Register(AccessNodeFreezeContract, runFreezeContractNode)
+	r.Register(AccessNodeCollectBaseline, runCollectBaselineNode)
+	r.Register(AccessNodeEnterEvolution, runEnterEvolutionNode)
 }
 
 // ensureDiscoveryLocked 确保 DiscoveryResult 已初始化（调用方须持锁）。
