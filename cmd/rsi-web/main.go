@@ -578,6 +578,14 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildEvolutionPlanResponse())
 	})
 
+	// ①-B 的五级预算层级（只读）。
+	//
+	// 与上面同理：层级账本若不接出口就是死代码，
+	// Go 链接器会把整段实现裁掉。
+	public.GET("/evolution/budget-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildEvolutionBudgetPlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))

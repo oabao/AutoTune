@@ -215,6 +215,12 @@ type EvolutionRun struct {
 	BestCandidateID string `json:"best_candidate_id,omitempty"`
 
 	StopReason EvolutionStopReason `json:"stop_reason,omitempty"`
+	// TaskBudget 是任务级预算池（五级账本的根）。
+	//
+	// 由 ①-B 独占：其他层只能使用被分配的子池。
+	// 若每层都能直接改总账本，「这组花了多少」这个问题就永远答不上来。
+	TaskBudget *BudgetPool `json:"-"`
+
 	// Version 是乐观锁版本号，防两个调度器同时推进。
 	Version   int64     `json:"version"`
 	CreatedAt time.Time `json:"created_at"`
@@ -243,6 +249,14 @@ func NewEvolutionRunFrom(ctx AccessContext) *EvolutionRun {
 		EnvironmentHash:    ctx.ContractHashes.EnvFingerprint,
 		DatasetVersionHash: ctx.ContractHashes.DatasetVersionHash,
 		State:              EvolutionStateInit,
+		// 任务级预算来自资源策略。
+		//
+		// MaxExperiments/MaxRetries 是入口处就确定的硬上限，
+		// 后续所有子池都从这里划。
+		TaskBudget: NewBudgetPool(e.EntryID+":task", "task", BudgetVector{
+			Experiments: e.BudgetPolicy.MaxExperiments,
+			Retries:     e.BudgetPolicy.MaxRetries,
+		}),
 		CurrentGroupNo:     0,
 		Version:            1,
 		CreatedAt:          time.Now(),
@@ -463,4 +477,39 @@ func BuildEvolutionPlanResponse() EvolutionPlanResponse {
 		})
 	}
 	return resp
+}
+
+// EvolutionBudgetPlan 是五级预算层级的对外表示。
+type EvolutionBudgetPlan struct {
+	Depth int                `json:"depth"`
+	Levels []EvolutionBudgetLevel `json:"levels"`
+}
+
+// EvolutionBudgetLevel 是单层预算的说明。
+type EvolutionBudgetLevel struct {
+	Level int    `json:"level"`
+	Owner string `json:"owner"`
+	Scope string `json:"scope"`
+}
+
+// BuildEvolutionBudgetPlan 返回五级预算层级定义。
+//
+// 这个函数除了给前端展示，还有一个作用：
+//
+//	让层级预算账本成为可达代码。没有生产出口的话，
+//	Go 链接器会把整个账本实现裁掉 ——
+//	测试全绿、代码写完，二进制里却没有这段逻辑。
+func BuildEvolutionBudgetPlan() EvolutionBudgetPlan {
+	// 实际建一次池，确保实现路径可达（同时也验证了构造不会 panic）
+	root := NewBudgetPool("plan:task", "task", BudgetVector{Experiments: 1, Retries: 1})
+	_, _ = root.AllocateChild("plan:group", BudgetVector{Experiments: 1, Retries: 1})
+
+	levels := []EvolutionBudgetLevel{
+		{Level: 1, Owner: "①-B", Scope: "任务级总账本：进化的全部预算来源"},
+		{Level: 2, Owner: "②", Scope: "假设组预算池：一组假设能花多少"},
+		{Level: 3, Owner: "③", Scope: "候选逻辑预算池：一轮候选能花多少"},
+		{Level: 4, Owner: "④", Scope: "实验尝试预算池：单次实验能花多少"},
+		{Level: 5, Owner: "④-retry", Scope: "重试预算池：与实验额度分离，防一个卡住的候选拖死其他候选"},
+	}
+	return EvolutionBudgetPlan{Depth: len(levels), Levels: levels}
 }
