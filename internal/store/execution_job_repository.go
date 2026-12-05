@@ -39,7 +39,7 @@ func (r *Repository) SaveExecutionJob(rec *model.ExecutionJob) error {
 	return r.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "job_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"experiment_id", "candidate_id", "task_id",
+			"experiment_id", "candidate_id", "task_id", "worker_id",
 			"status", "err",
 			"rollback_attempted", "rollback_succeeded", "rollback_error",
 			"updated_at",
