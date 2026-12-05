@@ -7,6 +7,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/experiment"
+	"rsi-platform/internal/knowledge"
 )
 
 // 本文件把 ④ 的各个阶段函数包装成编排器可用的 NodeHandler。
@@ -66,6 +67,12 @@ type StageDeps struct {
 	Preflight PreflightDeps
 	// Retry 是节点 18 的依赖（④-7c）。
 	Retry RetryDeps
+	// Abandon 是节点 19 的依赖（④-7d）。
+	Abandon AbandonDeps
+	// Evidence 是节点 22 的依赖（④-7d）。
+	Evidence EvidenceDeps
+	// CandidateManager 是节点 23 的依赖（④-7d）。
+	CandidateManager CandidateManagerDeps
 }
 
 // OrchestrationDeps 是编排基础设施。
@@ -129,6 +136,41 @@ type RetryDeps struct {
 	Parent CandidateIdentity
 	// RetryNo 是重试序号，必须 >= 1。
 	RetryNo int
+}
+
+// AbandonDeps 是节点 19（候选耗尽判定）的依赖。
+//
+// 判定依据是**预算事实**，不是「最后一次失败」：
+// 只看最后一次失败会把偶发失败误判成「候选不行」，
+// 而偶发失败应当重试（用户拍板：瞬时抖动不算候选问题）。
+type AbandonDeps struct {
+	// Budget 是候选预算句柄（Available/Consumed）。
+	Budget *CandidateBudgetHandle
+	// AllowRetry 表示本轮失败是否允许重试（来自失败分类）。
+	//
+	// 与预算一起构成「还值不值得再试」的两个条件：
+	// 预算有余额但失败不允许重试 ⇒ 同样该放弃。
+	AllowRetry bool
+}
+
+// EvidenceDeps 是节点 22（证据落库）的依赖。
+//
+// 证据进 knowledge.Store，但**必须是 TypeRawEvidence + K0Raw**：
+// 原始证据不得自我拔高成已验证知识（AGENTS.md 禁止事项：
+// 不允许将未验证的优化结论写入已验证知识库）。
+type EvidenceDeps struct {
+	Store        *knowledge.Store
+	ExperimentID string
+	CandidateID  string
+	ArtifactIDs  []string
+	Samples      []experiment.MetricSample
+}
+
+// CandidateManagerDeps 是节点 23（本轮提交）的依赖。
+type CandidateManagerDeps struct {
+	Store   *RoundSubmissionStore
+	RoundID string
+	GroupID string
 }
 
 // SnapshotDeps 是节点 2（创建快照）的依赖。
@@ -285,6 +327,15 @@ type StageOutput struct {
 	Preflight *adapter.PreflightResult
 	// RetryIdentity 是节点 18 生成的重试身份。
 	RetryIdentity *CandidateIdentity
+	// CandidateRoundItems 是节点 23 提交的本轮候选（④-7d）。
+	//
+	// 由上一阶段（③ 的评价）填入，**不能从 Conclusion.Nodes 推导** ——
+	// 节点执行事实与「候选评价结论」是两回事，推导出来的是编造。
+	CandidateRoundItems []CandidateRoundItem
+	// SubmissionAggregate 是节点 23 提交后的聚合结果。
+	SubmissionAggregate *CandidateRoundAggregate
+	// EvidenceIDs 是节点 22 落库的证据 ID。
+	EvidenceIDs []string
 }
 
 // ConclusionOutput 是节点 17 的产物：**执行事实的汇总**，不含新计算。
@@ -339,6 +390,18 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 
 		case experiment.NodeCreateRetryIdentity:
 			return nodeCreateRetryIdentity(carried, deps, gctx, reg, cleanupCtx)
+
+		case experiment.NodePrepareInputs:
+			return nodePrepareInputs(carried, deps, gctx, reg, cleanupCtx)
+
+		case experiment.NodeAbandonCandidate:
+			return nodeAbandonCandidate(carried, deps, gctx, reg, cleanupCtx)
+
+		case experiment.NodePersistEvidence:
+			return nodePersistEvidence(carried, deps, gctx, reg, cleanupCtx)
+
+		case experiment.NodeSubmitToCandidateMgr:
+			return nodeSubmitToCandidateMgr(carried, deps, gctx, reg, cleanupCtx)
 
 		case experiment.NodeCreateSnapshot:
 			return nodeCreateSnapshot(carried, deps, gctx, reg, cleanupCtx)
