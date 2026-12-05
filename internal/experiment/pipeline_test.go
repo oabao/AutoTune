@@ -379,3 +379,136 @@ func TestPipelineRejectsNonTerminalHandlerStatus(t *testing.T) {
 		t.Fatalf("后续节点不应执行，实际 %s", got)
 	}
 }
+
+// ============================================================
+// 9. panic 安全性（codex 评审：最严重的未覆盖路径）
+// ============================================================
+//
+// 清理只在主循环结束后执行 —— 若 handler panic，走不到那里。
+// 而编排器掌握**全部资源清理责任**：部署的进程、应用的配置
+// 都靠它的 cleanup 收尾。panic 时跳过清理 =
+// 一次编程错误导致机器上留下永久残留。
+
+// TestPipelineCleansUpOnHandlerPanic 验证 handler panic 时仍清理。
+func TestPipelineCleansUpOnHandlerPanic(t *testing.T) {
+	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
+	cleaned := 0
+	ctx.RegisterCleanup(func(any) error {
+		cleaned++
+		return nil
+	})
+
+	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+		if code == NodeDeployComponents {
+			panic("nil pointer in deploy adapter")
+		}
+		return nil, NodePassed, "", ""
+	}
+
+	// panic 必须被上报（不能静默吞掉），且清理要先执行完。
+	//
+	// 注意：这里断言的是「返回 PanicError 而不是重新 panic」。
+	// 两种做法都合理，但重新 panic 会让上层的 recover 拿不到节点信息；
+	// PanicError 带 Value 字段，调用方可以原样再抛。
+	err := RunPipeline(ctx, nil, handler)
+	if err == nil {
+		t.Fatal("handler panic 被静默吞掉了（编程错误必须暴露）")
+	}
+	var pe *PanicError
+	if !errors.As(err, &pe) {
+		t.Fatalf("应返回 *PanicError，实际 %T: %v", err, err)
+	}
+	if pe.Node != NodeDeployComponents {
+		t.Fatalf("PanicError 应指出 panic 节点，实际 %s", pe.Node)
+	}
+
+	if cleaned != 1 {
+		t.Fatalf("panic 路径未清理（%d 次）：编程错误会让进程/配置永久残留", cleaned)
+	}
+}
+
+// TestPipelineRecordsPanickedNodeAsFailed 验证 panic 的节点被记成 FAILED。
+//
+// 不记的话，落库记录里那个节点永远是 PENDING，
+// 而「PENDING 的节点」与「panic 的节点」在排障时区别很大：
+// 前者看起来像「还没轮到」，后者才是真相。
+func TestPipelineRecordsPanickedNodeAsFailed(t *testing.T) {
+	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
+
+	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+		if code == NodeWarmup {
+			panic("boom")
+		}
+		return nil, NodePassed, "", ""
+	}
+
+	_ = RunPipeline(ctx, nil, handler)
+
+	if got := ctx.State(NodeWarmup); got != NodeFailed {
+		t.Fatalf("panic 的节点应记 FAILED，实际 %s（PENDING 会被误读成「还没轮到」）", got)
+	}
+}
+
+// TestPipelineCleanupErrorNotSilencedOnPanic 验证 panic + 清理失败都不静默。
+//
+// 清理失败意味着环境可能未恢复，而 panic 是另一个独立问题。
+// 两者都要能被上层看到，不能因为 panic 就丢掉清理错误。
+func TestPipelineCleanupErrorNotSilencedOnPanic(t *testing.T) {
+	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
+	ctx.RegisterCleanup(func(any) error {
+		return errors.New("stop failed: port still bound")
+	})
+
+	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+		if code == NodeDeployComponents {
+			panic("boom")
+		}
+		return nil, NodePassed, "", ""
+	}
+
+	err := RunPipeline(ctx, nil, handler)
+	if err == nil {
+		t.Fatal("panic 未上报")
+	}
+	// 清理错误必须能从错误链里找到
+	var pe *PanicError
+	if !errors.As(err, &pe) {
+		t.Fatalf("应返回 *PanicError，实际 %T", err)
+	}
+	if pe.CleanupErr == nil {
+		t.Fatal("清理错误被 panic 掩盖（环境可能未恢复却没人知道）")
+	}
+	if !strings.Contains(pe.CleanupErr.Error(), "port still bound") {
+		t.Fatalf("清理错误内容丢失: %v", pe.CleanupErr)
+	}
+	// 通过 Unwrap 也能找到
+	if !strings.Contains(err.Error(), "port still bound") {
+		t.Fatalf("Error() 应包含清理失败: %v", err)
+	}
+}
+
+// TestPipelineCleansUpWhenRecordResultFails 验证 RecordResult 失败仍清理。
+//
+// RecordResult 失败说明状态机已被破坏（重复记录终态）。
+// 此时更需要清理 —— 但若实现写成「return err」直接跳出，
+// defer 之外的清理就漏了。
+func TestPipelineCleansUpWhenRecordResultFails(t *testing.T) {
+	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
+	cleaned := 0
+	ctx.RegisterCleanup(func(any) error {
+		cleaned++
+		return nil
+	})
+	// 让首个节点预先成为终态 ⇒ handler 返回后 RecordResult 报错
+	_ = ctx.RecordResult(NodeResult{Code: NodeValidateInput, Status: NodePassed})
+	ctx.states[NodeValidateInput] = NodePending // 状态回退但 details 已有记录
+
+	handler := func(_ any, _ NodeCode) (any, NodeStatus, string, string) {
+		return nil, NodePassed, "", ""
+	}
+	_ = RunPipeline(ctx, nil, handler)
+
+	if cleaned != 1 {
+		t.Fatalf("RecordResult 失败后未清理（%d 次）", cleaned)
+	}
+}

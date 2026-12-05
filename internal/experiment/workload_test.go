@@ -308,3 +308,87 @@ func TestAllSamplesUnusableIsError(t *testing.T) {
 	// UsableSamples 只过滤、不判断；判断由调用方通过数量做
 	// 这里断言的是语义：全不可用时返回空，调用方必须据此报错而非当成「样本不足」
 }
+
+// ============================================================
+// 6. 逐样本指标检查（codex 评审指出的真实缺陷）
+// ============================================================
+//
+// 只检查第 1 轮时，「第 1 轮完整、第 2 轮缺 throughput」会照样通过。
+// 而统计层随后会把缺指标的样本混进计算 —— 报告显示
+// 「throughput 的中位数」实际只来自部分轮次。
+
+// TestSampleMetricGapsChecksEveryRound 验证每一轮都被检查。
+func TestSampleMetricGapsChecksEveryRound(t *testing.T) {
+	required := []string{"latency", "throughput"}
+	samples := []MetricSample{
+		NewMetricSample(1, map[string]float64{"latency": 1, "throughput": 2}),
+		NewMetricSample(2, map[string]float64{"latency": 1}), // 缺 throughput
+		NewMetricSample(3, map[string]float64{"latency": 1, "throughput": 2}),
+	}
+	gaps := SampleMetricGaps(required, samples)
+	if len(gaps) != 1 {
+		t.Fatalf("应报 1 轮缺指标，实际 %d（只看第 1 轮会漏掉这里）", len(gaps))
+	}
+	if gaps[0].Round != 2 {
+		t.Fatalf("应指出第 2 轮，实际 %d", gaps[0].Round)
+	}
+	if len(gaps[0].Missing) != 1 || gaps[0].Missing[0] != "throughput" {
+		t.Fatalf("缺项列表不对: %v", gaps[0].Missing)
+	}
+}
+
+// TestSampleMetricGapsSkipsUnusable 验证不可用样本不参与缺指标统计。
+//
+// 不可用样本本来就要被剔除。把它算成「缺指标」会把
+// 「程序崩溃那轮」误报成「采集端漏采」。
+func TestSampleMetricGapsSkipsUnusable(t *testing.T) {
+	required := []string{"latency"}
+	samples := []MetricSample{
+		NewMetricSample(1, map[string]float64{"latency": 1}),
+		{Round: 2, Unusable: true}, // 无指标但不可用
+	}
+	if gaps := SampleMetricGaps(required, samples); len(gaps) != 0 {
+		t.Fatalf("不可用样本被算成缺指标: %v", gaps)
+	}
+}
+
+// TestMetricSampleCountPerMetric 验证按指标分别计数。
+//
+// 「有 3 个样本」不等于「每个指标都有 3 个样本」。
+// 按总样本数判断完整性会把「throughput 只有 2 个」当成合格的 3 样本，
+// 而 2 个样本做显著性检验本身就低于最低要求。
+func TestMetricSampleCountPerMetric(t *testing.T) {
+	required := []string{"latency", "throughput"}
+	samples := []MetricSample{
+		NewMetricSample(1, map[string]float64{"latency": 1, "throughput": 2}),
+		NewMetricSample(2, map[string]float64{"latency": 1}),
+		NewMetricSample(3, map[string]float64{"latency": 1, "throughput": 2}),
+	}
+	counts := MetricSampleCount(required, samples)
+	if counts["latency"] != 3 {
+		t.Fatalf("latency 应为 3，实际 %d", counts["latency"])
+	}
+	if counts["throughput"] != 2 {
+		t.Fatalf("throughput 应为 2，实际 %d（按总样本数会误报 3）", counts["throughput"])
+	}
+}
+
+// TestMetricSampleCountIgnoresNaN 验证 NaN 不计入有效样本。
+func TestMetricSampleCountIgnoresNaN(t *testing.T) {
+	required := []string{"latency"}
+	samples := []MetricSample{
+		NewMetricSample(1, map[string]float64{"latency": 1}),
+		NewMetricSample(2, map[string]float64{"latency": nan()}),
+	}
+	if got := MetricSampleCount(required, samples)["latency"]; got != 1 {
+		t.Fatalf("NaN 应不计入有效样本，实际计数 %d", got)
+	}
+}
+
+// TestSampleMetricGapString 验证文本稳定（落库对账用）。
+func TestSampleMetricGapString(t *testing.T) {
+	g := SampleMetricGap{Round: 2, Missing: []string{"a", "b"}}
+	if got := g.String(); got != "第 2 轮缺 a,b" {
+		t.Fatalf("文本不稳定: %q", got)
+	}
+}

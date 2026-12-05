@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 )
 
 // 本文件实现 ④-5b 的**工作负载快照与样本容器**。
@@ -211,6 +212,70 @@ func MissingMetrics(required []string, values map[string]float64) []string {
 	}
 	sort.Strings(missing)
 	return missing
+}
+
+// SampleMetricGaps 返回每一轮的缺失指标（按轮次顺序）。
+//
+// 与 MissingMetrics 的区别（codex 评审指出的真实缺陷）：
+//
+//	MissingMetrics(required, values)  只检查**一组**取值
+//	SampleMetricGaps(required, samples) 检查**每一轮**
+//
+// 只检查第 1 轮时，「第 1 轮完整、第 2 轮缺 throughput」会照样通过 ——
+// 而统计层随后会把缺指标的样本混进计算，报告显示
+// 「throughput 的中位数」实际只来自部分轮次。
+func SampleMetricGaps(required []string, samples []MetricSample) []SampleMetricGap {
+	var out []SampleMetricGap
+	for _, s := range samples {
+		if s.Unusable {
+			continue
+		}
+		missing := MissingMetrics(required, s.Values)
+		if len(missing) > 0 {
+			out = append(out, SampleMetricGap{Round: s.Round, Missing: missing})
+		}
+	}
+	return out
+}
+
+// SampleMetricGap 是某一轮的缺失指标。
+type SampleMetricGap struct {
+	// Round 是轮次。
+	Round int
+	// Missing 是该轮缺失的指标（有序）。
+	Missing []string
+}
+
+// String 便于生成稳定的错误文本（落库对账用）。
+func (g SampleMetricGap) String() string {
+	return fmt.Sprintf("第 %d 轮缺 %s", g.Round, strings.Join(g.Missing, ","))
+}
+
+// MetricSampleCount 返回每个**必需指标**各自的有效样本数。
+//
+// 为什么需要按指标分别计数：
+//
+//	「有 3 个样本」不等于「每个指标都有 3 个样本」。
+//	第 2 轮缺 throughput 时，latency 有 3 个样本、throughput 只有 2 个。
+//	按「样本数」判断完整性会把后者当成合格的 3 样本 ——
+//	而 2 个样本做显著性检验本身就低于最低要求。
+func MetricSampleCount(required []string, samples []MetricSample) map[string]int {
+	counts := make(map[string]int, len(required))
+	for _, name := range required {
+		counts[name] = 0
+	}
+	for _, s := range samples {
+		if s.Unusable {
+			continue
+		}
+		for _, name := range required {
+			v, ok := s.Values[name]
+			if ok && !math.IsNaN(v) && !math.IsInf(v, 0) {
+				counts[name]++
+			}
+		}
+	}
+	return counts
 }
 
 // CompleteMetricSet 判断指标集合是否完整（便捷封装）。

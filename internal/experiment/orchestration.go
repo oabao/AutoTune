@@ -1,8 +1,10 @@
 package experiment
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // 本文件实现 ④ 的**统一编排契约**：23 节点的标识、执行上下文与状态。
@@ -161,7 +163,26 @@ type AttemptContext struct {
 
 	// 是否已清理（幂等）
 	cleaned bool
+
+	// ctx 是本次尝试的上下文（用于取消检查与清理超时）。
+	//
+	// 可为 nil（旧调用方），此时视为「永不取消」。
+	ctx context.Context
+	// cleanupTimeout 是单个清理动作的超时上限。
+	//
+	// 为什么必须有上限（codex 评审）：清理闭包若用无限期的
+	// context.Background()，Stop/rollback 卡住时 RunPipeline
+	// 会永久阻塞 —— 表现为「实验卡死」，且没有任何超时错误。
+	//
+	// 0 表示用 DefaultCleanupTimeout。
+	cleanupTimeout time.Duration
 }
+
+// DefaultCleanupTimeout 是单个清理动作的默认超时。
+//
+// 取 30s：停止进程 + 恢复配置通常远低于此；超时意味着
+// 「清理本身出问题了」，此时继续等只是让整个实验卡住。
+const DefaultCleanupTimeout = 30 * time.Second
 
 // NodeResult 是单个节点的执行结果。
 type NodeResult struct {
@@ -224,6 +245,63 @@ func NewAttemptContext(experimentID, candidateID, logicalID string, retryNo int)
 		ctx.states[c] = NodePending
 	}
 	return ctx, nil
+}
+
+// WithContext 绑定上下文，供编排器做取消检查。
+//
+// 为什么不在 NewAttemptContext 里要求传 ctx：
+// 既有调用方（测试、恢复流程）已有自己的上下文语义，
+// 强制传入会波及无关代码。绑定是可选增强。
+func (c *AttemptContext) WithContext(ctx context.Context) *AttemptContext {
+	if c == nil {
+		return c
+	}
+	c.ctx = ctx
+	return c
+}
+
+// Canceled 报告上下文是否已取消。
+//
+// 未绑定上下文时返回 false（视为永不取消）——
+// 这与「绑定了一个未取消的 context」在行为上一致，
+// 不会让旧调用方突然全部被取消。
+func (c *AttemptContext) Canceled() bool {
+	if c == nil || c.ctx == nil {
+		return false
+	}
+	return c.ctx.Err() != nil
+}
+
+// CleanupContext 返回一个**独立于业务上下文**、但有超时的清理上下文。
+//
+// 独立于业务上下文：请求 ctx 可能已经超时/取消，而清理不能
+// 因为业务取消而被跳过 —— 那会让资源永久残留。
+//
+// 有超时：无限期等待会让清理卡死拖住整个实验。
+//
+// 调用方必须调用返回的 cancel。
+func (c *AttemptContext) CleanupContext() (context.Context, context.CancelFunc) {
+	timeout := DefaultCleanupTimeout
+	if c != nil && c.cleanupTimeout > 0 {
+		timeout = c.cleanupTimeout
+	}
+	return context.WithTimeout(context.Background(), timeout)
+}
+
+// SetCleanupTimeout 设置清理超时（供测试压缩等待时间）。
+func (c *AttemptContext) SetCleanupTimeout(d time.Duration) {
+	if c == nil {
+		return
+	}
+	c.cleanupTimeout = d
+}
+
+// Context 返回绑定的上下文（可能为 nil）。
+func (c *AttemptContext) Context() context.Context {
+	if c == nil {
+		return nil
+	}
+	return c.ctx
 }
 
 // RegisterCleanup 注册清理动作。

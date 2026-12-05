@@ -216,8 +216,13 @@ func TestCollectMetricsRejectsIncompleteMetrics(t *testing.T) {
 		RequiredMetrics: []string{"latency", "throughput"},
 	})
 	in := &StageOutput{
-		Warmup:  &WarmupOutput{},
-		Samples: []experiment.MetricSample{experiment.NewMetricSample(1, map[string]float64{"latency": 1})},
+		Warmup: &WarmupOutput{},
+		// 3 轮都缺 throughput
+		Samples: []experiment.MetricSample{
+			experiment.NewMetricSample(1, map[string]float64{"latency": 1}),
+			experiment.NewMetricSample(2, map[string]float64{"latency": 1}),
+			experiment.NewMetricSample(3, map[string]float64{"latency": 1}),
+		},
 	}
 	_, st, code, reason := h(in, experiment.NodeCollectMetrics)
 	if st != experiment.NodeFailed || code != "INCOMPLETE_METRICS" {
@@ -307,8 +312,12 @@ func TestStageHandlerEndToEndThroughPipeline(t *testing.T) {
 		Rounds:         3,
 		RequiredMetrics: []string{"latency"},
 		WarmupInput:    WarmupInput{Policy: WarmupPolicyWarnAndContinue},
+		// 3 轮完整样本（MinRepeats 下限）；只给 1 轮会被
+		// INSUFFICIENT_SAMPLES 拦下 —— 那是正确行为，不是为测试放水
 		Samples: []experiment.MetricSample{
 			experiment.NewMetricSample(1, map[string]float64{"latency": 1}),
+			experiment.NewMetricSample(2, map[string]float64{"latency": 1}),
+			experiment.NewMetricSample(3, map[string]float64{"latency": 1}),
 		},
 	}
 
@@ -442,5 +451,191 @@ func TestNeverStartedNeverCallsStop(t *testing.T) {
 	_, stop, _ := a.calls()
 	if stop != 0 {
 		t.Fatalf("从未启动却调了 Stop（可能停掉别人的进程）: %d", stop)
+	}
+}
+
+// ============================================================
+// 11. 按指标的最低样本数（codex 评审）
+// ============================================================
+
+// TestCollectMetricsRejectsMetricBelowMinSamples 验证某指标样本数不足时
+// 明确报 INSUFFICIENT_SAMPLES 而不是 INCONCLUSIVE。
+//
+// 两者的处置不同：前者是「这个指标的结论不成立，要补采样」，
+// 后者是「证据不足，可能补采样也可能放弃」。混在一起会让
+// 上层无法决定该做什么。
+func TestCollectMetricsRejectsMetricBelowMinSamples(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+		RequiredMetrics: []string{"latency", "throughput"},
+	})
+	// 3 轮，但只有 2 轮有 throughput
+	in := &StageOutput{
+		Warmup: &WarmupOutput{},
+		Samples: []experiment.MetricSample{
+			experiment.NewMetricSample(1, map[string]float64{"latency": 1, "throughput": 2}),
+			experiment.NewMetricSample(2, map[string]float64{"latency": 1, "throughput": 2}),
+			experiment.NewMetricSample(3, map[string]float64{"latency": 1, "throughput": nan()}),
+		},
+	}
+	_, st, code, reason := h(in, experiment.NodeCollectMetrics)
+	if st != experiment.NodeFailed {
+		t.Fatalf("应失败，实际 %s", st)
+	}
+	// 缺指标（第 3 轮 NaN 算缺失）优先报 → INCOMPLETE_METRICS 或
+	// INSUFFICIENT_SAMPLES 都是正确的；关键是必须失败并说明
+	if code != "INCOMPLETE_METRICS" && code != "INSUFFICIENT_SAMPLES" {
+		t.Fatalf("错误码应为 INCOMPLETE_METRICS 或 INSUFFICIENT_SAMPLES，实际 %q", code)
+	}
+	if !strings.Contains(reason, "throughput") {
+		t.Fatalf("原因应指出 throughput: %q", reason)
+	}
+}
+
+// TestCollectMetricsRejectsPartialRounds 验证「第 1 轮完整、第 2 轮缺」
+// 必须被拒（这是 codex 指出的具体缺陷场景）。
+func TestCollectMetricsRejectsPartialRounds(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+		RequiredMetrics: []string{"latency", "throughput"},
+	})
+	in := &StageOutput{
+		Warmup: &WarmupOutput{},
+		Samples: []experiment.MetricSample{
+			experiment.NewMetricSample(1, map[string]float64{"latency": 1, "throughput": 2}),
+			experiment.NewMetricSample(2, map[string]float64{"latency": 1}), // 缺
+			experiment.NewMetricSample(3, map[string]float64{"latency": 1, "throughput": 2}),
+		},
+	}
+	_, st, code, reason := h(in, experiment.NodeCollectMetrics)
+	if st != experiment.NodeFailed || code != "INCOMPLETE_METRICS" {
+		t.Fatalf("第 2 轮缺指标应 FAILED/INCOMPLETE_METRICS，实际 %s/%s（只看第 1 轮会漏掉）", st, code)
+	}
+	if !strings.Contains(reason, "第 2 轮") {
+		t.Fatalf("原因应指出第 2 轮: %q", reason)
+	}
+}
+
+// TestCleanupContextHasTimeout 验证清理上下文有超时上限。
+//
+// 没有上限时，Stop/rollback 卡住会让整个实验永久阻塞 ——
+// 表现为「实验卡死」，且没有任何超时错误可查。
+func TestCleanupContextHasTimeout(t *testing.T) {
+	ctx, _ := experiment.NewAttemptContext("e1", "c1", "c1", 0)
+	c2, cancel := ctx.CleanupContext()
+	defer cancel()
+
+	if _, ok := c2.Deadline(); !ok {
+		t.Fatal("清理上下文没有 deadline（卡住的 Stop 会让实验永久阻塞）")
+	}
+}
+
+// TestCleanupContextIndependentOfBusinessCtx 验证清理上下文不由业务取消。
+//
+// 请求 ctx 被取消时，清理**不能**跟着取消 ——
+// 否则「用户点了取消」等于「资源永久残留」。
+func TestCleanupContextIndependentOfBusinessCtx(t *testing.T) {
+	biz, bizCancel := context.WithCancel(context.Background())
+	bizCancel() // 业务已取消
+
+	base, _ := experiment.NewAttemptContext("e1", "c1", "c1", 0)
+	ctx := base.WithContext(biz)
+	if !ctx.Canceled() {
+		t.Fatal("绑定后应读到已取消")
+	}
+	c2, cancel := ctx.CleanupContext()
+	defer cancel()
+	if c2.Err() != nil {
+		t.Fatal("清理上下文跟着业务取消（用户点取消 = 资源永久残留）")
+	}
+}
+
+// TestCollectMetricsRejectsSparseMetric 验证「所有轮次都有该指标，
+// 但部分值无效导致有效样本不足」时明确报 INSUFFICIENT_SAMPLES。
+//
+// 与 TestCollectMetricsRejectsPartialRounds 的区别：
+//
+//	前者：第 2 轮**没有** throughput 这个键 → INCOMPLETE_METRICS
+//	这条：每轮都有 throughput，但两轮是 NaN → INSUFFICIENT_SAMPLES
+//
+// 两条必须分开测：NaN 虽然也算「缺失」，但如果实现里
+// 「先查缺失、缺失就返回」的逻辑挡住了，就永远走不到
+// 「样本数不足」那条分支 —— 而「有键但值无效」正是
+// 采集端最常见的错误形态（返回 0/NaN 而不是不返回）。
+func TestCollectMetricsRejectsSparseMetric(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+		RequiredMetrics: []string{"latency"},
+	})
+	in := &StageOutput{
+		Warmup: &WarmupOutput{},
+		Samples: []experiment.MetricSample{
+			experiment.NewMetricSample(1, map[string]float64{"latency": 1}),
+			// 这个指标「有」，但样本被标记不可用（模拟采集端给了无效值）
+			{Round: 2, Values: map[string]float64{"latency": 2}, Unusable: true},
+			{Round: 3, Values: map[string]float64{"latency": 3}, Unusable: true},
+		},
+	}
+	_, st, code, reason := h(in, experiment.NodeCollectMetrics)
+	if st != experiment.NodeFailed || code != "INSUFFICIENT_SAMPLES" {
+		t.Fatalf("有效样本不足应 FAILED/INSUFFICIENT_SAMPLES，实际 %s/%s（%s）", st, code, reason)
+	}
+	if !strings.Contains(reason, "latency") {
+		t.Fatalf("原因应指出指标名: %q", reason)
+	}
+}
+
+// ============================================================
+// 12. 取消检查
+// ============================================================
+
+// TestPipelineStopsOnCanceledContext 验证上下文取消后停止编排。
+//
+// 不检查取消的后果：一次已被放弃的实验继续把 23 个节点跑完。
+// 它跑出的数字既不能入缓存也不能比较，纯属浪费预算与机器时间 ——
+// 而报告里它看起来是一次「正常完成」的实验。
+func TestPipelineStopsOnCanceledContext(t *testing.T) {
+	ctx0, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	actx, _ := experiment.NewAttemptContext("e1", "c1", "c1", 0)
+	actx.WithContext(ctx0)
+
+	var ran []experiment.NodeCode
+	handler := func(_ any, code experiment.NodeCode) (any, experiment.NodeStatus, string, string) {
+		ran = append(ran, code)
+		return nil, experiment.NodePassed, "", ""
+	}
+
+	err := experiment.RunPipeline(actx, nil, handler)
+	if err == nil {
+		t.Fatal("已取消的上下文仍跑完了流水线")
+	}
+	if len(ran) != 0 {
+		t.Fatalf("已取消不该执行任何节点，实际执行了 %d 个", len(ran))
+	}
+	if !strings.Contains(err.Error(), "取消") {
+		t.Fatalf("错误应说明是取消: %v", err)
+	}
+}
+
+// TestPipelineStopsMidwayOnCancel 验证执行中途被取消也停住。
+func TestPipelineStopsMidwayOnCancel(t *testing.T) {
+	ctx0, cancel := context.WithCancel(context.Background())
+	actx, _ := experiment.NewAttemptContext("e1", "c1", "c1", 0)
+	actx.WithContext(ctx0)
+
+	count := 0
+	handler := func(_ any, code experiment.NodeCode) (any, experiment.NodeStatus, string, string) {
+		count++
+		if count == 3 {
+			cancel() // 第 3 个节点执行后取消
+		}
+		return nil, experiment.NodePassed, "", ""
+	}
+
+	_ = experiment.RunPipeline(actx, nil, handler)
+	if count > 4 {
+		t.Fatalf("取消后仍继续执行（跑了 %d 个节点）", count)
 	}
 }

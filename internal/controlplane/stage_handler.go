@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/experiment"
@@ -39,6 +40,13 @@ type CleanupRegistrar func(fn experiment.CleanupFunc)
 type StageDeps struct {
 	// RegisterCleanup 把清理动作注册到编排上下文（必填）。
 	RegisterCleanup CleanupRegistrar
+	// CleanupContext 提供有超时的清理上下文（可选）。
+	//
+	// 不提供时用 DefaultCleanupTimeout 的无限期-但有上限的
+	// context.Background()+Timeout —— 关键是**有上限**：
+	// 用纯 context.Background() 时 Stop/rollback 卡住会让
+	// 整个实验永久阻塞（codex 评审）。
+	CleanupContext func() (context.Context, context.CancelFunc)
 
 	// Materialize 的输入（③-2，节点 5）
 	MaterializeInput MaterializeInput
@@ -98,6 +106,12 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 	reg := deps.RegisterCleanup
 	if reg == nil {
 		reg = func(experiment.CleanupFunc) {}
+	}
+	cleanupCtx := deps.CleanupContext
+	if cleanupCtx == nil {
+		cleanupCtx = func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), experiment.DefaultCleanupTimeout)
+		}
 	}
 
 	return func(input any, code experiment.NodeCode) (any, experiment.NodeStatus, string, string) {
@@ -167,7 +181,9 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			// 注册回滚：节点 20 的清理会执行它
 			r := applier
 			reg(func(any) error {
-				rep := ApplyRunRollback(context.Background(), r, deps.RuntimeConfig)
+				ctx2, cancel := cleanupCtx()
+				defer cancel()
+				rep := ApplyRunRollback(ctx2, r, deps.RuntimeConfig)
 				if !rep.Succeeded {
 					return fmt.Errorf("回滚未成功：%s", rep.Reason)
 				}
@@ -190,7 +206,9 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			if run != nil {
 				r := run
 				reg(func(any) error {
-					return r.Cleanup(context.Background())
+					ctx2, cancel := cleanupCtx()
+					defer cancel()
+					return r.Cleanup(ctx2)
 				})
 			}
 			if err != nil {
@@ -261,10 +279,26 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 				return carried, experiment.NodeFailed, "ALL_SAMPLES_UNUSABLE",
 					"所有样本都被标记为不可用"
 			}
-			missing := experiment.MissingMetrics(deps.RequiredMetrics, usable[0].Values)
-			if len(missing) > 0 {
+			// 逐轮检查，不只看第 1 轮（codex 评审指出的真实缺陷：
+			// 「第 1 轮完整、第 2 轮缺 throughput」会照样通过，
+			// 而统计层随后会把缺指标的样本混进计算）。
+			if gaps := experiment.SampleMetricGaps(deps.RequiredMetrics, usable); len(gaps) > 0 {
+				msgs := make([]string, 0, len(gaps))
+				for _, g := range gaps {
+					msgs = append(msgs, g.String())
+				}
 				return carried, experiment.NodeFailed, "INCOMPLETE_METRICS",
-					fmt.Sprintf("缺指标 %v：无法与其它候选对比", missing)
+					fmt.Sprintf("样本指标不完整（%s）：无法与其它候选对比", strings.Join(msgs, "；"))
+			}
+			// 按指标分别计数：某指标的有效样本数低于最低要求时，
+			// 那个指标的统计结论不成立 —— 即使总样本数够。
+			counts := experiment.MetricSampleCount(deps.RequiredMetrics, usable)
+			for _, name := range deps.RequiredMetrics {
+				if counts[name] < experiment.MinRepeats {
+					return carried, experiment.NodeFailed, "INSUFFICIENT_SAMPLES",
+						fmt.Sprintf("指标 %s 只有 %d 个有效样本（最低 %d）：该指标的统计结论不成立",
+							name, counts[name], experiment.MinRepeats)
+				}
 			}
 			// 预热降级时统一标记，让下游能分层或告警
 			if carried.Warmup.Degraded {
