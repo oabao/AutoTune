@@ -12,7 +12,10 @@ import (
 	"sync"
 	"time"
 
+	"log"
+
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/model"
 )
 
 var (
@@ -31,15 +34,38 @@ type Dispatcher struct {
 	jobs            map[string]*Job
 	queue           []string // FIFO 队列，存 JobID
 	dispatchTimeout time.Duration
+	// persist 是执行事实的落库出口（可为 nil：纯内存态）。
+	//
+	// 从 Manager 的 repo 推导而不是新增构造参数：
+	// 两者指向同一个库，分成两个参数只会让调用方有机会漏配一个。
+	persist JobPersister
+}
+
+// JobPersister 是执行事实的落库能力（只声明用到的一步）。
+//
+// 用最小接口而不是 *store.Repository：Dispatcher 只用到
+// SaveExecutionJob 一个方法，依赖全量 Repository 会让
+// 测试必须准备整套仓储。
+type JobPersister interface {
+	SaveExecutionJob(rec *model.ExecutionJob) error
 }
 
 // NewDispatcher 创建 Dispatcher。
+//
+// 若 Manager 带库（NewManager(ttl, repo)），Dispatcher 自动获得
+// 执行事实落库能力（backlog N17）。纯内存态（未传 repo）时
+// persist 为 nil，行为与之前一致 —— 但那时**回滚事实只在内存**，
+// 只适用于测试。
 func NewDispatcher(mgr *Manager) *Dispatcher {
-	return &Dispatcher{
+	d := &Dispatcher{
 		mgr:             mgr,
 		jobs:            make(map[string]*Job),
 		dispatchTimeout: DefaultDispatchTimeout,
 	}
+	if mgr != nil && mgr.repo != nil {
+		d.persist = mgr.repo
+	}
+	return d
 }
 
 // enqueueLocked 在持有 d.mu 的前提下入队一个 JobSpec（JobID 留空则生成）。
@@ -170,6 +196,38 @@ func (d *Dispatcher) Complete(rep ResultReport) (ResultAck, error) {
 		job.Status = JobFailed
 		if job.Err == "" {
 			job.Err = "回滚失败，环境可能仍是候选状态（需隔离该适配器实例）：" + rollbackReason(rep.Rollback)
+		}
+	}
+
+	// 落库（backlog N17）。
+	//
+	// 只写内存是不够的：进程重启后回滚失败事实全部丢失，
+	// 而「隔离 Worker/Adapter 实例」的决定依据正是它。事实丢了，
+	// 隔离就不会发生，同一个脏实例会被反复使用 —— 后续实验
+	// 在脏环境上跑出的数字**看起来完全正常**。
+	//
+	// 落库失败**不改变 Job 终态**：内存判定已经完成，且回滚事实
+	// 已通过 Complete 的返回值告知调用方。把它升级成错误会让
+	// 「库暂时不可用」变成「实验被判失败」，那是把存储故障
+	// 记账到候选头上。只记日志，由 ListJobsRequiringIsolation
+	// 的调用方在下次能连库时补查。
+	if d.persist != nil {
+		rec := &model.ExecutionJob{
+			JobID:        job.Spec.JobID,
+			ExperimentID: job.Spec.ExperimentID,
+			CandidateID:  job.Spec.CandidateID,
+			TaskID:       job.Spec.TaskID,
+			Status:       string(job.Status),
+			Err:          job.Err,
+		}
+		rec.ApplyRollback(model.RollbackStatusInput{
+			Attempted: rep.Rollback.Attempted,
+			Succeeded: rep.Rollback.Succeeded,
+			ErrText:   rollbackReason(rep.Rollback),
+		})
+		if perr := d.persist.SaveExecutionJob(rec); perr != nil {
+			log.Printf("worker: 执行事实落库失败 job=%s（回滚事实仅存内存，进程重启会丢）: %v",
+				job.Spec.JobID, perr)
 		}
 	}
 
