@@ -368,7 +368,18 @@ const (
 func (p CapabilityProfile) SkipStep(s Step) bool {
 	switch s {
 	case StepBuild:
-		return p.EffectiveBuild() == BuildModeNone
+		// 只有 SOURCE 才真正需要「构建」这个动作。
+		//
+		// NONE  → 无构建产物，跳过
+		// ARTIFACT → 直接取预构建制品，不执行构建，同样跳过
+		// SOURCE → 必须构建，不跳过
+		//
+		// 为什么 ARTIFACT 也算跳过：核心流程的「构建/制品准备」节点
+		// 语义是「执行构建动作」。ARTIFACT 模式取制品是「获取」不是「构建」，
+		// 而获取动作在准备阶段已经完成。若这里不跳过，编排会去调用
+		// 一个 ARTIFACT Adapter 并未实现的 Build 方法 —— 见 capability_matrix.go
+		// 的矩阵：ARTIFACT 不要求实现 build 相关接口。
+		return p.EffectiveBuild() != BuildModeSource
 	case StepWorkload:
 		return p.EffectiveWorkload() == WorkloadModeNone
 	case StepCorrectness:
