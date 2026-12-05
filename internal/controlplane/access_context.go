@@ -211,6 +211,13 @@ type AccessContext struct {
 	// 声明是「我说我能做什么」，发现是「这次实际查到了什么」。
 	// 合并成一个字段就再也无法回答「声明与实际是否一致」。
 	Discovery *DiscoveryResult `json:"discovery,omitempty"`
+
+	// Validation 是节点 12-20 的验证结果。
+	//
+	// 与 Discovery 分开：发现是「查到了什么能力」，
+	// 验证是「这些能力真的能跑通吗」。
+	// 合并会让节点 21 的 Hash 校验分不清「声明」「发现」「验证」三层信息。
+	Validation *ValidationState `json:"validation,omitempty"`
 }
 
 // AccessNodeInput 是传给执行器的入参。

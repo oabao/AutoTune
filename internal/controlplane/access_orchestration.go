@@ -276,6 +276,14 @@ func (r *accessRun) applyOutputLocked(output interface{}) {
 			d := r.ensureDiscoveryLocked()
 			d.Build = v.Build
 		}
+	case ValidationOutput:
+		// FAILED 的结果不写回：执行中断时证据是半截的，
+		// 当可用产物会让下游拿到不完整的制品继续走。
+		r.applyValidationOutputLocked(v)
+	case *ValidationOutput:
+		if v != nil {
+			r.applyValidationOutputLocked(*v)
+		}
 	case DiscoverTestsOutput:
 		d := r.ensureDiscoveryLocked()
 		d.Tests = v.Tests
