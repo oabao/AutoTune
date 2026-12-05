@@ -559,6 +559,16 @@ func main() {
 
 	public := r.Group("/api/v1")
 
+	// ①-A 接入流程的 24 节点计划（只读，不含状态，无需认证）。
+	//
+	// 为什么放公开组：
+	//   - 内容是静态元数据（节点名、分组、是否可选），不含任何用户数据
+	//   - 前端在登录页之前就要能展示「接入需要哪几步」
+	//   - 编排骨架若不接任何出口就是死代码（Go 链接器会裁掉）
+	public.GET("/access/plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildAccessPlanResponse())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
