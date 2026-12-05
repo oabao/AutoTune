@@ -221,6 +221,12 @@ type EvolutionRun struct {
 	// 若每层都能直接改总账本，「这组花了多少」这个问题就永远答不上来。
 	TaskBudget *BudgetPool `json:"-"`
 
+	// groupLog 是已应用的组级决策记录（幂等簿记）。
+	//
+	// 不导出到 JSON：它是内部记账，不属于对外状态。
+	// 放结构里会让快照带上一个没人关心的 map，且容易被误改。
+	groupLog *groupApplicationLog
+
 	// Version 是乐观锁版本号，防两个调度器同时推进。
 	Version   int64     `json:"version"`
 	CreatedAt time.Time `json:"created_at"`

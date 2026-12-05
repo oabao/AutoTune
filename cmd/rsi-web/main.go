@@ -586,6 +586,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildEvolutionBudgetPlan())
 	})
 
+	// ①-B ↔ ② 的组级协议（只读）。
+	public.GET("/evolution/group-protocol", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildGroupDecisionProtocol())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
