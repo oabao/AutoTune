@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -264,5 +265,45 @@ func TestPersistUnknownOutcomeWritesWhenNoRecord(t *testing.T) {
 	}
 	if rec.WorkerID != "w1" {
 		t.Fatalf("WorkerID = %q，隔离按实例而非按 Job，必须记下来", rec.WorkerID)
+	}
+}
+
+// TestCompleteRollbackFailureQuarantinesWorker 是 codex 评审抓到的真实缺陷
+// （PR #106 遗留）：**正常回传路径落库时没写 WorkerID**。
+//
+// 后果：回滚失败、结果也成功回传了 —— 这是**最常见**的失败形态，
+// 但它落库的记录没有 WorkerID，于是 Claim 的隔离门禁
+// 匹配不到任何 worker，隔离**实际失效**。
+//
+// 而我在同一次 PR 里刚给 persistUnknownOutcomeLocked 补过 WorkerID
+// —— 修了一条路径却漏了另一条，正是「旧调用点未全部迁移」的经典形态。
+func TestCompleteRollbackFailureQuarantinesWorker(t *testing.T) {
+	_, mgr := newRepoWithWorker(t, "w1")
+	d := NewDispatcher(mgr)
+
+	if _, err := d.Enqueue(JobSpec{ExperimentID: "exp-1", TaskID: "t1", AdapterID: "go-adapter"}); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	spec, lease, ok, _ := d.Claim("w1")
+	if !ok {
+		t.Fatal("Claim 失败")
+	}
+
+	// 正常回传：回滚失败
+	if _, err := d.Complete(ResultReport{
+		JobID:    spec.JobID,
+		WorkerID: "w1",
+		LeaseID:  lease.LeaseID,
+		Rollback: RollbackStatus{Attempted: true, Succeeded: false, Err: errors.New("磁盘只读")},
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	// 该 worker 必须被隔离门禁挡住
+	if _, err := d.Enqueue(JobSpec{ExperimentID: "exp-2", TaskID: "t2", AdapterID: "go-adapter"}); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	if _, _, got, _ := d.Claim("w1"); got {
+		t.Fatal("回滚失败后该 worker 仍能领活：隔离门禁在正常回传路径上失效")
 	}
 }

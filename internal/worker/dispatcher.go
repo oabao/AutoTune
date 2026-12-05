@@ -237,8 +237,16 @@ func (d *Dispatcher) Complete(rep ResultReport) (ResultAck, error) {
 			ExperimentID: job.Spec.ExperimentID,
 			CandidateID:  job.Spec.CandidateID,
 			TaskID:       job.Spec.TaskID,
-			Status:       string(job.Status),
-			Err:          job.Err,
+			// WorkerID 必须写：隔离门禁（Claim → isQuarantined）
+			// 按**实例**匹配，没有这一列就匹配不到任何人。
+			//
+			// 这里曾经漏写（PR #106 只给 persistUnknownOutcomeLocked
+			// 补了 WorkerID，漏了这条正常回传路径）。而这条路径
+			// 才是「回滚失败」最常见的情形 —— 结果是隔离门禁
+			// 在最需要它的时候失效。
+			WorkerID: rep.WorkerID,
+			Status:   string(job.Status),
+			Err:      job.Err,
 		}
 		rec.ApplyRollback(model.RollbackStatusInput{
 			Attempted: rep.Rollback.Attempted,
