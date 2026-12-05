@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 本文件是 ①-A 节点 20（验证回滚、恢复和清理）的规格测试。
@@ -293,7 +294,15 @@ func StateHash(t *testing.T, dir string) string {
 func runToNode19(t *testing.T, r *accessRun) {
 	t.Helper()
 	runToNode18(t, r)
-	if _, err := r.Step(AccessNodeCheckDepCapacity, &CheckDepCapacityInput{}); err != nil {
+	if _, err := r.Step(AccessNodeCheckDepCapacity, &CheckDepCapacityInput{
+		// 必须给实际工作点：冻结契约要求有固定负载，
+		// 空工作点（InputRate=0）会被判为不稳定
+		WorkPoint: WorkPoint{
+			InputRate: 1000, AcceptedRate: 1000, ProducedRate: 1000,
+			Duration: 30 * time.Second,
+		},
+		Tolerance: 0.05,
+	}); err != nil {
 		t.Fatalf("节点 19 执行失败：%v", err)
 	}
 }
