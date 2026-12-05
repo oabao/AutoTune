@@ -110,8 +110,17 @@ type DeployRun struct {
 
 	mu       sync.Mutex
 	started  bool
+	// cleaning 表示正在清理中（并发调用者需等待）。
+	//
+	// 只有 cleaned 一个标志时，第一次调用在 Stop **之前**就置
+	// cleaned=true —— 此时第二个并发调用会直接返回旧结果（nil），
+	// 即使第一次 Stop 尚未完成或最终失败。
+	// 这是「并发调用者拿不到最终清理结果」的真实缺口（codex 评审指出）。
+	cleaning bool
 	cleaned  bool
 	cleanErr error
+	// cleanDone 用于让并发调用者等待首次清理完成。
+	cleanDone chan struct{}
 }
 
 // adepAdapterAny 是内部用的宽类型（接受任何实现了 Deployer 的值）。
@@ -128,40 +137,65 @@ func NewDeployRun(a any, req DeployRequest) *DeployRun {
 // 第二次对一个已停止的进程调 Stop，可能报错（掩盖真实结果），
 // 也可能停掉复用了同一 PID 的新进程。
 func (r *DeployRun) Cleanup(ctx context.Context) error {
-	r.mu.Lock()
-	if r.cleaned {
-		err := r.cleanErr
+	for {
+		r.mu.Lock()
+		if r.cleaned {
+			err := r.cleanErr
+			r.mu.Unlock()
+			return err
+		}
+		if !r.started {
+			// 进程从未启动 ⇒ 无需停止
+			r.cleaned = true
+			r.mu.Unlock()
+			return nil
+		}
+		if r.cleaning {
+			// 另一个调用者正在清理：等它结束再取结果。
+			// 直接返回旧值会让并发调用者拿到「还没清理完」的成功。
+			done := r.cleanDone
+			r.mu.Unlock()
+			<-done
+			continue
+		}
+		// 由本次调用负责清理
+		r.cleaning = true
+		r.cleanDone = make(chan struct{})
+		done := r.cleanDone
 		r.mu.Unlock()
-		return err
-	}
-	if !r.started {
-		// 进程从未启动 ⇒ 无需停止
-		r.cleaned = true
-		r.mu.Unlock()
-		return nil
-	}
-	r.cleaned = true
-	d, ok := r.adapter.(Deployer)
-	r.mu.Unlock()
 
-	if !ok {
+		d, ok := r.adapter.(Deployer)
+		var err error
+		if ok {
+			err = d.Stop(ctx)
+		}
+
+		r.mu.Lock()
+		r.cleanErr = err
+		r.cleaned = true
+		r.cleaning = false
+		close(done)
+		r.mu.Unlock()
+
+		if err != nil {
+			return fmt.Errorf("停止进程失败: %w", err)
+		}
 		return nil
 	}
-	err := d.Stop(ctx)
-	r.mu.Lock()
-	r.cleanErr = err
-	r.mu.Unlock()
-	if err != nil {
-		return fmt.Errorf("停止进程失败: %w", err)
-	}
-	return nil
 }
 
 // DeployAndWait 部署并等待就绪。
 //
 // 返回的 DeployOutput 在失败时也非零（带 CleanupFailed / CleanupReason），
 // 让调用方能同时看到「为什么失败」与「清理是否也失败」。
-func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput, error) {
+// DeployAndWait 部署并等待就绪。
+//
+// **返回 DeployRun 句柄** —— 调用方必须用它清理。
+//
+// 历史缺口（codex 评审指出）：初版把 DeployRun 藏在局部变量里，
+// 成功返回时调用方拿不到它 ⇒ 无法 Cleanup ⇒ 长驻进程一直跑着。
+// 现在句柄随结果一起返回，编排器的 defer 才能清理。
+func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput, *DeployRun, error) {
 	out := DeployOutput{}
 
 	// ① NONE 不部署
@@ -171,12 +205,12 @@ func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput,
 	if req.Lifecycle == adapter.LifecycleModeNone {
 		out.Skipped = true
 		out.SkippedReadiness = true
-		return out, nil
+		return out, nil, nil
 	}
 
 	d, ok := a.(Deployer)
 	if !ok {
-		return out, &DeployError{
+		return out, nil, &DeployError{
 			Phase: "START",
 			Failure: DispatchFailure{
 				Status: experiment.ExperimentInfrastructureInvalid,
@@ -195,7 +229,7 @@ func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput,
 		// 启动都没成功 ⇒ 进程不存在 ⇒ 不调 Stop
 		// （调了要么报错掩盖真实原因，要么停掉不属于本次实验的进程）
 		failure := classifyDeployError(startErr, "START")
-		return out, &DeployError{Phase: "START", Failure: failure, Err: startErr}
+		return out, nil, &DeployError{Phase: "START", Failure: failure, Err: startErr}
 	}
 	run.mu.Lock()
 	run.started = true
@@ -206,7 +240,9 @@ func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput,
 		// ONE_SHOT 跑完就退出，健康检查永远拿不到「就绪」——
 		// 等下去会把一个正常执行的批处理判成启动失败。
 		out.SkippedReadiness = true
-		return out, nil
+		// ONE_SHOT 也返回句柄：程序虽会自行退出，
+		// 但万一卡住仍需 Stop —— 句柄是唯一的清理入口。
+		return out, run, nil
 	}
 
 	pollInterval := req.ReadinessPollInterval
@@ -228,7 +264,7 @@ func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput,
 			if cleanupErr != nil {
 				out.CleanupReason = cleanupErr.Error()
 			}
-			return out, &DeployError{
+			return out, run, &DeployError{
 				Phase: "CANCEL",
 				Failure: DispatchFailure{
 					Status: experiment.ExperimentCancelled,
@@ -242,7 +278,7 @@ func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput,
 		out.ReadinessPolls++
 		if err := d.HealthCheck(ctx); err == nil {
 			out.Ready = true
-			return out, nil
+			return out, run, nil
 		}
 
 		if time.Now().After(deadline) {
@@ -254,7 +290,7 @@ func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput,
 			if cleanupErr != nil {
 				out.CleanupReason = cleanupErr.Error()
 			}
-			return out, &DeployError{
+			return out, run, &DeployError{
 				Phase: "READINESS",
 				Failure: DispatchFailure{
 					Status: experiment.ExperimentTimeout,
@@ -282,7 +318,8 @@ func classifyDeployError(err error, phase string) DispatchFailure {
 		return DispatchFailure{Reason: "无错误"}
 	}
 	// 复用 ④-3 的分类器处理依赖类/超时类关键词
-	f := ClassifyDispatchFailure(err)
+	// 用结构化入口：上游返回 CodedError 时按 Code 判定
+	f := ClassifyFailure(err)
 	// 但「构建失败」类的判定在部署阶段不适用：
 	// 部署阶段出现的 "build failed" 多半是启动脚本打印的历史日志，
 	// 不是候选把代码写错了。

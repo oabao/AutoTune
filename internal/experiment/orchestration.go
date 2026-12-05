@@ -1,0 +1,366 @@
+package experiment
+
+import (
+	"fmt"
+	"strings"
+)
+
+// 本文件实现 ④ 的**统一编排契约**：23 节点的标识、执行上下文与状态。
+//
+// 依据：codex 第二阶段评审的意见（关键路线调整）
+//
+//	「不能等到 ④-8 才补编排器；那会把各阶段函数之间隐含的
+//	  生命周期问题集中暴露。应在 ④-5b 之前先做编排器契约，
+//	  在 ④-5d 前完成第一版实现。」
+//
+// 为什么必须先有契约——
+//
+//	当前已有 5 个独立的「阶段函数」（快照/构建/回滚/部署/预热），
+//	它们各自有输入输出，但**没有任何东西强制它们的顺序、
+//	失败转移与清理保证**。直接往下堆功能会有三个后果：
+//
+//	  · 每个函数签名各自演化，最后不得不加一层适配器把这些差异抹平
+//	  · 「哪个阶段失败了要不要清理」这类问题在每个调用点重复决定
+//	  · 23 节点的落库记录缺少统一的状态机，无法回答「这一轮走到哪了」
+//
+// 本文件只定义**契约**，不含执行逻辑 —— 执行由编排器（下一 PR）实现。
+
+// NodeCode 是 ④ 的 23 个节点标识。
+//
+// 取值固定（与 `experiment_node_runs.node_code` 的唯一键对应）：
+// 改了就是数据不兼容，且历史记录无法与当前代码对齐。
+type NodeCode string
+
+const (
+	NodeValidateInput          NodeCode = "validate_input"
+	NodeCreateSnapshot         NodeCode = "create_snapshot"
+	NodePreflight              NodeCode = "preflight"
+	NodePrepareInputs          NodeCode = "prepare_inputs"
+	NodeMaterializeCandidate   NodeCode = "materialize_candidate"
+	NodeBuildOrFetchArtifact   NodeCode = "build_or_fetch_artifact"
+	NodeApplyRuntimeChange     NodeCode = "apply_runtime_change"
+	NodeDeployComponents       NodeCode = "deploy_components"
+	NodeCheckReady             NodeCode = "check_ready"
+	NodeWarmup                 NodeCode = "warmup"
+	NodeRunWorkload            NodeCode = "run_workload"
+	NodeCollectMetrics         NodeCode = "collect_metrics"
+	NodeReconcileDependencies  NodeCode = "reconcile_dependencies"
+	NodeVerifyCorrectness      NodeCode = "verify_correctness"
+	NodeCheckWorkPoint         NodeCode = "check_work_point"
+	NodeRepeatOrSupplement     NodeCode = "repeat_or_supplement"
+	NodeGenerateConclusion     NodeCode = "generate_conclusion"
+	NodeCreateRetryIdentity    NodeCode = "create_retry_identity"
+	NodeAbandonCandidate       NodeCode = "abandon_candidate_if_exhausted"
+	NodeCleanupAndRestore      NodeCode = "cleanup_and_restore"
+	NodeVerifyRollback         NodeCode = "verify_rollback"
+	NodePersistEvidence        NodeCode = "persist_evidence"
+	NodeSubmitToCandidateMgr   NodeCode = "submit_to_candidate_manager"
+)
+
+// AllNodeCodes 返回 23 个节点标识（按执行顺序）。
+//
+// 顺序固定，不来自 map 遍历 —— map 遍历顺序随机会让
+// 「节点列表」在界面上每次刷新都变，也让人没法对账。
+func AllNodeCodes() []NodeCode {
+	return []NodeCode{
+		NodeValidateInput, NodeCreateSnapshot, NodePreflight, NodePrepareInputs,
+		NodeMaterializeCandidate, NodeBuildOrFetchArtifact, NodeApplyRuntimeChange,
+		NodeDeployComponents, NodeCheckReady, NodeWarmup, NodeRunWorkload,
+		NodeCollectMetrics, NodeReconcileDependencies, NodeVerifyCorrectness,
+		NodeCheckWorkPoint, NodeRepeatOrSupplement, NodeGenerateConclusion,
+		NodeCreateRetryIdentity, NodeAbandonCandidate, NodeCleanupAndRestore,
+		NodeVerifyRollback, NodePersistEvidence, NodeSubmitToCandidateMgr,
+	}
+}
+
+// NodeCodeSeq 返回节点在流水线中的序号（1-based）；未知返回 0。
+func NodeCodeSeq(c NodeCode) int {
+	for i, code := range AllNodeCodes() {
+		if code == c {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// NodeStatus 是单个节点的执行状态。
+type NodeStatus string
+
+const (
+	// NodePending 表示尚未执行。
+	NodePending NodeStatus = "PENDING"
+	// NodeRunning 表示执行中。
+	NodeRunning NodeStatus = "RUNNING"
+	// NodePassed 表示执行成功。
+	NodePassed NodeStatus = "PASSED"
+	// NodeFailed 表示执行失败（非可跳过）。
+	NodeFailed NodeStatus = "FAILED"
+	// NodeSkipped 表示按条件跳过（如无依赖时跳过对账）。
+	//
+	// 与 PASSED 必须区分：报告里「对账通过」与「没做对账」
+	// 是两件事，混在一起会让审计以为真的对过账。
+	NodeSkipped NodeStatus = "SKIPPED"
+	// NodeBlocked 表示因前置条件不满足而无法执行。
+	NodeBlocked NodeStatus = "BLOCKED"
+)
+
+// IsTerminal 判断节点是否已终止。
+func (s NodeStatus) IsTerminal() bool {
+	switch s {
+	case NodePassed, NodeFailed, NodeSkipped, NodeBlocked:
+		return true
+	}
+	return false
+}
+
+// IsSuccess 判断节点是否算「走过去了」（含 SKIPPED）。
+//
+// SKIPPED 算走过去：条件性节点（预热/对账）跳过不代表失败。
+// 但**调用方必须能看到它是 SKIPPED** —— 所以本方法叫 IsSuccess
+// 而不是 IsPassed，避免被误读成「真的执行并通过了」。
+func (s NodeStatus) IsSuccess() bool {
+	return s == NodePassed || s == NodeSkipped
+}
+
+// AttemptContext 是一次实验尝试的编排上下文。
+//
+// 核心职责：**把「这次尝试」的所有可变状态收在一处**，
+// 让 23 个节点共享同一份进度与句柄，而不是各自传参。
+//
+// 为什么叫 Attempt 而不是 Experiment：
+// 一次实验（Experiment）可以有多次尝试（C1 / C1-R1 / C1-R2）。
+// 每次尝试独立跑 23 节点、独立落一份节点记录 —— 这是重试语义的基础。
+type AttemptContext struct {
+	// 身份
+	ExperimentID string
+	CandidateID  string
+	LogicalID    string
+	RetryNo      int
+	// SnapshotHash 是 ④-4a 物化的快照 hash。
+	SnapshotHash string
+	// ContractHash 是 v2 契约 hash（④-2）。
+	ContractHash string
+	// EnvFingerprint 是环境指纹。
+	EnvFingerprint string
+	// DatasetVersionHash 是数据版本 hash。
+	DatasetVersionHash string
+
+	// Policy 是本次尝试的策略。
+	Policy AttemptPolicy
+
+	// 进度
+	states  map[NodeCode]NodeStatus
+	details map[NodeCode]NodeResult
+
+	// 清理句柄
+	//
+	// 关键：**部署成功的句柄必须留在上下文里**。
+	// 若只在某个函数的局部变量里，成功路径就没有人能清理它 ——
+	// 进程一直跑着（codex 评审指出的真实泄漏）。
+	cleanups []CleanupFunc
+
+	// 是否已清理（幂等）
+	cleaned bool
+}
+
+// NodeResult 是单个节点的执行结果。
+type NodeResult struct {
+	Code   NodeCode
+	Status NodeStatus
+	// Output 是节点产物（供后续节点读取，序列化后落库）。
+	Output any
+	// ErrorCode 是稳定机器码。
+	ErrorCode string
+	// Reason 是给人看的中文原因。
+	Reason string
+	// DurationMs 是节点耗时。
+	DurationMs int64
+}
+
+// CleanupFunc 是清理动作。
+//
+// 返回错误表示清理失败 —— 调用方**必须**把它记录下来，
+// 不能像历史代码那样「只写日志」。
+type CleanupFunc func(ctx any) error
+
+// AttemptPolicy 是一次尝试的策略集合。
+type AttemptPolicy struct {
+	// RequiresBaseline 表示本次实验是否需要性能基线。
+	RequiresBaseline bool
+	// WarmupPolicy 是预热失败策略。
+	WarmupPolicy string
+	// ReconcileRequired 表示是否需要依赖对账（无外部依赖时为 false）。
+	ReconcileRequired bool
+}
+
+// NewAttemptContext 创建编排上下文。
+//
+// 会校验 23 个节点的状态都初始化成 PENDING ——
+// 未初始化的状态在读取时会被当成「未执行」，而
+// 「未执行」与「还没轮到」是两件事。
+func NewAttemptContext(experimentID, candidateID, logicalID string, retryNo int) (*AttemptContext, error) {
+	if experimentID == "" {
+		return nil, fmt.Errorf("缺 ExperimentID")
+	}
+	if candidateID == "" {
+		return nil, fmt.Errorf("缺 CandidateID")
+	}
+	if logicalID == "" {
+		return nil, fmt.Errorf("缺 LogicalID：重试必须沿用父候选的逻辑身份")
+	}
+	if retryNo < 0 {
+		return nil, fmt.Errorf("RetryNo 不能为负，实际 %d", retryNo)
+	}
+
+	ctx := &AttemptContext{
+		ExperimentID: experimentID,
+		CandidateID:  candidateID,
+		LogicalID:    logicalID,
+		RetryNo:      retryNo,
+		states:       make(map[NodeCode]NodeStatus, len(AllNodeCodes())),
+		details:      make(map[NodeCode]NodeResult, len(AllNodeCodes())),
+	}
+	for _, c := range AllNodeCodes() {
+		ctx.states[c] = NodePending
+	}
+	return ctx, nil
+}
+
+// RegisterCleanup 注册清理动作。
+//
+// 部署成功后**必须**调它把 Stop 注册进来，否则成功路径没人清理
+// —— 这是资源泄漏的直接来源。
+func (c *AttemptContext) RegisterCleanup(fn CleanupFunc) {
+	if fn == nil {
+		return
+	}
+	c.cleanups = append(c.cleanups, fn)
+}
+
+// CleanupCount 返回已注册的清理动作数（供测试与审计）。
+func (c *AttemptContext) CleanupCount() int {
+	if c == nil {
+		return 0
+	}
+	return len(c.cleanups)
+}
+
+// RunCleanups 按**逆序**执行清理。
+//
+// 逆序是必须的：部署顺序是「依赖先、应用后」，清理必须反过来
+// （先停应用、再停依赖）。正序清理会让应用进程在依赖已停的
+// 状态下被停止，产生无意义的错误日志。
+//
+// 幂等：重复调用只执行一次。
+//
+// 返回所有清理错误（用 errors.Join 合并）：单个失败不能中断其余清理，
+// 否则一个无关紧要的清理失败会让真正需要清理的资源被漏掉。
+func (c *AttemptContext) RunCleanups(ctx any) error {
+	if c == nil {
+		return nil
+	}
+	if c.cleaned {
+		return nil
+	}
+	c.cleaned = true
+
+	var errs []error
+	for i := len(c.cleanups) - 1; i >= 0; i-- {
+		if err := c.cleanups[i](ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return joinErrors(errs)
+}
+
+// joinErrors 合并多个错误（Go 1.20+ 的 errors.Join 语义）。
+func joinErrors(errs []error) error {
+	if len(errs) == 0 {
+		return nil
+	}
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	msgs := make([]string, 0, len(errs))
+	for _, e := range errs {
+		msgs = append(msgs, e.Error())
+	}
+	return fmt.Errorf("%d 个清理动作失败：%s", len(errs), strings.Join(msgs, "；"))
+}
+
+// State 读取节点状态。
+func (c *AttemptContext) State(code NodeCode) NodeStatus {
+	if c == nil || c.states == nil {
+		return NodePending
+	}
+	if s, ok := c.states[code]; ok {
+		return s
+	}
+	return NodePending
+}
+
+// Result 读取节点结果。
+func (c *AttemptContext) Result(code NodeCode) (NodeResult, bool) {
+	if c == nil || c.details == nil {
+		return NodeResult{}, false
+	}
+	r, ok := c.details[code]
+	return r, ok
+}
+
+// RecordResult 记录节点结果。
+//
+// 拒绝把已终态的节点改回非终态 —— 那会让「这一轮走到哪了」
+// 反复变化，而恢复时无法确定从哪个节点继续。
+func (c *AttemptContext) RecordResult(r NodeResult) error {
+	if c == nil {
+		return fmt.Errorf("上下文为空")
+	}
+	if NodeCodeSeq(r.Code) == 0 {
+		return fmt.Errorf("未知节点 %q", r.Code)
+	}
+	if cur := c.State(r.Code); cur.IsTerminal() {
+		return fmt.Errorf("节点 %s 已是终态 %s，不得重复记录（会把恢复进度搞乱）", r.Code, cur)
+	}
+	c.states[r.Code] = r.Status
+	c.details[r.Code] = r
+	return nil
+}
+
+// NextNode 返回下一个待执行节点；全部终结时返回空串。
+//
+// 顺序即 AllNodeCodes 的顺序 —— 编排器按它推进，
+// 不自己维护「下一步该做什么」的状态（那份状态会与节点状态脱节）。
+func (c *AttemptContext) NextNode() NodeCode {
+	for _, code := range AllNodeCodes() {
+		if !c.State(code).IsTerminal() {
+			return code
+		}
+	}
+	return ""
+}
+
+// FailedNode 返回第一个失败/阻断的节点；没有则返回空串。
+//
+// 「第一个」而不是「任意一个」：排障要从最早的失败看起，
+// 后面的失败往往是前一个的连锁反应。
+func (c *AttemptContext) FailedNode() NodeCode {
+	for _, code := range AllNodeCodes() {
+		s := c.State(code)
+		if s == NodeFailed || s == NodeBlocked {
+			return code
+		}
+	}
+	return ""
+}
+
+// Progress 返回已完成节点数 / 总数。
+func (c *AttemptContext) Progress() (done, total int) {
+	total = len(AllNodeCodes())
+	for _, code := range AllNodeCodes() {
+		if c.State(code).IsTerminal() {
+			done++
+		}
+	}
+	return done, total
+}

@@ -1,6 +1,9 @@
 package controlplane
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"context"
 	"errors"
 	"strings"
@@ -8,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/experiment"
 )
 
@@ -542,5 +546,87 @@ func TestClassifyFailureFallsBackToKeywords(t *testing.T) {
 	}
 	if unknown.Status != experiment.ExperimentInfrastructureInvalid {
 		t.Fatalf("认不出的失败应兜底 infra，实际 %s", unknown.Status)
+	}
+}
+
+// ============================================================
+// 8. 各阶段不得丢弃结构化 Code（codex 评审）
+// ============================================================
+//
+// 上一版的风险：上游返回 CodedError，但构建/部署/预热阶段
+// 仍调用旧的 ClassifyDispatchFailure，于是 Code 丢失、
+// 重新落回关键词分类 —— 同一类故障在不同阶段得到不同结论。
+
+// TestBuildStageKeepsStructuredCode 验证构建阶段不丢 Code。
+func TestBuildStageKeepsStructuredCode(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "snapshot"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	fb := newFakeBuilder()
+	// 文案不在任何关键词表里，但 Code 明确说是依赖问题
+	fb.mu.err = &codedErr{
+		code: CodeDependencyUnavailable,
+		msg:  "x509: certificate signed by unknown authority",
+	}
+	_, err := ExecuteBuild(context.Background(), buildRequest(dir), fb)
+	if err == nil {
+		t.Fatal("应报错")
+	}
+	var be *BuildError
+	if !errors.As(err, &be) {
+		t.Fatalf("错误类型应为 *BuildError: %v", err)
+	}
+	if be.Failure.CandidateProblem {
+		t.Fatal("构建阶段丢了 Code，把依赖证书错误判成候选问题")
+	}
+	if be.Failure.InvalidKind != InvalidDependency {
+		t.Fatalf("构建阶段丢了 InvalidDependency（Code 被关键词覆盖）: %q", be.Failure.InvalidKind)
+	}
+}
+
+// TestDeployStageKeepsStructuredCode 验证部署阶段不丢 Code。
+func TestDeployStageKeepsStructuredCode(t *testing.T) {
+	a := &fakeDeployAdapter{
+		startErr: &codedErr{
+			code: CodeDependencyUnavailable,
+			msg:  "registry rate limit exceeded (HTTP 429)",
+		},
+	}
+	_, _, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
+	if err == nil {
+		t.Fatal("应报错")
+	}
+	var de *DeployError
+	if !errors.As(err, &de) {
+		t.Fatalf("错误类型应为 *DeployError: %v", err)
+	}
+	if de.Failure.InvalidKind != InvalidDependency {
+		t.Fatalf("部署阶段丢了 InvalidDependency: %q", de.Failure.InvalidKind)
+	}
+}
+
+// TestWarmupStageKeepsStructuredCode 验证预热阶段不丢 Code。
+func TestWarmupStageKeepsStructuredCode(t *testing.T) {
+	a := &warmupAdapter{
+		supported: true,
+		err: &codedErr{
+			code: CodeDependencyUnavailable,
+			msg:  "lookup registry.internal: server misbehaving",
+		},
+	}
+	// 用依赖不可达关键词触发阻断路径，但 Code 才是真正的判定依据
+	a.err = fmt.Errorf("dependency unavailable: %w", a.err)
+
+	_, err := RunWarmup(context.Background(), a, warmupInput())
+	if err == nil {
+		t.Fatal("应阻断")
+	}
+	var we *WarmupError
+	if !errors.As(err, &we) {
+		t.Fatalf("错误类型应为 *WarmupError: %v", err)
+	}
+	if we.Failure.CandidateProblem {
+		t.Fatal("预热阶段把依赖错误判成候选问题")
 	}
 }

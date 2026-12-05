@@ -338,3 +338,70 @@ func TestWarmupResultStatusFailureBlocks(t *testing.T) {
 		t.Fatal("未标 Blocked")
 	}
 }
+
+// ============================================================
+// 7. 阻断决策与责任归属分离（codex 评审）
+// ============================================================
+//
+// 一律归 infra 会让「候选代码 panic」被当成机器问题，
+// 于是同一个 panic 候选被无限重试 —— 每次都是同样的崩溃。
+
+// TestCandidatePanicIsAttributedToCandidate 验证候选代码 panic 归罪候选。
+func TestCandidatePanicIsAttributedToCandidate(t *testing.T) {
+	a := &warmupAdapter{
+		supported: true,
+		err:       errors.New("panic: runtime error: index out of range [5] with length 3"),
+	}
+	out, err := RunWarmup(context.Background(), a, warmupInput())
+	if err == nil {
+		t.Fatal("panic 未阻断")
+	}
+	if !out.Blocked {
+		t.Fatal("未标 Blocked")
+	}
+	var we *WarmupError
+	if !errors.As(err, &we) {
+		t.Fatalf("错误类型应为 *WarmupError: %v", err)
+	}
+	if !we.Failure.CandidateProblem {
+		t.Fatal("候选代码 panic 未归罪候选（会被当成机器问题无限重试同一个崩溃）")
+	}
+}
+
+// TestWorkerCrashIsNotCandidateProblem 验证 Worker 崩溃不归罪候选。
+//
+// 与候选 panic 相反：这是环境问题。归罪候选会让好候选被永久淘汰。
+func TestWorkerCrashIsNotCandidateProblem(t *testing.T) {
+	a := &warmupAdapter{
+		supported: true,
+		err:       errors.New("worker crashed: container killed unexpectedly"),
+	}
+	_, err := RunWarmup(context.Background(), a, warmupInput())
+	if err == nil {
+		t.Fatal("应阻断")
+	}
+	var we *WarmupError
+	errors.As(err, &we)
+	if we.Failure.CandidateProblem {
+		t.Fatal("Worker 崩溃被判候选问题（好候选会被永久淘汰）")
+	}
+}
+
+// TestUnknownCrashDefaultsToInfra 验证认不出的崩溃不归罪候选。
+//
+// 方向与全局规则一致：归罪候选不可修复，宁可多试一次。
+func TestUnknownCrashDefaultsToInfra(t *testing.T) {
+	a := &warmupAdapter{
+		supported: true,
+		err:       errors.New("program crashed for an unknown reason"),
+	}
+	_, err := RunWarmup(context.Background(), a, warmupInput())
+	if err == nil {
+		t.Fatal("应阻断（crashed 在阻断词表里）")
+	}
+	var we *WarmupError
+	errors.As(err, &we)
+	if we.Failure.CandidateProblem {
+		t.Fatal("未识别的崩溃被判候选问题（不可修复方向）")
+	}
+}
