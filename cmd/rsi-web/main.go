@@ -606,6 +606,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildEvolutionRecoveryPlan())
 	})
 
+	// ①-B 的事件持久化与审计规则（只读）。
+	public.GET("/evolution/audit-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildEvolutionEventAuditPlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
