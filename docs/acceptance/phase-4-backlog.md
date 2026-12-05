@@ -92,7 +92,7 @@
 | F6 | 阶段 adapter switch 拆分 | 报告 03 §5.4 | ④-6 | ✅ PR #96；557 行拆成 4 个文件（78~188 行） |
 | F7 | 统一 artifact manifest（快照/产物/部署/清理共用） | 报告 02 §5.4 | ④-7 | ⏳ |
 | F8 | `ExecuteBuild` 的制品来源与可执行入口 | 报告 02 §5.4 | ④-7 | ⏳ |
-| F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-7h | 🟡 PR #101 只做了**函数**（18 态逐项 + 四项事实），codex 评审指出**无任何生产调用** ⇒ 未接线 |
+| F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-7h | ✅ PR #101（函数）+ #104（`GetResult` 走投影）+ #111（`BeginAttempt` 装推进器） |
 | F10 | 预算、隔离实例、清理失败后的恢复与人工介入 | 报告 02 §5.4 | ④-7 | ⏳ |
 | F11 | 23 节点未实现 | 报告 04 §4.4 | ④-6 / ④-7 | ✅ PR #96–#100；23 节点全部实现（`TestUnimplementedNodesAreBlocked` 双向对账） |
 | F12 | `WarmupScope` 判定靠关键词（与 ④-3 同源问题） | 报告 04 §6.3 | ④-7（随结构化 Code 一起） | ⏳ |
@@ -169,7 +169,7 @@
 | # | 项 | 来源 | 处置 |
 |---|---|---|---|
 | L1 | `Any` 类型在编排契约里弱化编译期约束（`NodeHandler` 的 `input any`） | 报告 03 §5.4 | ⏳ 待 ④-6 完成后统一评估 |
-| L2 | 没有生产链路验证（`ExperimentDispatcher` → `worker.Dispatcher` 未接线） | 报告 01 §7.5 | ⏳ ④-6/④-7 |
+| L2 | 没有生产链路验证（`ExperimentDispatcher` → `worker.Dispatcher` 未接线） | 报告 01 §7.5 | ✅ PR #109/#111；`ConnectProduction` + `TestEndToEndThroughProductionAssembly`（**注**：③ 的 `Runner` 仍走 `remoteJobSpec`，见 N26） |
 | L3 | 端到端测试（真实 Adapter + 真实程序） | 报告 01 §7.5 | ④-8 | ✅ PR #114；`TestEndToEndRealProgramWithRealAdapter`（真实 bin/go-demo，3 轮采样） |
 
 ---
