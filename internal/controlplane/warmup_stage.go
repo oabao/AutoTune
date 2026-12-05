@@ -193,15 +193,39 @@ func RunWarmup(ctx context.Context, a any, in WarmupInput) (WarmupOutput, error)
 	}
 
 	// ④ 阻断类失败
+	//
+	// 注意「阻断决策」与「责任归属」是两件事（codex 评审）：
+	//   · 阻断决策：这次实验还能不能继续（崩溃/未启动/依赖不可达 ⇒ 不能）
+	//   · 责任归属：算谁的错（候选 panic ⇒ 候选；Worker 崩溃 ⇒ 基础设施）
+	// 一律归 infra 会让「候选代码 panic」被当成机器问题，
+	// 于是同一个 panic 候选被无限重试。
 	if isBlockingWarmupFailure(failReason) {
 		out.Blocked = true
 		out.Reason = "预热遇到阻断类失败：" + failReason
-		f := ClassifyDispatchFailure(fmt.Errorf("%s", failReason))
-		// 预热阶段的 "build failed" 不归罪候选（构建已在 ④-4b 做过）
-		if f.CandidateProblem {
+		// 归因分两步，顺序很重要：
+		//
+		//	① 先判「明确由候选代码导致」⇒ 候选问题
+		//	② 否则一律 infra
+		//
+		// 不能先走 ClassifyFailure 再降级：关键词表认不出 "panic: "
+		// 这类候选崩溃（它不在 build 词表里），降级会把候选问题
+		// 错标成 infra。
+		var f DispatchFailure
+		if isCandidateAttributableWarmupFailure(failReason) {
 			f = DispatchFailure{
-				Status: experiment.ExperimentInfrastructureInvalid,
-				Reason: "预热阶段失败（非候选内容问题）：" + failReason,
+				Status:           experiment.ExperimentFailed,
+				CandidateProblem: true,
+				Reason:           "候选代码在预热阶段崩溃：" + failReason,
+			}
+		} else {
+			// 复用结构化入口处理依赖/超时类
+			f = ClassifyFailure(fmt.Errorf("%s", failReason))
+			// 预热阶段的 "build failed" 不归罪候选（构建已在 ④-4b 做过）
+			if f.CandidateProblem {
+				f = DispatchFailure{
+					Status: experiment.ExperimentInfrastructureInvalid,
+					Reason: "预热阶段失败（非候选内容问题）：" + failReason,
+				}
 			}
 		}
 		return out, &WarmupError{Failure: f, Err: err}
@@ -248,6 +272,40 @@ var blockingWarmupKeywords = []string{
 	"dependency unavailable", "dependency not ready",
 	"connection refused", "no such host",
 	"依赖不可达", "依赖不可用",
+}
+
+// candidateCrashKeywords 是「明确由候选代码导致」的崩溃。
+//
+// 与 blockingWarmupKeywords 分开，因为语义不同：
+//   · blocking 回答「要不要阻断」
+//   · candidateCrash 回答「算谁的错」
+//
+// 只有「候选自己的代码在预热时崩溃」才归罪候选。
+// Worker/Sandbox 崩溃、依赖进程崩溃都不是候选的问题 ——
+// 而归罪候选的代价是不可修复的（候选被永久淘汰）。
+var candidateCrashKeywords = []string{
+	// Go
+	"panic: ", "goroutine stack exceeded",
+	// C/C++/Rust
+	"segmentation fault", "double free", "stack overflow",
+	// Java
+	"java.lang.OutOfMemoryError", "java.lang.NullPointerException",
+	// 通用：程序自己退出且无外部原因
+	"process exited with code 139", "process exited with code 134",
+}
+
+// isCandidateAttributableWarmupFailure 判断预热失败能否归罪候选代码。
+//
+// 方向与全局规则一致：**认不出的不归罪候选**（infra 可重试方向）。
+// 归罪候选是不可修复的（永久淘汰），所以宁可多试一次。
+func isCandidateAttributableWarmupFailure(reason string) bool {
+	lower := strings.ToLower(reason)
+	for _, k := range candidateCrashKeywords {
+		if strings.Contains(lower, strings.ToLower(k)) {
+			return true
+		}
+	}
+	return false
 }
 
 // isBlockingWarmupFailure 判断预热失败是否属于必须阻断的类型。

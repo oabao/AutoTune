@@ -129,7 +129,7 @@ func deployRequest(mode adapter.LifecycleMode) DeployRequest {
 // 把服务的就绪模型套在了批处理上。
 func TestOneShotDoesNotWaitForReadiness(t *testing.T) {
 	a := &fakeDeployAdapter{healthNever: true}
-	out, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeOneShot))
+	out, _, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeOneShot))
 	if err != nil {
 		t.Fatalf("ONE_SHOT 不该因 readiness 失败: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestOneShotDoesNotWaitForReadiness(t *testing.T) {
 // TestLongRunningWaitsForReadiness 是对照组：常驻服务必须等就绪。
 func TestLongRunningWaitsForReadiness(t *testing.T) {
 	a := &fakeDeployAdapter{healthAfter: 2} // 第 2 次健康检查才就绪
-	out, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
+	out, _, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
 	if err != nil {
 		t.Fatalf("DeployAndWait: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestReadinessTimeoutTriggersCleanup(t *testing.T) {
 	req := deployRequest(adapter.LifecycleModeLongRunning)
 	req.ReadinessTimeout = 50 * time.Millisecond
 
-	_, err := DeployAndWait(context.Background(), a, req)
+	_, _, err := DeployAndWait(context.Background(), a, req)
 	if err == nil {
 		t.Fatal("就绪超时未报错")
 	}
@@ -197,7 +197,7 @@ func TestReadinessTimeoutTriggersCleanup(t *testing.T) {
 // 要么停掉一个不属于本次实验的进程。
 func TestStartFailureDoesNotStop(t *testing.T) {
 	a := &fakeDeployAdapter{startErr: errors.New("port 8080 already in use")}
-	_, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
+	_, _, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
 	if err == nil {
 		t.Fatal("启动失败未报错")
 	}
@@ -210,7 +210,7 @@ func TestStartFailureDoesNotStop(t *testing.T) {
 // TestStartFailureKeepsReason 验证启动失败原因不丢失。
 func TestStartFailureKeepsReason(t *testing.T) {
 	a := &fakeDeployAdapter{startErr: errors.New("port 8080 already in use")}
-	_, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
+	_, _, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
 	if err == nil {
 		t.Fatal("应报错")
 	}
@@ -236,7 +236,7 @@ func TestCleanupFailureReportedSeparately(t *testing.T) {
 	req := deployRequest(adapter.LifecycleModeLongRunning)
 	req.ReadinessTimeout = 50 * time.Millisecond
 
-	out, err := DeployAndWait(context.Background(), a, req)
+	out, _, err := DeployAndWait(context.Background(), a, req)
 	if err == nil {
 		t.Fatal("就绪超时未报错")
 	}
@@ -290,7 +290,7 @@ func TestCleanupIsIdempotent(t *testing.T) {
 // TestDeployCallOrder 验证调用顺序正确。
 func TestDeployCallOrder(t *testing.T) {
 	a := &fakeDeployAdapter{healthAfter: 2}
-	_, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
+	_, _, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
 	if err != nil {
 		t.Fatalf("DeployAndWait: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestDeployCallOrder(t *testing.T) {
 // 于是整类场景走不通。
 func TestLifecycleNoneSkipsDeployment(t *testing.T) {
 	a := &fakeDeployAdapter{}
-	out, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeNone))
+	out, _, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeNone))
 	if err != nil {
 		t.Fatalf("NONE 不该报错: %v", err)
 	}
@@ -347,7 +347,7 @@ func TestDeployFailureIsNotCandidateProblem(t *testing.T) {
 	}
 	for _, e := range cases {
 		a := &fakeDeployAdapter{startErr: e}
-		_, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
+		_, _, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
 		if err == nil {
 			t.Fatalf("%v 未报错", e)
 		}
@@ -370,7 +370,7 @@ func TestDeployContextCancelled(t *testing.T) {
 		cancel()
 	}()
 
-	_, err := DeployAndWait(ctx, a, deployRequest(adapter.LifecycleModeLongRunning))
+	_, _, err := DeployAndWait(ctx, a, deployRequest(adapter.LifecycleModeLongRunning))
 	if err == nil {
 		t.Fatal("取消未报错")
 	}
@@ -421,7 +421,7 @@ func TestBuildErrorInDeployPhaseIsNotCandidateProblem(t *testing.T) {
 	a := &fakeDeployAdapter{
 		startErr: errors.New("start failed: build failed: undefined: foo (from cached log)"),
 	}
-	_, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
+	_, _, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
 	if err == nil {
 		t.Fatal("应报错")
 	}
@@ -431,5 +431,87 @@ func TestBuildErrorInDeployPhaseIsNotCandidateProblem(t *testing.T) {
 	}
 	if de.Failure.CandidateProblem {
 		t.Fatal("部署阶段含 build 字样被判候选问题（会换掉一个正常候选）")
+	}
+}
+
+// ============================================================
+// 9. 部署句柄必须随结果返回（codex 指出的真实泄漏）
+// ============================================================
+//
+// 初版把 DeployRun 藏在 DeployAndWait 的局部变量里，成功返回时
+// 调用方拿不到它 ⇒ 无法 Cleanup ⇒ 长驻进程一直跑着。
+//
+// 这类缺陷的测试形态：「成功路径之后能否清理」。
+
+// TestDeployWaitReturnsHandleOnSuccess 验证成功路径返回可用句柄。
+func TestDeployWaitReturnsHandleOnSuccess(t *testing.T) {
+	a := &fakeDeployAdapter{}
+	_, run, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeLongRunning))
+	if err != nil {
+		t.Fatalf("DeployAndWait: %v", err)
+	}
+	if run == nil {
+		t.Fatal("成功路径未返回句柄（调用方无法清理 ⇒ 长驻进程一直跑）")
+	}
+	// 句柄必须真能清理
+	if err := run.Cleanup(context.Background()); err != nil {
+		t.Fatalf("句柄清理失败: %v", err)
+	}
+	_, stop, _ := a.calls()
+	if stop != 1 {
+		t.Fatalf("用返回的句柄清理后 Stop 应被调 1 次，实际 %d", stop)
+	}
+}
+
+// TestDeployWaitReturnsHandleOnOneShot 验证 ONE_SHOT 也返回句柄。
+//
+// ONE_SHOT 程序通常会自行退出，但万一卡住仍需 Stop ——
+// 句柄是唯一的清理入口。
+func TestDeployWaitReturnsHandleOnOneShot(t *testing.T) {
+	a := &fakeDeployAdapter{}
+	_, run, err := DeployAndWait(context.Background(), a, deployRequest(adapter.LifecycleModeOneShot))
+	if err != nil {
+		t.Fatalf("DeployAndWait: %v", err)
+	}
+	if run == nil {
+		t.Fatal("ONE_SHOT 成功路径未返回句柄")
+	}
+}
+
+// TestConcurrentCleanupAllGetFinalResult 验证并发清理时所有调用者
+// 都拿到**最终**结果。
+//
+// codex 评审指出的缺口：初版在 Stop **之前**就置 cleaned=true，
+// 第二个并发调用会直接返回旧结果（nil）—— 即使第一次 Stop
+// 尚未完成或最终失败。
+//
+// 这类缺陷必须配 -race 且真的并发才能测出来。
+func TestConcurrentCleanupAllGetFinalResult(t *testing.T) {
+	a := &fakeDeployAdapter{stopErr: errors.New("stop failed: permission denied")}
+	run := NewDeployRun(a, deployRequest(adapter.LifecycleModeLongRunning))
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	run.markStarted()
+
+	const n = 8
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() { errs <- run.Cleanup(context.Background()) }()
+	}
+
+	okCount := 0
+	for i := 0; i < n; i++ {
+		if err := <-errs; err == nil {
+			okCount++
+		}
+	}
+	if okCount > 0 {
+		t.Fatalf("清理失败但 %d 个并发调用者拿到 nil（拿到了「还没清理完」的成功）", okCount)
+	}
+	// Stop 只应执行一次
+	_, stop, _ := a.calls()
+	if stop != 1 {
+		t.Fatalf("Stop 应只执行 1 次，实际 %d", stop)
 	}
 }

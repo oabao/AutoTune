@@ -174,7 +174,8 @@ func ExecuteBuild(ctx context.Context, req BuildRequest, b Builder) (BuildOutput
 
 	// ③ 底层错误 ⇒ 归类
 	if err != nil {
-		failure := ClassifyDispatchFailure(err)
+		// 用结构化入口：上游返回 CodedError 时按 Code 判定，不看文案
+		failure := ClassifyFailure(err)
 		out.Log = extractBuildLog(res)
 		return out, &BuildError{Failure: failure, Log: out.Log, Err: err}
 	}
@@ -188,7 +189,7 @@ func ExecuteBuild(ctx context.Context, req BuildRequest, b Builder) (BuildOutput
 		}
 		// 用「构建器自报的失败原因」做归类：它比 Status 字符串
 		// 更可能带出真实原因（"undefined: foo" vs "FAILED"）。
-		failure := ClassifyDispatchFailure(fmt.Errorf("%s", reason))
+		failure := ClassifyFailure(fmt.Errorf("%s", reason))
 		return out, &BuildError{Failure: failure, Log: out.Log, Err: fmt.Errorf("%s", reason)}
 	}
 
