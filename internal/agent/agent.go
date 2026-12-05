@@ -439,15 +439,26 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	var evals []*optimizer.EvaluatedCandidate
 	// F-补4 第 2/3 条事件：候选级「因资源指标不可得被判 INFEASIBLE」与任务级覆盖率告警。
 	var coverage optimizer.ResourceCoverage
-	tested := make(map[string]bool)
+	// memo 取代原来的 tested map：键从「配置内容」升级为「四元组」。
+	//
+	// 为什么：同一个配置在不同契约/环境/数据集下结果完全不同，
+	// 却因为配置内容一样被当成「已测过」跳过。
+	// 契约收紧后旧结论已不成立，但配置没变 → 从不重测 → 报告里出现站不住的结论。
+	memo := newExperimentMemoFromSpec(r.spec)
 	startRound := resumeStartRound(resume)
 	if resume != nil {
 		// 续跑：恢复「已完成评价的候选 + 已测配置」，从检查点的下一轮开始迭代。
 		// 候选 ID / 配置 / 评价原样保留（报告与 Pareto 排序据此产出，不重跑实验）。
 		evals = append(evals, resume.evals...)
+		// 续跑：用检查点里的键恢复记忆表。
+		//
+		// 注意这里假设「续跑时契约/环境/数据集未变」—— 若变了，
+		// 旧的 quad key 与新的不匹配，自然不命中（宁可重测也不错误复用）。
+		resumeKeys := make([]string, 0, len(resume.tested))
 		for key := range resume.tested {
-			tested[key] = true
+			resumeKeys = append(resumeKeys, key)
 		}
+		memo = newExperimentMemoFromKeys(r.spec.TaskID, r.spec.AdapterVersion, r.spec.ProgramID, resumeKeys)
 		// 关键：把「已烧掉的实验次数」写回账本。
 		// 不做这一步的话，续跑后又能跑满一整个预算，总次数翻倍。
 		gate = newBudgetGateFromUsage(optimizer.BudgetLimits{MaxExperiments: goal.MaxExperiments}, len(evals))
@@ -523,10 +534,10 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		for _, cfg := range proposals {
 			cfg = normalizeConfig(cfg, space)
 			key := configKey(cfg)
-			if tested[key] {
+			if memo.IsTested(cfg) {
 				continue
 			}
-			tested[key] = true
+			memo.MarkTested(cfg)
 
 			// 实验前预占一次预算额度。拿不到 = 额度耗尽，停止本趟搜索。
 			// 放在应用配置之前：应用配置本身就要动工程文件、消耗资源，
@@ -550,7 +561,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				// 续跑时也会跳过（tested 进检查点），最终报告里它等价于「测了但没结果」——
 				// 而实际情况是「根本没测」。delete 只作用于本次 run 的 map（续跑时是恢复出来的
 				// 那份，同样只影响本 run），语义正是「这次没测成，下次还能试」。
-				delete(tested, key)
+				memo.Untest(cfg)
 				// 应用失败属于「没跑成」，归还预占额度（不能算作一次实验消耗）。
 				gate.cancelAttempt(attemptID)
 				// 跳过必须带原因（文案与规则引擎共用，避免两处执行体措辞漂移）。
@@ -596,7 +607,15 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		}
 
 		// 本轮结束：落库检查点（未注入 CheckpointStore 时 no-op，保存失败只记日志）。
-		r.saveCheckpoint(goal, round, evals, tested, baseline, baselineStats, baselineConfig)
+		//
+		// memo.Keys() 返回四元组键列表，转成 map 以保持检查点格式不变
+		// （老检查点里的键是 configKey，新键是 quad key —— 两者不冲突，
+		//  因为续跑时若四元组变化，旧键自然不命中，宁可重测）。
+		testedSnapshot := make(map[string]bool, len(memo.Keys()))
+		for _, k := range memo.Keys() {
+			testedSnapshot[k] = true
+		}
+		r.saveCheckpoint(goal, round, evals, testedSnapshot, baseline, baselineStats, baselineConfig)
 	}
 
 	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
