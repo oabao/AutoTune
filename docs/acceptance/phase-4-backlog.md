@@ -65,6 +65,7 @@
 | N17 补：重排与隔离门禁 | PR #106；`TestRequeueExpiredJobRecordsUnknownOutcome` / `TestPersistUnknownOutcomeRespectsExistingRecord` / `TestClaimRefusesQuarantinedWorker` |
 | N21 生产派发实现 | PR #109；`TestEndToEndRequestToProjectedState` / `TestDispatchTranslatesRequestToJobSpec` / `TestContextCancelVsExecutionFailure` |
 | N22 状态机接线 | PR #110；`TestPipelineAdvancesStatusPerNode` / `TestAdvancerFailureStopsPipeline` / `TestStatusForNodeCoversAllNodes` |
+| N24 JobSpecSource 实现 | PR #113；`TestBuildJobSpecFromRegistry` / `TestBuildJobSpecKeepsCommandForBinaryProgram` / `TestBuildJobSpecRelocatesCommandForSourceProgram` |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -150,7 +151,7 @@
 | N21 | **④ 的生产 `ExperimentDispatcher` 实现缺失** | codex 评审 | ④-7k | ✅ PR #109/#111；`WorkerExperimentDispatcher` + `ConnectProduction` 装配入口 + `JobSpecSource` 由调用方注入 |
 | N22 | **`experiment.CanTransition` 未接入生产状态推进** | codex 评审 | ④-7k | ✅ PR #110/#111；`StatusAdvancer` + 管线两处 + `BeginAttempt` 负责装齐 |
 | N23 | **`WorkerExperimentDispatcher` 丢弃 `BenchmarkResult`** | codex 评审 | ④-7l | ✅ PR #111；`recordSuccess` 自动回灌（含正确性事实） |
-| N24 | **`ConnectProduction()` 装配入口缺失** | ④-7k 反思 | ④-7l | ✅ PR #111；`ConnectProduction` + `BeginAttempt` |
+| N24 | **`JobSpecSource` 生产实现缺失** | ④-7k 反思 | ④-8 | ✅ PR #113；`RegistryJobSpecSource` 从程序注册表构造 JobSpec |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
 `validate_input`(1) / `preflight`(3) / `prepare_inputs`(4) / `generate_conclusion`(17) /
