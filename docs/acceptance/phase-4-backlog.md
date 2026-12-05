@@ -58,6 +58,7 @@
 | N15 部分（4/19/22/23） | PR #100；`TestNode4DeclaresDelegationNotVerification` / `TestNode19AbandonsWhenRetryNotAllowed` / `TestNode22PersistsEvidenceAndIsReadableBack` / `TestNode23SubmitsRoundAndIsReadableBack` |
 | F9 状态投影接线 | PR #101；`TestProjectExperimentStatusCoversAllEighteen` / `TestRollbackFailedNeverProjectsToSucceeded` / `TestSucceededRequiresAllFacts` |
 | N10 JumpBudget 入上下文 | PR #102；`TestJumpBudgetSurvivesAcrossPipelineRuns` / `TestPipelineUsesContextBudget` |
+| N2 回跳产物复用 | PR #103；`TestJumpToWorkloadRerunsOnlySamplingNodes` / `TestResetFromToSnapshotInvalidatesDownstream`（**结论为「不存在该问题」**，附核实理由） |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -111,7 +112,7 @@
 | # | 项 | 来源 | 目标 | 状态 |
 |---|---|---|---|---|
 | N1 | **`NewStageHandler` 未接入 `TransitionHandler`** | codex R5 G2 | ④-6 | ✅ PR #96；`TestStageTransitionHandlerDrivesJump` |
-| N2 | **回跳产物复用策略缺失** —— `resetFrom` 按序号重置，会重复物化/构建 | codex R5 A2 | ④-6 | ⏳ |
+| N2 | **回跳产物复用策略缺失** | codex R5 A2 | ④-7g | ✅ PR #103；**核实为不成立** — 唯一回跳 16→11，可复用节点(2/4/5/6/7/8)序号均 < 11，resetFrom 本就不重置它们。改为锁定语义的测试 `TestJumpToWorkloadRerunsOnlySamplingNodes` |
 | N3 | **`asRetryRequired` 不支持错误链** | codex R5 A5 | — | ✅ PR #95；`TestAsRetryRequiredFollowsErrorChain` |
 | N4 | **Adapter 未实现 `DependencyObserver`** —— 真实带依赖实验会 UNOBSERVED/BLOCKED | codex R5 B1 | 需改 Adapter | ⏳ |
 | N5 | **漂移机器码未投影到最终结论** | codex R5 B2 | — | ✅ PR #95；`TestSuccessCodeRecordedAsQualification` |
