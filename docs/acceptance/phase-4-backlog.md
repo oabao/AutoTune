@@ -50,16 +50,18 @@
 | ✅12 InstabilityObserved | PR #94；`TestFailurePreservesInstabilityInfo` |
 | ✅13 RollbackNoopDeclarer | PR #88；`TestRollbackWithoutVerifyIsNotEvaluable` |
 | ✅14 StageDeps 一级拆分 | PR #94；编译期（6 个子结构） |
+| B2 apply/rollback 所有权 | PR #97；`TestNode7DelegatesApplyToExecutionLayer` / `TestNode7SelfAppliesWhenDeclared` / `TestNode7RejectsUnknownApplyOwner` / `TestNode7SkipsBeforeOwnerCheck` |
+| B5 Run 丢弃回滚事实 | PR #97；`TestBuildResultReportCarriesRollback` / `TestDispatcherMarksJobFailedOnRollbackFailure` / `TestDispatcherKeepsSucceededWhenRollbackSucceeds` / `TestDispatcherKeepsSucceededWhenNoRollbackNeeded` |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
 | # | 项 | 来源 | 目标 | 状态 |
 |---|---|---|---|---|
 | B1 | **编排器不支持节点回跳**（节点 16 补采样 → 节点 11） | 报告 03 §6.3 | ④-5d | ✅ ④-5d（PR #95）`Transition` + `JumpBudget` |
-| B2 | **apply/rollback 双层所有权**（节点 7 与 `worker.Execute` 都会 apply+rollback） | 报告 03 §6.3 | ④-6 | ⏳ |
+| B2 | **apply/rollback 双层所有权**（节点 7 与 `worker.Execute` 都会 apply+rollback） | 报告 03 §6.3 | ④-7 | ✅ ④-7（PR #97）`ApplyOwner` 显式声明，零值判 BLOCKED |
 | B3 | **`output_hash` 至今无任何 Adapter 使用**（四级证据最高级是空的） | 报告 04 §6.3 | 需改 Adapter（跨模块） | ⏳ |
 | B4 | **`checksum` 是否真能反映业务输出一致，未经证实** | 报告 04 §6.3 | ④-7（需真实程序验证） | ⏳ |
-| B5 | **`Run` 仍可被评价链路误用**（无静态检查阻止） | 报告 02 §6.3 | ④-6 | ⏳ |
+| B5 | **`Run` 仍可被评价链路误用** | 报告 02 §6.3 | ④-7 | ✅ ④-7（PR #97）`ResultReport.Rollback` + agent 改 `Execute` + 回滚失败改判 FAILED |
 | B6 | **节点 13/15 的资源事实来源未定**（codex E1：应执行期采集，非 Discovery） | 报告 04 §5.4 | ④-5d | ✅ ④-5d（PR #95）`DependencyObserver` + 执行期对账 |
 
 ## 二、功能缺口（影响能力完整性）
@@ -118,6 +120,21 @@
 | # | 项 | 来源 | 目标 | 状态 |
 |---|---|---|---|---|
 | N11 | **节点 12 判 FAILED 导致走不到节点 16** —— 补采样能力结构上无法触发 | ④-6 实测 | ④-6 | ✅ PR #96；`TestStageTransitionHandlerDrivesJump` |
+
+## 三-d、④-7 新增（codex 第七轮评审 + 自查）
+
+| # | 项 | 来源 | 目标 | 状态 |
+|---|---|---|---|---|
+| N12 | **`ConfigApplier` 是控制面自造的接口**（`RollbackConfiguration(ctx context.Context)`），真实适配器只实现 `RollbackConfig(ctx *adapter.Context)` ⇒ 生产路径上 `ApplyRunRollback` 拿不到任何真实适配器。15 个 rollback 测试全绿是因为**夹具实现了虚构签名**。 | ④-7 自查发现 | ④-7 | ✅ PR #97；`TestApplyRunRollbackAcceptsRealAdapter` / `TestConfigApplyAndRollbackMatchesRealAdapter` |
+| N13 | **`F11` 的「7 个未实现节点」计数错误**，实际是 10 个：漏了 `cleanup_and_restore`（20）与 `verify_rollback`（21） | codex 第七轮评审 | ④-7 | ⏳ 见下方 F11 修正 |
+| N14 | **`adapter.Context` 不持有 `context.Context`**，取消语义无法传到适配器回调内部。当前 `ApplyRunRollback` 只能构造空 `adapter.Context`。若将来有适配器需按 ProgramID/WorkDir 定位快照，必须改签名显式传入。 | ④-7 自查发现 | ④-8（随 L3 真实程序验证评估） | ⏳ |
+
+**F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
+`validate_input`(1) / `preflight`(3) / `prepare_inputs`(4) / `generate_conclusion`(17) /
+`create_retry_identity`(18) / `abandon_candidate_if_exhausted`(19) /
+`cleanup_and_restore`(20) / `verify_rollback`(21) / `persist_evidence`(22) /
+`submit_to_candidate_manager`(23)。
+原表写「7 个（1/3/4/17/18/19/22/23）」漏了 **20/21**，两项被误当成已覆盖。
 
 ## 四、长期项（不属于某个具体 PR）
 

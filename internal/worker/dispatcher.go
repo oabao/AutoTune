@@ -152,9 +152,38 @@ func (d *Dispatcher) Complete(rep ResultReport) (ResultAck, error) {
 		job.Status = JobSucceeded
 		job.Result = rep.Result
 	}
+
+	// 回滚事实落库 + 影响终态（backlog B5）。
+	//
+	// 用户拍板（phase-4-consensus §1）：回滚失败时**保留原始指标，
+	// 但禁止进有效评价 + 隔离 Worker/Adapter 实例**。
+	// 所以这里两件事都要做，不能只做一件：
+	//
+	//	① 保留 job.Result（上面已赋值）—— 丢弃指标等于丢掉「出现了什么问题」的证据
+	//	② 状态改 JobFailed 并把原因写进 job.Err —— 否则那份指标会照常进入评价
+	//
+	// 只有 Attempted && !Succeeded 才算失败：
+	// 「没尝试」（适配器无回滚能力）不是失败，把两者合并会让所有
+	// 纯参数化程序都被判失败。
+	job.Rollback = rep.Rollback
+	if rep.Rollback.Attempted && !rep.Rollback.Succeeded {
+		job.Status = JobFailed
+		if job.Err == "" {
+			job.Err = "回滚失败，环境可能仍是候选状态（需隔离该适配器实例）：" + rollbackReason(rep.Rollback)
+		}
+	}
+
 	d.releaseLeaseLocked(rep.WorkerID, rep.LeaseID)
 	close(job.done)
 	return ResultAck{Acknowledged: true}, nil
+}
+
+// rollbackReason 取回滚失败的稳定描述。
+func rollbackReason(st RollbackStatus) string {
+	if st.Err != nil {
+		return st.Err.Error()
+	}
+	return "适配器未给出原因"
 }
 
 // RequeueExpiredJobs 把过期 lease 对应的 Job 重置为 PENDING、attempt+1、重新入队。

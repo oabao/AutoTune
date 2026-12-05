@@ -114,24 +114,39 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 	}
 }
 
-// executeAndReport 执行一个已认领的 JobSpec 并回传结果（成功/失败都回传）。
-func (a *Agent) executeAndReport(spec *JobSpec, lease *Lease) {
+// buildResultReport 把一次执行的结果组装成回传报告。
+//
+// 抽成独立函数（而不是留在 executeAndReport 里）是为了让它可测：
+// executeAndReport 直接依赖 *Client 发 HTTP，测试要起服务端；
+// 而「回滚事实到底有没有填进报告」这个最关键的点，不该被网络细节挡住。
+//
+// 必须用 Execute 的结果而不是 Run 的（backlog B5）：
+// Run 明确丢弃回滚事实，而这里是**生产链路唯一的执行入口**。
+// 早先用 Run 意味着回滚失败在生产上根本传不回控制面 ——
+// 控制面看到的只有一份看起来正常的指标。
+func buildResultReport(workerID string, spec *JobSpec, lease *Lease, result ExecuteResult) ResultReport {
 	rep := ResultReport{
-		WorkerID:       a.cfg.WorkerID,
+		WorkerID:       workerID,
 		JobID:          spec.JobID,
 		Attempt:        spec.Attempt,
 		IdempotencyKey: spec.IdempotencyKey,
+		Rollback:       result.Rollback,
 	}
 	if lease != nil {
 		rep.LeaseID = lease.LeaseID
 	}
-
-	result, err := a.exec.Run(*spec)
-	if err != nil {
+	if err := result.Err(); err != nil {
 		rep.Error = err.Error()
 	} else {
-		rep.Result = result
+		rep.Result = result.Benchmark
 	}
+	return rep
+}
+
+// executeAndReport 执行一个已认领的 JobSpec 并回传结果（成功/失败都回传）。
+func (a *Agent) executeAndReport(spec *JobSpec, lease *Lease) {
+	result := a.exec.Execute(*spec)
+	rep := buildResultReport(a.cfg.WorkerID, spec, lease, result)
 
 	ack, rerr := a.client.ReportResult(a.cfg.WorkerID, rep)
 	if rerr != nil {
