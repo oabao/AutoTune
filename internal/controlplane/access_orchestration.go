@@ -250,6 +250,12 @@ func (r *accessRun) applyOutputLocked(output interface{}) {
 			r.ctx.Environment = v.Environment
 			r.ctx.ResourcePolicy = v.ResourcePolicy
 		}
+	case BindAgentOutput:
+		r.ctx.Binding = v.Binding
+	case *BindAgentOutput:
+		if v != nil {
+			r.ctx.Binding = v.Binding
+		}
 	case EnvironmentSnapshot:
 		r.ctx.Environment = v
 	case *EnvironmentSnapshot:
@@ -633,6 +639,7 @@ func NewAccessRunWithBuiltinNodes() *accessRun {
 func registerBuiltinNodes(r *accessRun) {
 	r.Register(AccessNodeRegisterProgram, runRegisterProgramNode)
 	r.Register(AccessNodeRegisterEnvironment, runRegisterEnvironmentNode)
+	r.Register(AccessNodeBindAgent, runBindAgentNode)
 }
 
 // HasExecutor 判断某节点是否已注册执行器。
