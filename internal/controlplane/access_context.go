@@ -218,6 +218,16 @@ type AccessContext struct {
 	// 验证是「这些能力真的能跑通吗」。
 	// 合并会让节点 21 的 Hash 校验分不清「声明」「发现」「验证」三层信息。
 	Validation *ValidationState `json:"validation,omitempty"`
+
+	// Dataset 是本次接入使用的数据集版本。
+	//
+	// 设计文档 §5.2：缓存命中需 candidate_hash + contract_hash +
+	// (env_fingerprint + dataset_version) 全一致。
+	// 没有它就无法回答「这次用的是哪份数据」。
+	Dataset DatasetVersion `json:"dataset"`
+
+	// ContractHashes 是节点 21 产出的四类 hash。
+	ContractHashes ContractHashes `json:"contract_hashes,omitempty"`
 }
 
 // AccessNodeInput 是传给执行器的入参。

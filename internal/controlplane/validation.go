@@ -215,6 +215,8 @@ func (r *accessRun) applyValidationOutputLocked(v ValidationOutput) {
 		}
 	case CorrectnessVerification:
 		r.ctx.Validation.Correctness = pl
+	case VerifyHashOutput:
+		r.ctx.ContractHashes = pl.Hashes
 	case WorkPoint:
 		// 只保存稳定工作点：不稳定的一堆数字对节点 23 没有意义
 		if pl.Stable {
