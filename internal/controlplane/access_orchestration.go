@@ -239,6 +239,17 @@ func (r *accessRun) LastResult(id AccessNodeID) (NodeResult, bool) {
 // 这里直接忽略（并在结果里保留 Output），而不是 panic 掉整个流程。
 func (r *accessRun) applyOutputLocked(output interface{}) {
 	switch v := output.(type) {
+	case RegisterEnvironmentOutput:
+		// 节点 2 一次产出两样东西：环境快照 + 资源策略。
+		// 必须分开写回各自的上下文字段，不能合并成一个结构 ——
+		// 下游（节点 3 绑定、节点 21 hash 校验）分别只需要其中一份。
+		r.ctx.Environment = v.Environment
+		r.ctx.ResourcePolicy = v.ResourcePolicy
+	case *RegisterEnvironmentOutput:
+		if v != nil {
+			r.ctx.Environment = v.Environment
+			r.ctx.ResourcePolicy = v.ResourcePolicy
+		}
 	case EnvironmentSnapshot:
 		r.ctx.Environment = v
 	case *EnvironmentSnapshot:
@@ -615,12 +626,13 @@ func NewAccessRunWithBuiltinNodes() *accessRun {
 
 // registerBuiltinNodes 注册所有已实现的节点执行器。
 //
-// 目前只有节点 1（登记程序）。
+// 目前节点 1（登记程序）、节点 2（登记环境与资源策略）。
 // 后续每填实一个节点，就在这里加一行 —— 这一行就是「该节点已可用」的声明。
 //
 // 顺序按 accessPlan 的节点顺序写，便于对照「哪些还差」。
 func registerBuiltinNodes(r *accessRun) {
 	r.Register(AccessNodeRegisterProgram, runRegisterProgramNode)
+	r.Register(AccessNodeRegisterEnvironment, runRegisterEnvironmentNode)
 }
 
 // HasExecutor 判断某节点是否已注册执行器。
