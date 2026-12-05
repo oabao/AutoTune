@@ -569,6 +569,15 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildAccessPlanResponse())
 	})
 
+	// ①-B 程序进化控制入口的 6 个控制节点计划（只读）。
+	//
+	// 与 /access/plan 同理：控制节点定义若不接出口就是死代码，
+	// Go 链接器会把它整段裁掉 —— 那样「实现了 ①-B」只是自我感觉良好，
+	// 线上二进制里根本没有这段逻辑。
+	public.GET("/evolution/plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildEvolutionPlanResponse())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
