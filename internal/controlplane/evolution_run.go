@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"rsi-platform/internal/statemachine"
 )
 
 // 本文件实现 ①-B：程序进化控制入口的状态与模型。
@@ -100,19 +102,13 @@ func (s EvolutionState) IsTerminal() bool {
 	return false
 }
 
-// legalEvolutionTransitions 是允许的状态迁移。
+// 迁移表已迁到 statemachine.initEvolutionRun()。
 //
-// 刻意不支持「运行中 → Init」：
-// 回到初始态会丢掉已完成的工作与预算账，
-// 看起来像「重置」，实际是「账本对不上」。
-var legalEvolutionTransitions = map[EvolutionState][]EvolutionState{
-	EvolutionStateInit:      {EvolutionStateRunning, EvolutionStateBlocked, EvolutionStateCancelled},
-	EvolutionStateRunning:   {EvolutionStatePaused, EvolutionStateCompleted, EvolutionStateBlocked, EvolutionStateCancelled},
-	EvolutionStatePaused:    {EvolutionStateRunning, EvolutionStateCancelled},
-	EvolutionStateCompleted: {},
-	EvolutionStateBlocked:   {},
-	EvolutionStateCancelled: {},
-}
+// 为什么删掉这里的副本：两份事实源必然漂移 ——
+// 有人给通用状态机加了一条边，却不知道 EvolutionRun 还在用自己的表；
+// 同一个迁移在「API 校验」和「流程编排」两条路径下结论不同，
+// 而排查时两边代码看起来都是对的。
+// 现在只有一个地方定义边，EvolutionRun 只负责调用和回写字段。
 
 // EvolutionStopReason 是终止原因。
 type EvolutionStopReason string
@@ -274,23 +270,38 @@ func NewEvolutionRunFrom(ctx AccessContext) *EvolutionRun {
 //
 // 终态拒绝任何迁移：终态后若还能改状态，预算会被重复释放、
 // 已完成的决策会被覆盖，审计链彻底失效。
-func (r *EvolutionRun) TransitionTo(to EvolutionState) error {
-	if r.State.IsTerminal() {
-		return fmt.Errorf("任务已处于终态 %s，不可迁移到 %s", r.State, to)
+// TransitionTo 迁移到新状态，委托通用状态机判定。
+//
+// 本函数只做三件事：调用判定、回写字段、返回审计记录。
+// **不做任何迁移合法性判断** —— 那是 statemachine 的职责。
+//
+// 返回 TransitionRecord 而不是 error：每次迁移都要留审计记录
+// （谁、因为什么事件、从哪到哪）。只返 error 的话，
+// 调用方拿到「成功了」却不知道「按什么规则成功的」，
+// 出问题时无法从记录还原当时的判定依据。
+func (r *EvolutionRun) TransitionTo(
+	machine *statemachine.Machine,
+	to EvolutionState,
+	actor statemachine.Actor,
+	event statemachine.EventKind,
+) (statemachine.TransitionRecord, error) {
+	if machine == nil {
+		return statemachine.TransitionRecord{}, fmt.Errorf("状态机未初始化")
 	}
-	allowed, ok := legalEvolutionTransitions[r.State]
-	if !ok {
-		return fmt.Errorf("未知状态 %s", r.State)
+
+	rec, err := machine.TransitionWithEvent(
+		statemachine.EntityEvolutionRun, r.ID, string(r.State), string(to), actor, event)
+	if err != nil {
+		// 失败时状态、版本、更新时间都不动 ——
+		// 半更新会让「状态已变但审计记录没有」，
+		// 那种情况下谁都不知道任务到底在哪个状态。
+		return statemachine.TransitionRecord{}, err
 	}
-	for _, s := range allowed {
-		if s == to {
-			r.State = to
-			r.UpdatedAt = time.Now()
-			r.Version++
-			return nil
-		}
-	}
-	return fmt.Errorf("不允许从 %s 迁移到 %s", r.State, to)
+
+	r.State = to
+	r.UpdatedAt = time.Now()
+	r.Version++
+	return rec, nil
 }
 
 // EvolutionCheckpoint 是检查点。

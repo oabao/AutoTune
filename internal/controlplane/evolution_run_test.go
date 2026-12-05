@@ -3,6 +3,8 @@ package controlplane
 import (
 	"strings"
 	"testing"
+
+	"rsi-platform/internal/statemachine"
 )
 
 // 本文件是 ①-B（程序进化控制入口）状态与模型的规格测试。
@@ -94,6 +96,12 @@ func TestEvolutionRun_OnlyOnePerAccessRun(t *testing.T) {
 	}
 }
 
+
+// sysActor 是系统发起的迁移。
+func sysActor() statemachine.Actor {
+	return statemachine.Actor{Kind: statemachine.ActorSystem, ID: "ctrl"}
+}
+
 // TestEvolutionRun_TerminalStateImmutable 验证终态不可迁移。
 //
 // 终态后若还能改状态，预算会被重复释放、
@@ -101,7 +109,7 @@ func TestEvolutionRun_OnlyOnePerAccessRun(t *testing.T) {
 func TestEvolutionRun_TerminalStateImmutable(t *testing.T) {
 	run := &EvolutionRun{State: EvolutionStateCompleted}
 
-	if err := run.TransitionTo(EvolutionStateRunning); err == nil {
+	if _, err := run.TransitionTo(statemachine.New(), EvolutionStateRunning, sysActor(), statemachine.EventNormal); err == nil {
 		t.Fatal("终态不应迁移到运行态")
 	}
 
@@ -109,7 +117,7 @@ func TestEvolutionRun_TerminalStateImmutable(t *testing.T) {
 		EvolutionStateInit, EvolutionStateRunning,
 		EvolutionStatePaused, EvolutionStateCancelled,
 	} {
-		if err := run.TransitionTo(s); err == nil {
+		if _, err := run.TransitionTo(statemachine.New(), s, sysActor(), statemachine.EventNormal); err == nil {
 			t.Errorf("终态 %s 不应迁移到 %s", EvolutionStateCompleted, s)
 		}
 	}
@@ -137,7 +145,7 @@ func TestEvolutionRun_LegalTransitions(t *testing.T) {
 
 	for _, c := range cases {
 		run := &EvolutionRun{State: c.from}
-		err := run.TransitionTo(c.to)
+		_, err := run.TransitionTo(statemachine.New(), c.to, sysActor(), statemachine.EventNormal)
 		if c.ok && err != nil {
 			t.Errorf("%s → %s 应允许，实际报错：%v", c.from, c.to, err)
 		}
