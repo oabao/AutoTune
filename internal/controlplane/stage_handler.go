@@ -118,6 +118,27 @@ type SamplingDeps struct {
 	Correctness CorrectnessInput
 	// ReconcileRequired 表示是否需要依赖对账（节点 13）。
 	ReconcileRequired bool
+	// DependencyObserver 提供**执行期**依赖事实（codex E1）。
+	DependencyObserver any
+	// ExpectedDependencies 是声明的依赖清单。
+	ExpectedDependencies []string
+	// ExpectedVersions 是声明的依赖版本。
+	ExpectedVersions map[string]string
+	// DiscoveryBaseline 是 ①-A 接入时的观测（用于判断是否已下线）。
+	DiscoveryBaseline []LiveDependencyFact
+	// AllowUnobservedDeps 表示无观测能力时是否允许继续（策略开关）。
+	//
+	// 默认 false（严格）：带依赖的实验必须能核对。
+	// 设为 true 时判 UNOBSERVED 并标资格受限 —— 用于过渡期
+	// （Adapter 还没实现 DependencyObserver）。
+	AllowUnobservedDeps bool
+	// TargetWorkPoint 是目标工作点（0 表示未声明，节点 15 跳过）。
+	TargetWorkPoint float64
+	// WorkPointEvaluator 计算「是否达到目标工作点」。
+	//
+	// 注入而不是内置：不同程序对「有效工作点」的定义不同
+	// （吞吐/延迟分位/并发度），平台不硬编码。
+	WorkPointEvaluator func(target float64, samples []experiment.MetricSample) (bool, float64)
 	// StatsPolicy 是样本选择策略（nil 用默认：不剔首轮）。
 	StatsPolicy *experiment.StatsSelectionPolicy
 }
@@ -139,6 +160,7 @@ type StageOutput struct {
 	// ScopeNote 记录降级范围归一的原因（报告用）。
 	ScopeNote string
 	Correctness *CorrectnessOutput
+	Reconcile   *ReconcileOutput
 }
 
 // NewStageHandler 构造一个按节点分派的 handler。
@@ -376,16 +398,75 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			return carried, experiment.NodePassed, "", ""
 
 		case experiment.NodeReconcileDependencies:
-			// 节点 13：依赖/数据流对账。
+			// 节点 13：依赖/数据流对账（④-5d）。
 			//
-			// 无外部依赖时如实 SKIPPED（设计 §6 明确「无依赖则记 SKIPPED」）。
-			// 判 PASSED 会让报告显示「对账通过」，而实际根本没对。
+			// 事实来源是**执行期采集**（DependencyObserver），
+			// 不是 ①-A 的 Discovery —— codex E1：
+			// 「Discovery 只提供静态基线」。接入时的观测到执行时
+			// 可能已过去几天，依赖下线/换版都可能发生。
 			if !deps.Sampling.ReconcileRequired {
 				return carried, experiment.NodeSkipped, "", "无外部依赖，跳过对账"
 			}
-			// 带依赖的程序需要真实的对账实现（④-5d）
-			return carried, experiment.NodeBlocked, "NOT_IMPLEMENTED",
-				"依赖对账需拿到依赖的资源事实（④-5d）"
+			live, observed := CollectLiveFacts(deps.Sampling.DependencyObserver)
+			rc := ReconcileDependencies(ReconcileInput{
+				Expected:          deps.Sampling.ExpectedDependencies,
+				ExpectedVersions:  deps.Sampling.ExpectedVersions,
+				Live:              live,
+				DiscoveryBaseline: deps.Sampling.DiscoveryBaseline,
+				Observed:          observed,
+				AllowUnobserved:   deps.Sampling.AllowUnobservedDeps,
+			})
+			carried.Reconcile = &rc
+			switch rc.Status {
+			case ReconcilePassed:
+				return carried, experiment.NodePassed, "", rc.Reason
+			case ReconcileSkipped:
+				return carried, experiment.NodeSkipped, "", rc.Reason
+			case ReconcileDrifted:
+				// 能跑，但可比性受损 —— 判 PASSED 并附机器码。
+				// 编排器会把该码记进 AttemptContext 的限定条件（codex B2）。
+				return carried, experiment.NodePassed, "DEPENDENCY_DRIFTED", rc.Reason
+			case ReconcileUnobserved:
+				// 无法观测但策略允许继续 —— 判 PASSED 并标资格受限。
+				// 与 DRIFTED 用不同机器码：一个是「条件变了」，
+				// 一个是「没核对过」，排障方向完全不同。
+				return carried, experiment.NodePassed, "DEPENDENCY_UNOBSERVED", rc.Reason
+			default:
+				// BLOCKED：依赖不可用是环境问题，可重试
+				return carried, experiment.NodeBlocked, "DEPENDENCY_BLOCKED", rc.Reason
+			}
+
+		case experiment.NodeCheckWorkPoint:
+			// 节点 15：有效工作点判定（④-5d）。
+			//
+			// 需要「有效吞吐」与「目标工作点」两侧事实：
+			// 前者来自采集，后者来自契约。缺任一侧都不能假装判过。
+			if deps.Sampling.TargetWorkPoint <= 0 {
+				return carried, experiment.NodeSkipped, "", "未声明目标工作点，跳过"
+			}
+			ok, actual := deps.Sampling.WorkPointEvaluator(deps.Sampling.TargetWorkPoint, carried.Samples)
+			if !ok {
+				return carried, experiment.NodeFailed, "WORKPOINT_NOT_REACHED",
+					fmt.Sprintf("有效工作点未达目标 %.2f（实际 %.2f）：负载没有把程序压到目标区间",
+						deps.Sampling.TargetWorkPoint, actual)
+			}
+			return carried, experiment.NodePassed, "", ""
+
+		case experiment.NodeRepeatOrSupplement:
+			// 节点 16：判断是否需要补采样。
+			//
+			// 本节点只**判断**，不执行回跳 —— 回跳由编排器的
+			// Transition 表达（节点返回 JumpTo）。这样「判断」与
+			// 「控制流」分离：判断逻辑可单测，执行由编排器统一管。
+			if carried.Selection == nil {
+				return carried, experiment.NodeBlocked, "SELECTION_MISSING",
+					"缺样本选择结果，无法判断是否需补采样"
+			}
+			if carried.Selection.Verdict(experiment.MinRepeats) == experiment.StatsUsable {
+				return carried, experiment.NodePassed, "", "样本充足，无需补采样"
+			}
+			return carried, experiment.NodePassed, "NEEDS_SUPPLEMENT",
+				carried.Selection.SupplementReason(experiment.MinRepeats)
 
 		case experiment.NodeVerifyCorrectness:
 			// 节点 14：正确性验证（含五次同输入一致性）。

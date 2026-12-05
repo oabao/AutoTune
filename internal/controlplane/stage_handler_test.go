@@ -130,9 +130,6 @@ func TestUnimplementedNodesAreBlocked(t *testing.T) {
 		experiment.NodeValidateInput,
 		experiment.NodePreflight,
 		experiment.NodePrepareInputs,
-
-		experiment.NodeCheckWorkPoint,
-		experiment.NodeRepeatOrSupplement,
 		experiment.NodeGenerateConclusion,
 		experiment.NodeCreateRetryIdentity,
 		experiment.NodeAbandonCandidate,
@@ -727,16 +724,175 @@ func TestReconcileSkippedWhenNoDependency(t *testing.T) {
 	}
 }
 
-// TestReconcileBlockedWhenRequired 验证需要依赖对账但未实现时 BLOCKED。
+// TestReconcileBlockedWhenNoObserver 验证需要依赖对账但适配器不支持
+// 执行期采集时判 BLOCKED。
 //
 // 不能判 PASSED：那会让带依赖的实验看起来「对过账」。
-func TestReconcileBlockedWhenRequired(t *testing.T) {
+// 也不能假定「一切正常」—— 假定正常等于把对账变成摆设，
+// 而它的用途正是「发现环境在接入后发生了变化」。
+func TestReconcileBlockedWhenNoObserver(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
 		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
-		Sampling:      SamplingDeps{ReconcileRequired: true},
+		Sampling: SamplingDeps{
+			ReconcileRequired:    true,
+			ExpectedDependencies: []string{"redis"},
+			// 不提供 DependencyObserver
+		},
+	})
+	_, st, code, reason := h(nil, experiment.NodeReconcileDependencies)
+	if st != experiment.NodeBlocked || code != "DEPENDENCY_BLOCKED" {
+		t.Fatalf("无观测者应 BLOCKED/DEPENDENCY_BLOCKED，实际 %s/%s", st, code)
+	}
+	if !strings.Contains(reason, "无法确认") {
+		t.Fatalf("原因应说明无法确认现状: %q", reason)
+	}
+}
+
+// TestReconcilePassedWithObserver 是对照组：有观测且一致 ⇒ PASSED。
+func TestReconcilePassedWithObserver(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling: SamplingDeps{
+			ReconcileRequired:    true,
+			ExpectedDependencies: []string{"redis"},
+			DependencyObserver: &observerAdapter{facts: []LiveDependencyFact{
+				{ID: "redis", Kind: "tcp", Endpoint: "127.0.0.1:6379", Healthy: true},
+			}},
+		},
+	})
+	out, st, _, reason := h(nil, experiment.NodeReconcileDependencies)
+	if st != experiment.NodePassed {
+		t.Fatalf("依赖一致应 PASSED，实际 %s（%s）", st, reason)
+	}
+	so, _ := out.(*StageOutput)
+	if so == nil || so.Reconcile == nil {
+		t.Fatal("产物里没有对账结果")
+	}
+}
+
+// TestReconcileDriftIsPassedWithCode 验证漂移判 PASSED 但带机器码。
+//
+// 判 FAILED 会丢弃一次可用的实验；判 PASSED 无标注会让
+// 「条件变了」这件事消失。两者都不行，所以是「通过 + 标注」。
+func TestReconcileDriftIsPassedWithCode(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling: SamplingDeps{
+			ReconcileRequired:    true,
+			ExpectedDependencies: []string{"redis"},
+			ExpectedVersions:     map[string]string{"redis": "7.0"},
+			DependencyObserver: &observerAdapter{facts: []LiveDependencyFact{
+				{ID: "redis", Kind: "tcp", Endpoint: "x", Healthy: true, Version: "6.2"},
+			}},
+		},
 	})
 	_, st, code, _ := h(nil, experiment.NodeReconcileDependencies)
-	if st != experiment.NodeBlocked || code != "NOT_IMPLEMENTED" {
-		t.Fatalf("需对账但未实现应 BLOCKED/NOT_IMPLEMENTED，实际 %s/%s", st, code)
+	if st != experiment.NodePassed {
+		t.Fatalf("漂移应 PASSED（可以跑），实际 %s", st)
+	}
+	if code != "DEPENDENCY_DRIFTED" {
+		t.Fatalf("应带 DEPENDENCY_DRIFTED 机器码（否则「条件变了」会消失），实际 %q", code)
+	}
+}
+
+// ============================================================
+// 14. 工作点与补采样判定（补 M11 变异漏洞）
+// ============================================================
+
+// TestWorkPointNotReachedIsFailed 验证未达目标工作点判 FAILED。
+//
+// 首次变异（未达工作点也判 PASSED）没被检出 —— 没有工作点相关测试。
+//
+// 为什么必须判失败：负载没把程序压到目标区间时，测出来的
+// 「性能」是在一个程序根本没满载的状态下得到的 ——
+// 这个数字既不能代表真实承载能力，也不能和其它候选比。
+func TestWorkPointNotReachedIsFailed(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling: SamplingDeps{
+			TargetWorkPoint: 5000,
+			WorkPointEvaluator: func(target float64, _ []experiment.MetricSample) (bool, float64) {
+				return false, 3200 // 只到 3200
+			},
+		},
+	})
+	_, st, code, reason := h(nil, experiment.NodeCheckWorkPoint)
+	if st != experiment.NodeFailed || code != "WORKPOINT_NOT_REACHED" {
+		t.Fatalf("未达工作点应 FAILED/WORKPOINT_NOT_REACHED，实际 %s/%s", st, code)
+	}
+	if !strings.Contains(reason, "5000") {
+		t.Fatalf("原因应指出目标值: %q", reason)
+	}
+}
+
+// TestWorkPointReachedPasses 是对照组：达到目标 ⇒ PASSED。
+func TestWorkPointReachedPasses(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+		Sampling: SamplingDeps{
+			TargetWorkPoint: 5000,
+			WorkPointEvaluator: func(float64, []experiment.MetricSample) (bool, float64) {
+				return true, 5200
+			},
+		},
+	})
+	_, st, _, _ := h(nil, experiment.NodeCheckWorkPoint)
+	if st != experiment.NodePassed {
+		t.Fatalf("达标应 PASSED，实际 %s", st)
+	}
+}
+
+// TestWorkPointSkippedWhenUnspecified 验证未声明目标时 SKIPPED。
+//
+// 不能判 PASSED：报告会显示「工作点判定通过」而实际上
+// 根本没定义什么叫「通过」。
+func TestWorkPointSkippedWhenUnspecified(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+	})
+	_, st, _, reason := h(nil, experiment.NodeCheckWorkPoint)
+	if st != experiment.NodeSkipped {
+		t.Fatalf("未声明目标应 SKIPPED，实际 %s", st)
+	}
+	if reason == "" {
+		t.Fatal("应说明为什么跳过")
+	}
+}
+
+// TestSupplementJudgedFromSelection 验证节点 16 根据样本选择结果判断。
+//
+// 判 PASSED 且不带 NEEDS_SUPPLEMENT 会让「样本不足」这件事消失，
+// 后续节点在不足的样本上继续跑。
+func TestSupplementJudgedFromSelection(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
+	})
+
+	// 样本不足
+	insufficient := &StageOutput{Selection: &experiment.SampleSelection{
+		Primary: []experiment.MetricSample{experiment.NewMetricSample(1, map[string]float64{"m": 1})},
+	}}
+	_, st, code, _ := h(insufficient, experiment.NodeRepeatOrSupplement)
+	if st != experiment.NodePassed || code != "NEEDS_SUPPLEMENT" {
+		t.Fatalf("样本不足应 PASSED+NEEDS_SUPPLEMENT（供编排器判回跳），实际 %s/%s", st, code)
+	}
+
+	// 样本充足
+	sufficient := &StageOutput{Selection: &experiment.SampleSelection{
+		Primary: []experiment.MetricSample{
+			experiment.NewMetricSample(1, map[string]float64{"m": 1}),
+			experiment.NewMetricSample(2, map[string]float64{"m": 1}),
+			experiment.NewMetricSample(3, map[string]float64{"m": 1}),
+		},
+	}}
+	_, st2, code2, _ := h(sufficient, experiment.NodeRepeatOrSupplement)
+	if st2 != experiment.NodePassed || code2 != "" {
+		t.Fatalf("样本充足应 PASSED 无标注，实际 %s/%q", st2, code2)
+	}
+
+	// 缺选择结果 ⇒ BLOCKED
+	_, st3, code3, _ := h(&StageOutput{}, experiment.NodeRepeatOrSupplement)
+	if st3 != experiment.NodeBlocked || code3 != "SELECTION_MISSING" {
+		t.Fatalf("缺选择结果应 BLOCKED，实际 %s/%s", st3, code3)
 	}
 }

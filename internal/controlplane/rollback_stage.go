@@ -122,13 +122,26 @@ type ConfigApplier interface {
 // 第 ③ 条的为什么：没回滚成功就没有「恢复后状态」可核验，
 // 再调一次只会得到一个必然失败的结论，把真实原因
 // （回滚本身失败）掩盖成「核验失败」—— 排障方向被带偏。
-func ApplyRunRollback(ctx context.Context, a any, _ map[string]interface{}) RollbackReport {
+// 参数类型是 ConfigApplier（最小接口）而不是 any。
+//
+// 为什么改（F13，codex 报告 01 遗留）：
+//
+//	`any` + 运行时多重类型断言把「能力不满足」推迟到运行时。
+//	调用一个只声明了 ConfigApplier 的函数时，若传入的对象
+//	没有该方法，编译期就能发现 —— 这是编译期约束应有的作用。
+//
+// 「适配器没有配置回滚能力」这种合法情形由调用方显式传 nil 表达
+// （`ApplyRunRollback(ctx, nil, ...)`），而不是靠任何对象都能传进去
+// 再由函数内部猜。
+func ApplyRunRollback(ctx context.Context, applier ConfigApplier, _ map[string]interface{}) RollbackReport {
 	rep := RollbackReport{}
 
-	applier, ok := a.(ConfigApplier)
-	if !ok {
-		// 适配器没有配置能力 ⇒ 它从未改动任何东西 ⇒ 无需回滚
-		rep.Reason = "适配器无配置回滚能力，未改动环境"
+	if applier == nil {
+		// 显式 nil ⇒ 适配器从未改动任何东西 ⇒ 无需回滚。
+		//
+		// 与「传了个不支持回滚的对象」的区别：那是**调用方的错误**，
+		// 编译期就该被拦住；nil 是「本次确实不需要回滚」的明确声明。
+		rep.Reason = "未提供配置回滚能力（本次未改动环境）"
 		return rep
 	}
 
@@ -168,12 +181,12 @@ func ApplyRunRollback(ctx context.Context, a any, _ map[string]interface{}) Roll
 	//	有核验能力但失败        ⇒ 回滚判失败
 	//	无核验能力但显式声明无变更 ⇒ VerifiedNoop（可评价）
 	//	无核验能力且无声明      ⇒ **不可评价**（不猜）
-	verifier, hasVerifier := a.(RollbackVerifier)
+	verifier, hasVerifier := applier.(RollbackVerifier)
 	if !hasVerifier {
 		// 无核验能力：只有适配器**显式声明**「本次回滚幂等且可证明
 		// 无状态变更」时才允许走免核验路径。声明是能力契约，
 		// 不能由控制面猜测或由 any 类型隐式推断。
-		if noop, ok := a.(RollbackNoopDeclarer); ok && noop.RollbackIsVerifiableNoop(ctx) {
+		if noop, ok := applier.(RollbackNoopDeclarer); ok && noop.RollbackIsVerifiableNoop(ctx) {
 			rep.VerifiedNoop = true
 			rep.Reason = "回滚已执行（适配器显式声明无状态变更，免核验）"
 			return rep

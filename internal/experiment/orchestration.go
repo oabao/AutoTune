@@ -161,6 +161,15 @@ type AttemptContext struct {
 	// 进程一直跑着（codex 评审指出的真实泄漏）。
 	cleanups []CleanupFunc
 
+	// qualifications 是「成功了但资格受限」的记录。
+	//
+	// 依据 codex 评审 B2：节点 13 在依赖漂移时返回 PASSED +
+	// DEPENDENCY_DRIFTED，但成功分支只看 status，机器码留在
+	// NodeResult 里 —— 上层拿不到「这次实验条件漂移了」。
+	//
+	// 限定条件必须提到 Attempt 层，才能进入证据与报告。
+	qualifications []Qualification
+
 	// 是否已清理（幂等）
 	cleaned bool
 
@@ -183,6 +192,58 @@ type AttemptContext struct {
 // 取 30s：停止进程 + 恢复配置通常远低于此；超时意味着
 // 「清理本身出问题了」，此时继续等只是让整个实验卡住。
 const DefaultCleanupTimeout = 30 * time.Second
+
+// Qualification 是一条「成功了但资格受限」的记录。
+//
+// 与失败区分：失败决定「这次实验作不作废」，限定决定
+// 「跑出来的结论能不能直接用」。
+type Qualification struct {
+	// Node 是产生该限定的节点。
+	Node NodeCode
+	// Code 是稳定机器码（如 DEPENDENCY_DRIFTED）。
+	Code string
+	// Reason 是给人看的说明。
+	Reason string
+}
+
+// AddQualification 记录一条限定。
+//
+// 幂等：同一节点同一码只记一次 —— 回跳会重复经过某节点，
+// 重复记录会让报告看起来像「漂移了很多次」。
+func (c *AttemptContext) AddQualification(q Qualification) {
+	if c == nil || q.Code == "" {
+		return
+	}
+	for _, ex := range c.qualifications {
+		if ex.Node == q.Node && ex.Code == q.Code {
+			return
+		}
+	}
+	c.qualifications = append(c.qualifications, q)
+}
+
+// Qualifications 返回限定条件（副本）。
+func (c *AttemptContext) Qualifications() []Qualification {
+	if c == nil {
+		return nil
+	}
+	out := make([]Qualification, len(c.qualifications))
+	copy(out, c.qualifications)
+	return out
+}
+
+// HasQualification 判断是否存在某机器码的限定。
+func (c *AttemptContext) HasQualification(code string) bool {
+	if c == nil {
+		return false
+	}
+	for _, q := range c.qualifications {
+		if q.Code == code {
+			return true
+		}
+	}
+	return false
+}
 
 // NodeResult 是单个节点的执行结果。
 type NodeResult struct {

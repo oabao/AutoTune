@@ -347,3 +347,102 @@ func TestNotDegradedMarksNothing(t *testing.T) {
 		t.Fatalf("未降级应全部进主统计，实际 %d", len(prep.Selection.Primary))
 	}
 }
+
+// ============================================================
+// 8. 补采样的样本累积语义（codex A3：补采样可能不生效）
+// ============================================================
+//
+// 回跳补采样时 carried 仍是同一个 StageOutput。若节点 12 优先用
+// carried.Samples（旧样本），新采到的样本被忽略 ——
+// **补采样白跑了，而报告显示「已补采样」**。
+//
+// 因此需要显式的批次容器：每一轮采集是一个批次，
+// 追加而不是覆盖，且按样本身份去重。
+
+// TestAppendSampleBatchAccumulates 验证追加而不是覆盖。
+func TestAppendSampleBatchAccumulates(t *testing.T) {
+	b := NewSampleBatchSet()
+	b.Append(SampleBatch{
+		AttemptNo: 0,
+		Source:    BatchInitial,
+		Samples: []MetricSample{
+			NewMetricSample(1, map[string]float64{"m": 1}),
+			NewMetricSample(2, map[string]float64{"m": 2}),
+		},
+	})
+	b.Append(SampleBatch{
+		AttemptNo: 0,
+		Source:    BatchSupplement,
+		Samples: []MetricSample{
+			NewMetricSample(3, map[string]float64{"m": 3}),
+		},
+	})
+
+	all := b.All()
+	if len(all) != 3 {
+		t.Fatalf("应累积 3 个样本，实际 %d（覆盖会让补采样白跑）", len(all))
+	}
+	if b.BatchCount() != 2 {
+		t.Fatalf("应记录 2 个批次，实际 %d（报告要能说清补了几轮）", b.BatchCount())
+	}
+}
+
+// TestAppendSampleBatchDeduplicates 验证同身份样本不被重复追加。
+//
+// 重复追加的后果：同一个 90ms 被数两次，均值被拉偏 ——
+// 而报告里它看起来只是「多采了一轮」。
+func TestAppendSampleBatchDeduplicates(t *testing.T) {
+	b := NewSampleBatchSet()
+	sample := NewMetricSample(1, map[string]float64{"m": 90})
+	b.Append(SampleBatch{AttemptNo: 0, Source: BatchInitial, Samples: []MetricSample{sample}})
+	b.Append(SampleBatch{AttemptNo: 0, Source: BatchSupplement, Samples: []MetricSample{sample}})
+
+	if got := len(b.All()); got != 1 {
+		t.Fatalf("同身份样本应去重成 1 个，实际 %d（重复计数会拉偏均值）", got)
+	}
+}
+
+// TestSupplementOnlyCountsNewSamples 验证「补采样生效」可直接观测。
+//
+// 这是本组最重要的一条：补采样的目的就是「让样本变多」。
+// 若补完 All() 长度不变，说明补采样白跑了。
+func TestSupplementOnlyCountsNewSamples(t *testing.T) {
+	b := NewSampleBatchSet()
+	b.Append(SampleBatch{AttemptNo: 0, Source: BatchInitial, Samples: []MetricSample{
+		NewMetricSample(1, map[string]float64{"m": 1}),
+	}})
+	before := len(b.All())
+
+	b.Append(SampleBatch{AttemptNo: 0, Source: BatchSupplement, Samples: []MetricSample{
+		NewMetricSample(2, map[string]float64{"m": 2}),
+		NewMetricSample(3, map[string]float64{"m": 3}),
+	}})
+	after := len(b.All())
+
+	if after <= before {
+		t.Fatalf("补采样后样本数没增加（%d → %d）：补采样白跑，而报告会显示已补", before, after)
+	}
+	if after-before != 2 {
+		t.Fatalf("应新增 2 个，实际 %d", after-before)
+	}
+}
+
+// TestBatchSetKeepsBatchesSeparately 验证批次边界被保留（供报告与审计）。
+func TestBatchSetKeepsBatchesSeparately(t *testing.T) {
+	b := NewSampleBatchSet()
+	b.Append(SampleBatch{AttemptNo: 0, Source: BatchInitial, Samples: []MetricSample{
+		NewMetricSample(1, map[string]float64{"m": 1}),
+	}})
+	b.Append(SampleBatch{AttemptNo: 1, Source: BatchSupplement, Samples: []MetricSample{
+		NewMetricSample(1, map[string]float64{"m": 2}),
+	}})
+
+	batches := b.Batches()
+	if len(batches) != 2 {
+		t.Fatalf("应保留 2 个批次，实际 %d", len(batches))
+	}
+	// 不同 Attempt 的 Round=1 是不同样本（AttemptNo 参与身份）
+	if got := len(b.All()); got != 2 {
+		t.Fatalf("不同 Attempt 的同轮次应视为不同样本，实际去重成 %d", got)
+	}
+}
