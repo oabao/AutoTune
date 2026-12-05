@@ -69,6 +69,7 @@ var allModels = []interface{}{
 	&model.EvolutionEvent{},
 	&model.AccessRun{},
 	&model.AccessNodeRun{},
+	&model.ExecutionJob{},
 }
 
 // Migrate 执行数据库迁移，创建/更新全部核心表。
@@ -77,19 +78,23 @@ func Migrate(db *gorm.DB) error {
 }
 
 // ResetDB 清空全部核心表数据（保留表结构），供测试隔离使用。
+//
+// 表清单**从 allModels 推导**，不再手写。
+//
+// 为什么必须推导（2026-12-06 踩到）：原先手写 29 个表名，
+// 新增 execution_jobs 时忘了加，于是上一个测试的数据残留到
+// 下一个测试里 —— 表现为「隔离清单不符: 有两条记录」，
+// 而测试代码本身完全正确。
+//
+// 手写清单的失效方式是**静默**的：TRUNCATE 不报错，只是少清一张表。
+// 而后果是测试之间互相污染，排查时容易误判成业务逻辑问题。
 func ResetDB(db *gorm.DB) error {
-	tables := []string{
-		"evaluations", "experiment_attempts", "experiments", "candidates",
-		"optimization_tasks", "optimization_goals", "correctness_contracts",
-		"workloads", "program_versions", "programs", "projects", "organizations",
-		"artifacts", "adapters", "adapter_registry", "adapter_capability",
-		"audit_logs", "memberships", "users", "model_profiles",
-		"knowledge_items", "artifact_index", "worker_registry", "task_events",
-		"program_registry", "meta_iterations", "task_checkpoints",
-		"access_node_runs", "access_runs",
-	}
-	for _, t := range tables {
-		if err := db.Exec("TRUNCATE TABLE " + t + " CASCADE").Error; err != nil {
+	for _, m := range allModels {
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(m); err != nil {
+			return err
+		}
+		if err := db.Exec("TRUNCATE TABLE " + stmt.Schema.Table + " CASCADE").Error; err != nil {
 			return err
 		}
 	}

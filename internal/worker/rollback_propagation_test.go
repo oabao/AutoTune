@@ -1,11 +1,13 @@
 package worker
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/store"
 )
 
 // 本文件针对 backlog B5「回滚事实在生产链路上丢失」。
@@ -193,4 +195,91 @@ func TestBuildResultReportCarriesRollback(t *testing.T) {
 			t.Fatalf("幂等字段未透传: %+v", rep)
 		}
 	})
+}
+
+// TestDispatcherCompletePersistsRollback 是 N17 的**接线验证**。
+//
+// codex 评审指出：`job.Rollback` 只写 Dispatcher 内存对象，
+// 进程重启后回滚失败事实丢失，而隔离 Worker/Adapter 实例的
+// 决定依据正是它。
+//
+// 与 store 包里那几个 Repository 测试的区别：
+//
+//	那些测「存不存得进去」（仓储能力）
+//	这条测「Complete 有没有调它」（接线）
+//
+// 只有后者能发现「表建了、函数写了、但没人调用」。
+//
+// 放在 worker 包而不是 store 包：store 被 worker 依赖，
+// 在 store 的测试里反向引用 worker 会造成 import cycle。
+func TestDispatcherCompletePersistsRollback(t *testing.T) {
+	repo, mgr := newRepoWithWorker(t, "w1")
+	d := NewDispatcher(mgr)
+
+	job, err := d.Enqueue(JobSpec{ExperimentID: "exp-1", TaskID: "t1", AdapterID: "go-adapter"})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	spec, lease, ok, err := d.Claim("w1")
+	if err != nil || !ok || spec == nil || lease == nil {
+		t.Fatalf("Claim 失败: ok=%v err=%v", ok, err)
+	}
+
+	if _, err := d.Complete(ResultReport{
+		JobID:    job.Spec.JobID,
+		WorkerID: "w1",
+		LeaseID:  lease.LeaseID,
+		Result:   &benchmark.BenchmarkResult{Status: benchmark.StatusCompleted},
+		Rollback: RollbackStatus{Attempted: true, Succeeded: false, Err: errors.New("磁盘只读")},
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	rec, err := repo.LoadExecutionJob(job.Spec.JobID)
+	if err != nil {
+		t.Fatalf("回滚事实没有落库（进程重启即丢失）: %v", err)
+	}
+	if !rec.RollbackAttempted || rec.RollbackSucceeded {
+		t.Fatalf("库里的回滚事实不符: attempted=%v succeeded=%v",
+			rec.RollbackAttempted, rec.RollbackSucceeded)
+	}
+	if !rec.RollbackRequiresIsolation() {
+		t.Fatal("库里看不到「需要隔离」：隔离决定失去依据")
+	}
+	if rec.RollbackError == "" {
+		t.Fatal("回滚错误未落库")
+	}
+
+	// 隔离查询出口
+	iso, err := repo.ListJobsRequiringIsolation(10)
+	if err != nil {
+		t.Fatalf("ListJobsRequiringIsolation: %v", err)
+	}
+	if len(iso) != 1 || iso[0].JobID != job.Spec.JobID {
+		t.Fatalf("隔离清单不符: %+v", iso)
+	}
+}
+
+// newRepoWithWorker 造一个带库的 Manager 并注册一个 worker。
+//
+// PostgreSQL 未就绪时跳过：这条测试的价值在于接线，
+// 而接线的真实性依赖真库（内存 mock 会掩盖 SQL 错误）。
+func newRepoWithWorker(t *testing.T, workerID string) (*store.Repository, *Manager) {
+	t.Helper()
+	db, err := store.Open(store.TestDSN)
+	if err != nil {
+		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
+	}
+	if err := store.Migrate(db); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if err := store.ResetDB(db); err != nil {
+		t.Fatalf("ResetDB: %v", err)
+	}
+	repo := store.NewRepository(db)
+	mgr := NewManager(30*time.Second, repo)
+	if err := mgr.Register(&Worker{ID: workerID, Status: StatusReady}); err != nil {
+		t.Fatalf("注册 worker: %v", err)
+	}
+	return repo, mgr
 }

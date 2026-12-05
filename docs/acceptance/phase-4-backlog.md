@@ -61,6 +61,7 @@
 | N2 回跳产物复用 | PR #103；`TestJumpToWorkloadRerunsOnlySamplingNodes` / `TestResetFromToSnapshotInvalidatesDownstream`（**结论为「不存在该问题」**，附核实理由） |
 | N18 投影接线 | PR #104；`TestServiceProjectsStageStatus`（执行面只报 ④ 状态，断言服务层投影出 FAILED + 原因码） |
 | 失败态原因码 | PR #104；`TestFailedStatusesCarryReason` / `TestNonFailureStatusesHaveNoReason` |
+| N17 回滚事实落库 | PR #105；`TestDispatcherCompletePersistsRollback` / `TestNoRollbackCapabilityDoesNotRequireIsolation` / `TestSaveExecutionJobIsIdempotentUpsert` |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -139,7 +140,7 @@
 | N14 | **`adapter.Context` 不持有 `context.Context`**，取消语义无法传到适配器回调内部。当前 `ApplyRunRollback` 只能构造空 `adapter.Context`。若将来有适配器需按 ProgramID/WorkDir 定位快照，必须改签名显式传入。 | ④-7 自查发现 | ④-8（随 L3 真实程序验证评估） | ⏳ |
 | N15 | **F11 剩余节点未实现** | ④-7b 后重算 | ④-7c/7d | ✅ ④-7c 完成 1/3/18（PR #99）；④-7d 完成 4/19/22/23（PR #100）。**23 节点全部实现** |
 | N16 | **`TestUnimplementedNodesAreBlocked` 名单手写**，每实现一个节点都要记得删一行，删错了会静默少测 | ④-7b 自查发现 | ④-7b | ✅ PR #98；改为 `AllNodeCodes()` 反推 + 双向对账（G1/G2 变异均检出） |
-| N17 | **`Job.Rollback` 只在 Dispatcher 内存**，进程重启后回滚失败事实丢失（codex 评审发现）| ④-7g 评审 | ④-7h | ⏳ |
+| N17 | **`Job.Rollback` 只在 Dispatcher 内存**，进程重启后回滚失败事实丢失 | ④-7g 评审 | ④-7i | ✅ PR #105；`model.ExecutionJob` 落库 + `Complete` 接线 + `ListJobsRequiringIsolation` 查询出口 |
 | N18 | **`ProjectExperimentStatus`/`ProjectWithFacts` 无任何生产调用** —— F9 只是孤立函数，未接线 | ④-7g 评审 | ④-7h | ✅ PR #104；`ExperimentResult.Stage/Facts` + `ExperimentService.GetResult` 走投影 |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
