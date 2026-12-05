@@ -417,3 +417,130 @@ func TestPureBuildFailureIsCandidateProblem(t *testing.T) {
 		t.Fatalf("纯编译错误未判候选问题（会无限重试同一个错）: %+v", got)
 	}
 }
+
+// ============================================================
+// 7. 结构化失败码（codex 评审要求：关键词表降为兜底）
+// ============================================================
+//
+// 关键词表的根本问题是**分类结果随文案漂移** ——
+// 同一类故障今天判 infra、明天判候选问题，只因为措辞变了。
+// 结构化错误码让分类不依赖措辞。
+
+// codedErr 是测试用的带码错误。
+type codedErr struct {
+	code FailureCode
+	msg  string
+}
+
+func (c *codedErr) Error() string             { return c.msg }
+func (c *codedErr) FailureCode() FailureCode   { return c.code }
+
+// TestStructuredCodeIgnoresWording 是本节的核心里程碑：
+// 同一个 Code，无论文案怎么写，分类结果必须相同。
+//
+// 取一组**关键词表必然认不出**的文案（TLS 证书、registry 限流、
+// DNS SERVFAIL、中文措辞），验证结构化路径不受影响。
+func TestStructuredCodeIgnoresWording(t *testing.T) {
+	writings := []string{
+		"x509: certificate signed by unknown authority",
+		"registry rate limit exceeded (HTTP 429)",
+		"lookup registry.internal: server misbehaving",
+		"依赖服务的证书校验不通过",
+		"some completely unrelated wording",
+	}
+	for _, msg := range writings {
+		err := &codedErr{code: CodeDependencyUnavailable, msg: msg}
+		f, ok := ClassifyDispatchFailureCoded(err)
+		if !ok {
+			t.Fatalf("带码错误未走结构化路径: %q", msg)
+		}
+		if f.Status != experiment.ExperimentInfrastructureInvalid {
+			t.Fatalf("%q 应判 INFRASTRUCTURE_INVALID，实际 %s", msg, f.Status)
+		}
+		if f.InvalidKind != InvalidDependency {
+			t.Fatalf("%q 应带 InvalidDependency，实际 %q", msg, f.InvalidKind)
+		}
+	}
+}
+
+// TestStructuredCodeBeatsKeyword 验证结构化码优先于关键词。
+//
+// 构造一个「文案看起来像构建错误、但 Code 是依赖不可用」的错误：
+// 正确结果是依赖，因为哪个 Code 由出错组件决定，不由文案决定。
+func TestStructuredCodeBeatsKeyword(t *testing.T) {
+	err := &codedErr{
+		code: CodeDependencyUnavailable,
+		msg:  "build failed: cannot fetch module (connection refused)",
+	}
+	got := ClassifyFailure(err)
+	if got.CandidateProblem {
+		t.Fatal("有 Code 时仍按文案判成候选问题（结构化路径没生效）")
+	}
+	if got.InvalidKind != InvalidDependency {
+		t.Fatalf("应带 InvalidDependency，实际 %q", got.InvalidKind)
+	}
+
+	// 反向：Code 说构建失败，文案像依赖
+	err2 := &codedErr{
+		code: CodeCompileError,
+		msg:  "dependency unavailable: no such host",
+	}
+	got2 := ClassifyFailure(err2)
+	if !got2.CandidateProblem {
+		t.Fatal("Code=COMPILE_ERROR 却按文案判成依赖问题")
+	}
+}
+
+// TestAllFailureCodesMapped 验证每个 Code 都有明确映射。
+//
+// 漏映射的 Code 会落到 default（infra）。对 infra 类 Code 无害，
+// 但对「候选问题」类 Code 会让候选被无限重试 —— 所以逐个断言。
+func TestAllFailureCodesMapped(t *testing.T) {
+	cases := []struct {
+		code     FailureCode
+		wantStat experiment.ExperimentStatus
+		wantCand bool
+	}{
+		{CodeCancelled, experiment.ExperimentCancelled, false},
+		{CodeTimeout, experiment.ExperimentTimeout, false},
+		{CodeResourceExceeded, experiment.ExperimentResourceExceeded, false},
+		{CodeEnvironmentInvalid, experiment.ExperimentEnvironmentInvalid, false},
+		{CodeDependencyUnavailable, experiment.ExperimentInfrastructureInvalid, false},
+		{CodeDependencySaturated, experiment.ExperimentInfrastructureInvalid, false},
+		{CodeBuildFailed, experiment.ExperimentFailed, true},
+		{CodeCompileError, experiment.ExperimentFailed, true},
+		{CodeCorrectnessFailed, experiment.ExperimentFailed, true},
+		{CodeLeaseLost, experiment.ExperimentInfrastructureInvalid, false},
+		{CodeWorkerUnavailable, experiment.ExperimentInfrastructureInvalid, false},
+	}
+	for _, tc := range cases {
+		got := dispatchFailureOfCode(tc.code, errors.New("detail"))
+		if got.Status != tc.wantStat {
+			t.Fatalf("%s 应判 %s，实际 %s", tc.code, tc.wantStat, got.Status)
+		}
+		if got.CandidateProblem != tc.wantCand {
+			t.Fatalf("%s 的 CandidateProblem 应为 %v，实际 %v",
+				tc.code, tc.wantCand, got.CandidateProblem)
+		}
+	}
+}
+
+// TestClassifyFailureFallsBackToKeywords 验证无 Code 时退回关键词表。
+//
+// 旧 Adapter 不会给 Code。退回时兜底方向必须是 infra（可重试），
+// 不能因为"认不出"就判候选问题。
+func TestClassifyFailureFallsBackToKeywords(t *testing.T) {
+	// 关键词能认出的
+	got := ClassifyFailure(errors.New("lease expired"))
+	if got.Status != experiment.ExperimentInfrastructureInvalid {
+		t.Fatalf("关键词路径失效: %s", got.Status)
+	}
+	// 认不出的 ⇒ infra 兜底
+	unknown := ClassifyFailure(errors.New("x509: certificate signed by unknown authority"))
+	if unknown.CandidateProblem {
+		t.Fatal("认不出的失败被判候选问题（会淘汰好候选）")
+	}
+	if unknown.Status != experiment.ExperimentInfrastructureInvalid {
+		t.Fatalf("认不出的失败应兜底 infra，实际 %s", unknown.Status)
+	}
+}
