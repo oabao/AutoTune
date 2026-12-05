@@ -591,6 +591,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildGroupDecisionProtocol())
 	})
 
+	// ①-B 的事件裁决优先级与终止原因映射（只读）。
+	public.GET("/evolution/event-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildEvolutionEventPlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
