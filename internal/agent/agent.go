@@ -427,6 +427,15 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		fmt.Sprintf("规则兜底搜索算法：%s（%s）；候选由模型生成，算法仅用于模型不可用时兜底",
 			r.effectiveSearchAlgorithm(), r.searchStrategySource()))
 	cm := optimizer.NewCandidateManager()
+	// 预算门：在执行候选前预占额度，结束后按实际结果释放。
+	//
+	// 为什么不能只靠下面的 `len(evals) < goal.MaxExperiments`：
+	//  1. 实验中途失败被 delete(tested) 后重试时 evals 不增加，但实验已跑过
+	//     → 实际次数会超过上限
+	//  2. 续跑时 evals 从检查点恢复，「已经烧掉几次实验」无法还原
+	//     → 续跑后又能跑满一整个预算，总次数翻倍
+	// 账本记的是「预占/消耗」，更接近真实资源使用。
+	gate := newBudgetGate(optimizer.BudgetLimits{MaxExperiments: goal.MaxExperiments})
 	var evals []*optimizer.EvaluatedCandidate
 	// F-补4 第 2/3 条事件：候选级「因资源指标不可得被判 INFEASIBLE」与任务级覆盖率告警。
 	var coverage optimizer.ResourceCoverage
@@ -439,6 +448,9 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		for key := range resume.tested {
 			tested[key] = true
 		}
+		// 关键：把「已烧掉的实验次数」写回账本。
+		// 不做这一步的话，续跑后又能跑满一整个预算，总次数翻倍。
+		gate = newBudgetGateFromUsage(optimizer.BudgetLimits{MaxExperiments: goal.MaxExperiments}, len(evals))
 	}
 	roundSize := maxInt(1, (goal.MaxExperiments+r.rounds-1)/r.rounds)
 	firstRoundSize := roundSize
@@ -516,6 +528,16 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			}
 			tested[key] = true
 
+			// 实验前预占一次预算额度。拿不到 = 额度耗尽，停止本趟搜索。
+			// 放在应用配置之前：应用配置本身就要动工程文件、消耗资源，
+			// 若在应用后才预占，一个预算已满的任务仍会先改一次工程。
+			attemptID := gate.beginAttempt(key)
+			if attemptID == "" {
+				r.emit("optimizer", "error", "OPTIMIZING", round,
+					fmt.Sprintf("实验预算已耗尽（%s），停止继续测试候选", gate.describe()))
+				return nil, errBudgetExhausted
+			}
+
 			applied, aerr := applyCandidateConfig(r.adapter, actx, baselineConfig, cfg)
 			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 				// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
@@ -529,6 +551,8 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				// 而实际情况是「根本没测」。delete 只作用于本次 run 的 map（续跑时是恢复出来的
 				// 那份，同样只影响本 run），语义正是「这次没测成，下次还能试」。
 				delete(tested, key)
+				// 应用失败属于「没跑成」，归还预占额度（不能算作一次实验消耗）。
+				gate.cancelAttempt(attemptID)
 				// 跳过必须带原因（文案与规则引擎共用，避免两处执行体措辞漂移）。
 				r.emit("experiment", "error", "EXPERIMENTING", round,
 					optimizer.CandidateApplyFailed(resultError(applied, aerr)))
@@ -538,10 +562,13 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 
 			run := r.evaluateCandidate(actx, key, mode)
 			if run.result == nil {
+				// 实验确实跑了（只是结果不计入打分），按消耗记账：
+				// 机器时间、构建资源、数据准备都已实际占用。
+				gate.endAttempt(attemptID, false)
 				// 两种「跳过」（窗口不足 / 基础设施失败）都在这里汇合：原因由
 				// evaluateCandidate 组装成可直接展示的文案，绝不静默 continue。
 				r.emit("experiment", "experiment", "EXPERIMENTING", round,
-					fmt.Sprintf("候选未计入打分：%s", run.skipReason))
+					fmt.Sprintf("候选未计入打分：%s（%s）", run.skipReason, gate.describe()))
 				if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
 					return nil, r.abortByRollbackFailure(round, rerr)
 				}
@@ -550,6 +577,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			c := cm.Add(cfg, "")
 			// 可信度提示在拿到候选 ID 之后透出，事件里才能对应上「是哪一个候选的数据降级了」。
 			r.emitNotes(round, "候选 "+shortID(c.ID)+" ", run.notes)
+			gate.endAttempt(attemptID, true)
 			ev := optimizer.EvaluateWithBaselineStats(run.result, baseline, baselineStats, evalGoal)
 			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
 			r.emit("evaluator", "evaluation", "EVALUATING", round,
