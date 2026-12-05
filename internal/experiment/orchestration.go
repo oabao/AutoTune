@@ -192,6 +192,14 @@ type AttemptContext struct {
 	//
 	// 0 表示用 DefaultCleanupTimeout。
 	cleanupTimeout time.Duration
+
+	// jumpBudget 是回跳预算（backlog N10）。
+	//
+	// 为什么挂在上下文上而不是作为 RunPipelineWithTransitions 的
+	// 外部参数：外部参数**不随 Attempt 持久化**。进程重启/断点恢复后
+	// 调用方重新 NewJumpBudget —— 预算归零，一个永远补不够样本的
+	// 候选可以无限回跳。而「无限回跳」正是预算要防的那件事。
+	jumpBudget *JumpBudget
 }
 
 // DefaultCleanupTimeout 是单个清理动作的默认超时。
@@ -211,6 +219,34 @@ type Qualification struct {
 	Code string
 	// Reason 是给人看的说明。
 	Reason string
+}
+
+// JumpBudget 返回本次尝试的回跳预算（首次访问时惰性创建）。
+//
+// 惰性创建而不是在 NewAttemptContext 里建：NewAttemptContext
+// 有多个调用点（含测试与恢复路径），在那里建会让「恢复一个已有
+// 预算的 Attempt」变成「新建一个满额预算」—— 正是要避免的。
+//
+// 同一 AttemptContext 反复取返回**同一个对象**，保证计数一致。
+func (c *AttemptContext) JumpBudget() *JumpBudget {
+	if c == nil {
+		return nil
+	}
+	if c.jumpBudget == nil {
+		c.jumpBudget = NewJumpBudget(DefaultMaxJumps)
+	}
+	return c.jumpBudget
+}
+
+// SetJumpBudget 替换回跳预算（恢复路径用）。
+//
+// 恢复时必须用它把持久化下来的计数装回来，而不是让它惰性创建
+// 一个满额的。传 nil 表示「不允许回跳」（保守方向）。
+func (c *AttemptContext) SetJumpBudget(b *JumpBudget) {
+	if c == nil {
+		return
+	}
+	c.jumpBudget = b
 }
 
 // IncExecCount 记录一次节点执行（由编排器在每次执行前调用）。

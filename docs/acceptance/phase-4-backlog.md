@@ -57,6 +57,7 @@
 | N15 部分（1/3/18） | PR #99；`TestNode1RejectsHardConstraintViolation` / `TestNode3BlocksOnMissingCapability` / `TestNode18CreatesRetryIdentity` |
 | N15 部分（4/19/22/23） | PR #100；`TestNode4DeclaresDelegationNotVerification` / `TestNode19AbandonsWhenRetryNotAllowed` / `TestNode22PersistsEvidenceAndIsReadableBack` / `TestNode23SubmitsRoundAndIsReadableBack` |
 | F9 状态投影接线 | PR #101；`TestProjectExperimentStatusCoversAllEighteen` / `TestRollbackFailedNeverProjectsToSucceeded` / `TestSucceededRequiresAllFacts` |
+| N10 JumpBudget 入上下文 | PR #102；`TestJumpBudgetSurvivesAcrossPipelineRuns` / `TestPipelineUsesContextBudget` |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -118,7 +119,7 @@
 | N7 | **`WorkPointEvaluator` 单维限制** | codex R5 C1 | ④-7 | ⏳ |
 | N8 | **`liveFactsHash` 重复 ID 不稳定** | codex R5 B4 | ④-6 | ⏳ |
 | N9 | **补采样 Samples 累积/去重语义缺失** | codex R5 A3 | — | ✅ PR #95；`SampleBatchSet` + 4 个测试 |
-| N10 | **`JumpBudget` 应放进 `AttemptContext`** | codex R5 A4 | ④-6 | ⏳ |
+| N10 | **`JumpBudget` 应放进 `AttemptContext`** | codex R5 A4 | ④-7f | ✅ PR #102；`AttemptContext.JumpBudget()` + 管线 nil 时用上下文预算 |
 
 ## 三-c、④-6 新增
 

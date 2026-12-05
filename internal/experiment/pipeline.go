@@ -298,6 +298,12 @@ func asRetryRequired(err error, target **RetryRequired) bool {
 //	索引是**实现细节**，而「回到节点 11」是**语义**。
 //	把语义编码成整数加减后，「哪些节点需要重跑」「哪些产物要保留」
 //	这类规则就散落在索引运算里，无法在类型层面表达与检查。
+//
+// budget 参数**只用于覆盖**（如测试想用更小的预算）。
+// 传 nil 时使用 ctx.JumpBudget() —— 预算随 Attempt 持久化，
+// 恢复后接着算，不会因重新调用而满额重置（backlog N10）。
+// 这正是把 budget 从「必填外部参数」改成「可选覆盖」的原因：
+// 必填参数会让每个调用点都新建一份，谁都不知道上一个人用掉了多少。
 func RunPipelineWithTransitions(
 	ctx *AttemptContext, input any, handler TransitionHandler, budget *JumpBudget,
 ) (err error) {
@@ -306,6 +312,16 @@ func RunPipelineWithTransitions(
 	}
 	if handler == nil {
 		return fmt.Errorf("没有节点执行体：拒绝在未执行的情况下报告成功")
+	}
+	if budget != nil {
+		// 显式覆盖：装到上下文上，保证本函数内部与外部观察的是同一份预算
+		ctx.SetJumpBudget(budget)
+	}
+	budget = ctx.JumpBudget()
+	if budget == nil {
+		// 上下文为空指针时上面已拦；这里只防「SetJumpBudget(nil) 后仍调用」。
+		// 不允许回跳（保守方向：宁可判样本不足，也不要无限循环）。
+		budget = NewJumpBudget(0)
 	}
 
 	defer func() {
