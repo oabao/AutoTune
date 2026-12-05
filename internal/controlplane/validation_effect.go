@@ -467,19 +467,30 @@ func runCheckDepCapacityNode(input *AccessNodeInput) (NodeResult, error) {
 			fmt.Sprintf("节点 18 状态为 %s", prev.Status))
 	}
 
-	// 无依赖：跳过
+	// 无依赖：跳过依赖摸底
 	//
-	// 但必须写明原因，「静默跳过」和「跳过并说明」对审计是两回事。
+	// 但**仍要记录工作点**：冻结契约时要求必须有固定负载，
+	// 否则基线与后续实验的数字不可比。
+	// 「无依赖」只意味着不需要做对账（没有下游要压垮），
+	// 不意味着不需要固定负载。
+	//
+	// 第一版这里直接 SKIPPED 且不存 WorkPoint，
+	// 导致无依赖的程序永远无法冻结契约 —— 这是个死锁。
 	if input.Context != nil && input.Context.Dependencies.AllowNone {
+		wp := typed.WorkPoint
+		wp.Stable = typed.WorkPoint.InputRate > 0
 		return NodeResult{
 			Status: NodeStatusSkipped,
 			Code:   "NO_EXTERNAL_DEPENDENCY",
-			Reason: "程序已声明无外部依赖，无需依赖摸底",
-			Output: ValidationOutput{Result: ValidationResult{
-				Node: 19, Status: NodeStatusSkipped,
-				Code:   "NO_EXTERNAL_DEPENDENCY",
-				Reason: "程序已声明无外部依赖，无需依赖摸底",
-			}},
+			Reason: "程序已声明无外部依赖，跳过依赖对账；已记录固定工作点供基线使用",
+			Output: ValidationOutput{
+				Result: ValidationResult{
+					Node: 19, Status: NodeStatusSkipped,
+					Code:   "NO_EXTERNAL_DEPENDENCY",
+					Reason: "程序已声明无外部依赖，跳过依赖对账；已记录固定工作点供基线使用",
+				},
+				Payload: wp,
+			},
 		}, nil
 	}
 

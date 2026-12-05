@@ -228,6 +228,13 @@ type AccessContext struct {
 
 	// ContractHashes 是节点 21 产出的四类 hash。
 	ContractHashes ContractHashes `json:"contract_hashes,omitempty"`
+
+	// ContractApproval 是节点 22 的人工审批记录。
+	ContractApproval *ContractApproval `json:"contract_approval,omitempty"`
+	// FrozenContract 是冻结后的不可变契约快照。
+	//
+	// 非 nil 即表示契约已冻结，此后上下文不可修改。
+	FrozenContract *FrozenContract `json:"frozen_contract,omitempty"`
 }
 
 // AccessNodeInput 是传给执行器的入参。

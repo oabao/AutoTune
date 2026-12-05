@@ -215,6 +215,11 @@ func (r *accessRun) applyValidationOutputLocked(v ValidationOutput) {
 		}
 	case CorrectnessVerification:
 		r.ctx.Validation.Correctness = pl
+	case FreezeContractOutput:
+		r.ctx.FrozenContract = &pl.Frozen
+		if r.ctx.ContractApproval != nil {
+			r.ctx.ContractApproval.Status = ContractApprovalApproved
+		}
 	case VerifyHashOutput:
 		r.ctx.ContractHashes = pl.Hashes
 	case WorkPoint:
