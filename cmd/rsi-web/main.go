@@ -601,6 +601,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildEvolutionLifecyclePlan())
 	})
 
+	// ①-B 的重启恢复规则（只读）。
+	public.GET("/evolution/recovery-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildEvolutionRecoveryPlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
