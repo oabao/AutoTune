@@ -348,6 +348,7 @@ func RunPipelineWithTransitions(
 			return fmt.Errorf("编排被取消（停在节点 %s）", code)
 		}
 
+		ctx.IncExecCount(code)
 		started := time.Now()
 		output, status, code2, reason, tr, nodePanic :=
 			runNodeSafelyWithTransition(handler, carried, code)

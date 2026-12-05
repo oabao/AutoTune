@@ -248,9 +248,12 @@ func TestCollectMetricsMarksDegradedSamples(t *testing.T) {
 	}
 	out, st, code, reason := h(in, experiment.NodeCollectMetrics)
 	// 降级样本全部被排除 ⇒ 主统计为 0 ⇒ NEEDS_SUPPLEMENT。
-	// 「标记生效」的正确表现就是「判定变了」，而不是「照样通过」。
-	if st != experiment.NodeFailed || code != "NEEDS_SUPPLEMENT" {
-		t.Fatalf("降级样本应导致 NEEDS_SUPPLEMENT，实际 %s/%s（%s）", st, code, reason)
+	//
+	// ④-6 修正：这里**判 PASSED**（采集本身成功了，只是样本不够），
+	// 不是 FAILED —— 判 FAILED 会让流水线在节点 12 停住，
+	// 走不到节点 16 的补采样判断。
+	if st != experiment.NodePassed || code != "NEEDS_SUPPLEMENT" {
+		t.Fatalf("降级样本应 PASSED+NEEDS_SUPPLEMENT，实际 %s/%s（%s）", st, code, reason)
 	}
 	so, _ := out.(*StageOutput)
 	for i, s := range so.Samples {
@@ -588,10 +591,11 @@ func TestCollectMetricsRejectsSparseMetric(t *testing.T) {
 		},
 	}
 	_, st, code, reason := h(in, experiment.NodeCollectMetrics)
-	// 不可用样本被排除后主统计不足 ⇒ NEEDS_SUPPLEMENT
-	// （不是 INSUFFICIENT_SAMPLES：后者是「指标缺键」，前者是「样本数不够」）
-	if st != experiment.NodeFailed || code != "NEEDS_SUPPLEMENT" {
-		t.Fatalf("有效样本不足应 FAILED/NEEDS_SUPPLEMENT，实际 %s/%s（%s）", st, code, reason)
+	// 不可用样本被排除后主统计不足 ⇒ PASSED + NEEDS_SUPPLEMENT
+	// （不是 INSUFFICIENT_SAMPLES：后者是「指标缺键」，前者是「样本数不够」；
+	//  也不是 FAILED：判 FAILED 会走不到节点 16 的补采样判断）
+	if st != experiment.NodePassed || code != "NEEDS_SUPPLEMENT" {
+		t.Fatalf("有效样本不足应 PASSED+NEEDS_SUPPLEMENT，实际 %s/%s（%s）", st, code, reason)
 	}
 	if !strings.Contains(reason, "3") && !strings.Contains(reason, "样本") {
 		t.Fatalf("原因应说明样本数不足: %q", reason)
@@ -669,7 +673,7 @@ func TestPipelineStopsMidwayOnCancel(t *testing.T) {
 func TestCorrectnessBlockedStaysBlockedInHandler(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
 		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
-		Sampling: SamplingDeps{
+		Verify: VerifyDeps{
 			// 无适配器 ⇒ ValidateCorrectnessRuns 返回 BLOCKED
 			Correctness: CorrectnessInput{Samples: 5},
 		},
@@ -687,7 +691,7 @@ func TestCorrectnessBlockedStaysBlockedInHandler(t *testing.T) {
 func TestCorrectnessPassedInHandler(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
 		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
-		Sampling: SamplingDeps{
+		Verify: VerifyDeps{
 			Correctness: CorrectnessInput{
 				Adapter: &fakeCorrectnessAdapter{passes: true, stable: "x"},
 				Context: &adapter.Context{}, Samples: 5,
@@ -733,10 +737,10 @@ func TestReconcileSkippedWhenNoDependency(t *testing.T) {
 func TestReconcileBlockedWhenNoObserver(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
 		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
-		Sampling: SamplingDeps{
-			ReconcileRequired:    true,
-			ExpectedDependencies: []string{"redis"},
-			// 不提供 DependencyObserver
+		Reconcile: ReconcileDeps{
+			Required: true,
+			Expected: []string{"redis"},
+			// 不提供 Observer
 		},
 	})
 	_, st, code, reason := h(nil, experiment.NodeReconcileDependencies)
@@ -752,10 +756,10 @@ func TestReconcileBlockedWhenNoObserver(t *testing.T) {
 func TestReconcilePassedWithObserver(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
 		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
-		Sampling: SamplingDeps{
-			ReconcileRequired:    true,
-			ExpectedDependencies: []string{"redis"},
-			DependencyObserver: &observerAdapter{facts: []LiveDependencyFact{
+		Reconcile: ReconcileDeps{
+			Required: true,
+			Expected: []string{"redis"},
+			Observer: &observerAdapter{facts: []LiveDependencyFact{
 				{ID: "redis", Kind: "tcp", Endpoint: "127.0.0.1:6379", Healthy: true},
 			}},
 		},
@@ -777,11 +781,11 @@ func TestReconcilePassedWithObserver(t *testing.T) {
 func TestReconcileDriftIsPassedWithCode(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
 		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
-		Sampling: SamplingDeps{
-			ReconcileRequired:    true,
-			ExpectedDependencies: []string{"redis"},
-			ExpectedVersions:     map[string]string{"redis": "7.0"},
-			DependencyObserver: &observerAdapter{facts: []LiveDependencyFact{
+		Reconcile: ReconcileDeps{
+			Required:         true,
+			Expected:         []string{"redis"},
+			ExpectedVersions: map[string]string{"redis": "7.0"},
+			Observer: &observerAdapter{facts: []LiveDependencyFact{
 				{ID: "redis", Kind: "tcp", Endpoint: "x", Healthy: true, Version: "6.2"},
 			}},
 		},
@@ -809,7 +813,7 @@ func TestReconcileDriftIsPassedWithCode(t *testing.T) {
 func TestWorkPointNotReachedIsFailed(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
 		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
-		Sampling: SamplingDeps{
+		Verify: VerifyDeps{
 			TargetWorkPoint: 5000,
 			WorkPointEvaluator: func(target float64, _ []experiment.MetricSample) (bool, float64) {
 				return false, 3200 // 只到 3200
@@ -829,7 +833,7 @@ func TestWorkPointNotReachedIsFailed(t *testing.T) {
 func TestWorkPointReachedPasses(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{
 		Orchestration: OrchestrationDeps{RegisterCleanup: func(experiment.CleanupFunc) {}},
-		Sampling: SamplingDeps{
+		Verify: VerifyDeps{
 			TargetWorkPoint: 5000,
 			WorkPointEvaluator: func(float64, []experiment.MetricSample) (bool, float64) {
 				return true, 5200

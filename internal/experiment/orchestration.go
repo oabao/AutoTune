@@ -161,6 +161,13 @@ type AttemptContext struct {
 	// 进程一直跑着（codex 评审指出的真实泄漏）。
 	cleanups []CleanupFunc
 
+	// execCount 是各节点的**实际执行次数**（回跳会重复执行同一节点）。
+	//
+	// 为什么要单独统计：State() 只看最终状态 —— 回跳后目标节点
+	// 被重置为 PENDING 再跑一遍，State 只反映最后一次。
+	// 「这个节点跑了几次」只能靠计数器回答。
+	execCount map[NodeCode]int
+
 	// qualifications 是「成功了但资格受限」的记录。
 	//
 	// 依据 codex 评审 B2：节点 13 在依赖漂移时返回 PASSED +
@@ -204,6 +211,28 @@ type Qualification struct {
 	Code string
 	// Reason 是给人看的说明。
 	Reason string
+}
+
+// IncExecCount 记录一次节点执行（由编排器在每次执行前调用）。
+func (c *AttemptContext) IncExecCount(code NodeCode) {
+	if c == nil {
+		return
+	}
+	if c.execCount == nil {
+		c.execCount = make(map[NodeCode]int)
+	}
+	c.execCount[code]++
+}
+
+// ExecCount 返回某节点的执行次数。
+//
+// 回跳的唯一可靠证据：State 会因重置而看不出重跑，
+// 而调用次数是单调递增的。
+func (c *AttemptContext) ExecCount(code NodeCode) int {
+	if c == nil {
+		return 0
+	}
+	return c.execCount[code]
 }
 
 // AddQualification 记录一条限定。
