@@ -290,6 +290,16 @@ type EvolutionRun struct {
 	// 若每层都能直接改总账本，「这组花了多少」这个问题就永远答不上来。
 	TaskBudget *BudgetPool `json:"-"`
 
+	// InFlightGroup 是进行中的假设组（重启后据此决定重投/重应用/作废）。
+	//
+	// 不记录的话，重启后不知道该组是「还没派发」还是「派发了没结果」，
+	// 只能猜：猜「没派发」会重复派发（同一组跑两遍），
+	// 猜「已派发」会永远等一个不会来的结果。
+	InFlightGroup *InFlightGroup `json:"in_flight_group,omitempty"`
+
+	// groupRepo 是组决策的持久化仓储（可为 nil，纯内存模式）。
+	groupRepo *GroupApplicationRepo
+
 	// groupLog 是已应用的组级决策记录（幂等簿记）。
 	//
 	// 不导出到 JSON：它是内部记账，不属于对外状态。

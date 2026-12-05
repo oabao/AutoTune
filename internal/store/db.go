@@ -65,6 +65,7 @@ var allModels = []interface{}{
 	&model.ProgramRegistry{},
 	&model.MetaIteration{},
 	&model.TaskCheckpoint{},
+	&model.EvolutionGroupApplication{},
 }
 
 // Migrate 执行数据库迁移，创建/更新全部核心表。
