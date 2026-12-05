@@ -40,7 +40,14 @@ type RollbackOutcome struct {
 }
 
 // RollbackConfiguration 调用适配器的回滚能力；未实现时返回 Supported=false 且不报错。
-func RollbackConfiguration(a Adapter, ctx *Context) (RollbackOutcome, error) {
+//
+// 参数类型是 any 而不是 Adapter：
+//
+//	只用到 RollbackConfig 一个方法，套上全量 Adapter 接口会迫使
+//	所有调用方（含测试夹具）实现十几个无关方法才能验一次回滚。
+//	运行时用类型断言取 ConfigRollbacker，未实现时返回 Supported=false ——
+//	与「不需要回滚」的语义一致。
+func RollbackConfiguration(a any, ctx *Context) (RollbackOutcome, error) {
 	out := RollbackOutcome{}
 	rb, ok := a.(ConfigRollbacker)
 	if !ok {
