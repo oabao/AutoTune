@@ -311,10 +311,179 @@ handler switch 从 13 case 涨到 16 case —— 都必须在 ④-6 拆。
 
 ## 五、codex 评审
 
-（待评审后填写）
+### 5.1 评审方式
+
+报告 + 追踪表提交 codex，要求逐项回答 A-G。其中 G3 是用户关切的直接回应：
+「报告里标注的遗留项，真的会被解决吗？」
+
+### 5.2 评审结论摘要
+
+**A. 控制流转移**
+
+- **A5 是明确 bug**：`asRetryRequired` 用直接类型断言，而清理失败时
+  编排器用 `errors.Join` 包了一层 —— 那一刻断言失效，外部调用方
+  识别不出「需要重试」。
+- **A2 是缺陷**：`resetFrom` 按节点序号重置，没有产物级复用 ——
+  回跳到更早节点会重复物化、重复构建。
+- **A3 是风险**：补采样的 `Samples` 既没明确累积也没可靠替换，
+  存在「补采样不生效」的可能。
+
+**B. 执行期对账**
+
+- **B1 会导致功能不可执行**：`rustadapter` / `cppadapter` 都没实现
+  `DependencyObserver` ⇒ 真实路径上所有带依赖实验都会 `BLOCKED`。
+  codex 明确**不建议**简单降级为 `SKIPPED`（「那会把无法观测伪装成
+  无需对账」），建议新增明确状态。
+- **B2 是缺陷**：`DEPENDENCY_DRIFTED` 只进 `NodeResult.ErrorCode`，
+  上层拿不到「条件漂移了」。
+- **B3 对**：`BLOCKED` 时 `VersionDrift` 数组丢了。
+
+**G3 关于追踪表（用户关切的直接回应）**
+
+> 目前只能说「有追踪机制」，不能保证「必然解决」。……当前仍缺少
+> **强制验收条件、负责人、截止时间和证据链接**。……它目前是
+> 「可追踪」，还不是「可保证」。
+>
+> 最终判断：遗留项确实**有可能**被解决，但只有把每项补上验收标准、
+> 责任人、证据和关闭条件，才能回答「不会只记录问题」。
+
+### 5.3 四处修正与验证
+
+| # | 缺陷 | 修正 | 验证 |
+|---|---|---|---|
+| 1 | `asRetryRequired` 不支持错误链 | 改用 `errors.As` | `TestAsRetryRequiredFollowsErrorChain`（直接/`%w`/`errors.Join`/双重包裹四情形） |
+| 2 | 补采样样本累积语义未定义 | `SampleBatchSet`：按批次累积 + `(AttemptNo, Round)` 去重 + 保留批次边界 | `TestAppendSampleBatchAccumulates` / `Deduplicates` / `TestSupplementOnlyCountsNewSamples` / `TestBatchSetKeepsBatchesSeparately` |
+| 3 | 无观测能力阻断所有带依赖实验 | 新增 `UNOBSERVED` 状态 + `AllowUnobserved` 策略开关 | `TestUnobservedBlockedByDefault` / `TestUnobservedQualifiedWhenAllowed` / `TestObservedEmptyIsBlockedNotUnobserved` |
+| 4 | 成功带机器码被静默丢弃 | `AttemptContext.AddQualification`（幂等），成功且带码时记录 | `TestSuccessCodeRecordedAsQualification` / `TestQualificationIsIdempotent` / `TestHasQualification` |
+
+**第 3 条的判定细节**（codex B1 的关键建议）：
+
+| 情形 | 判定 |
+|---|---|
+| `Observed=false` + 不允许 | `BLOCKED`（无法确认现状） |
+| `Observed=false` + 允许 | `UNOBSERVED` + `Qualified`（能跑但资格受限） |
+| `Observed=true` + `Live` 空 | **`BLOCKED`**（依赖真没了） |
+
+第三种是关键区分：「采集了但什么都没发现」与「没法采集」处置完全不同 ——
+前者是环境故障，后者是平台能力缺失。
+
+### 5.4 按 codex G3 强化追踪表
+
+追踪表新增**关闭证据索引**：
+
+> 一项只能在本表「关闭证据」栏填写了**可验证的证据**
+> （PR 号 + 测试名，或明确的决定理由）之后才能标 ✅。
+> **状态字段本身不构成完成承诺 —— 只有证据构成。**
+
+并明确禁止：「不允许把一项标 ✅ 但不填证据；不允许把『已登记』当成『已处理』。」
+
+### 5.5 明确未处理、转入后续的项
+
+| 项 | 目标 | 理由 |
+|---|---|---|
+| `NewStageHandler` 未接入 `TransitionHandler` | ④-6 | 需先定「哪些节点允许跳转」的策略 |
+| 回跳产物复用策略（不重复物化/构建） | ④-6 | 需引入产物生命周期分类 |
+| `BLOCKED` 时 `VersionDrift` 持久化 | ④-6 | 需证据落库表 |
+| `JumpBudget` 放进 `AttemptContext` | ④-6 | 与产物复用策略一起改 |
+| Adapter 实现 `DependencyObserver` | 需改 Adapter（跨模块） | 不属于 ④ |
+| `WorkPointEvaluator` 多维 | ④-7 | 需先确定多目标的表达 |
+| `liveFactsHash` 重复 ID | ④-6 | 需定义「重复观测」的语义 |
 
 ---
 
 ## 六、最终结论
 
-（待评审后填写）
+### 6.1 codex 给出的结论（原文）
+
+> 本批 ④-5d 不接受为完整阶段交付，仅接受为「**控制流与执行期门禁的部分实现**」。
+>
+> 已完成的部分包括：显式 `Continue/Jump/Abort/Retry` 类型、回跳预算、回跳状态重置、执行期依赖对账模型、工作点判定接口，以及 `ApplyRunRollback` 的最小接口约束。相关单元测试和变异测试覆盖了主要正反路径。
+>
+> 但当前仍存在影响真实执行的未闭环问题：`NewStageHandler` 尚未接入 `TransitionHandler`，节点 16 不能真正驱动 `Jump`；回跳会按节点序号重置，尚未实现产物级复用；补采样的样本累积/去重语义未定义；Rust/C++ Adapter 尚未实现 `DependencyObserver`，真实带依赖实验会被判定为 BLOCKED；`DEPENDENCY_DRIFTED` 尚未可靠投影到 Attempt/Experiment 最终结论；BLOCKED 场景的 VersionDrift 细节不会完整进入节点报告；工作点判定仍是单维接口。
+>
+> 因此本批不能标记为 ACCEPTED，也不能宣称 ④-5d 已经在真实程序链路上完成。
+
+### 6.2 修正后的判定
+
+**判定：部分接受（控制流与门禁模型已完成，真实链路未闭环）/ 暂不 ACCEPTED**
+
+codex 列出的问题中，**四处已在本批修正**：
+
+| # | 问题 | 状态 |
+|---|---|---|
+| 1 | `asRetryRequired` 不支持错误链 | ✅ 已修 |
+| 2 | 补采样累积/去重语义未定义 | ✅ 已修（`SampleBatchSet`） |
+| 3 | 无观测能力阻断所有带依赖实验 | ✅ 已修（`UNOBSERVED` 状态） |
+| 4 | `DEPENDENCY_DRIFTED` 未投影 | ✅ 已修（`AddQualification`） |
+| 5 | `NewStageHandler` 未接 `TransitionHandler` | ⏳ 转 ④-6 |
+| 6 | 回跳产物复用策略缺失 | ⏳ 转 ④-6 |
+| 7 | `BLOCKED` 时 `VersionDrift` 未持久化 | ⏳ 转 ④-6 |
+| 8 | Adapter 未实现 `DependencyObserver` | ⏳ 需改 Adapter |
+| 9 | `WorkPointEvaluator` 单维 | ⏳ 转 ④-7 |
+| 10 | `liveFactsHash` 重复 ID | ⏳ 转 ④-6 |
+
+### 6.3 回答用户的问题：遗留项真的会被解决吗？
+
+**诚实回答：机制在，但本阶段之前只有「可追踪」，现在补上了「可验证」。**
+
+本阶段做成的三件事：
+
+1. **建立追踪表**（`phase-4-backlog.md`）：唯一权威清单，禁止静默删除
+2. **加关闭证据索引**：一项只能填了「PR 号 + 测试名」才能标 ✅
+3. **实证有效**：B1（节点回跳）、B6（资源事实）、F13（`any` 接口）
+   三项在本 PR 里**真的关掉了**，并附了测试名
+
+但也必须承认本阶段暴露的问题：
+
+- **F3/F6 越拖越贵**：`SamplingDeps` 从 8 字段涨到 15，handler switch
+  从 13 case 涨到 16 case —— 拖了一轮，成本翻倍。这说明「推迟」本身
+  有代价，需要在 ④-6 立即处理。
+- **报告 02 的 F1（部署阶段归因过宽）挂了 3 个阶段**没动。
+
+### 6.4 遗留风险（诚实标注）
+
+1. **控制流未接真实 handler**。`Transition` 与 `JumpBudget` 已就绪，
+   但 `NewStageHandler` 还没接 `TransitionHandler` —— 节点 16 的
+   `NEEDS_SUPPLEMENT` 目前**不会真正驱动回跳**。这是本阶段最大的
+   「模型完成但链路未通」缺口。
+
+2. **回跳会重复物化与构建**。`resetFrom` 按节点序号重置，
+   回跳到节点 11 会把节点 11~16 全部重跑（合理），但若将来补采样环
+   包含更早节点，节点 5 物化与节点 6 构建会重复执行。需要产物
+   生命周期分类（不可变产物 vs 每轮产物 vs 每次尝试产物）。
+
+3. **Adapter 不支持依赖采集**。`UNOBSERVED` 状态让工程能继续，
+   但「依赖其实没人核对过」这件事只在 qualification 里，
+   容易被忽视。
+
+4. **`BLOCKED` 时 `VersionDrift` 细节只进 reason 文本**，
+   不结构化。
+
+5. **23 节点：✅ 10 / 🟡 5 / ❌ 8**。看起来进步很大，但节点 11/12
+   仍是「只做校验不真正采集」—— 真正的采集在 `benchmark.Engine` 里。
+
+6. **④ 的价值定位需要更明确**。codex F3 的判断值得记录：
+   > ④ 不是单纯「接线层」，但当前实现确实仍偏向**编排与证据门禁**。
+
+### 6.5 本批可以接受的部分
+
+- `Transition` 四态 + `JumpBudget`（按目标分计数 + 归零拒绝）
+- `resetFrom` 回跳状态重置（否则「回跳了但没重跑」）
+- 执行期对账四态 + `UNOBSERVED` 第五态 + `Qualified` 与 `Status` 正交
+- `SampleBatchSet`（累积 + 去重 + 批次边界）
+- `AddQualification`（成功带码 → 限定条件，幂等）
+- `asRetryRequired` 走 `errors.Join` 链
+- F13 `ApplyRunRollback` 编译期约束
+- 追踪表 + 关闭证据索引
+
+### 6.6 下一步
+
+**④-6**（按 codex 建议，优先解决「模型完成但链路未通」）：
+
+1. `NewStageHandler` 接入 `TransitionHandler`（节点 16 真正驱动回跳）
+2. 回跳产物复用策略（产物生命周期分类）
+3. `SamplingDeps` 拆分 + handler switch 拆分（**已超可接受规模**）
+4. `SampleSelection` / `ReconcileOutput` 落库（含 `VersionDrift`）
+5. `JumpBudget` 移入 `AttemptContext`
+6. apply/rollback 所有权归一（B2）
+7. 状态投影接线（F9）
