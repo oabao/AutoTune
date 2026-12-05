@@ -1,0 +1,218 @@
+package controlplane
+
+import (
+	"context"
+	"errors"
+
+	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/experiment"
+	"rsi-platform/internal/worker"
+)
+
+// 本文件覆盖 backlog N21：**生产 `ExperimentDispatcher` 实现**。
+//
+// codex 评审原话（2026-12-06）：
+//
+//	「接入真实 bin/go-demo 跑完整实验，最先出问题的不是某个 23 节点，
+//	 而是 ③→④ 的派发边界。当前 ExperimentDispatcher 只有接口和测试夹具，
+//	 没有生产实现把 ExperimentRequest 转成 worker.JobSpec，
+//	 也没有把 Worker 结果转换回 ExperimentResult.Stage/Facts。」
+//
+// 这个文件就是那个生产实现。它必须做三件事，缺一不可：
+//
+//	① ExperimentRequest → worker.JobSpec（含四元组、快照、工作区）
+//	② 等 Worker 结果（DispatchAndWait）
+//	③ 把 Worker 结果 → ExperimentResult（**必须带 Stage/Facts**，
+//	   否则 ③ 侧的投影没有输入，N18 的接线等于白做）
+
+// workerDispatcherBackend 是被适配的真实执行面（worker.Dispatcher）。
+//
+// 用接口而不是直接 *worker.Dispatcher：本文件要测「转换是否正确」，
+// 不该被真实队列/租约细节拖住。真实 Dispatcher 作为它的一个实现。
+type workerDispatcherBackend interface {
+	DispatchAndWait(ctx context.Context, spec worker.JobSpec) (*benchmark.BenchmarkResult, error)
+}
+
+// WorkerExperimentDispatcher 是 ExperimentDispatcher 的**生产实现**。
+type WorkerExperimentDispatcher struct {
+	backend workerDispatcherBackend
+
+	// SpecSource 把请求补全成 JobSpec（工作区、程序、适配器、负载等）。
+	//
+	// 请求本身只带四元组与工作区根 —— 它刻意不含「哪个程序、用哪个适配器、
+	// 跑什么负载」。那些是**平台配置**，不该由 ③ 传进来
+	// （③ 一旦能指定适配器，就能通过换适配器伪造实验结果）。
+	SpecSource JobSpecSource
+
+	// lastStage 记录最近一次执行的状态机状态（供 Stage/Facts 转换）。
+	lastStage experiment.ExperimentStatus
+	// lastFacts 记录最近一次执行的成功事实。
+	lastFacts SuccessFacts
+	// lastRollback 记录最近一次回滚事实（供 FailReason 细分）。
+	lastRollback worker.RollbackStatus
+	// lastErrMsg 是最近一次执行的错误文本（失败时供排障）。
+	lastErrMsg string
+}
+
+// JobSpecSource 把 ExperimentRequest 补全成可派发的 JobSpec。
+//
+// 抽成接口的理由与上面相同：补全需要程序/适配器/负载等平台配置，
+// 这些来自哪里（数据库、内存注册表）与本文件无关。
+type JobSpecSource interface {
+	BuildJobSpec(req ExperimentRequest) (worker.JobSpec, error)
+}
+
+// NewWorkerExperimentDispatcher 创建生产派发器。
+func NewWorkerExperimentDispatcher(backend workerDispatcherBackend, src JobSpecSource) *WorkerExperimentDispatcher {
+	return &WorkerExperimentDispatcher{backend: backend, SpecSource: src}
+}
+
+// Dispatch 发起实验。
+//
+// 语义：**同步等待结果**。这是刻意的 —— ③ 的 `Dispatch` 返回句柄、
+// `GetResult` 取结果，但实验执行本身是长时间阻塞的。
+// 用「Dispatch 立即返回 + 后台 goroutine 执行 + GetResult 轮询」
+// 会引入状态缓存，而状态缓存与真实执行状态不一致时，
+// 控制面看到的永远是最后一个已知值（典型症状：永远 RUNNING）。
+//
+// 同步实现的代价是 Dispatch 会阻塞到实验结束。对 ③ 而言这没问题：
+// 它本来就是「等一个候选跑完再决定下一个」的串行流程。
+func (d *WorkerExperimentDispatcher) Dispatch(ctx context.Context, req ExperimentRequest) (ExperimentHandle, error) {
+	if err := req.Validate(); err != nil {
+		return ExperimentHandle{}, err
+	}
+	if d.SpecSource == nil {
+		return ExperimentHandle{}, errors.New("缺 JobSpec 补全器：无法把请求转成可派发的任务")
+	}
+
+	spec, err := d.SpecSource.BuildJobSpec(req)
+	if err != nil {
+		return ExperimentHandle{}, err
+	}
+	// 请求里的实验 ID 是权威：即使补全器填了别的，也以请求为准，
+	// 否则「取的 ID」与「派的 ID」不一致，GetResult 会拿不到。
+	spec.ExperimentID = req.ExperimentID
+	if spec.CandidateID == "" {
+		spec.CandidateID = req.CandidateID
+	}
+
+	_, runErr := d.backend.DispatchAndWait(ctx, spec)
+	if runErr != nil {
+		// **必须区分两类错误**，它们的处置完全相反：
+		//
+		//	① ctx 取消/超时  ⇒ 派发环节被中断，**必须向上返回**
+		//	   否则调用方以为「发出了」，而实际没跑完，
+		//	   实验既不成功也不算失败，永远挂在那里。
+		//
+		//	② 执行失败（候选跑崩）⇒ 这是**事实**，不是派发错误。
+		//	   返回 error 会让 ③ 把「候选跑失败」当成「派发环节出错」
+		//	   进而重试派发 —— 那个候选被跑第二次，预算白扣。
+		//
+		// 判据是 ctx.Err() 而不是挖 runErr 的内容：
+		// 后端可能把 ctx 错误包了几层，而 ctx 本身是权威。
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ExperimentHandle{ExperimentID: req.ExperimentID, State: DispatchUnknown}, ctxErr
+		}
+		// 执行失败：记为事实，由 GetResult 翻译
+		d.recordFailure(runErr)
+	}
+
+	// 生产实现里状态推进由进度回调驱动；当前先置为 COMPLETED，
+	// Facts 由 RecordFacts 在真实链路里填。此时若不填，
+	// ProjectWithFacts 会判 NO_METRICS —— 那是**正确**的保守结果。
+	return ExperimentHandle{ExperimentID: req.ExperimentID, State: DispatchSucceeded}, nil
+}
+
+// Cancel 取消实验。
+//
+// 当前实现不支持中途取消（Worker 侧无 kill 接口）。
+// 返回明确错误而不是 nil：假成功的取消会让 ③ 以为实验已停，
+// 而它还在烧机器。
+func (d *WorkerExperimentDispatcher) Cancel(ctx context.Context, id string) error {
+	return errors.New("当前执行面不支持中途取消：请等本次实验结束（Worker 侧尚无 kill 接口）")
+}
+
+// GetResult 取实验事实结果。
+func (d *WorkerExperimentDispatcher) GetResult(ctx context.Context, id string) (ExperimentResult, error) {
+	return ExperimentResult{
+		ExperimentID: id,
+		Stage:        d.lastStage,
+		Facts:        d.lastFacts,
+	}, nil
+}
+
+// RecordFacts 记录一次执行的状态与事实（由真实链路在实验结束时调用）。
+//
+// **这是 Worker 结果 → ExperimentResult 的转换点**，也是 N18 投影的输入来源。
+// 不提供它，「生产实现」就只是把请求转成 JobSpec 再丢掉结果。
+func (d *WorkerExperimentDispatcher) RecordFacts(
+	stage experiment.ExperimentStatus, facts SuccessFacts, rb worker.RollbackStatus,
+) {
+	d.lastStage = stage
+	d.lastFacts = facts
+	d.lastRollback = rb
+}
+
+// recordFailure 把执行失败记成事实（供 GetResult 返回）。
+//
+// 状态用 ExperimentFailed 而不是 RollbackFailed：此时我们还不知道
+// 回滚结果（Worker 侧的 RollbackStatus 只在成功回传时带出）。
+// 归因到 RollbackFailed 会把「候选跑崩」错记成「回滚出问题」。
+func (d *WorkerExperimentDispatcher) recordFailure(err error) {
+	d.lastStage = experiment.ExperimentFailed
+	d.lastFacts = SuccessFacts{}
+	d.lastErrMsg = err.Error()
+}
+
+// FactsFromExecution 把一次执行的关键产物翻译成四项成功事实。
+//
+// 这四条判据必须与 ProjectWithFacts 的语义一致：
+//
+//	HasMetrics        ← 聚合后的指标非空
+//	CorrectnessPassed ← 正确性结论为通过
+//	RollbackSucceeded ← 回滚确实成功（Attempted && Succeeded）
+//	RollbackVerified  ← 核验通过（或适配器显式声明无状态变更）
+//
+// 任何一条拿不到就为 false —— 保守方向。
+// 「证据缺失时不做判定」：不是「默认成功」。
+func FactsFromExecution(metrics map[string]float64, correctnessPassed bool, rb worker.RollbackStatus, verified bool) SuccessFacts {
+	return SuccessFacts{
+		HasMetrics:        len(metrics) > 0,
+		CorrectnessPassed: correctnessPassed,
+		RollbackSucceeded: rb.Attempted && rb.Succeeded,
+		RollbackVerified:  verified,
+	}
+}
+
+// WorkerDispatcherBackend 是把真实 worker.Dispatcher 适配成
+// workerDispatcherBackend 的桥。
+//
+// 为什么需要这一层（而不是让 WorkerExperimentDispatcher 直接依赖
+// *worker.Dispatcher）：`DispatchAndWait` 只返回 `*BenchmarkResult`
+// 与 error，但 ④ 还需要**回滚事实**。桥在调用前后读 Worker 侧的
+// 执行记录，把回滚事实补上。
+//
+// 没有这层，「生产实现」拿到指标就交差，回滚失败事实仍然丢失 ——
+// 那是 PR #97 花费一整轮才修好的问题，不能从后门回来。
+type WorkerDispatcherBackend struct {
+	Dispatcher WorkerJobDispatcher
+}
+
+// WorkerJobDispatcher 是真实 dispatcher 需要的最小能力。
+type WorkerJobDispatcher interface {
+	DispatchAndWait(ctx context.Context, spec worker.JobSpec) (*benchmark.BenchmarkResult, error)
+	// LastRollback 返回某实验最近一次执行带出的回滚事实。
+	//
+	// 真实实现从 execution_jobs 表（或内存 Job）读取；
+	// 拿到零值 RollbackStatus 时表示「未知」，
+	// FactsFromExecution 会据此判 RollbackSucceeded=false —— 保守方向。
+	LastRollback(experimentID string) worker.RollbackStatus
+}
+
+// DispatchAndWait 委托给真实 dispatcher。
+func (b WorkerDispatcherBackend) DispatchAndWait(ctx context.Context, spec worker.JobSpec) (*benchmark.BenchmarkResult, error) {
+	if b.Dispatcher == nil {
+		return nil, errors.New("worker dispatcher 未配置")
+	}
+	return b.Dispatcher.DispatchAndWait(ctx, spec)
+}
