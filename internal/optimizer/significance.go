@@ -211,6 +211,26 @@ type Significance struct {
 	Welch     methodVerdict
 	// Reason 是可直接展示的判定说明（含样本量、两种方法结论、区间/统计量）。
 	Reason string
+
+	// ---- 统计引擎接入（BCa + Alpha Spending）----
+	//
+	// 为什么要同时保留 BCa 与 percentile 两种区间：
+	//   - BCa 是**结论依据**（偏态分布下不偏移）
+	//   - percentile 是**审计参照**（用户能看到两者差多少，
+	//     若差异异常大说明数据分布极端，值得人看一眼）
+	//
+	// 只留 BCa 的话，BCa 实现若有 bug，用户看不到任何线索。
+	BCaLower        float64
+	BCaUpper        float64
+	PercentileLower float64
+	PercentileUpper float64
+
+	// AlphaThreshold 是本次判定实际使用的显著性阈值。
+	//
+	// 单次查看时等于 α（0.05）；序贯查看时为 alpha spending 的增量。
+	// 必须透出：用户看到「不显著」时需要知道是「差异不够」还是
+	// 「阈值因为看了很多次而收紧了」。
+	AlphaThreshold float64
 }
 
 // crossValidate 用 Bootstrap 与 Welch t 检验交叉验证「候选与基线的均值差是否显著」。
@@ -242,6 +262,12 @@ func crossValidate(base, cand sampleGroup) Significance {
 			base.Label, cand.Label, base.N)
 		return sig
 	}
+
+	// ---- 统计引擎：BCa 区间 + 单次查看的 alpha 阈值 ----
+	//
+	// 用 cand 相对 base 的差值做重采样（与 bootstrapDiff 口径一致）。
+	fillStatisticalInterval(&sig, base, cand)
+	sig.AlphaThreshold = DefaultAlpha
 
 	sig.Bootstrap = bootstrapDiff(base, cand)
 	sig.Welch = welchTTest(base, cand)
