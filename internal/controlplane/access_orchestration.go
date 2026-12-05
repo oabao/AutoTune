@@ -163,6 +163,21 @@ type accessRun struct {
 	// 用注册表而非在 Step 里写 switch：24 个节点会让那个函数变成
 	// 500 行不可维护的巨型分支，且每加一个节点都要改 Step 本身。
 	executors map[AccessNodeID]NodeExecutor
+
+	// ctx 是节点间共享的接入上下文（产物通道）。
+	//
+	// 改动它必须持锁；执行器读到的 Context 是快照副本，
+	// 不能让执行器直接改内部状态（否则执行器出错会留下半截脏数据）。
+	ctx *AccessContext
+	// results 保存每个节点的最近一次结果（含 Code/Reason）。
+	results map[AccessNodeID]NodeResult
+
+	// running 标记正在执行的节点。
+	//
+	// 作用：同一节点并发推进时只允许一个执行（双 master / 调度器重叠场景）。
+	// 否则两个 goroutine 会各自绑一个 Worker，
+	// 后提交的覆盖先提交的，先绑的那个 Worker 永远漏掉释放。
+	running map[AccessNodeID]bool
 }
 
 // newAccessRun 创建一次运行，所有节点初始 PENDING。
@@ -171,6 +186,9 @@ func newAccessRun() *accessRun {
 		states:    make(map[AccessNodeID]NodeStatus, len(accessPlan)),
 		order:     make(map[AccessNodeID]int, len(accessPlan)),
 		executors: make(map[AccessNodeID]NodeExecutor),
+		results:   make(map[AccessNodeID]NodeResult),
+		running:   make(map[AccessNodeID]bool),
+		ctx:       &AccessContext{},
 	}
 	for i, n := range accessPlan {
 		r.states[n.ID] = NodeStatusPending
@@ -179,25 +197,174 @@ func newAccessRun() *accessRun {
 	return r
 }
 
-// Step 尝试执行一个节点。
+// SetRunID 设置本次接入运行的标识。
 //
-// 骨架阶段：所有节点都返回 NOT_IMPLEMENTED。
-// 后续 PR 会为每个节点注册真实实现（executor map），此处改为查表调用。
+// 快照/恢复与幂等键都依赖它，必须在推进节点前设置。
+func (r *accessRun) SetRunID(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ctx.RunID = id
+}
+
+// RunID 返回本次接入运行标识。
+func (r *accessRun) RunID() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.ctx.RunID
+}
+
+// Context 返回上下文的**副本**。
+//
+// 返回副本而非指针：调用方（前端接口、审计）不应能改内部状态。
+// 若直接暴露指针，一次误赋值就能让「审计看到的」和「实际用的」不一致。
+func (r *accessRun) Context() AccessContext {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return *r.ctx
+}
+
+// LastResult 返回某节点的最近一次结果。
+func (r *accessRun) LastResult(id AccessNodeID) (NodeResult, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	res, ok := r.results[id]
+	return res, ok
+}
+
+// applyOutputLocked 把执行器产物写回上下文对应字段。
+//
+// 为什么要按类型分发而不是统一存 map：
+// 上下文是强类型的，下游节点直接读 ctx.Environment.Fingerprint，
+// 不需要每次重复断言。类型对不上说明执行器写错了产物，
+// 这里直接忽略（并在结果里保留 Output），而不是 panic 掉整个流程。
+func (r *accessRun) applyOutputLocked(output interface{}) {
+	switch v := output.(type) {
+	case EnvironmentSnapshot:
+		r.ctx.Environment = v
+	case *EnvironmentSnapshot:
+		if v != nil {
+			r.ctx.Environment = *v
+		}
+	case ResourcePolicy:
+		r.ctx.ResourcePolicy = v
+	case *ResourcePolicy:
+		if v != nil {
+			r.ctx.ResourcePolicy = *v
+		}
+	case BindingRecord:
+		r.ctx.Binding = v
+	case *BindingRecord:
+		if v != nil {
+			r.ctx.Binding = *v
+		}
+	case DependencyManifest:
+		r.ctx.Dependencies = v
+	case *DependencyManifest:
+		if v != nil {
+			r.ctx.Dependencies = *v
+		}
+	case WorkspaceRecord:
+		r.ctx.Workspace = v
+	case *WorkspaceRecord:
+		if v != nil {
+			r.ctx.Workspace = *v
+		}
+	}
+}
+
+// Snapshot 生成可持久化快照。
+//
+// 用于崩溃恢复：进程重启后若不恢复上下文，
+// 已绑定的 Worker、已建的工作区全部丢失，
+// 重建会再绑一次、再建一个目录，上一轮的资源永久泄漏。
+func (r *accessRun) Snapshot() NodeSnapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	states := make(map[AccessNodeID]NodeStatus, len(r.states))
+	for k, v := range r.states {
+		states[k] = v
+	}
+	results := make(map[AccessNodeID]NodeResult, len(r.results))
+	for k, v := range r.results {
+		results[k] = v
+	}
+
+	return NodeSnapshot{
+		RunID:     r.ctx.RunID,
+		ProgramID: r.ctx.ProgramID,
+		Attempt:   r.ctx.Attempt,
+		States:    states,
+		Context:   *r.ctx,
+		Results:   results,
+	}
+}
+
+// Restore 从快照恢复状态与上下文。
+//
+// 只恢复「已落库的事实」，不重跑任何节点：
+// 重跑会产生新的副作用（重复绑定、重复建目录）。
+func (r *accessRun) Restore(snap NodeSnapshot) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for k, v := range snap.States {
+		if _, ok := r.states[k]; ok {
+			r.states[k] = v
+		}
+	}
+	for k, v := range snap.Results {
+		r.results[k] = v
+	}
+	*r.ctx = snap.Context
+	if r.ctx.RunID == "" {
+		r.ctx.RunID = snap.RunID
+	}
+}
+
+// Step 尝试执行一个节点。
 //
 // 返回 (state, err)：
 //   - 已实现但执行失败 → (FAILED, err)
 //   - 未实现 → (NOT_IMPLEMENTED, nil)，不是错误 —— 这是「还没做」，不是「做错了」
+//   - 需要用户补输入 → (NEEDS_USER_INPUT, nil)，也不是错误 —— 流程在等人
+//
+// 几条状态保护规则（都有测试覆盖）：
+//  1. DONE 不会被重试覆盖。否则调度器超时误判后重试，
+//     审计上会留下「同一节点成功后又被改成失败」。
+//  2. BLOCKED 不会被自动重试覆盖。BLOCKED 是「重试无用」，
+//     允许覆盖会掩盖真实阻断原因，让运维反复重试而不修根因。
+//  3. 同一节点并发只允许一个执行。双 master 同时推进会重复绑定/重复建目录。
 func (r *accessRun) Step(id AccessNodeID, input interface{}) (NodeStatus, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	if _, ok := r.states[id]; !ok {
+		r.mu.Unlock()
 		return NodeStatusFailed, fmt.Errorf("未知节点：%s", id)
+	}
+
+	// 已终结的节点：直接返回现有状态，不重跑执行器。
+	//
+	// 这是幂等的关键：重放不应产生第二份副作用。
+	//
+	// NEEDS_USER_INPUT 不在此列 —— 它的含义正是「等补齐后重试」。
+	// 若把它也当终态，用户补完信息后永远无法继续，
+	// 只能重建整个 AccessRun，前面已完成的节点全部白做。
+	if cur := r.states[id]; cur == NodeStatusDone || cur == NodeStatusBlocked {
+		r.mu.Unlock()
+		return cur, nil
+	}
+
+	// 同节点已有执行在跑：不并发重入。
+	if r.running[id] {
+		r.mu.Unlock()
+		return NodeStatusRunning, nil
 	}
 
 	// 前序 BLOCKED => 本节点也不可执行
 	if !r.canProceedLocked(id) {
 		r.states[id] = NodeStatusBlocked
+		r.mu.Unlock()
 		return NodeStatusBlocked, fmt.Errorf("前序节点被阻断，%s 不可执行", id)
 	}
 
@@ -208,17 +375,30 @@ func (r *accessRun) Step(id AccessNodeID, input interface{}) (NodeStatus, error)
 	exec, ok := r.executors[id]
 	if !ok {
 		r.states[id] = NodeStatusNotImplemented
+		r.mu.Unlock()
 		return NodeStatusNotImplemented, nil
 	}
 
 	// 执行器在持锁状态下调用会导致死锁风险（执行器可能回调 StateOf）。
 	// 先释放锁，执行完再取回。
 	r.states[id] = NodeStatusRunning
+	r.running[id] = true
+	// 传上下文副本：执行器只读前序产物，写回走 Output 通道。
+	// 直接给指针会让执行器能改内部状态，出错时留下半截脏数据。
+	ctxCopy := *r.ctx
+	nodeInput := &AccessNodeInput{
+		RunID:   r.ctx.RunID,
+		Context: &ctxCopy,
+		Payload: input,
+	}
 	r.mu.Unlock()
 
-	status, err := exec(input)
+	res, err := exec(nodeInput)
 
 	r.mu.Lock()
+	delete(r.running, id)
+
+	status := res.Status
 	if status == "" {
 		// 执行器没给状态：按结果推断
 		if err != nil {
@@ -227,7 +407,22 @@ func (r *accessRun) Step(id AccessNodeID, input interface{}) (NodeStatus, error)
 			status = NodeStatusDone
 		}
 	}
+	res.Status = status
+
+	// 保存结果：Code/Reason 要能被前端读到，
+	// 否则 NEEDS_USER_INPUT 只能显示成一句无信息量的「失败」。
+	r.results[id] = res
+
+	// 只有成功时才写回产物。
+	//
+	// 失败节点的产物是半截的（比如工作区目录建了一半、Worker 绑了但没落库），
+	// 写进上下文会让下游节点以为拿到了可用状态。
+	if status == NodeStatusDone || status == NodeStatusSkipped {
+		r.applyOutputLocked(res.Output)
+	}
+
 	r.states[id] = status
+	r.mu.Unlock()
 	return status, err
 }
 
@@ -268,32 +463,47 @@ func (r *accessRun) CanProceed(id AccessNodeID) bool {
 
 // canProceedLocked 是 CanProceed 的无锁版本（调用方已持锁）。
 //
-// 规则：该节点之前的任何一个节点处于 BLOCKED，则不可继续。
+// 规则：该节点之前的任何一个节点处于 BLOCKED 或 NEEDS_USER_INPUT，则不可继续。
 //
 // 为什么 BLOCKED 而非 FAILED 才阻断：
 //   - FAILED 是「这次没成，修了可重试」
 //   - BLOCKED 是「条件不满足，重试无用」
 //
 // 若 FAILED 也阻断，一次网络抖动就会让整个流程卡死。
+//
+// 为什么 NEEDS_USER_INPUT 也要阻断：
+//
+//	节点 4（依赖）等人补信息时，节点 5（建工作区）若照常执行，
+//	会基于一份不完整的依赖清单建出工作区；等用户补完再改，
+//	工作区内的挂载/网络配置已按错误前提生效，必须推倒重来。
+//	所以它必须在语义上阻断后续 —— 但**不设终态保护**：
+//	用户补完信息后重试可以继续（见 Step 里对 NEEDS_USER_INPUT 的特判）。
 func (r *accessRun) canProceedLocked(id AccessNodeID) bool {
 	target, ok := r.order[id]
 	if !ok {
 		return false
 	}
 	for nodeID, idx := range r.order {
-		if idx < target && r.states[nodeID] == NodeStatusBlocked {
-			return false
+		if idx < target {
+			if s := r.states[nodeID]; s == NodeStatusBlocked || s == NodeStatusNeedsUserInput {
+				return false
+			}
 		}
 	}
 	return true
 }
 
 // Summary 返回可读进度摘要。
+//
+// 必须把 NEEDS_USER_INPUT 单独统计：
+// 它既不算「完成」也不算「失败」，若不计入，
+// 运维看这行摘要会以为流程在正常推进，
+// 实际正卡在等用户补一张表单。
 func (r *accessRun) Summary() string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	var done, skipped, blocked, notImpl, pending int
+	var done, skipped, blocked, notImpl, pending, needsInput int
 	for _, s := range r.states {
 		switch s {
 		case NodeStatusDone:
@@ -306,12 +516,19 @@ func (r *accessRun) Summary() string {
 			notImpl++
 		case NodeStatusPending:
 			pending++
+		case NodeStatusNeedsUserInput:
+			needsInput++
 		}
 	}
 
 	total := len(accessPlan)
-	return fmt.Sprintf("①-A 接入进度：%d/%d 完成（跳过 %d，阻断 %d，未实现 %d，待执行 %d）",
+	out := fmt.Sprintf("①-A 接入进度：%d/%d 完成（跳过 %d，阻断 %d，未实现 %d，待执行 %d）",
 		done, total, skipped, blocked, notImpl, pending)
+	if needsInput > 0 {
+		// 只在非零时追加，避免正常流程的摘要被噪音淹没
+		out += fmt.Sprintf("，需用户补输入 %d", needsInput)
+	}
+	return out
 }
 
 // AccessPlanResponse 是 GET /api/v1/access/plan 的返回体。
@@ -400,10 +617,10 @@ func NewAccessRunWithBuiltinNodes() *accessRun {
 //
 // 目前只有节点 1（登记程序）。
 // 后续每填实一个节点，就在这里加一行 —— 这一行就是「该节点已可用」的声明。
+//
+// 顺序按 accessPlan 的节点顺序写，便于对照「哪些还差」。
 func registerBuiltinNodes(r *accessRun) {
-	r.Register(AccessNodeRegisterProgram, func(input interface{}) (NodeStatus, error) {
-		return runRegisterProgramNode(input)
-	})
+	r.Register(AccessNodeRegisterProgram, runRegisterProgramNode)
 }
 
 // HasExecutor 判断某节点是否已注册执行器。
