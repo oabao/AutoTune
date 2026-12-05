@@ -266,6 +266,17 @@ type EvolutionRun struct {
 	// 判断「连续多组无改进」需要跨组视野。
 	ConsecutiveNoImprovement int `json:"consecutive_no_improvement"`
 
+	// BestEvaluationID / BestEvaluatorID 是全局最优的评价凭据。
+	//
+	// 必须有：没有凭据就无法回答「这个最优是谁判的、依据什么证据」。
+	// 而 §4.1 要求「当前最优只能由 Evaluator 根据可信结果更新」——
+	// 没有凭据时这条约束无法验证。
+	BestEvaluationID string `json:"best_evaluation_id,omitempty"`
+	BestEvaluatorID  string `json:"best_evaluator_id,omitempty"`
+
+	// Evidence 是五个概念的容器（原始基线/当前接受版本/历史最佳/本组最佳/Pareto）。
+	Evidence *EvolutionEvidenceState `json:"evidence,omitempty"`
+
 	// BestCandidateID 是当前全局最优候选。
 	//
 	// 只允许被**改进**覆盖，退步组不得覆盖 ——
