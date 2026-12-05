@@ -276,6 +276,26 @@ func (r *accessRun) applyOutputLocked(output interface{}) {
 			d := r.ensureDiscoveryLocked()
 			d.Build = v.Build
 		}
+	case DiscoverTestsOutput:
+		d := r.ensureDiscoveryLocked()
+		d.Tests = v.Tests
+		d.Blockers = append(d.Blockers, v.Blockers...)
+	case *DiscoverTestsOutput:
+		if v != nil {
+			d := r.ensureDiscoveryLocked()
+			d.Tests = v.Tests
+			d.Blockers = append(d.Blockers, v.Blockers...)
+		}
+	case DiscoverRollbackOutput:
+		d := r.ensureDiscoveryLocked()
+		d.Rollback = v.Rollback
+		d.Blockers = append(d.Blockers, v.Blockers...)
+	case *DiscoverRollbackOutput:
+		if v != nil {
+			d := r.ensureDiscoveryLocked()
+			d.Rollback = v.Rollback
+			d.Blockers = append(d.Blockers, v.Blockers...)
+		}
 	case DiscoverParametersOutput:
 		r.ensureDiscoveryLocked().Parameters = v.Parameters
 	case *DiscoverParametersOutput:
@@ -476,7 +496,14 @@ func (r *accessRun) Step(id AccessNodeID, input interface{}) (NodeStatus, error)
 	//
 	// 失败节点的产物是半截的（比如工作区目录建了一半、Worker 绑了但没落库），
 	// 写进上下文会让下游节点以为拿到了可用状态。
-	if status == NodeStatusDone || status == NodeStatusSkipped {
+	//
+	// 例外：BLOCKED 也要写回。
+	//
+	//	BLOCKED 不是「做了一半」，而是「检查完了、结论是不可继续」——
+	//	这个结论本身（Blockers 列表）是完整且必须保留的。
+	//	若丢弃，前端只能显示「被阻断」而说不出原因，
+	//	运维不知道该补什么能力；节点 21 做契约校验时也拿不到阻断记录。
+	if status == NodeStatusDone || status == NodeStatusSkipped || status == NodeStatusBlocked {
 		r.applyOutputLocked(res.Output)
 	}
 
@@ -688,6 +715,8 @@ func registerBuiltinNodes(r *accessRun) {
 	r.Register(AccessNodeDiscoverLifecycle, runDiscoverLifecycleNode)
 	r.Register(AccessNodeDiscoverParameters, runDiscoverParametersNode)
 	r.Register(AccessNodeDiscoverDependency, runDiscoverDependencyNode)
+	r.Register(AccessNodeDiscoverTests, runDiscoverTestsNode)
+	r.Register(AccessNodeDiscoverRollback, runDiscoverRollbackNode)
 }
 
 // ensureDiscoveryLocked 确保 DiscoveryResult 已初始化（调用方须持锁）。

@@ -170,6 +170,8 @@ type DiscoveryResult struct {
 	Lifecycle  LifecycleDiscovery  `json:"lifecycle"`
 	Parameters ParameterDiscovery  `json:"parameters"`
 	Dependency DependencyDiscovery `json:"dependency"`
+	Tests      TestDiscovery       `json:"tests"`
+	Rollback   RollbackDiscovery   `json:"rollback"`
 
 	// Blockers 是发现阶段累积的阻断原因。
 	//
