@@ -733,6 +733,7 @@ func registerBuiltinNodes(r *accessRun) {
 	r.Register(AccessNodeVerifyTests, runVerifyTestsNode)
 	r.Register(AccessNodeVerifyCorrectness, runVerifyCorrectnessNode)
 	r.Register(AccessNodeCheckDepCapacity, runCheckDepCapacityNode)
+	r.Register(AccessNodeVerifyRollback, runVerifyRollbackNode)
 }
 
 // ensureDiscoveryLocked 确保 DiscoveryResult 已初始化（调用方须持锁）。
