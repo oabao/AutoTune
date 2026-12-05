@@ -155,6 +155,21 @@ type Manifest struct {
 	MetricSchemas []MetricSchema `json:"metric_schemas,omitempty"`
 	// RuntimeRequirements 是运行环境要求（P2-01 的 Runtime Requirements）。
 	RuntimeRequirements RuntimeRequirements `json:"runtime_requirements,omitempty"`
+
+	// CapabilityProfile 是分级能力声明（见 capability_profile.go）。
+	//
+	// 与 Capabilities []string 的关系：并存、不替代。
+	//   - Capabilities 回答「声明支持哪些能力模型」（粗粒度、布尔）
+	//   - CapabilityProfile 回答「这些能力做到什么程度」（细粒度、分级）
+	//
+	// 为什么需要分级：核心流程必须按程度决定路径。例如 Build 是 SOURCE 还是
+	// ARTIFACT 决定「走构建」还是「直接取制品」；Lifecycle 是 LONG_RUNNING 还是
+	// ONE_SHOT 决定「要不要等 Ready」。只有布尔能力时，核心流程只能靠类型断言猜，
+	// 猜错要到运行时才暴露。
+	//
+	// nil 表示「旧 Adapter 未声明分级能力」，平台按「未知」处理（放行但不保证），
+	// 不做阻断。向后兼容是硬要求：项目里已有多个 Adapter 未填此字段。
+	CapabilityProfile *CapabilityProfile `json:"capability_profile,omitempty"`
 }
 
 // ParameterSchema 是统一参数模型（D03 §4.3）。
