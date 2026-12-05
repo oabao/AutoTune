@@ -155,6 +155,7 @@
 | N23 | **`WorkerExperimentDispatcher` 丢弃 `BenchmarkResult`** | codex 评审 | ④-7l | ✅ PR #111；`recordSuccess` 自动回灌（含正确性事实） |
 | N24 | **`JobSpecSource` 生产实现缺失** | ④-7k 反思 | ④-8 | ✅ PR #113；`RegistryJobSpecSource` 从程序注册表构造 JobSpec |
 | N25 | **无回滚能力被当成回滚失败** —— `FactsFromExecution` 从 `Attempted=false` 推断，导致所有纯参数化程序被判 FAILED/ROLLBACK_FAILED（真机端到端发现）| ④-8 实测 | ④-8 | ✅ PR #114；改 `FactsFromExecutionWithCapability` 显式声明能力 + 保守版不宣称已恢复 |
+| N26 | **`RegistryJobSpecSource` 无生产装配** —— `ConnectProduction` 由调用方传 src，生产上无人构造 | codex 第三轮评审 | ④-8 | 🟡 已由 `TestEndToEndThroughProductionAssembly` 证明装配后可用；**生产调用方**（任务创建侧）仍未接，转 ④-9 |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
 `validate_input`(1) / `preflight`(3) / `prepare_inputs`(4) / `generate_conclusion`(17) /
