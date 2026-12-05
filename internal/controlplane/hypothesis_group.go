@@ -80,12 +80,22 @@ type HypothesisRecord struct {
 	Claim string `json:"claim"`
 }
 
-// SearchPlan 是候选搜索计划。
+// SearchPlan 是候选搜索计划（节点 7）。
 type SearchPlan struct {
 	// MaxCandidates 是本组最多生成多少候选。
 	MaxCandidates int `json:"max_candidates"`
 	// ParameterNames 是允许调整的参数（来自 ValidatedParameters）。
+	//
+	// EXPLOIT_ONLY 下会收窄到「已知有效方向」；
+	// 其他策略保留完整空间 —— 探索阶段收窄就再也发现不了新东西。
 	ParameterNames []string `json:"parameter_names,omitempty"`
+	// Strategy 是本计划采用的搜索策略。
+	Strategy SearchStrategy `json:"strategy"`
+	// BaselineEveryN 是基线重测周期（§7.6）。
+	//
+	// 计划里必须带：③ 不知道这个值就不知道何时插基线重测，
+	// 而基线漂移发现不了，后面所有对比都可能有偏。
+	BaselineEveryN int `json:"baseline_every_n"`
 }
 
 // GroupStopPolicy 是组级停止条件。
