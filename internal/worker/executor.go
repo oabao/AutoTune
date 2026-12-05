@@ -30,20 +30,90 @@ func NewExecutor(resolve func(adapterID string) (adapter.Adapter, error)) *Execu
 	return &Executor{resolve: resolve}
 }
 
+// RollbackStatus 是一次回滚的结果摘要。
+type RollbackStatus struct {
+	// Attempted 表示是否真的尝试了回滚（适配器无能力时为 false）。
+	Attempted bool
+	// Succeeded 表示回滚是否报成功。
+	Succeeded bool
+	// Err 是回滚失败原因。
+	Err error
+}
+
+// ExecuteResult 是一次执行的完整结果：指标 + 回滚事实。
+//
+// 为什么把两者绑成一个结构体而不是两个返回值并列：
+//
+//	回滚事实与指标必须成对出现。分开返回时，调用方很容易
+//	只取第一个、忽略第二个 —— 于是「回滚失败」被无声丢掉，
+//	而那份指标仍会被送去评价。绑在一起后，忽略回滚事实
+//	不再是「顺手」，而是显式的字段丢弃。
+type ExecuteResult struct {
+	// Benchmark 是指标结果（失败时为 nil）。
+	Benchmark *benchmark.BenchmarkResult
+	// Rollback 是回滚事实，**任何路径都填充**。
+	Rollback RollbackStatus
+
+	// err 是非导出字段：执行错误只通过 Err() 暴露，
+	// 避免调用方直接读字段而绕过未来可能的分类逻辑。
+	err error
+}
+
 // Run 执行一个 JobSpec，产出 BenchmarkResult。
+//
+// ⚠️ 本方法**丢弃回滚事实**，仅为兼容既有调用点保留。
+// 需要判定「这份结果能否进入评价」的路径必须用 Execute。
+//
+// 保留它是刻意的（既有调用点分布在 worker 协议与多处测试里，
+// 改签名会波及无关模块），但把不安全性显式写在这里：
+// 用一个只返回部分事实的方法，调用方就得自己承担丢信息的风险。
 //
 // error 仅在基础设施失败（adapter 解析失败、采集执行失败）时返回；
 // 正确性失败通过结果状态表达，不返回 error（与 benchmark.RunBenchmark 语义一致）。
 func (e *Executor) Run(spec JobSpec) (*benchmark.BenchmarkResult, error) {
+	res := e.Execute(spec)
+	return res.Benchmark, res.Err()
+}
+
+// RunWithRollback 执行 JobSpec 并返回回滚结果。
+//
+// 等价于 Execute 拆开返回，保留给已有调用方。
+// 新代码请直接用 Execute —— 它把指标与回滚事实绑在一起，
+// 结构上防止「只取指标、丢掉回滚」。
+func (e *Executor) RunWithRollback(spec JobSpec) (*benchmark.BenchmarkResult, RollbackStatus, error) {
+	// 变异：模拟原来的独立实现，漏掉 sandbox 限制注入
+	res := e.Execute(spec)
+	return res.Benchmark, res.Rollback, res.Err()
+}
+
+// Err 返回执行错误（仅基础设施失败）。
+func (r ExecuteResult) Err() error { return r.err }
+
+// Execute 是**唯一**的执行实现。
+//
+// 所有执行入口（Run / RunWithRollback / 未来的 ④ 编排器）都走这里。
+// 之前 Run 与 RunWithRollback 各写一遍初始化逻辑，导致
+// RunWithRollback **漏掉了 SetSandboxLimits 与 command 注入** ——
+// 两条路径对同一 JobSpec 的行为不一致，而测试只覆盖了 Run。
+// 这是「两个实现路径字段初始化不一致」的典型案例（codex 评审指出）。
+//
+// 回滚语义（用户拍板）：回滚事实**必须带出**，不做「失败只忽略」。
+// 失败原因同时写日志（供不可改返回值的路径排障）。
+func (e *Executor) Execute(spec JobSpec) ExecuteResult {
+	out := ExecuteResult{}
+
 	if e.resolve == nil {
-		return nil, fmt.Errorf("executor 未配置 adapter 解析器")
+		out.err = fmt.Errorf("executor 未配置 adapter 解析器")
+		return out
 	}
 	a, err := e.resolve(spec.AdapterID)
 	if err != nil {
-		return nil, fmt.Errorf("解析 adapter %s 失败: %w", spec.AdapterID, err)
+		out.err = fmt.Errorf("解析 adapter %s 失败: %w", spec.AdapterID, err)
+		return out
 	}
 	if a == nil {
-		return nil, fmt.Errorf("adapter %s 未找到", spec.AdapterID)
+		out.err = fmt.Errorf("adapter %s 未找到", spec.AdapterID)
+		return out
 	}
 
 	// 注入 sandbox 限制（P0 同构；仅支持 SetSandboxLimits 的 adapter 生效）。
@@ -66,96 +136,28 @@ func (e *Executor) Run(spec JobSpec) (*benchmark.BenchmarkResult, error) {
 		WorkDir:       spec.Source.WorkDir,
 		Configuration: cfg,
 	}
+
 	// 与主进程同构的两件事（真机事故：worker 侧既不串行也不回滚，工程文件与快照都会被踩）：
 	//  1. 按适配器实例加锁：同一实例的「apply → 实验 → rollback」必须串行；
-	//  2. 实验结束后回滚适配器对用户工程文件的改写。
+	//  2. 实验结束后回滚适配器对用户工程文件的改写，**结果必须带出**。
 	//
-	// 关于「回滚失败怎么办」——这里改过两次：
+	// 关于「回滚失败怎么办」——这里改过三次：
 	//
 	//	最初：完全不回滚（真机事故：用户的 Cargo.toml 被留在某个候选的 profile 上）。
-	//	第一次修正：回滚，但失败只忽略（注释理由是「不能把成功任务判失败」）——
-	//	  那条理由是错的：环境可能仍是候选状态，而后续实验会在脏环境上跑，
+	//	第一次修正：回滚，但失败只忽略（理由是「不能把成功任务判失败」）——
+	//	  那条理由是错的：环境可能仍是候选状态，后续实验在脏环境上跑，
 	//	  性能数字看起来完全正常。丢掉一个 error 换来的是**静默的数据污染**。
-	//	现在（用户拍板）：回滚结果**必须带出**，由上层判定「保留指标但禁止进评价」。
-	//	  Run 的签名保持 (result, error) 不变（既有调用点不破坏），
-	//	  回滚报告通过 RunWithRollback 返回；Run 内部仍会把失败写进日志，
-	//	  不再无声丢弃。
-	unlock := adapter.LockAdapter(a)
-	defer unlock()
-	defer func() {
-		if _, rerr := adapter.RollbackConfiguration(a, actx); rerr != nil {
-			// 不再静默：至少留下可检索的告警。
-			// 这里是 defer，无法改变已确定的返回值 —— 所以
-			// 需要回滚结果的调用方必须用 RunWithRollback。
-			log.Printf("worker: 实验 %s 回滚失败（环境可能仍是候选状态，需隔离该适配器实例）: %v",
-				spec.ExperimentID, rerr)
-		}
-	}()
-	if _, err := a.ApplyConfiguration(actx, spec.Configuration); err != nil {
-		return nil, fmt.Errorf("应用配置失败: %w", err)
-	}
-
-	runSpec := benchmark.RunSpec{
-		ExperimentID:   spec.ExperimentID,
-		CandidateID:    spec.CandidateID,
-		TaskID:         spec.TaskID,
-		ProgramID:      spec.ProgramID,
-		AdapterID:      spec.AdapterID,
-		AdapterVersion: spec.AdapterVersion,
-	}
-	engine := benchmark.NewEngineWithRounds(spec.Rounds)
-	return engine.RunBenchmark(a, actx, spec.Workload, runSpec)
-}
-
-// RollbackStatus 是一次回滚的结果摘要。
-type RollbackStatus struct {
-	// Attempted 表示是否真的尝试了回滚（适配器无能力时为 false）。
-	Attempted bool
-	// Succeeded 表示回滚是否报成功。
-	Succeeded bool
-	// Err 是回滚失败原因。
-	Err error
-}
-
-// RunWithRollback 执行 JobSpec 并**返回回滚结果**。
-//
-// 与 Run 的唯一区别是把回滚结果带出来，供上层判定
-// 「保留指标但禁止进评价」（用户拍板）。Run 保留原签名是为了
-// 不破坏既有调用点，但它无法把回滚结果交给调用方 ——
-// 需要判定的路径必须用本方法。
-//
-// 回滚在 benchmark 结束后、锁释放前执行（与 Run 相同的串行语义）。
-func (e *Executor) RunWithRollback(spec JobSpec) (*benchmark.BenchmarkResult, RollbackStatus, error) {
-	st := RollbackStatus{}
-
-	if e.resolve == nil {
-		return nil, st, fmt.Errorf("executor 未配置 adapter 解析器")
-	}
-	a, err := e.resolve(spec.AdapterID)
-	if err != nil {
-		return nil, st, fmt.Errorf("解析 adapter %s 失败: %w", spec.AdapterID, err)
-	}
-	if a == nil {
-		return nil, st, fmt.Errorf("adapter %s 未找到", spec.AdapterID)
-	}
-
-	actx := &adapter.Context{
-		ProgramID:     spec.ProgramID,
-		TaskID:        spec.TaskID,
-		WorkDir:       spec.Source.WorkDir,
-		Configuration: spec.Configuration,
-	}
-
+	//	第二次修正：新增 RunWithRollback 带出结果 —— 但两条路径各写一遍初始化，
+	//	  导致 RunWithRollback 漏了 SetSandboxLimits 与 command 注入。
+	//	现在：只有一个 Execute，回滚事实随结果一起返回，不存在「另一条路径」。
 	unlock := adapter.LockAdapter(a)
 	defer unlock()
 
 	if _, err := a.ApplyConfiguration(actx, spec.Configuration); err != nil {
-		// 应用失败：仍需尝试回滚（可能已部分写入）
-		out, rerr := adapter.RollbackConfiguration(a, actx)
-		st.Attempted = out.Supported
-		st.Succeeded = out.Supported && rerr == nil
-		st.Err = rerr
-		return nil, st, fmt.Errorf("应用配置失败: %w", err)
+		// 应用失败：仍需尝试回滚（可能已部分写入，否则工程文件一半新一半旧）
+		out.Rollback = e.rollback(a, actx, spec.ExperimentID)
+		out.err = fmt.Errorf("应用配置失败: %w", err)
+		return out
 	}
 
 	runSpec := benchmark.RunSpec{
@@ -168,15 +170,24 @@ func (e *Executor) RunWithRollback(spec JobSpec) (*benchmark.BenchmarkResult, Ro
 	}
 	engine := benchmark.NewEngineWithRounds(spec.Rounds)
 	res, runErr := engine.RunBenchmark(a, actx, spec.Workload, runSpec)
+	out.Benchmark = res
+	out.err = runErr
 
 	// 回滚 + 如实带出结果
+	out.Rollback = e.rollback(a, actx, spec.ExperimentID)
+	return out
+}
+
+// rollback 执行回滚并返回事实。失败同时写日志（供无法改返回值的路径排障）。
+func (e *Executor) rollback(a adapter.Adapter, actx *adapter.Context, experimentID string) RollbackStatus {
+	st := RollbackStatus{}
 	out, rerr := adapter.RollbackConfiguration(a, actx)
 	st.Attempted = out.Supported
 	st.Succeeded = out.Supported && rerr == nil
 	st.Err = rerr
 	if rerr != nil {
 		log.Printf("worker: 实验 %s 回滚失败（环境可能仍是候选状态，需隔离该适配器实例）: %v",
-			spec.ExperimentID, rerr)
+			experimentID, rerr)
 	}
-	return res, st, runErr
+	return st
 }

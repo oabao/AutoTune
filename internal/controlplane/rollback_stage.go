@@ -52,6 +52,12 @@ type RollbackReport struct {
 	// 与 Succeeded 分开：回滚报成功但核验失败是最危险的情形，
 	// 每个环节都「成功」，只有核验能发现问题。
 	Verified bool `json:"verified"`
+	// VerifiedNoop 表示适配器**显式声明**「本次回滚幂等且可证明无状态变更」。
+	//
+	// 这是唯一允许「Succeeded 但 Verified=false 仍可评价」的情形
+	// （codex 评审：判可评价必须基于能力契约，不能由 any 类型隐式推断）。
+	// 声明来源是适配器自己的能力位，不是控制面的猜测。
+	VerifiedNoop bool `json:"verified_noop"`
 	// RequiresIsolation 表示该 Worker/Adapter 实例必须被隔离，
 	// 后续实验不得继续使用。
 	RequiresIsolation bool `json:"requires_isolation"`
@@ -78,6 +84,20 @@ type RollbackVerifier interface {
 	// VerifyRolledBack 核验配置是否已恢复到实验前状态。
 	// 返回 nil 表示恢复确认无误。
 	VerifyRolledBack(ctx context.Context) error
+}
+
+// RollbackNoopDeclarer 是「回滚无状态变更」的能力契约。
+//
+// 用途：某些适配器根本没有可恢复的状态（纯内存配置、纯环境变量），
+// 它们的回滚天然是空操作。对这类适配器强制要求核验接口是过严的 ——
+// 但**放宽必须由适配器自己声明**，不能由控制面猜。
+//
+// 这是 codex 评审的结论：可评价资格要基于能力契约，
+// 不能由 `any` 的多重类型断言隐式推断。
+type RollbackNoopDeclarer interface {
+	// RollbackIsVerifiableNoop 返回 true 表示本次回滚无状态变更，
+	// 且该事实可被静态证明（不是「大概没事」）。
+	RollbackIsVerifiableNoop(ctx context.Context) bool
 }
 
 // ConfigApplier 是配置回滚的适配器能力。
@@ -140,13 +160,26 @@ func ApplyRunRollback(ctx context.Context, a any, _ map[string]interface{}) Roll
 	}
 
 	// ② 核验
-	verifier, ok := a.(RollbackVerifier)
-	if !ok {
-		// 没有核验能力：只能按适配器自报为准，
-		// 但必须如实标注 Verified=false —— 让上层知道
-		//「这份回滚没有被独立确认过」。
+	//
+	// codex 评审：设计 §7.1 要求「回滚成功且**状态核对通过**」，
+	// 不是「只要存在核验接口即可」。所以这里三种情形严格区分：
+	//
+	//	有核验能力且通过        ⇒ Verified
+	//	有核验能力但失败        ⇒ 回滚判失败
+	//	无核验能力但显式声明无变更 ⇒ VerifiedNoop（可评价）
+	//	无核验能力且无声明      ⇒ **不可评价**（不猜）
+	verifier, hasVerifier := a.(RollbackVerifier)
+	if !hasVerifier {
+		// 无核验能力：只有适配器**显式声明**「本次回滚幂等且可证明
+		// 无状态变更」时才允许走免核验路径。声明是能力契约，
+		// 不能由控制面猜测或由 any 类型隐式推断。
+		if noop, ok := a.(RollbackNoopDeclarer); ok && noop.RollbackIsVerifiableNoop(ctx) {
+			rep.VerifiedNoop = true
+			rep.Reason = "回滚已执行（适配器显式声明无状态变更，免核验）"
+			return rep
+		}
 		rep.Verified = false
-		rep.Reason = "回滚已执行（适配器未提供核验能力，状态未经独立确认）"
+		rep.Reason = "回滚已执行但**未经状态核对**（适配器未提供核验能力，也未声明无状态变更）"
 		return rep
 	}
 	if err := verifier.VerifyRolledBack(ctx); err != nil {
@@ -212,27 +245,16 @@ func FinishExperiment(in ExperimentFinishInput) ExperimentFinishOutput {
 		switch {
 		case !in.Rollback.Succeeded:
 			quals = append(quals, "回滚未成功，环境可能仍是候选状态："+in.Rollback.Reason)
-		case !in.Rollback.Verified:
+		case !in.Rollback.Verified && !in.Rollback.VerifiedNoop:
 			// 有核验能力但核验失败时，ApplyRunRollback 会把 Succeeded 置 false，
-			// 所以走到这里只有一种情况：适配器**没有**核验能力。
-			// 不阻断，但如实记录。
-			quals = append(quals, "回滚状态未经独立核验（适配器未提供核验能力）")
+			// 所以走到这里只有一种情况：既无核验能力、也未声明无状态变更。
+			//
+			// 设计 §7.1 要求「状态核对通过」——「没核对」不等于「核对通过」。
+			quals = append(quals, "回滚状态未经核对："+in.Rollback.Reason)
 		}
 	}
 
-	out.Evaluable = len(quals) == 0 ||
-		// 「未核验」这一条只降级为提示，不阻断评价
-		(len(quals) == 1 && strings.Contains(quals[0], "未经独立核验"))
-
-	if out.Evaluable {
-		// 只保留提示性说明，不当作阻断原因
-		if len(quals) == 1 && strings.Contains(quals[0], "未经独立核验") {
-			out.Qualifications = quals
-		} else {
-			out.Qualifications = nil
-		}
-		return out
-	}
+	out.Evaluable = len(quals) == 0
 	out.Qualifications = quals
 	return out
 }

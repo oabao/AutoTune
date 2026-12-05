@@ -341,3 +341,101 @@ func TestVerifyNotCalledWhenRollbackFails(t *testing.T) {
 		}
 	}
 }
+
+// ============================================================
+// 6. 无核验能力时必须区分「显式声明无变更」与「什么都没核对」
+// ============================================================
+//
+// codex 评审后收紧：初版把「无核验能力」一律判可评价，
+// 理由是「不想惩罚简单适配器」。但设计 §7.1 要求
+// 「回滚成功且**状态核对通过**」——「没核对」不等于「核对通过」。
+//
+// 收紧后：适配器必须**显式声明**无状态变更（能力契约）才能免核验。
+
+// noVerifyAdapter 有回滚能力但**没有**核验能力，也未声明无变更。
+type noVerifyAdapter struct {
+	rollbackCalls int
+}
+
+func (n *noVerifyAdapter) RollbackConfiguration(_ context.Context) (*adapter.Result, error) {
+	n.rollbackCalls++
+	return &adapter.Result{Status: adapter.StatusSuccess}, nil
+}
+
+// noopDeclaringAdapter 有回滚能力、无核验能力，但**显式声明**无状态变更。
+type noopDeclaringAdapter struct{ noVerifyAdapter }
+
+func (n *noopDeclaringAdapter) RollbackIsVerifiableNoop(_ context.Context) bool { return true }
+
+// TestRollbackWithoutVerifyIsNotEvaluable 验证既无核验能力、也未声明无变更时
+// **不可评价**。
+func TestRollbackWithoutVerifyIsNotEvaluable(t *testing.T) {
+	a := &noVerifyAdapter{}
+	rep := ApplyRunRollback(context.Background(), a, nil)
+
+	if !rep.Attempted || !rep.Succeeded {
+		t.Fatalf("回滚本身应成功: %+v", rep)
+	}
+	if rep.Verified {
+		t.Fatal("无核验能力却标 Verified")
+	}
+	if rep.VerifiedNoop {
+		t.Fatal("未声明无状态变更却标 VerifiedNoop")
+	}
+
+	got := FinishExperiment(ExperimentFinishInput{
+		Metrics:  map[string]float64{"m": 1},
+		Rollback: rep,
+	})
+	if got.Evaluable {
+		t.Fatal("既无核验也未声明无变更，却判可评价（「没核对」不等于「核对通过」）")
+	}
+	if len(got.Qualifications) == 0 {
+		t.Fatal("没有说明为什么不可评价")
+	}
+}
+
+// TestRollbackWithNoopDeclarationIsEvaluable 验证显式声明无状态变更时可评价。
+//
+// 这是收紧后的唯一免核验路径：声明是**能力契约**，
+// 由适配器自己给出，不由控制面猜测。
+func TestRollbackWithNoopDeclarationIsEvaluable(t *testing.T) {
+	a := &noopDeclaringAdapter{}
+	rep := ApplyRunRollback(context.Background(), a, nil)
+
+	if !rep.VerifiedNoop {
+		t.Fatalf("显式声明无状态变更却未标 VerifiedNoop: %+v", rep)
+	}
+	got := FinishExperiment(ExperimentFinishInput{
+		Metrics:  map[string]float64{"m": 1},
+		Rollback: rep,
+	})
+	if !got.Evaluable {
+		t.Fatalf("显式声明无状态变更却不可评价: %+v", got.Qualifications)
+	}
+}
+
+// TestRollbackVerifyFailureOutranksNoopDeclaration 验证核验失败优先于免核验声明。
+//
+// 同时具备两种能力的适配器，若核验真的跑了且失败，
+// 不能被「我声明了无变更」这句话抵掉 —— 事实优先于声明。
+func TestRollbackVerifyFailureOutranksNoopDeclaration(t *testing.T) {
+	a := &verifyFailingNoopAdapter{}
+	rep := ApplyRunRollback(context.Background(), a, nil)
+
+	if rep.Succeeded {
+		t.Fatal("核验失败却判回滚成功")
+	}
+	got := FinishExperiment(ExperimentFinishInput{Rollback: rep})
+	if got.Evaluable {
+		t.Fatal("核验失败却判可评价（声明不能抵掉已发生的事实）")
+	}
+}
+
+// verifyFailingNoopAdapter 同时有核验能力（且会失败）与免核验声明。
+type verifyFailingNoopAdapter struct{ noVerifyAdapter }
+
+func (v *verifyFailingNoopAdapter) VerifyRolledBack(context.Context) error {
+	return errors.New("配置项 workers 仍为 16")
+}
+func (v *verifyFailingNoopAdapter) RollbackIsVerifiableNoop(context.Context) bool { return true }

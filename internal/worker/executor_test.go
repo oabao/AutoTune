@@ -389,3 +389,174 @@ func TestRunWithRollbackApplyFailureStillRollsBack(t *testing.T) {
 		t.Fatal("应用失败后未回滚（可能已部分写入，工程文件会一半新一半旧）")
 	}
 }
+
+// ============================================================
+// 单一执行入口：Run / RunWithRollback / Execute 行为必须一致
+// ============================================================
+//
+// codex 评审指出的真实缺陷：改造前 Run 与 RunWithRollback 各写一遍
+// 初始化逻辑，RunWithRollback **漏掉了 SetSandboxLimits 与 command 注入**。
+// 两条路径对同一 JobSpec 行为不一致，而测试只覆盖了 Run。
+//
+// 这类缺陷的测试形态是「同输入走不同入口，行为必须相同」——
+// 只测一个入口永远发现不了分叉。
+
+// sandboxRecordingAdapter 记录注入的 sandbox 限制。
+type sandboxRecordingAdapter struct {
+	*fakeAdapter
+	gotLimits sandbox.Limits
+	limitHits int
+}
+
+func (s *sandboxRecordingAdapter) SetSandboxLimits(l sandbox.Limits) {
+	s.gotLimits = l
+	s.limitHits++
+}
+
+// TestAllEntryPointsInjectSandboxLimits 验证三个入口都注入了 sandbox 限制。
+func TestAllEntryPointsInjectSandboxLimits(t *testing.T) {
+	mk := func() *sandboxRecordingAdapter {
+		return &sandboxRecordingAdapter{fakeAdapter: newFakeAdapter()}
+	}
+	limits := sandbox.Limits{TimeoutSeconds: 42}
+	spec := JobSpec{
+		JobID: "job-lim", ProgramID: "go-demo", AdapterID: "go-adapter",
+		Configuration: map[string]interface{}{"workers": 4},
+		Workload:      benchmark.Workload{ID: "wl-1"},
+		Rounds:        1,
+		SandboxLimits: limits,
+		Source:        SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/go-demo"},
+	}
+
+	t.Run("Run", func(t *testing.T) {
+		a := mk()
+		ex := NewExecutor(func(string) (adapter.Adapter, error) { return a, nil })
+		if _, err := ex.Run(spec); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if a.limitHits == 0 || a.gotLimits.TimeoutSeconds != 42 {
+			t.Fatalf("Run 未注入 sandbox 限制: hits=%d limits=%+v", a.limitHits, a.gotLimits)
+		}
+	})
+	t.Run("RunWithRollback", func(t *testing.T) {
+		a := mk()
+		ex := NewExecutor(func(string) (adapter.Adapter, error) { return a, nil })
+		if _, _, err := ex.RunWithRollback(spec); err != nil {
+			t.Fatalf("RunWithRollback: %v", err)
+		}
+		if a.limitHits == 0 || a.gotLimits.TimeoutSeconds != 42 {
+			t.Fatalf("RunWithRollback 未注入 sandbox 限制（两条路径分叉）: hits=%d", a.limitHits)
+		}
+	})
+	t.Run("Execute", func(t *testing.T) {
+		a := mk()
+		ex := NewExecutor(func(string) (adapter.Adapter, error) { return a, nil })
+		res := ex.Execute(spec)
+		if res.Err() != nil {
+			t.Fatalf("Execute: %v", res.Err())
+		}
+		if a.limitHits == 0 || a.gotLimits.TimeoutSeconds != 42 {
+			t.Fatalf("Execute 未注入 sandbox 限制: hits=%d", a.limitHits)
+		}
+	})
+}
+
+// TestAllEntryPointsInjectCommand 验证三个入口都把 command 注入 Configuration。
+//
+// adapter 靠 Configuration["command"] 解析目标二进制。
+// 漏注入时 adapter 找不到可执行文件，表现为「构建/启动失败」——
+// 而根因是执行器少做了一步，会被误判成候选或环境问题。
+func TestAllEntryPointsInjectCommand(t *testing.T) {
+	mk := func() *commandCapturingAdapter {
+		return &commandCapturingAdapter{fakeAdapter: newFakeAdapter()}
+	}
+	spec := JobSpec{
+		JobID: "job-cmd", ProgramID: "go-demo", AdapterID: "go-adapter",
+		Configuration: map[string]interface{}{"workers": 4},
+		Workload:      benchmark.Workload{ID: "wl-1"},
+		Rounds:        1,
+		Source:        SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/go-demo"},
+	}
+
+	check := func(t *testing.T, name string, got string) {
+		if got != "/bin/go-demo" {
+			t.Fatalf("%s 未注入 command（adapter 找不到可执行文件，会被误判成构建失败）: %q", name, got)
+		}
+	}
+
+	a1 := mk()
+	ex1 := NewExecutor(func(string) (adapter.Adapter, error) { return a1, nil })
+	if _, err := ex1.Run(spec); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	check(t, "Run", a1.gotCommand)
+
+	a2 := mk()
+	ex2 := NewExecutor(func(string) (adapter.Adapter, error) { return a2, nil })
+	if _, _, err := ex2.RunWithRollback(spec); err != nil {
+		t.Fatalf("RunWithRollback: %v", err)
+	}
+	check(t, "RunWithRollback", a2.gotCommand)
+
+	a3 := mk()
+	ex3 := NewExecutor(func(string) (adapter.Adapter, error) { return a3, nil })
+	if res := ex3.Execute(spec); res.Err() != nil {
+		t.Fatalf("Execute: %v", res.Err())
+	}
+	check(t, "Execute", a3.gotCommand)
+}
+
+// commandCapturingAdapter 记录收到的 command 配置。
+type commandCapturingAdapter struct {
+	*fakeAdapter
+	gotCommand string
+}
+
+func (c *commandCapturingAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
+	// command 由执行器注入到 **ctx.Configuration**（不是 cfg 参数）。
+	// 从 cfg 里找会永远找不到 —— 而「找不到」会被误读成「执行器没注入」。
+	if v, ok := ctx.Configuration["command"].(string); ok {
+		c.gotCommand = v
+	}
+	return c.fakeAdapter.ApplyConfiguration(ctx, cfg)
+}
+
+// TestExecuteAlwaysFillsRollback 验证 Execute 在任何路径都填充回滚事实。
+//
+// 「任何路径」包括：正常完成、应用配置失败、adapter 解析失败。
+// 只测正常路径时，「失败路径不回滚」不会被发现 —— 而失败路径
+// 恰恰是最需要回滚的（可能已部分写入）。
+func TestExecuteAlwaysFillsRollback(t *testing.T) {
+	t.Run("正常完成", func(t *testing.T) {
+		fa := newFakeAdapter()
+		ex := NewExecutor(func(string) (adapter.Adapter, error) { return fa, nil })
+		res := ex.Execute(JobSpec{
+			ProgramID: "go-demo", AdapterID: "go-adapter", Rounds: 1,
+			Workload: benchmark.Workload{ID: "wl"},
+			Source:   SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/x"},
+		})
+		if !res.Rollback.Attempted {
+			t.Fatal("正常路径未尝试回滚")
+		}
+		if !res.Rollback.Succeeded {
+			t.Fatalf("正常路径回滚失败: %+v", res.Rollback)
+		}
+	})
+
+	t.Run("应用配置失败仍回滚", func(t *testing.T) {
+		fa := newFakeAdapter()
+		fa.applyErr = fmt.Errorf("apply failed")
+		ex := NewExecutor(func(string) (adapter.Adapter, error) { return fa, nil })
+		res := ex.Execute(JobSpec{
+			ProgramID: "go-demo", AdapterID: "go-adapter", Rounds: 1,
+			Workload: benchmark.Workload{ID: "wl"},
+			Source:   SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/x"},
+		})
+		if res.Err() == nil {
+			t.Fatal("应用失败未报错")
+		}
+		if !res.Rollback.Attempted {
+			t.Fatal("应用配置失败后未回滚（可能已部分写入）")
+		}
+	})
+}

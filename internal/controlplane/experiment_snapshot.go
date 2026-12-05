@@ -73,6 +73,20 @@ type ExperimentSnapshotInput struct {
 	Baseline *BaselineSnapshot
 	// CandidateFiles 是候选快照文件。空 ⇒ 拒绝。
 	CandidateFiles []SnapshotFile
+	// RequiresBaseline 表示本次实验是否需要性能基线。
+	//
+	// codex 评审指出的缺口：初版强制要求基线，会阻断
+	// 「只验证正确性、不比较性能」的实验（无性能目标的程序、
+	// 候选可执行性验证、独立回归测试）。
+	//
+	// 语义：
+	//	  性能实验（RequiresBaseline=true）  ⇒ 必须有 Confirmed 基线
+	//	  纯正确性实验（false）             ⇒ 不要求基线，
+	//	                                      但仍必须有候选/环境/数据快照
+	//
+	// 默认 false 是**不安全方向**，所以显式要求调用方声明 ——
+	// 需要性能比较却忘了声明时，会走到「无基线」路径并如实报错。
+	RequiresBaseline bool
 	// RequestEnvFingerprint 是请求声明的环境指纹。
 	//
 	// 与基线不一致时拒绝：两份在不同环境测出的数据放在一起比，
@@ -109,23 +123,31 @@ func MaterializeExperimentSnapshot(in ExperimentSnapshotInput) (ExperimentSnapsh
 		return ExperimentSnapshotOutput{}, fmt.Errorf("缺 WorkspaceRoot")
 	}
 
-	// ① 基线必须存在且已确认
+	// ① 基线校验（仅性能实验需要）
 	//
 	// 未确认的基线可能是漂移超标被拒的那份 —— 拿它做实验，
 	// 后续所有对比都建立在不可靠的起点上。
-	if in.Baseline == nil {
+	if in.RequiresBaseline {
+		if in.Baseline == nil {
+			return ExperimentSnapshotOutput{}, fmt.Errorf(
+				"%s：本次实验声明需要性能基线，但缺基线快照。"+
+					"④ 不得自行创建快照，只能消费 ①-A 节点 23 的确认产物",
+				codeBaselineMissing)
+		}
+		if !in.Baseline.Confirmed {
+			return ExperimentSnapshotOutput{}, fmt.Errorf(
+				"%s：基线 %s 未确认（可能是漂移超标被拒），不能作为实验起点",
+				codeBaselineMissing, in.Baseline.BaselineID)
+		}
+		if in.Baseline.BaselineID == "" {
+			return ExperimentSnapshotOutput{}, fmt.Errorf(
+				"%s：基线缺 BaselineID，无法追溯", codeBaselineMissing)
+		}
+	} else if in.Baseline != nil && in.Baseline.BaselineID == "" {
+		// 纯正确性实验允许没有基线，但若给了基线就必须能追溯 ——
+		// 一份没有 ID 的基线在报告里无法被引用。
 		return ExperimentSnapshotOutput{}, fmt.Errorf(
-			"%s：缺基线快照。④ 不得自行创建快照，只能消费 ①-A 节点 23 的确认产物",
-			codeBaselineMissing)
-	}
-	if !in.Baseline.Confirmed {
-		return ExperimentSnapshotOutput{}, fmt.Errorf(
-			"%s：基线 %s 未确认（可能是漂移超标被拒），不能作为实验起点",
-			codeBaselineMissing, in.Baseline.BaselineID)
-	}
-	if in.Baseline.BaselineID == "" {
-		return ExperimentSnapshotOutput{}, fmt.Errorf(
-			"%s：基线缺 BaselineID，无法追溯", codeBaselineMissing)
+			"%s：提供的基线缺 BaselineID，无法追溯", codeBaselineMissing)
 	}
 
 	// ② 候选快照必须存在
@@ -140,11 +162,20 @@ func MaterializeExperimentSnapshot(in ExperimentSnapshotInput) (ExperimentSnapsh
 	//
 	// 两份在不同环境测出的数据放在一起比，差异里混着环境差异 ——
 	// 而报告会把它全部记成候选的效果。
-	if in.RequestEnvFingerprint != "" && in.Baseline.EnvFingerprint != "" &&
+	if in.Baseline != nil && in.RequestEnvFingerprint != "" && in.Baseline.EnvFingerprint != "" &&
 		in.RequestEnvFingerprint != in.Baseline.EnvFingerprint {
 		return ExperimentSnapshotOutput{}, fmt.Errorf(
 			"环境不一致：请求 %q vs 基线 %q —— 跨环境数据不可比",
 			in.RequestEnvFingerprint, in.Baseline.EnvFingerprint)
+	}
+
+	// ③-b 基线归一
+	//
+	// 纯正确性实验允许无基线。往下（写清单、算 hash）都用同一个
+	// baseline 变量，避免各处零散判空 —— 漏一处就是 panic。
+	baseline := in.Baseline
+	if baseline == nil {
+		baseline = &BaselineSnapshot{}
 	}
 
 	// ④ 建立快照目录
@@ -178,21 +209,22 @@ func MaterializeExperimentSnapshot(in ExperimentSnapshotInput) (ExperimentSnapsh
 		})
 	}
 
-	h, err := computeSnapshotHash(in.Baseline, records)
+	h, err := computeSnapshotHash(baseline, records)
 	if err != nil {
 		return ExperimentSnapshotOutput{}, err
 	}
 
 	// ⑥ 落一份清单，供 VerifySnapshot 与审计使用
-	if err := writeSnapshotManifest(snapRoot, in.Baseline, records, h); err != nil {
+	if err := writeSnapshotManifest(snapRoot, baseline, records, h); err != nil {
 		return ExperimentSnapshotOutput{}, err
 	}
 
+	// 纯正确性实验没有基线 ⇒ BaselineID 为空，由上层据 RequiresBaseline 解读
 	return ExperimentSnapshotOutput{
 		SnapshotDir:  snapRoot,
 		SnapshotHash: h,
 		Files:        records,
-		BaselineID:   in.Baseline.BaselineID,
+		BaselineID:   baseline.BaselineID,
 	}, nil
 }
 
@@ -243,6 +275,11 @@ func writeSnapshotManifest(snapRoot string, baseline *BaselineSnapshot, files []
 // 基线身份必须参与：换了基线（重新采集过）却复用旧快照 hash 时，
 // 「和什么比」已经变了，而报告上两次实验看起来是同一个条件。
 func computeSnapshotHash(baseline *BaselineSnapshot, files []SnapshotFileRecord) (string, error) {
+	// 纯正确性实验可以没有基线 —— 此时基线身份参与 hash 的部分全为空。
+	// 不能因为 nil 就 panic：无基线是合法输入。
+	if baseline == nil {
+		baseline = &BaselineSnapshot{}
+	}
 	type entry struct {
 		Path string `json:"path"`
 		Hash string `json:"hash"`
