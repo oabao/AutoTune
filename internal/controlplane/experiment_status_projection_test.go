@@ -160,3 +160,50 @@ func TestProjectWithFactsIgnoresFactsForNonCompleted(t *testing.T) {
 		t.Fatalf("进行中状态 = %s，期望 RUNNING（不得因事实不全判失败）", st)
 	}
 }
+
+// TestFailedStatusesCarryReason 验证各类失败状态**必须带细分原因码**。
+//
+// 这是设计 §2.2 的硬要求：「ROLLBACK_FAILED 映射到 FAILED 后，
+// ③ 必须从结果载荷读取细分原因（FailureReason = "ROLLBACK_FAILED"），
+// 不能只靠 DispatchState 区分」。
+//
+// 加这条测试前，ProjectWithFacts 只在 COMPLETED 分支产出 reason，
+// 而 ROLLBACK_FAILED 本身就不是 COMPLETED —— 于是 ③ 拿到的是
+// FAILED + 空原因，最后被 ExperimentService 的完整性校验拒掉
+// （"失败但没给原因"），表现为「实验明明跑完了却取不到结果」。
+func TestFailedStatusesCarryReason(t *testing.T) {
+	cases := []struct {
+		status experiment.ExperimentStatus
+		want   string
+	}{
+		{experiment.ExperimentRollbackFailed, "ROLLBACK_FAILED"},
+		{experiment.ExperimentTimeout, "TIMEOUT"},
+		{experiment.ExperimentResourceExceeded, "RESOURCE_EXCEEDED"},
+		{experiment.ExperimentEnvironmentInvalid, "ENVIRONMENT_INVALID"},
+		{experiment.ExperimentInfrastructureInvalid, "INFRASTRUCTURE_INVALID"},
+		{experiment.ExperimentFailed, "FAILED"},
+	}
+	for _, c := range cases {
+		st, reason := ProjectWithFacts(c.status, SuccessFacts{HasMetrics: true})
+		if st != DispatchFailed {
+			t.Fatalf("%s 应投影成 FAILED，实际 %s", c.status, st)
+		}
+		if reason != c.want {
+			t.Fatalf("%s 的原因码 = %q，期望 %q（空原因会被完整性校验拒掉）", c.status, reason, c.want)
+		}
+	}
+}
+
+// TestNonFailureStatusesHaveNoReason 是对照组：
+// 非失败状态不应带原因码（否则「进行中」看起来像出错）。
+func TestNonFailureStatusesHaveNoReason(t *testing.T) {
+	for _, s := range []experiment.ExperimentStatus{
+		experiment.ExperimentCreated, experiment.ExperimentBuilding,
+		experiment.ExperimentBenchmarking, experiment.ExperimentCancelled,
+	} {
+		_, reason := ProjectWithFacts(s, SuccessFacts{})
+		if reason != "" {
+			t.Fatalf("%s 不应带失败原因，实际 %q", s, reason)
+		}
+	}
+}

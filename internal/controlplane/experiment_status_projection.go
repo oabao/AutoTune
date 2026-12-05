@@ -111,6 +111,19 @@ func ProjectWithFacts(s experiment.ExperimentStatus, f SuccessFacts) (DispatchSt
 	if !known {
 		return DispatchUnknown, "UNKNOWN_EXPERIMENT_STATUS"
 	}
+
+	// 失败类状态：**必须带细分原因码**。
+	//
+	// 依据设计 §2.2：「ROLLBACK_FAILED 映射到 FAILED 后，③ 必须从
+	// 结果载荷读取细分原因，不能只靠 DispatchState 区分」。
+	//
+	// 这一支此前漏了（只处理 COMPLETED），后果是 ③ 拿到
+	// FAILED + 空原因，被 ExperimentService 的完整性校验拒掉 ——
+	// 表现为「实验明明跑完了却取不到结果」。
+	if state == DispatchFailed {
+		return DispatchFailed, failureCodeOf(s)
+	}
+
 	if s != experiment.ExperimentCompleted {
 		return state, ""
 	}
@@ -129,4 +142,32 @@ func ProjectWithFacts(s experiment.ExperimentStatus, f SuccessFacts) (DispatchSt
 		return DispatchFailed, "ROLLBACK_UNVERIFIED"
 	}
 	return DispatchSucceeded, ""
+}
+
+// failureCodeOf 把失败类执行状态映射成稳定机器码。
+//
+// 取值**必须与设计文档一致**（§2.2 原文举例 `FailureReason = "ROLLBACK_FAILED"`）。
+// 我一开始加了 `STAGE_` 前缀想与「事实判出的原因码」区分，但那是
+// 自作主张 —— 设计既然指定了字面值，下游（③ 的分流逻辑）就是按
+// 那个值写的。加前缀会让它匹配不上，而失败分流失效是静默的。
+//
+// 两者在语义上确实可以区分（状态机直接失败 vs 跑完但事实不合格），
+// 但**区分手段不能是改值**：需要用区分时应当加一个独立字段，
+// 而不是让同一个字段在不同来源下含义漂移。
+func failureCodeOf(s experiment.ExperimentStatus) string {
+	switch s {
+	case experiment.ExperimentRollbackFailed:
+		return "ROLLBACK_FAILED"
+	case experiment.ExperimentTimeout:
+		return "TIMEOUT"
+	case experiment.ExperimentResourceExceeded:
+		return "RESOURCE_EXCEEDED"
+	case experiment.ExperimentEnvironmentInvalid:
+		return "ENVIRONMENT_INVALID"
+	case experiment.ExperimentInfrastructureInvalid:
+		return "INFRASTRUCTURE_INVALID"
+	case experiment.ExperimentFailed:
+		return "FAILED"
+	}
+	return "UNKNOWN_FAILURE"
 }
