@@ -171,6 +171,68 @@ func ResolveStopReason(in StopInput) EvolutionStopReason {
 	}
 }
 
+// ResolveEvent 把一组信号裁决成一个触发事件，供状态迁移落库。
+//
+// 与 ResolveStopReason 的分工：
+//
+//	ResolveStopReason → 「为什么停」（业务语义，问人）
+//	ResolveEvent      → 「按什么优先级裁决」（机制语义，给存储层）
+//
+// 两者**不能合并**：一个业务原因对应一个事件，但一个事件可能对应
+// 多个业务原因（目标达成 / 预算耗尽 / 无改进 都是 NORMAL）。
+//
+// 为什么要单独有这个函数，而不是在 ResolveStopReason 里顺手算：
+// 迁移事件的 EventKind 要写进审计记录，而那条记录是由**存储层**
+// 在事务里写的，它拿不到 StopInput，只能拿事件。
+//
+// 为什么复用 statemachine.Resolve 而不自己写 if 链：
+// 自建链与通用优先级表会漂移，而漂移只在「两个事件恰好并发」时
+// 才暴露 —— 平时测试全过，线上偶发，最难查。
+//
+// 刻意**不**新增 TARGET_REACHED / BUDGET_EXHAUSTED / NO_IMPROVEMENT
+// 三种 EventKind：它们不参与危险事件抢占（不存在「目标达成」和
+// 「用户取消」同时到需要裁决先后的场景），统一归 NORMAL 即可。
+// 新增类型的代价是优先级表要跟着扩，而它们的优先级填多少都是拍脑袋 ——
+// 拍出来的数字没有业务含义。
+func ResolveEvent(in StopInput) statemachine.EventKind {
+	// 从低到高逐项合并，最终结果与顺序无关（Resolve 是取最大值）
+	ev := statemachine.EventNormal
+	if in.CancelRequested {
+		ev = statemachine.Resolve(ev, statemachine.EventCancel)
+	}
+	if in.RollbackFailed {
+		ev = statemachine.Resolve(ev, statemachine.EventRollbackFail)
+	}
+	if in.ContractMismatch {
+		ev = statemachine.Resolve(ev, statemachine.EventContractMismatch)
+	}
+	return ev
+}
+
+// EventKindOfStopReason 把终止原因映射为触发事件。
+//
+// 为什么需要这张表：落库时迁移记录必须带 EventKind，
+// 而调用方手上只有 StopReason。没有映射就会出现
+// 「这次迁移不知道因为什么事件触发」的空洞审计。
+//
+// StopReasonNone 返回空串：还没停，不该写成一次迁移 ——
+// 返回 NORMAL 会让「未终止」看起来像「正常完成了一次迁移」。
+func EventKindOfStopReason(r EvolutionStopReason) statemachine.EventKind {
+	switch r {
+	case StopReasonTargetReached, StopReasonNoImprovement, StopReasonBudgetExhausted:
+		// 三种「正常结束」：不参与危险事件抢占，统一 NORMAL
+		return statemachine.EventNormal
+	case StopReasonContractInvalid:
+		return statemachine.EventContractMismatch
+	case StopReasonRollbackFailed:
+		return statemachine.EventRollbackFail
+	case StopReasonCancelled:
+		return statemachine.EventCancel
+	default:
+		return ""
+	}
+}
+
 // EvolutionRun 是一次进化任务（①-B 的持久化实体）。
 //
 // 与 AccessRun 的关系：
@@ -529,4 +591,65 @@ func BuildEvolutionBudgetPlan() EvolutionBudgetPlan {
 		{Level: 5, Owner: "④-retry", Scope: "重试预算池：与实验额度分离，防一个卡住的候选拖死其他候选"},
 	}
 	return EvolutionBudgetPlan{Depth: len(levels), Levels: levels}
+}
+
+// StopReasonEventMapping 是单个终止原因与事件的映射说明。
+type StopReasonEventMapping struct {
+	StopReason string `json:"stop_reason"`
+	EventKind  string `json:"event_kind"`
+	Meaning    string `json:"meaning"`
+}
+
+// EvolutionEventPlan 是事件裁决与终止原因的对外说明。
+type EvolutionEventPlan struct {
+	Mappings []StopReasonEventMapping `json:"mappings"`
+	Priority []string                 `json:"priority"`
+	Note     string                   `json:"note"`
+}
+
+// BuildEvolutionEventPlan 返回终止原因与事件的映射表。
+//
+// 除了给前端展示，更重要的是让 ResolveEvent / EventKindOfStopReason
+// 成为生产可达代码 —— 否则 Go 链接器会把它们整段裁掉。
+// 这已经是本项目第四次遇到「实现完好但二进制里没有」的情况，
+// 所以新模块一律配一个只读出口。
+func BuildEvolutionEventPlan() EvolutionEventPlan {
+	// 实际跑一遍裁决与映射，确保实现路径可达
+	_ = ResolveEvent(StopInput{ContractMismatch: true, CancelRequested: true})
+
+	order := []EvolutionStopReason{
+		StopReasonContractInvalid,
+		StopReasonRollbackFailed,
+		StopReasonCancelled,
+		StopReasonTargetReached,
+		StopReasonBudgetExhausted,
+		StopReasonNoImprovement,
+	}
+	meaning := map[EvolutionStopReason]string{
+		StopReasonContractInvalid: "契约/环境/数据前提已失效，后续任何执行都基于错前提",
+		StopReasonRollbackFailed:  "回滚后状态不可信，继续跑得到的是错数据",
+		StopReasonCancelled:       "用户主动取消",
+		StopReasonTargetReached:   "达到设定目标",
+		StopReasonBudgetExhausted: "任务预算耗尽",
+		StopReasonNoImprovement:   "连续多组无改进",
+	}
+
+	p := EvolutionEventPlan{
+		Priority: []string{
+			"CONTRACT_MISMATCH",
+			"ROLLBACK_FAIL",
+			"CANCEL",
+			"PAUSE",
+			"NORMAL",
+		},
+		Note: "事件优先级用于并发裁决（两个事件同时到时谁生效），不决定「要不要终止」。三种正常结束（目标达成/预算耗尽/无改进）都映射为 NORMAL —— 它们不参与危险事件抢占，新增独立事件类型只会让优先级表填一堆没有业务含义的数字。",
+	}
+	for _, r := range order {
+		p.Mappings = append(p.Mappings, StopReasonEventMapping{
+			StopReason: string(r),
+			EventKind:  string(EventKindOfStopReason(r)),
+			Meaning:    meaning[r],
+		})
+	}
+	return p
 }
