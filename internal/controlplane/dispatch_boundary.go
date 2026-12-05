@@ -198,3 +198,144 @@ func containsAny(msg string, keywords []string) bool {
 	}
 	return false
 }
+
+// ============================================================
+// 结构化失败（codex 评审要求：关键词表降为兜底）
+// ============================================================
+
+// FailureCode 是稳定的失败错误码。
+//
+// 为什么必须有它（codex 评审的核心意见）：
+//
+//	关键词表是**脆弱**的：`"connection reset by peer"`、TLS 证书错误、
+//	registry rate limit、DNS SERVFAIL 都不在词表里，而
+//	「措辞一变就认不出」意味着分类结果随错误文案漂移 ——
+//	同一类故障今天判 infra、明天判候选问题。
+//
+//	结构化错误让分类**不依赖措辞**：Adapter / Worker / Builder
+//	在出错时给出稳定的 Code，控制面按 Code 判定。
+//	关键词表只保留给旧 Adapter 兜底，且兜底结果固定为
+//	INFRASTRUCTURE_INVALID（可重试方向）。
+type FailureCode string
+
+const (
+	// CodeLeaseLost 表示 Worker 租约丢失/过期。
+	CodeLeaseLost FailureCode = "LEASE_LOST"
+	// CodeWorkerUnavailable 表示 Worker 离线或不可用。
+	CodeWorkerUnavailable FailureCode = "WORKER_UNAVAILABLE"
+	// CodeTimeout 表示执行超时。
+	CodeTimeout FailureCode = "TIMEOUT"
+	// CodeResourceExceeded 表示资源超限（OOM / CPU / 磁盘）。
+	CodeResourceExceeded FailureCode = "RESOURCE_EXCEEDED"
+	// CodeDependencyUnavailable 表示外部依赖不可达。
+	CodeDependencyUnavailable FailureCode = "DEPENDENCY_UNAVAILABLE"
+	// CodeDependencySaturated 表示依赖容量饱和。
+	CodeDependencySaturated FailureCode = "DEPENDENCY_SATURATED"
+	// CodeBuildFailed 表示构建失败（候选内容导致）。
+	CodeBuildFailed FailureCode = "BUILD_FAILED"
+	// CodeCompileError 表示编译错误（候选内容导致）。
+	CodeCompileError FailureCode = "COMPILE_ERROR"
+	// CodeCorrectnessFailed 表示正确性验证失败（候选内容导致）。
+	CodeCorrectnessFailed FailureCode = "CORRECTNESS_FAILED"
+	// CodeCancelled 表示被取消。
+	CodeCancelled FailureCode = "CANCELLED"
+	// CodeEnvironmentInvalid 表示环境/契约不一致。
+	CodeEnvironmentInvalid FailureCode = "ENVIRONMENT_INVALID"
+	// CodeUnknown 表示未识别的失败（兜底 infra）。
+	CodeUnknown FailureCode = "UNKNOWN"
+)
+
+// CodedError 是带稳定错误码的错误。
+//
+// 实现这个接口的错误**优先按 Code 分类**，关键词表不参与。
+type CodedError interface {
+	error
+	FailureCode() FailureCode
+}
+
+// ClassifyDispatchFailureCoded 按结构化错误码分类（优先路径）。
+//
+// 返回 (分类结果, 是否走了结构化路径)。
+// 走结构化路径时**完全不看错误文案** —— 这是它与
+// ClassifyDispatchFailure 的根本区别。
+func ClassifyDispatchFailureCoded(err error) (DispatchFailure, bool) {
+	if err == nil {
+		return DispatchFailure{Reason: "无错误"}, false
+	}
+	var ce CodedError
+	if !errors.As(err, &ce) {
+		return DispatchFailure{}, false
+	}
+	return dispatchFailureOfCode(ce.FailureCode(), err), true
+}
+
+// dispatchFailureOfCode 把错误码映射成失败分类。
+func dispatchFailureOfCode(code FailureCode, err error) DispatchFailure {
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	switch code {
+	case CodeCancelled:
+		return DispatchFailure{
+			Status: experiment.ExperimentCancelled,
+			Reason: "执行被取消",
+		}
+	case CodeTimeout:
+		return DispatchFailure{Status: experiment.ExperimentTimeout, Reason: "执行超时：" + msg}
+	case CodeResourceExceeded:
+		return DispatchFailure{
+			Status: experiment.ExperimentResourceExceeded,
+			Reason: "资源超限：" + msg,
+		}
+	case CodeEnvironmentInvalid:
+		return DispatchFailure{
+			Status: experiment.ExperimentEnvironmentInvalid,
+			Reason: "环境无效：" + msg,
+		}
+	case CodeDependencyUnavailable, CodeDependencySaturated:
+		// 两者都归依赖类：③ 侧都映射成 DEPENDENCY_SATURATED。
+		// 区别是「不可达」重试可能成功，「饱和」需要扩容 ——
+		// 但对「这次实验作废」的判断是一致的。
+		return DispatchFailure{
+			Status:      experiment.ExperimentInfrastructureInvalid,
+			InvalidKind: InvalidDependency,
+			Reason:      "依赖不可用（" + string(code) + "）：" + msg,
+		}
+	case CodeBuildFailed, CodeCompileError:
+		return DispatchFailure{
+			Status:           experiment.ExperimentFailed,
+			CandidateProblem: true,
+			Reason:           "候选内容导致构建/编译失败：" + msg,
+		}
+	case CodeCorrectnessFailed:
+		return DispatchFailure{
+			Status:           experiment.ExperimentFailed,
+			CandidateProblem: true,
+			Reason:           "正确性验证失败：" + msg,
+		}
+	case CodeLeaseLost, CodeWorkerUnavailable:
+		return DispatchFailure{
+			Status: experiment.ExperimentInfrastructureInvalid,
+			Reason: "Worker 租约丢失或不可用（候选未被实际执行）：" + msg,
+		}
+	default:
+		// 未登记的 Code 走 infra（与关键词兜底方向一致）
+		return DispatchFailure{
+			Status: experiment.ExperimentInfrastructureInvalid,
+			Reason: "未识别的失败码 " + string(code) + "：" + msg,
+		}
+	}
+}
+
+// ClassifyFailure 是**推荐使用的入口**：先看结构化错误码，
+// 没有再退回关键词表。
+//
+// 新代码都应该调它。直接调 ClassifyDispatchFailure 会绕过
+// 结构化路径 —— 而那正是 codex 评审要求消除的脆弱点。
+func ClassifyFailure(err error) DispatchFailure {
+	if f, ok := ClassifyDispatchFailureCoded(err); ok {
+		return f
+	}
+	return ClassifyDispatchFailure(err)
+}
