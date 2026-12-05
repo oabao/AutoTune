@@ -72,6 +72,21 @@ type OrchestrationDeps struct {
 	// 用纯 context.Background() 时 Stop/rollback 卡住会让
 	// 整个实验永久阻塞（codex 评审）。
 	CleanupContext func() (context.Context, context.CancelFunc)
+
+	// Attempt 是本次尝试的编排上下文（节点 17 汇总节点事实用，可选）。
+	//
+	// 节点 17 需要它才能回答「这次尝试跑了哪些节点、哪些失败」。
+	// 为 nil 时节点 17 判 BLOCKED —— 没有上下文就做不出结论，
+	// 返回「0 个节点全部成功」是最危险的假绿。
+	Attempt *experiment.AttemptContext
+
+	// LastRollback 是最近一次回滚的事实（节点 21 判定用，可选）。
+	//
+	// 节点 21 **只读**这个报告，不重新核验：核验已在
+	// ApplyRunRollback 内部完成（见 rollback_stage.go 的
+	// RollbackVerifier 分支）。重新核验一次会产生「第二个事实来源」，
+	// 两者不一致时报告自相矛盾。
+	LastRollback *RollbackReport
 }
 
 // MaterializeDeps 是节点 5（物化候选）的依赖。
@@ -229,6 +244,28 @@ type StageOutput struct {
 	ScopeNote string
 	Correctness *CorrectnessOutput
 	Reconcile   *ReconcileOutput
+	// Conclusion 是节点 17 汇总出的结论对象（可落库）。
+	Conclusion *ConclusionOutput
+}
+
+// ConclusionOutput 是节点 17 的产物：**执行事实的汇总**，不含新计算。
+//
+// 刻意不在这里放「收益」「Pareto」—— 那些由 ③ 的 candidate_round_eval
+// 计算（双收益 VersusCurrentAccepted / VersusOriginalBaseline）。
+// 节点 17 只回答「这次尝试到底跑了什么、结果如何」，
+// 让报告与落库有一个单一事实来源。
+type ConclusionOutput struct {
+	// Nodes 按节点序号有序（23 个节点顺序固定）。
+	Nodes []experiment.NodeResult
+	// NodeCount 是实际记录到的节点数。
+	NodeCount int
+	// Failures 只含失败节点，方便报告直接展示。
+	//
+	// 单独留一份而不是让报表自己去 filter：失败是最需要
+	// 一眼看到的东西，放在列表里靠调用方过滤容易漏。
+	Failures []experiment.NodeResult
+	// Attempts 是重试身份（节点 18 生成），无重试时为空。
+	RetryIdentity string
 }
 
 // NewStageHandler 构造一个按节点分派的 handler。
@@ -293,6 +330,15 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 
 		case experiment.NodeVerifyCorrectness:
 			return nodeVerifyCorrectness(carried, deps, gctx, reg, cleanupCtx)
+
+		case experiment.NodeGenerateConclusion:
+			return nodeGenerateConclusion(carried, deps, gctx, reg, cleanupCtx)
+
+		case experiment.NodeCleanupAndRestore:
+			return nodeCleanupAndRestore(carried, deps, gctx, reg, cleanupCtx)
+
+		case experiment.NodeVerifyRollback:
+			return nodeVerifyRollback(carried, deps, gctx, reg, cleanupCtx)
 
 		default:
 			// 未实现：如实 BLOCKED，不伪造 PASSED

@@ -532,3 +532,24 @@ func (c *AttemptContext) Progress() (done, total int) {
 	}
 	return done, total
 }
+
+// AllResults 按节点序号返回已记录的节点结果。
+//
+// 只返回**已记录**的（未执行的节点不在其中）——
+// 返回 23 个「PENDING 占位」会让调用方以为它们真的存在过。
+//
+// 顺序固定为 AllNodeCodes 的顺序，不来自 map 遍历：
+// map 遍历顺序随机会让「结论里的节点列表」每次生成都不同，
+// 落库后无法对账。
+func (c *AttemptContext) AllResults() []NodeResult {
+	if c == nil || c.details == nil {
+		return nil
+	}
+	out := make([]NodeResult, 0, len(c.details))
+	for _, code := range AllNodeCodes() {
+		if r, ok := c.details[code]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
