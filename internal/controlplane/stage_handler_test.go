@@ -150,6 +150,9 @@ var implementedNodes = map[experiment.NodeCode]bool{
 	experiment.NodeGenerateConclusion:   true,
 	experiment.NodeCleanupAndRestore:    true,
 	experiment.NodeVerifyRollback:       true,
+	experiment.NodeValidateInput:        true,
+	experiment.NodePreflight:            true,
+	experiment.NodeCreateRetryIdentity:  true,
 }
 
 func TestUnimplementedNodesAreBlocked(t *testing.T) {
