@@ -68,10 +68,10 @@
 |---|---|---|---|---|
 | F1 | 部署阶段 `CandidateProblem` 强制降级过宽 | 报告 02 §5.4 | ④-7 | ⏳ |
 | F2 | 7 次 `ValidateCorrectness` 成本未评估 | 报告 04 §5.4 | ④-5d | ⏳ 转 ④-7（需引擎返回输出证据才能复用） |
-| F3 | `SamplingDeps` 仍过载（现 15 字段，更严重了） | 报告 04 §5.4 | ④-6 | 🔄 必须在 ④-6 拆 |
+| F3 | `SamplingDeps` 仍过载 | 报告 04 §5.4 | ④-6 | ✅ PR #96；拆成 Sampling/Reconcile/Verify（15→18 但每组 ≤8） |
 | F4 | `SampleSelection` 尚未落库（codex E2：应作为不可变证据） | 报告 04 §5.4 | ④-6 | ⏳ |
 | F5 | 节点 9 `check_ready` 契约应改名为「readiness result projection」 | 报告 03 §5.4 | ④-6（需与设计文档同步） | ⏳ |
-| F6 | 阶段 adapter switch 拆分（现约 350 行、13 个 case） | 报告 03 §5.4 | ④-6 | 🔄 **已超可接受规模，必须拆** |
+| F6 | 阶段 adapter switch 拆分 | 报告 03 §5.4 | ④-6 | ✅ PR #96；557 行拆成 4 个文件（78~188 行） |
 | F7 | 统一 artifact manifest（快照/产物/部署/清理共用） | 报告 02 §5.4 | ④-7 | ⏳ |
 | F8 | `ExecuteBuild` 的制品来源与可执行入口 | 报告 02 §5.4 | ④-7 | ⏳ |
 | F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-6 | ⏳ |
@@ -102,7 +102,7 @@
 
 | # | 项 | 来源 | 目标 | 状态 |
 |---|---|---|---|---|
-| N1 | **`NewStageHandler` 未接入 `TransitionHandler`** —— 节点 16 的 `NEEDS_SUPPLEMENT` 不能真正驱动 `Jump` | codex R5 G2 | ④-6 | ⏳ |
+| N1 | **`NewStageHandler` 未接入 `TransitionHandler`** | codex R5 G2 | ④-6 | ✅ PR #96；`TestStageTransitionHandlerDrivesJump` |
 | N2 | **回跳产物复用策略缺失** —— `resetFrom` 按序号重置，会重复物化/构建 | codex R5 A2 | ④-6 | ⏳ |
 | N3 | **`asRetryRequired` 不支持错误链** | codex R5 A5 | — | ✅ PR #95；`TestAsRetryRequiredFollowsErrorChain` |
 | N4 | **Adapter 未实现 `DependencyObserver`** —— 真实带依赖实验会 UNOBSERVED/BLOCKED | codex R5 B1 | 需改 Adapter | ⏳ |
@@ -112,6 +112,12 @@
 | N8 | **`liveFactsHash` 重复 ID 不稳定** | codex R5 B4 | ④-6 | ⏳ |
 | N9 | **补采样 Samples 累积/去重语义缺失** | codex R5 A3 | — | ✅ PR #95；`SampleBatchSet` + 4 个测试 |
 | N10 | **`JumpBudget` 应放进 `AttemptContext`** | codex R5 A4 | ④-6 | ⏳ |
+
+## 三-c、④-6 新增
+
+| # | 项 | 来源 | 目标 | 状态 |
+|---|---|---|---|---|
+| N11 | **节点 12 判 FAILED 导致走不到节点 16** —— 补采样能力结构上无法触发 | ④-6 实测 | ④-6 | ✅ PR #96；`TestStageTransitionHandlerDrivesJump` |
 
 ## 四、长期项（不属于某个具体 PR）
 
