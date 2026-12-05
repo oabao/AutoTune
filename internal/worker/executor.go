@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"log"
 	"fmt"
 
 	"rsi-platform/internal/adapter"
@@ -67,10 +68,29 @@ func (e *Executor) Run(spec JobSpec) (*benchmark.BenchmarkResult, error) {
 	}
 	// 与主进程同构的两件事（真机事故：worker 侧既不串行也不回滚，工程文件与快照都会被踩）：
 	//  1. 按适配器实例加锁：同一实例的「apply → 实验 → rollback」必须串行；
-	//  2. 实验结束后回滚适配器对用户工程文件的改写（回滚失败只忽略，不能把成功任务判失败）。
+	//  2. 实验结束后回滚适配器对用户工程文件的改写。
+	//
+	// 关于「回滚失败怎么办」——这里改过两次：
+	//
+	//	最初：完全不回滚（真机事故：用户的 Cargo.toml 被留在某个候选的 profile 上）。
+	//	第一次修正：回滚，但失败只忽略（注释理由是「不能把成功任务判失败」）——
+	//	  那条理由是错的：环境可能仍是候选状态，而后续实验会在脏环境上跑，
+	//	  性能数字看起来完全正常。丢掉一个 error 换来的是**静默的数据污染**。
+	//	现在（用户拍板）：回滚结果**必须带出**，由上层判定「保留指标但禁止进评价」。
+	//	  Run 的签名保持 (result, error) 不变（既有调用点不破坏），
+	//	  回滚报告通过 RunWithRollback 返回；Run 内部仍会把失败写进日志，
+	//	  不再无声丢弃。
 	unlock := adapter.LockAdapter(a)
 	defer unlock()
-	defer func() { _, _ = adapter.RollbackConfiguration(a, actx) }()
+	defer func() {
+		if _, rerr := adapter.RollbackConfiguration(a, actx); rerr != nil {
+			// 不再静默：至少留下可检索的告警。
+			// 这里是 defer，无法改变已确定的返回值 —— 所以
+			// 需要回滚结果的调用方必须用 RunWithRollback。
+			log.Printf("worker: 实验 %s 回滚失败（环境可能仍是候选状态，需隔离该适配器实例）: %v",
+				spec.ExperimentID, rerr)
+		}
+	}()
 	if _, err := a.ApplyConfiguration(actx, spec.Configuration); err != nil {
 		return nil, fmt.Errorf("应用配置失败: %w", err)
 	}
@@ -85,4 +105,78 @@ func (e *Executor) Run(spec JobSpec) (*benchmark.BenchmarkResult, error) {
 	}
 	engine := benchmark.NewEngineWithRounds(spec.Rounds)
 	return engine.RunBenchmark(a, actx, spec.Workload, runSpec)
+}
+
+// RollbackStatus 是一次回滚的结果摘要。
+type RollbackStatus struct {
+	// Attempted 表示是否真的尝试了回滚（适配器无能力时为 false）。
+	Attempted bool
+	// Succeeded 表示回滚是否报成功。
+	Succeeded bool
+	// Err 是回滚失败原因。
+	Err error
+}
+
+// RunWithRollback 执行 JobSpec 并**返回回滚结果**。
+//
+// 与 Run 的唯一区别是把回滚结果带出来，供上层判定
+// 「保留指标但禁止进评价」（用户拍板）。Run 保留原签名是为了
+// 不破坏既有调用点，但它无法把回滚结果交给调用方 ——
+// 需要判定的路径必须用本方法。
+//
+// 回滚在 benchmark 结束后、锁释放前执行（与 Run 相同的串行语义）。
+func (e *Executor) RunWithRollback(spec JobSpec) (*benchmark.BenchmarkResult, RollbackStatus, error) {
+	st := RollbackStatus{}
+
+	if e.resolve == nil {
+		return nil, st, fmt.Errorf("executor 未配置 adapter 解析器")
+	}
+	a, err := e.resolve(spec.AdapterID)
+	if err != nil {
+		return nil, st, fmt.Errorf("解析 adapter %s 失败: %w", spec.AdapterID, err)
+	}
+	if a == nil {
+		return nil, st, fmt.Errorf("adapter %s 未找到", spec.AdapterID)
+	}
+
+	actx := &adapter.Context{
+		ProgramID:     spec.ProgramID,
+		TaskID:        spec.TaskID,
+		WorkDir:       spec.Source.WorkDir,
+		Configuration: spec.Configuration,
+	}
+
+	unlock := adapter.LockAdapter(a)
+	defer unlock()
+
+	if _, err := a.ApplyConfiguration(actx, spec.Configuration); err != nil {
+		// 应用失败：仍需尝试回滚（可能已部分写入）
+		out, rerr := adapter.RollbackConfiguration(a, actx)
+		st.Attempted = out.Supported
+		st.Succeeded = out.Supported && rerr == nil
+		st.Err = rerr
+		return nil, st, fmt.Errorf("应用配置失败: %w", err)
+	}
+
+	runSpec := benchmark.RunSpec{
+		ExperimentID:   spec.ExperimentID,
+		CandidateID:    spec.CandidateID,
+		TaskID:         spec.TaskID,
+		ProgramID:      spec.ProgramID,
+		AdapterID:      spec.AdapterID,
+		AdapterVersion: spec.AdapterVersion,
+	}
+	engine := benchmark.NewEngineWithRounds(spec.Rounds)
+	res, runErr := engine.RunBenchmark(a, actx, spec.Workload, runSpec)
+
+	// 回滚 + 如实带出结果
+	out, rerr := adapter.RollbackConfiguration(a, actx)
+	st.Attempted = out.Supported
+	st.Succeeded = out.Supported && rerr == nil
+	st.Err = rerr
+	if rerr != nil {
+		log.Printf("worker: 实验 %s 回滚失败（环境可能仍是候选状态，需隔离该适配器实例）: %v",
+			spec.ExperimentID, rerr)
+	}
+	return res, st, runErr
 }
