@@ -27,9 +27,9 @@ func TestNodeExecutorRegistry(t *testing.T) {
 	r := newAccessRun()
 
 	called := false
-	r.Register(AccessNodeRegisterProgram, func(input interface{}) (NodeStatus, error) {
+	r.Register(AccessNodeRegisterProgram, func(input *AccessNodeInput) (NodeResult, error) {
 		called = true
-		return NodeStatusDone, nil
+		return NodeResult{Status: NodeStatusDone}, nil
 	})
 
 	state, err := r.Step(AccessNodeRegisterProgram, nil)
@@ -66,8 +66,8 @@ func TestNodeExecutorFailurePropagates(t *testing.T) {
 	r := newAccessRun()
 
 	boom := errors.New("构建失败")
-	r.Register(AccessNodeDiscoverProgram, func(input interface{}) (NodeStatus, error) {
-		return NodeStatusFailed, boom
+	r.Register(AccessNodeDiscoverProgram, func(input *AccessNodeInput) (NodeResult, error) {
+		return NodeResult{Status: NodeStatusFailed}, boom
 	})
 
 	state, err := r.Step(AccessNodeDiscoverProgram, nil)
@@ -86,8 +86,9 @@ func TestNodeExecutorFailurePropagates(t *testing.T) {
 func TestNodeBlockedStopsSubsequent(t *testing.T) {
 	r := newAccessRun()
 
-	r.Register(AccessNodeVerifyCorrectness, func(input interface{}) (NodeStatus, error) {
-		return NodeStatusBlocked, errors.New("缺少正确性能力")
+	r.Register(AccessNodeVerifyCorrectness, func(input *AccessNodeInput) (NodeResult, error) {
+		return NodeResult{Status: NodeStatusBlocked, Reason: "缺少正确性能力"},
+			errors.New("缺少正确性能力")
 	})
 
 	if _, err := r.Step(AccessNodeVerifyCorrectness, nil); err == nil {
@@ -127,12 +128,12 @@ func TestNodeRegisterProgramValidatesInput(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			status, err := runRegisterProgramNode(c.input)
+			res, err := runRegisterProgramNode(&AccessNodeInput{Payload: c.input})
 			if err == nil {
-				t.Errorf("非法输入应返回错误，实际 status=%s", status)
+				t.Errorf("非法输入应返回错误，实际 status=%s", res.Status)
 			}
-			if status != NodeStatusFailed {
-				t.Errorf("非法输入状态应为 FAILED，实际 %s", status)
+			if res.Status != NodeStatusFailed {
+				t.Errorf("非法输入状态应为 FAILED，实际 %s", res.Status)
 			}
 		})
 	}
@@ -140,12 +141,12 @@ func TestNodeRegisterProgramValidatesInput(t *testing.T) {
 
 // TestNodeRegisterProgramSuccess 钉住：合法输入返回 DONE 并产出程序 ID。
 func TestNodeRegisterProgramSuccess(t *testing.T) {
-	out, status, err := runRegisterProgramNodeWithOutput(&RegisterProgramInput{
+	out, status, err := runRegisterProgramNodeWithOutput(&AccessNodeInput{Payload: &RegisterProgramInput{
 		Name:        "demo-program",
 		ProgramType: "web_service",
 		SourceType:  "git",
 		SourceURL:   "https://example.com/repo.git",
-	})
+	}})
 
 	if err != nil {
 		t.Fatalf("合法输入不应报错：%v", err)
@@ -163,12 +164,12 @@ func TestNodeRegisterProgramSuccess(t *testing.T) {
 // 声明 source_type=git 却不给 URL，后续「构建发现」节点无从入手。
 // 这类输入必须在登记时就拒掉，不能拖到后面才发现。
 func TestNodeRegisterProgramRequiresSource(t *testing.T) {
-	_, status, err := runRegisterProgramNodeWithOutput(&RegisterProgramInput{
+	_, status, err := runRegisterProgramNodeWithOutput(&AccessNodeInput{Payload: &RegisterProgramInput{
 		Name:        "demo",
 		ProgramType: "web_service",
 		SourceType:  "git",
 		// 缺 SourceURL
-	})
+	}})
 
 	if err == nil {
 		t.Error("声明 git 源却不给 URL 应报错")

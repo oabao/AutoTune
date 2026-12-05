@@ -21,14 +21,22 @@ import (
 
 // NodeExecutor 是节点执行器签名。
 //
-// 返回值：
+// 入参是 *AccessNodeInput（含前序产物上下文），返回值是 NodeResult（含产物）。
+//
+// 为什么不是 PR #43 的 func(input interface{}) (NodeStatus, error)：
+// 那个签名只能回答「成没成」，答不了「产出了什么」。
+// 节点 2 的环境指纹、节点 3 的 WorkerID、节点 5 的工作区路径
+// 无处安放，节点 21/22/23 做 hash 校验与契约冻结时拿不到数据。
+//
+// Status 取值：
 //   - DONE：成功，有真实副作用
 //   - SKIPPED：按设计跳过
+//   - NEEDS_USER_INPUT：等用户补输入（不是错误，不阻断流程，重试无用）
 //   - FAILED：本次失败，可重试
 //   - BLOCKED：条件不满足，重试无用（会阻断后续节点）
-//   - 前三种 + BLOCKED 之外的 NOT_IMPLEMENTED 不应由执行器返回
-//     （那是「没注册」的语义，由 Step 判定）
-type NodeExecutor func(input interface{}) (NodeStatus, error)
+//
+// 执行器不应返回 NOT_IMPLEMENTED —— 那是「没注册」的语义，由 Step 判定。
+type NodeExecutor func(input *AccessNodeInput) (NodeResult, error)
 
 // Register 为节点注册执行器。
 //
@@ -80,10 +88,13 @@ type RegisterProgramOutput struct {
 	ProgramID string `json:"program_id"`
 }
 
-// runRegisterProgramNode 是节点 1 的执行器（无输出的简化版）。
-func runRegisterProgramNode(input interface{}) (NodeStatus, error) {
-	_, status, err := runRegisterProgramNodeWithOutput(input)
-	return status, err
+// runRegisterProgramNode 是节点 1 的执行器。
+func runRegisterProgramNode(input *AccessNodeInput) (NodeResult, error) {
+	out, status, err := runRegisterProgramNodeWithOutput(input)
+	if err != nil {
+		return NodeResult{Status: status, Code: "REGISTER_PROGRAM_INVALID", Reason: err.Error()}, err
+	}
+	return NodeResult{Status: status, Output: out}, nil
 }
 
 // runRegisterProgramNodeWithOutput 执行「登记程序」节点并返回产出。
@@ -96,8 +107,11 @@ func runRegisterProgramNode(input interface{}) (NodeStatus, error) {
 //
 // 最后一条尤其重要：这类缺失如果拖到第 6 个节点才发现，
 // 前面 5 个节点的副作用（建工作区、绑 Agent）全白做。
-func runRegisterProgramNodeWithOutput(input interface{}) (*RegisterProgramOutput, NodeStatus, error) {
-	in, ok := input.(*RegisterProgramInput)
+func runRegisterProgramNodeWithOutput(input *AccessNodeInput) (*RegisterProgramOutput, NodeStatus, error) {
+	if input == nil || input.Payload == nil {
+		return nil, NodeStatusFailed, fmt.Errorf("登记程序节点缺少输入")
+	}
+	in, ok := input.Payload.(*RegisterProgramInput)
 	if !ok || in == nil {
 		return nil, NodeStatusFailed, fmt.Errorf("登记程序节点输入类型错误：期望 *RegisterProgramInput")
 	}
