@@ -183,6 +183,9 @@ func RunPipeline(ctx *AttemptContext, input any, handler NodeHandler) (err error
 		}
 
 		if status.IsSuccess() {
+			if code2 != "" {
+				ctx.AddQualification(Qualification{Node: code, Code: code2, Reason: reason})
+			}
 			// 只有非空产物才替换 —— 中间节点的 nil 不能抹掉上游产物。
 			// 否则 run_workload 拿不到快照目录，只能自己再取一遍，
 			// 而两次获取之间环境可能已经变了。
@@ -264,15 +267,15 @@ func (e *RetryRequired) Error() string {
 }
 
 // asRetryRequired 在错误链里找 *RetryRequired。
+//
+// 必须用 errors.As 而不是直接类型断言（codex 评审 A5 指出的 bug）：
+//
+//	清理失败时编排器会用 errors.Join(err, cleanupErr) 包一层。
+//	直接断言 err.(*RetryRequired) 在那一刻就失效了 ——
+//	外部调用方识别不出「需要重试」，把它当成普通故障，
+//	可能直接终止整个实验（而真相是「重试一次就好」）。
 func asRetryRequired(err error, target **RetryRequired) bool {
-	if err == nil {
-		return false
-	}
-	if re, ok := err.(*RetryRequired); ok {
-		*target = re
-		return true
-	}
-	return false
+	return errors.As(err, target)
 }
 
 // RunPipelineWithTransitions 按转移推进编排。
@@ -414,6 +417,12 @@ func RunPipelineWithTransitions(
 		}
 
 		if status.IsSuccess() {
+			// 成功但带机器码 ⇒ 记限定条件（codex B2）。
+			// 不记的话「这次实验条件漂移了」只留在 NodeResult 里，
+			// 上层与报告都看不到。
+			if code2 != "" {
+				ctx.AddQualification(Qualification{Node: code, Code: code2, Reason: reason})
+			}
 			if output != nil {
 				carried = output
 			}

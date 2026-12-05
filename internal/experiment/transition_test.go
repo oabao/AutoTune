@@ -1,6 +1,8 @@
 package experiment
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -294,4 +296,175 @@ func countOf(seq []NodeCode, c NodeCode) int {
 		}
 	}
 	return n
+}
+
+// ============================================================
+// 4. RetryRequired 必须能被错误链识别（codex A5：明确 bug）
+// ============================================================
+
+// TestAsRetryRequiredFollowsErrorChain 验证能穿透 errors.Join / %w。
+//
+// 初版用直接类型断言（`err.(*RetryRequired)`），而清理失败时
+// 编排器会用 errors.Join 包一层 —— 于是外部调用方识别不出
+// 「需要重试」这个结论，把它当成普通故障。
+//
+// 两者的处置完全不同：
+//
+//	识别出 RetryRequired ⇒ 消耗重试预算，新建 RetryNo
+//	当成普通故障        ⇒ 可能直接终止整个实验
+func TestAsRetryRequiredFollowsErrorChain(t *testing.T) {
+	base := &RetryRequired{FailedNode: NodeCreateRetryIdentity, Reason: "租约丢失"}
+
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"直接返回", base},
+		{"%w 包裹", fmt.Errorf("编排失败：%w", base)},
+		{"errors.Join", errorsJoin(base, errNoop)},
+		{"双重包裹", fmt.Errorf("外层：%w", fmt.Errorf("内层：%w", base))},
+	}
+	for _, tc := range cases {
+		var got *RetryRequired
+		if !asRetryRequired(tc.err, &got) {
+			t.Fatalf("%s：识别不出 RetryRequired（会被当成普通故障终止实验）", tc.name)
+		}
+		if got.Reason != "租约丢失" {
+			t.Fatalf("%s：原因丢失: %q", tc.name, got.Reason)
+		}
+	}
+
+	// 反向：非重试错误不该被误识别
+	var got *RetryRequired
+	if asRetryRequired(fmt.Errorf("普通错误"), &got) {
+		t.Fatal("普通错误被识别成 RetryRequired")
+	}
+}
+
+// errNoop 是一个占位错误（模拟清理失败被 Join 进来）。
+var errNoop = errPlain("cleanup failed")
+
+type errPlain string
+
+func (e errPlain) Error() string { return string(e) }
+
+// errorsJoin 是 errors.Join 的本地别名。
+func errorsJoin(errs ...error) error { return errors.Join(errs...) }
+
+// ============================================================
+// 5. 成功但带机器码的节点必须把机器码提到 Attempt 层（codex B2）
+// ============================================================
+//
+// 节点 13 在依赖漂移时返回 `PASSED` + `DEPENDENCY_DRIFTED`。
+// 但成功分支只看 status，机器码留在 NodeResult 里 —
+// 上层拿不到「这次实验条件漂移了」，报告里看不到。
+
+// TestAllowsSuccessCodeRecordedAsQualification 验证成功分支的非空机器码
+// 被记进 AttemptContext 的限定条件。
+func TestSuccessCodeRecordedAsQualification(t *testing.T) {
+	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
+
+	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+		if code == NodeReconcileDependencies {
+			return nil, NodePassed, "DEPENDENCY_DRIFTED", "redis 期望 7.0 实际 6.2"
+		}
+		return nil, NodePassed, "", ""
+	}
+	if err := RunPipeline(ctx, nil, handler); err != nil {
+		t.Fatalf("RunPipeline: %v", err)
+	}
+
+	quals := ctx.Qualifications()
+	if len(quals) != 1 {
+		t.Fatalf("应记录 1 条限定条件，实际 %d（机器码被静默丢弃）", len(quals))
+	}
+	if quals[0].Code != "DEPENDENCY_DRIFTED" {
+		t.Fatalf("限定条件码不对: %q", quals[0].Code)
+	}
+	if quals[0].Node != NodeReconcileDependencies {
+		t.Fatalf("应记录来源节点，实际 %s", quals[0].Node)
+	}
+	if quals[0].Reason == "" {
+		t.Fatal("应保留原因")
+	}
+}
+
+// TestSuccessWithoutCodeRecordsNothing 是对照组：无机器码时不记限定。
+//
+// 没有它，一个「把每个成功节点都记成限定」的实现也能通过上一条 ——
+// 而那会让所有实验都「资格受限」。
+func TestSuccessWithoutCodeRecordsNothing(t *testing.T) {
+	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
+	handler := func(_ any, _ NodeCode) (any, NodeStatus, string, string) {
+		return nil, NodePassed, "", ""
+	}
+	if err := RunPipeline(ctx, nil, handler); err != nil {
+		t.Fatalf("RunPipeline: %v", err)
+	}
+	if got := ctx.Qualifications(); len(got) != 0 {
+		t.Fatalf("无机器码不该记限定，实际 %d 条", len(got))
+	}
+}
+
+// TestFailureCodeNotRecordedAsQualification 验证失败节点的机器码
+// 不记进限定条件（那是失败原因，不是限定）。
+func TestFailureCodeNotRecordedAsQualification(t *testing.T) {
+	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
+	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+		if code == NodeRunWorkload {
+			return nil, NodeFailed, "WORKPOINT_NOT_REACHED", "未达目标"
+		}
+		return nil, NodePassed, "", ""
+	}
+	_ = RunPipeline(ctx, nil, handler)
+	if got := ctx.Qualifications(); len(got) != 0 {
+		t.Fatalf("失败原因不该记成限定条件，实际 %d 条", len(got))
+	}
+}
+
+// TestQualificationIsIdempotent 验证同一节点同一码只记一次。
+//
+// 首次变异（去掉去重）没被检出 —— 没有「回跳后重复经过同一节点」
+// 的测试。回跳是常态（补采样会重复经过节点 11~16），
+// 不去重会让报告里「漂移了 3 次」而实际只漂移了一次。
+func TestQualificationIsIdempotent(t *testing.T) {
+	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
+
+	// 同一节点重复返回同一码（模拟回跳重跑）
+	for i := 0; i < 3; i++ {
+		ctx.AddQualification(Qualification{
+			Node: NodeReconcileDependencies, Code: "DEPENDENCY_DRIFTED", Reason: "redis 6.2",
+		})
+	}
+	if got := len(ctx.Qualifications()); got != 1 {
+		t.Fatalf("同节点同码应只记 1 条，实际 %d（回跳会让报告显示「漂移多次」）", got)
+	}
+
+	// 不同码要分别记
+	ctx.AddQualification(Qualification{
+		Node: NodeReconcileDependencies, Code: "DEPENDENCY_UNOBSERVED", Reason: "无观测",
+	})
+	if got := len(ctx.Qualifications()); got != 2 {
+		t.Fatalf("不同码应分别记，实际 %d", got)
+	}
+
+	// 不同节点同码也要分别记
+	ctx.AddQualification(Qualification{
+		Node: NodeWarmup, Code: "DEPENDENCY_DRIFTED", Reason: "另一处",
+	})
+	if got := len(ctx.Qualifications()); got != 3 {
+		t.Fatalf("不同节点应分别记，实际 %d", got)
+	}
+}
+
+// TestHasQualification 验证按码查询。
+func TestHasQualification(t *testing.T) {
+	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
+	ctx.AddQualification(Qualification{Node: NodeReconcileDependencies, Code: "DEPENDENCY_DRIFTED"})
+	if !ctx.HasQualification("DEPENDENCY_DRIFTED") {
+		t.Fatal("应查得到")
+	}
+	if ctx.HasQualification("OTHER") {
+		t.Fatal("不该查得到")
+	}
 }

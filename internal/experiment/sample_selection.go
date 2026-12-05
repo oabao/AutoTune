@@ -285,3 +285,127 @@ func markDegradedByScope(samples []MetricSample, reason string, scope WarmupScop
 	}
 	return out
 }
+
+// ============================================================
+// 样本批次（④-5d 补采样语义，codex A3）
+// ============================================================
+
+// BatchSource 是样本批次的来源。
+type BatchSource string
+
+const (
+	// BatchInitial 是首次采集。
+	BatchInitial BatchSource = "INITIAL"
+	// BatchSupplement 是补采样（回跳后重跑）。
+	BatchSupplement BatchSource = "SUPPLEMENT"
+)
+
+// SampleBatch 是一次采集产生的样本。
+//
+// 为什么要保留批次边界而不是拍平成一个切片：
+//
+//	报告要能回答「这次实验补了几轮、每轮采到几个」。
+//	拍平后只剩「一共 7 个」—— 而 7 个可能是「首发 3 + 补 4」，
+//	也可能是「首发 7」，两者对「这个候选是否难测」的判断完全不同。
+type SampleBatch struct {
+	// AttemptNo 是第几次尝试（对应 RetryNo）。
+	AttemptNo int
+	// Source 是来源（首次 / 补采样）。
+	Source BatchSource
+	// Samples 是本批次采到的样本。
+	Samples []MetricSample
+}
+
+// SampleBatchSet 按批次累积样本，去重后提供全量视图。
+//
+// 核心语义：**累积而不是覆盖**。
+//
+//	回跳补采样时若覆盖，补采样白跑，而报告显示「已补采样」——
+//	这是 codex 评审 A3 指出的「补采样不生效」风险。
+type SampleBatchSet struct {
+	batches []SampleBatch
+	seen    map[string]bool
+}
+
+// NewSampleBatchSet 创建空的批次集合。
+func NewSampleBatchSet() *SampleBatchSet {
+	return &SampleBatchSet{seen: make(map[string]bool)}
+}
+
+// Append 追加一个批次，按样本身份去重。
+//
+// 样本身份 = AttemptNo + Round。同一 Attempt 内 Round 唯一；
+// 不同 Attempt 的同轮次**是不同样本**（重试后环境条件可能变了）。
+//
+// 重复追加的后果：同一个 90ms 被数两次，均值被拉偏 ——
+// 而报告里它看起来只是「多采了一轮」。
+func (s *SampleBatchSet) Append(b SampleBatch) {
+	if s == nil {
+		return
+	}
+	if s.seen == nil {
+		s.seen = make(map[string]bool)
+	}
+	kept := make([]MetricSample, 0, len(b.Samples))
+	for _, smp := range b.Samples {
+		key := sampleIdentity(b.AttemptNo, smp.Round)
+		if s.seen[key] {
+			continue
+		}
+		s.seen[key] = true
+		kept = append(kept, smp)
+	}
+	// 即使全部重复也记录批次（报告要能说清「补了一轮但全是重复」）
+	cb := b
+	cb.Samples = kept
+	s.batches = append(s.batches, cb)
+}
+
+// sampleIdentity 计算样本身份。
+func sampleIdentity(attemptNo, round int) string {
+	return fmt.Sprintf("a%d|r%d", attemptNo, round)
+}
+
+// All 返回去重后的全部样本（按批次顺序）。
+func (s *SampleBatchSet) All() []MetricSample {
+	if s == nil {
+		return nil
+	}
+	var out []MetricSample
+	for _, b := range s.batches {
+		out = append(out, b.Samples...)
+	}
+	return out
+}
+
+// Batches 返回各批次（副本，供报告与审计）。
+func (s *SampleBatchSet) Batches() []SampleBatch {
+	if s == nil {
+		return nil
+	}
+	out := make([]SampleBatch, len(s.batches))
+	copy(out, s.batches)
+	return out
+}
+
+// BatchCount 返回批次数量。
+func (s *SampleBatchSet) BatchCount() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.batches)
+}
+
+// SupplementBatches 返回补采样的批次数量（供报告）。
+func (s *SampleBatchSet) SupplementBatches() int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, b := range s.batches {
+		if b.Source == BatchSupplement {
+			n++
+		}
+	}
+	return n
+}

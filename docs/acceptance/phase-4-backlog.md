@@ -11,6 +11,13 @@
 > 2. 每完成一项，状态改为 ✅ 并注明在哪个 PR 里解决
 > 3. **不允许静默删除**——决定不做时必须写「放弃 + 理由」
 > 4. 每次阶段报告必须附一份本表的当前状态
+>
+> **关闭条件（codex 评审要求，2026-12-05 加）**：一项只能在本表
+> 「关闭证据」栏填写了**可验证的证据**（PR 号 + 测试名，或明确的决定理由）
+> 之后才能标 ✅。状态字段本身不构成完成承诺 —— 只有证据构成。
+>
+> **禁止事项**：不允许把一项标 ✅ 但不填证据；不允许把「已登记」
+> 当成「已处理」。
 
 ## 状态取值
 
@@ -22,6 +29,27 @@
 | ❌ | 决定不做（必须写理由） |
 
 ---
+
+## 关闭证据索引（每一项 ✅ 都必须在这里有对应条目）
+
+| 项 | 证据 |
+|---|---|
+| B1 节点回跳 | PR #95；`TestPipelineFollowsJump` / `TestPipelineJumpExhaustedStops` / `TestTransitionValidate` |
+| B6 资源事实来源 | PR #95；`TestUnobservedBlockedByDefault` / `TestObservedEmptyIsBlockedNotUnobserved` |
+| F13 `any` 接口 | PR #95；编译期约束（签名改 `ConfigApplier`） |
+| ✅1 关键词分类 | PR #91；`TestStructuredCodeIgnoresWording` / `TestStructuredCodeBeatsKeyword` |
+| ✅2 结构化错误契约 | PR #91；`TestAllFailureCodesMapped` |
+| ✅4 编排器实现 | PR #93；`TestPipelineRunsNodesInOrder` / `TestPipelineStopsAtFailure` |
+| ✅5 panic 清理 | PR #93；`TestPipelineCleansUpOnHandlerPanic` |
+| ✅6 指标逐样本检查 | PR #93；`TestCollectMetricsRejectsPartialRounds` |
+| ✅7 清理超时 | PR #93；`TestCleanupContextHasTimeout` |
+| ✅8 降级剔除策略 | PR #94；`TestDegradedSamplesExcludedFromPrimaryStats` |
+| ✅9 指纹四级证据 | PR #94；`TestCorrectnessDetectsChecksumDifference` |
+| ✅10 WarmupScope | PR #94；`TestScopeFirstRoundOnlyMarksFirstSample` |
+| ✅11 PrepareSamplesForStats | PR #94；`TestPrepareSamplesMarksAndSelectsTogether` |
+| ✅12 InstabilityObserved | PR #94；`TestFailurePreservesInstabilityInfo` |
+| ✅13 RollbackNoopDeclarer | PR #88；`TestRollbackWithoutVerifyIsNotEvaluable` |
+| ✅14 StageDeps 一级拆分 | PR #94；编译期（6 个子结构） |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -69,6 +97,21 @@
 | ✅12 | `StableChecked=false` 丢失不稳定信息 | 报告 04 §5.4 | ✅ ④-5c 修正（PR #94） |
 | ✅13 | `ApplyRunRollback` 的 `any` 接口过宽 | 报告 01 §5.4 | ✅ ④-4c 加了 `RollbackNoopDeclarer`；最小接口组合见 F13 |
 | ✅14 | `StageDeps` 超过 15 个字段接近失控 | 报告 03 §5.4 | ✅ ④-5c 一级拆分（PR #94）；二次拆分见 F3 |
+
+## 三-b、④-5d 评审新增（codex 第五轮）
+
+| # | 项 | 来源 | 目标 | 状态 |
+|---|---|---|---|---|
+| N1 | **`NewStageHandler` 未接入 `TransitionHandler`** —— 节点 16 的 `NEEDS_SUPPLEMENT` 不能真正驱动 `Jump` | codex R5 G2 | ④-6 | ⏳ |
+| N2 | **回跳产物复用策略缺失** —— `resetFrom` 按序号重置，会重复物化/构建 | codex R5 A2 | ④-6 | ⏳ |
+| N3 | **`asRetryRequired` 不支持错误链** | codex R5 A5 | — | ✅ PR #95；`TestAsRetryRequiredFollowsErrorChain` |
+| N4 | **Adapter 未实现 `DependencyObserver`** —— 真实带依赖实验会 UNOBSERVED/BLOCKED | codex R5 B1 | 需改 Adapter | ⏳ |
+| N5 | **漂移机器码未投影到最终结论** | codex R5 B2 | — | ✅ PR #95；`TestSuccessCodeRecordedAsQualification` |
+| N6 | **BLOCKED 时 VersionDrift 未持久化** | codex R5 B3 | ④-6（证据落库） | ⏳ |
+| N7 | **`WorkPointEvaluator` 单维限制** | codex R5 C1 | ④-7 | ⏳ |
+| N8 | **`liveFactsHash` 重复 ID 不稳定** | codex R5 B4 | ④-6 | ⏳ |
+| N9 | **补采样 Samples 累积/去重语义缺失** | codex R5 A3 | — | ✅ PR #95；`SampleBatchSet` + 4 个测试 |
+| N10 | **`JumpBudget` 应放进 `AttemptContext`** | codex R5 A4 | ④-6 | ⏳ |
 
 ## 四、长期项（不属于某个具体 PR）
 

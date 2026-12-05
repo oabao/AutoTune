@@ -126,6 +126,12 @@ type SamplingDeps struct {
 	ExpectedVersions map[string]string
 	// DiscoveryBaseline 是 ①-A 接入时的观测（用于判断是否已下线）。
 	DiscoveryBaseline []LiveDependencyFact
+	// AllowUnobservedDeps 表示无观测能力时是否允许继续（策略开关）。
+	//
+	// 默认 false（严格）：带依赖的实验必须能核对。
+	// 设为 true 时判 UNOBSERVED 并标资格受限 —— 用于过渡期
+	// （Adapter 还没实现 DependencyObserver）。
+	AllowUnobservedDeps bool
 	// TargetWorkPoint 是目标工作点（0 表示未声明，节点 15 跳过）。
 	TargetWorkPoint float64
 	// WorkPointEvaluator 计算「是否达到目标工作点」。
@@ -407,6 +413,8 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 				ExpectedVersions:  deps.Sampling.ExpectedVersions,
 				Live:              live,
 				DiscoveryBaseline: deps.Sampling.DiscoveryBaseline,
+				Observed:          observed,
+				AllowUnobserved:   deps.Sampling.AllowUnobservedDeps,
 			})
 			carried.Reconcile = &rc
 			switch rc.Status {
@@ -415,16 +423,17 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			case ReconcileSkipped:
 				return carried, experiment.NodeSkipped, "", rc.Reason
 			case ReconcileDrifted:
-				// 能跑，但可比性受损 —— 判 PASSED 并附说明，
-				// 让上层决定是否标注。判 FAILED 会丢弃一次可用的实验。
+				// 能跑，但可比性受损 —— 判 PASSED 并附机器码。
+				// 编排器会把该码记进 AttemptContext 的限定条件（codex B2）。
 				return carried, experiment.NodePassed, "DEPENDENCY_DRIFTED", rc.Reason
+			case ReconcileUnobserved:
+				// 无法观测但策略允许继续 —— 判 PASSED 并标资格受限。
+				// 与 DRIFTED 用不同机器码：一个是「条件变了」，
+				// 一个是「没核对过」，排障方向完全不同。
+				return carried, experiment.NodePassed, "DEPENDENCY_UNOBSERVED", rc.Reason
 			default:
 				// BLOCKED：依赖不可用是环境问题，可重试
-				reason := rc.Reason
-				if !observed {
-					reason += "（适配器不支持执行期依赖采集，无法确认现状）"
-				}
-				return carried, experiment.NodeBlocked, "DEPENDENCY_BLOCKED", reason
+				return carried, experiment.NodeBlocked, "DEPENDENCY_BLOCKED", rc.Reason
 			}
 
 		case experiment.NodeCheckWorkPoint:

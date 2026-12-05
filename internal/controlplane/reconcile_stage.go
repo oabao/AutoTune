@@ -68,6 +68,24 @@ const (
 	ReconcileSkipped ReconcileStatus = "SKIPPED"
 	// ReconcileBlocked 表示依赖不可用 —— **环境问题，可重试**。
 	ReconcileBlocked ReconcileStatus = "BLOCKED"
+	// ReconcileUnobserved 表示**无法观测**（适配器不支持执行期采集）。
+	//
+	// 为什么不降级为 SKIPPED（codex 评审 B1）：
+	//
+	//	SKIPPED 的语义是「无需对账」，而 UNOBSERVED 是「该对但没法对」。
+	//	混同会把「无法观测」伪装成「无需对账」—— 报告上看不出
+	//	这个实验的依赖其实没人核对过。
+	//
+	// 为什么也不能一律 BLOCKED：
+	//
+	//	现有 Rust/C++ Adapter 都没实现 DependencyObserver，
+	//	一律 BLOCKED 会让**所有带依赖的真实程序都无法执行**。
+	//	那是「功能不可执行」，不是安全降级。
+	//
+	// 因此单独一态，由调用方按策略决定：
+	//	  · 严格模式 ⇒ BLOCKED
+	//	  · 宽松模式 ⇒ PASSED 但带 QUALIFICATION（资格受限）
+	ReconcileUnobserved ReconcileStatus = "UNOBSERVED"
 	// ReconcileDrifted 表示观测与期望有差异但依赖基本可用 —— **数据可比性受损**。
 	//
 	// 与 Blocked 区分：Blocked 是「跑不了」，Drifted 是「能跑但结论可能不可比」。
@@ -85,6 +103,16 @@ type ReconcileInput struct {
 	Live []LiveDependencyFact
 	// DiscoveryBaseline 是 ①-A 接入时的观测（可选，用于判断资源事实是否过期）。
 	DiscoveryBaseline []LiveDependencyFact
+	// Observed 表示**是否真的做了执行期采集**。
+	//
+	// 与「Live 为空」区分：Live 空可能是「采集了但什么都没发现」（依赖确实全下线），
+	// 也可能是「根本没法采集」。前者是 BLOCKED，后者是 UNOBSERVED。
+	Observed bool
+	// AllowUnobserved 表示无观测能力时是否允许继续。
+	//
+	// 由调用方策略决定，不由本函数猜：
+	// 「带依赖的程序一律不能跑」与「宁可无对账也要跑」都是合法立场。
+	AllowUnobserved bool
 }
 
 // ReconcileOutput 是对账结论。
@@ -103,6 +131,12 @@ type ReconcileOutput struct {
 	Unexpected []string `json:"unexpected,omitempty"`
 	// FactHash 是观测事实的指纹（落库对账用）。
 	FactHash string `json:"fact_hash,omitempty"`
+	// Qualified 表示「可继续但资格受限」。
+	//
+	// 与 Status 分开：Status 回答「能不能跑」，Qualified 回答
+	// 「跑出来的结论能不能直接用」。两者正交 ——
+	// DRIFTED 与 UNOBSERVED(allow) 都是「能跑但受限」。
+	Qualified bool `json:"qualified,omitempty"`
 	// UsedDiscoveryBaseline 表示是否用接入时的基线做了补充判断。
 	UsedDiscoveryBaseline bool `json:"used_discovery_baseline"`
 	// Reason 是给人看的说明。
@@ -129,6 +163,20 @@ func ReconcileDependencies(in ReconcileInput) ReconcileOutput {
 	if len(in.Expected) == 0 {
 		out.Status = ReconcileSkipped
 		out.Reason = "无外部依赖，无需对账"
+		return out
+	}
+
+	// 无法观测：单独一态，不伪装成 SKIPPED 也不一律阻断
+	if !in.Observed {
+		if in.AllowUnobserved {
+			out.Status = ReconcileUnobserved
+			out.Reason = "适配器不支持执行期依赖采集，本次实验**未核对依赖现状**" +
+				"（按策略允许继续，但资格受限）"
+			out.Qualified = true
+		} else {
+			out.Status = ReconcileBlocked
+			out.Reason = "适配器不支持执行期依赖采集，无法确认依赖是否可用"
+		}
 		return out
 	}
 
@@ -190,6 +238,7 @@ func ReconcileDependencies(in ReconcileInput) ReconcileOutput {
 	case len(versionDrift) > 0 || len(unexpected) > 0:
 		// 能跑，但条件与声明不符 —— 结论的可比性受损
 		out.Status = ReconcileDrifted
+		out.Qualified = true
 		var parts []string
 		if len(versionDrift) > 0 {
 			parts = append(parts, "版本漂移 "+strings.Join(versionDrift, ","))

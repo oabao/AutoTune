@@ -38,6 +38,7 @@ func TestReconcileSkippedWhenNoExpected(t *testing.T) {
 // 判 FAILED 会让候选被淘汰。
 func TestReconcileBlockedOnMissing(t *testing.T) {
 	out := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"redis", "postgres"},
 		Live: []LiveDependencyFact{
 			{ID: "redis", Kind: "tcp", Endpoint: "127.0.0.1:6379", Healthy: true},
@@ -57,6 +58,7 @@ func TestReconcileBlockedOnMissing(t *testing.T) {
 // 判成健康会让实验跑在不稳定依赖上，而数字看起来完全正常。
 func TestReconcileBlockedOnUnhealthy(t *testing.T) {
 	out := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"redis"},
 		Live: []LiveDependencyFact{
 			{ID: "redis", Kind: "tcp", Endpoint: "127.0.0.1:6379", Healthy: false},
@@ -76,6 +78,7 @@ func TestReconcileBlockedOnUnhealthy(t *testing.T) {
 // 后者可能是「契约写错了依赖名」。两者处置不同。
 func TestReconcileMarksDowntimeSinceDiscovery(t *testing.T) {
 	out := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"redis"},
 		Live:     nil, // 执行期什么都没观测到
 		DiscoveryBaseline: []LiveDependencyFact{
@@ -104,6 +107,7 @@ func TestReconcileMarksDowntimeSinceDiscovery(t *testing.T) {
 // 报告里它看起来完全正常。
 func TestReconcileDriftedOnVersionMismatch(t *testing.T) {
 	out := ReconcileDependencies(ReconcileInput{
+		Observed:         true,
 		Expected:         []string{"redis"},
 		ExpectedVersions: map[string]string{"redis": "7.0"},
 		Live: []LiveDependencyFact{
@@ -127,6 +131,7 @@ func TestReconcileDriftedOnVersionMismatch(t *testing.T) {
 // 「多了一个 redis 连接」可能正是性能变化的来源。
 func TestReconcileDriftedOnUnexpectedDependency(t *testing.T) {
 	out := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"postgres"},
 		Live: []LiveDependencyFact{
 			{ID: "postgres", Kind: "tcp", Endpoint: "127.0.0.1:5432", Healthy: true},
@@ -146,6 +151,7 @@ func TestReconcileDriftedOnUnexpectedDependency(t *testing.T) {
 // 依赖起不来时谈「可比性」没有意义 —— 先让它跑起来。
 func TestBlockedOutranksDrifted(t *testing.T) {
 	out := ReconcileDependencies(ReconcileInput{
+		Observed:         true,
 		Expected:         []string{"postgres", "redis"},
 		ExpectedVersions: map[string]string{"postgres": "15"},
 		Live: []LiveDependencyFact{
@@ -169,6 +175,7 @@ func TestBlockedOutranksDrifted(t *testing.T) {
 // TestReconcilePassedOnExactMatch 是对照组：完全一致 ⇒ PASSED。
 func TestReconcilePassedOnExactMatch(t *testing.T) {
 	out := ReconcileDependencies(ReconcileInput{
+		Observed:         true,
 		Expected:         []string{"redis", "postgres"},
 		ExpectedVersions: map[string]string{"redis": "7.0"},
 		Live: []LiveDependencyFact{
@@ -191,6 +198,7 @@ func TestReconcilePassedOnExactMatch(t *testing.T) {
 // TestFactHashStableAcrossOrder 验证事实指纹不受观测顺序影响。
 func TestFactHashStableAcrossOrder(t *testing.T) {
 	a := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"a", "b"},
 		Live: []LiveDependencyFact{
 			{ID: "a", Kind: "tcp", Endpoint: "x", Healthy: true},
@@ -198,6 +206,7 @@ func TestFactHashStableAcrossOrder(t *testing.T) {
 		},
 	})
 	b := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"a", "b"},
 		Live: []LiveDependencyFact{
 			{ID: "b", Kind: "tcp", Endpoint: "y", Healthy: true},
@@ -218,12 +227,14 @@ func TestFactHashStableAcrossOrder(t *testing.T) {
 // 而指纹的用途正是「判断是不是同一批事实」。
 func TestFactHashIgnoresTimestamp(t *testing.T) {
 	a := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"a"},
 		Live: []LiveDependencyFact{
 			{ID: "a", Kind: "tcp", Endpoint: "x", Healthy: true, ObservedAtMs: 1000},
 		},
 	})
 	b := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"a"},
 		Live: []LiveDependencyFact{
 			{ID: "a", Kind: "tcp", Endpoint: "x", Healthy: true, ObservedAtMs: 9999},
@@ -237,10 +248,12 @@ func TestFactHashIgnoresTimestamp(t *testing.T) {
 // TestFactHashReflectsHealthChange 验证健康状态变化改变指纹。
 func TestFactHashReflectsHealthChange(t *testing.T) {
 	ok := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"a"},
 		Live:     []LiveDependencyFact{{ID: "a", Kind: "tcp", Endpoint: "x", Healthy: true}},
 	})
 	bad := ReconcileDependencies(ReconcileInput{
+		Observed: true,
 		Expected: []string{"a"},
 		Live:     []LiveDependencyFact{{ID: "a", Kind: "tcp", Endpoint: "x", Healthy: false}},
 	})
@@ -283,5 +296,80 @@ func TestCollectLiveFactsFromObserver(t *testing.T) {
 	}
 	if len(facts) != 1 || facts[0].ID != "redis" {
 		t.Fatalf("采集结果不对: %v", facts)
+	}
+}
+
+// ------------------------------------------------------------
+// 7. 无法观测（codex B1：真实 Adapter 都没实现 DependencyObserver）
+// ------------------------------------------------------------
+
+// TestUnobservedBlockedByDefault 验证默认（严格）下无观测能力判 BLOCKED。
+//
+// 不降级为 SKIPPED：那是「无需对账」，而这里是「该对但没法对」。
+// 混同会把「无法观测」伪装成「无需对账」。
+func TestUnobservedBlockedByDefault(t *testing.T) {
+	out := ReconcileDependencies(ReconcileInput{
+		Expected: []string{"redis"},
+		Observed: false, // 没法采集
+	})
+	if out.Status != ReconcileBlocked {
+		t.Fatalf("严格模式应 BLOCKED，实际 %s", out.Status)
+	}
+	if out.Qualified {
+		t.Fatal("BLOCKED 不该标 Qualified")
+	}
+}
+
+// TestUnobservedQualifiedWhenAllowed 验证宽松模式判 UNOBSERVED + 资格受限。
+//
+// 为什么不一律 BLOCKED：现有 Rust/C++ Adapter 都没实现
+// DependencyObserver，一律阻断会让**所有带依赖的真实程序
+// 都无法执行** —— 那是「功能不可执行」，不是安全降级。
+func TestUnobservedQualifiedWhenAllowed(t *testing.T) {
+	out := ReconcileDependencies(ReconcileInput{
+		Expected:        []string{"redis"},
+		Observed:        false,
+		AllowUnobserved: true,
+	})
+	if out.Status != ReconcileUnobserved {
+		t.Fatalf("宽松模式应 UNOBSERVED，实际 %s", out.Status)
+	}
+	if !out.Qualified {
+		t.Fatal("UNOBSERVED 必须标资格受限（否则报告看不出依赖没核对过）")
+	}
+	if !strings.Contains(out.Reason, "未核对") {
+		t.Fatalf("原因应明说未核对: %q", out.Reason)
+	}
+}
+
+// TestObservedEmptyIsBlockedNotUnobserved 验证「采集了但什么都没发现」
+// 与「没法采集」区分。
+//
+// 前者是依赖全下线（BLOCKED），后者是平台能力缺失（UNOBSERVED）。
+// 混同会让前者被当成「允许继续但受限」—— 而实际依赖真的没了。
+func TestObservedEmptyIsBlockedNotUnobserved(t *testing.T) {
+	out := ReconcileDependencies(ReconcileInput{
+		Expected:        []string{"redis"},
+		Observed:        true, // 采集了
+		Live:            nil,  // 什么都没发现
+		AllowUnobserved: true,
+	})
+	if out.Status != ReconcileBlocked {
+		t.Fatalf("采集到空应 BLOCKED（依赖真没了），实际 %s", out.Status)
+	}
+}
+
+// TestDriftedIsQualified 验证漂移也标资格受限。
+func TestDriftedIsQualified(t *testing.T) {
+	out := ReconcileDependencies(ReconcileInput{
+		Observed:         true,
+		Expected:         []string{"redis"},
+		ExpectedVersions: map[string]string{"redis": "7.0"},
+		Live: []LiveDependencyFact{
+			{ID: "redis", Kind: "tcp", Endpoint: "x", Healthy: true, Version: "6.2"},
+		},
+	})
+	if !out.Qualified {
+		t.Fatal("DRIFTED 应标资格受限（结论可比性受损）")
 	}
 }
