@@ -59,7 +59,27 @@ type CandidateRoundInput struct {
 	ExperimentInvalid bool
 	// InvalidReason 说明为什么无效。
 	InvalidReason string
+	// InvalidKind 是无效的结构化分类：INFRA / DEPENDENCY / （空=普通无效）。
+	//
+	// 必须结构化而不是靠解析 InvalidReason 文本：
+	// 「worker 崩溃」「租约过期」「OOM」都属基础设施故障，
+	// 要它们都恰好含某个关键词是不可能的。靠文本匹配时，
+	// 一个措辞不同的故障就会被压成普通 INVALID ——
+	// 而组级决策会把它算成「这个方向不行」。
+	InvalidKind InvalidKind
 }
+
+// InvalidKind 是无效的结构化分类。
+type InvalidKind string
+
+const (
+	// InvalidNone 表示普通无效（正确性失败、候选本身有问题）。
+	InvalidNone InvalidKind = ""
+	// InvalidInfra 表示基础设施故障（worker 崩溃、租约过期、OOM 等）。
+	InvalidInfra InvalidKind = "INFRA"
+	// InvalidDependency 表示依赖饱和（外部组件不可达）。
+	InvalidDependency InvalidKind = "DEPENDENCY"
+)
 
 // CandidateBenefit 是双收益。
 //
@@ -81,6 +101,8 @@ type CandidateRoundEvaluation struct {
 	// 单独立一个布尔而不仅靠 Benefit 里的负值：
 	// 多目标时可能某个指标正、某个负，需要明确的判定结果而非让调用方自己聚合。
 	RegressedVsOriginal bool `json:"regressed_vs_original"`
+	// InvalidKind 透传输入的无效分类（供回传 ② 分流六类状态）。
+	InvalidKind InvalidKind `json:"invalid_kind,omitempty"`
 	// ParetoEligible 表示可进入 Pareto 前沿。
 	//
 	// 单独标出而不是让 BuildParetoFront 自己算：
@@ -105,6 +127,8 @@ func EvaluateCandidateRound(in CandidateRoundInput) CandidateRoundEvaluation {
 		Samples: in.Samples,
 	}
 
+	out.InvalidKind = in.InvalidKind
+
 	// ① 实验有效性
 	if in.ExperimentInvalid {
 		out.Classification = optimizer.ClassInvalid
@@ -119,6 +143,7 @@ func EvaluateCandidateRound(in CandidateRoundInput) CandidateRoundEvaluation {
 
 	// ② 正确性
 	if in.CorrectnessFailed {
+		out.InvalidKind = InvalidNone
 		out.Classification = optimizer.ClassInvalid
 		out.Reason = "正确性检查未通过：性能再好也不能接受"
 		out.ParetoEligible = false
