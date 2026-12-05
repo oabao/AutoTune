@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -216,4 +217,80 @@ func maxOf(vs []float64) float64 {
 		}
 	}
 	return m
+}
+
+// TestEndToEndThroughProductionAssembly 是**完整生产链路**的端到端。
+//
+// 与 TestEndToEndRealProgramWithRealAdapter 的区别：
+//
+//	那条：手搭 JobSpec → 真实 Executor → 事实投影
+//	      （验证「执行链」是真的，但绕过了装配）
+//	这条：RegistryJobSpecSource → ConnectProduction → 真实 Executor
+//	      → 事实投影（验证**装配后**能用）
+//
+// codex 评审指出上一条「明确绕过 RegistryJobSpecSource」，
+// 因此它不能证明「生产装配可用」。这条补上那个缺口：
+// JobSpec 由注册表产出，而不是测试手写。
+func TestEndToEndThroughProductionAssembly(t *testing.T) {
+	demoBin := demoBinPath(t)
+	areg := bootstrap.Builtins()
+	exec := worker.NewExecutor(func(id string) (adapter.Adapter, error) {
+		return areg.Get(id)
+	})
+
+	ws := t.TempDir()
+
+	// 生产装配：注册表 → JobSpec
+	reg := NewRegistry(ws, demoBin)
+	src := &RegistryJobSpecSource{
+		Registry:  reg,
+		ProgramID: "go-demo",
+		TaskID:    "task-e2e2",
+		Rounds:    3,
+		Workload:  benchmark.Workload{ID: "wl-e2e2"},
+		Requirements: worker.Requirements{
+			Capabilities: []string{adapter.CanonicalLanguage("Go")},
+		},
+	}
+
+	// 后端适配器：把真实 Executor 桥成 workerDispatcherBackend
+	backend := &executorBackend{exec: exec}
+	d := ConnectProduction(backend, src)
+	// 回滚能力必须**显式声明**（见 FactsFromExecutionWithCapability 注释）
+	d.SetRollbackCapability(adapterHasRollback(areg, "go-adapter"))
+
+	req := ExperimentRequest{
+		ExperimentID: "e2e-2", CandidateID: "c1", WorkspaceRoot: ws,
+		CandidateHash: "h", ContractHash: "k", EnvFingerprint: "env", DatasetVersion: "d",
+	}
+	if _, err := d.Dispatch(context.Background(), req); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+
+	got, err := d.GetResult(context.Background(), "e2e-2")
+	if err != nil {
+		t.Fatalf("GetResult: %v", err)
+	}
+	t.Logf("装配链路结果: stage=%s facts=%+v", got.Stage, got.Facts)
+
+	// 装配链路真的跑出了指标（而不是「没装配导致空 spec」）
+	if !got.Facts.HasMetrics {
+		t.Fatal("装配链路没跑出指标：JobSpec 可能没被正确构造")
+	}
+	if got.Stage == "" {
+		t.Fatal("装配链路没有回灌 Stage：结果被丢弃")
+	}
+}
+
+// executorBackend 把 worker.Executor 桥成 DispatchAndWait 接口。
+type executorBackend struct {
+	exec *worker.Executor
+}
+
+func (b *executorBackend) DispatchAndWait(ctx context.Context, spec worker.JobSpec) (*benchmark.BenchmarkResult, error) {
+	res := b.exec.Execute(spec)
+	if err := res.Err(); err != nil {
+		return res.Benchmark, err
+	}
+	return res.Benchmark, nil
 }
