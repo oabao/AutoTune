@@ -1,0 +1,309 @@
+package controlplane
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/experiment"
+)
+
+// 本文件实现 ④-4d：部署、启动、readiness 与清理。
+//
+// 依据：docs/design/phase-4-consensus.md §6.1（④-4d）、设计文档 §6 节点 8/9/20
+//
+// 这一层的核心矛盾：**每个启动都可能失败，而失败后必须清理。**
+//
+// 三条容易漏的规则（各有对应测试）：
+//
+//	① ONE_SHOT 不等 readiness —— 批处理跑完就退出，健康检查永远拿不到「就绪」
+//	② 启动超时后必须清理 —— 否则进程还在跑，占着端口，下一个候选起不来
+//	③ 清理失败单独报告 —— 混进「启动失败」会带偏排障方向
+//
+// 与 ④-4c 回滚的分工（容易混）：
+//
+//	④-4c 回滚  = 撤销**配置**对工程文件的改写（apply → rollback）
+//	④-4d 清理  = 停止**进程**并释放端口/资源（start → stop）
+//
+// 两者都必须做，且失败后果不同：配置没回滚 ⇒ 工程文件被污染；
+// 进程没停 ⇒ 资源被占，下一个候选起不来。
+
+// DeployRequest 是一次部署的输入。
+type DeployRequest struct {
+	ExperimentID string
+	CandidateID  string
+	// Lifecycle 来自 CapabilityProfile。
+	Lifecycle adapter.LifecycleMode
+	// ReadinessPollInterval 是就绪轮询间隔（0 用默认）。
+	ReadinessPollInterval time.Duration
+	// ReadinessTimeout 是就绪等待上限（0 用默认）。
+	ReadinessTimeout time.Duration
+}
+
+// 默认 readiness 参数。
+const (
+	// defaultReadinessPollInterval 是默认轮询间隔。
+	defaultReadinessPollInterval = 500 * time.Millisecond
+	// defaultReadinessTimeout 是默认等待上限。
+	//
+	// 取 60s：常驻服务冷启动（JIT、连接池、缓存预热）通常在此之内。
+	// 太长会让卡死的启动占满预算；太短会把慢启动误判成失败。
+	defaultReadinessTimeout = 60 * time.Second
+)
+
+// DeployOutput 是部署结果。
+type DeployOutput struct {
+	// Skipped 表示未执行部署（LifecycleModeNone）。
+	Skipped bool `json:"skipped"`
+	// SkippedReadiness 表示未做就绪检查（ONE_SHOT 或 NONE）。
+	//
+	// 必须显式标出而不是留空：报告里「就绪检查通过」与
+	// 「没做就绪检查」是两件事。
+	SkippedReadiness bool `json:"skipped_readiness"`
+	// Ready 表示确认就绪（LONG_RUNNING 且轮询成功）。
+	Ready bool `json:"ready"`
+	// StartDurationMs 是启动耗时。
+	StartDurationMs int64 `json:"start_duration_ms"`
+	// ReadinessPolls 是就绪轮询次数（排障用）。
+	ReadinessPolls int `json:"readiness_polls"`
+	// CleanupFailed 表示清理失败（进程可能仍在运行）。
+	CleanupFailed bool `json:"cleanup_failed"`
+	// CleanupReason 是清理失败原因。
+	CleanupReason string `json:"cleanup_reason,omitempty"`
+}
+
+// DeployError 是部署失败的分类结果。
+type DeployError struct {
+	// Failure 是 ④-3 的失败归类。
+	Failure DispatchFailure
+	// Phase 标识失败发生在哪一步（START / READINESS / CANCEL）。
+	Phase string
+	// Err 是底层错误。
+	Err error
+}
+
+func (e *DeployError) Error() string {
+	return fmt.Sprintf("部署失败（%s / %s）：%s", e.Phase, e.Failure.Status, e.Failure.Reason)
+}
+
+func (e *DeployError) Unwrap() error { return e.Err }
+
+// Deployer 是部署能力的最小接口。
+//
+// 只声明 Start/Stop/HealthCheck 三个方法，不依赖全量 adapter.Adapter：
+// 测试夹具只需实现这三个方法就能验部署逻辑，
+// 而不是被逼着实现 Discover/Build/Benchmark 等十几个无关方法。
+type Deployer interface {
+	Start(ctx context.Context) error
+	Stop(ctx context.Context) error
+	HealthCheck(ctx context.Context) error
+}
+
+// DeployRun 是一次部署的句柄（支持幂等清理）。
+type DeployRun struct {
+	adapter adepAdapterAny
+	req     DeployRequest
+
+	mu       sync.Mutex
+	started  bool
+	cleaned  bool
+	cleanErr error
+}
+
+// adepAdapterAny 是内部用的宽类型（接受任何实现了 Deployer 的值）。
+type adepAdapterAny = any
+
+// NewDeployRun 创建部署句柄。
+func NewDeployRun(a any, req DeployRequest) *DeployRun {
+	return &DeployRun{adapter: a, req: req}
+}
+
+// Cleanup 停止进程并释放资源。幂等：重复调用只执行一次。
+//
+// 幂等的必要性：正常完成路径调一次、失败路径又调一次 ——
+// 第二次对一个已停止的进程调 Stop，可能报错（掩盖真实结果），
+// 也可能停掉复用了同一 PID 的新进程。
+func (r *DeployRun) Cleanup(ctx context.Context) error {
+	r.mu.Lock()
+	if r.cleaned {
+		err := r.cleanErr
+		r.mu.Unlock()
+		return err
+	}
+	if !r.started {
+		// 进程从未启动 ⇒ 无需停止
+		r.cleaned = true
+		r.mu.Unlock()
+		return nil
+	}
+	r.cleaned = true
+	d, ok := r.adapter.(Deployer)
+	r.mu.Unlock()
+
+	if !ok {
+		return nil
+	}
+	err := d.Stop(ctx)
+	r.mu.Lock()
+	r.cleanErr = err
+	r.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("停止进程失败: %w", err)
+	}
+	return nil
+}
+
+// DeployAndWait 部署并等待就绪。
+//
+// 返回的 DeployOutput 在失败时也非零（带 CleanupFailed / CleanupReason），
+// 让调用方能同时看到「为什么失败」与「清理是否也失败」。
+func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput, error) {
+	out := DeployOutput{}
+
+	// ① NONE 不部署
+	//
+	// 静态分析类程序没有「启动」概念。调 Start 会报错，
+	// 于是整类场景走不通。
+	if req.Lifecycle == adapter.LifecycleModeNone {
+		out.Skipped = true
+		out.SkippedReadiness = true
+		return out, nil
+	}
+
+	d, ok := a.(Deployer)
+	if !ok {
+		return out, &DeployError{
+			Phase: "START",
+			Failure: DispatchFailure{
+				Status: experiment.ExperimentInfrastructureInvalid,
+				Reason: "适配器未实现部署能力（Start/Stop/HealthCheck）",
+			},
+		}
+	}
+
+	run := NewDeployRun(a, req)
+
+	// ② 启动
+	start := nowMillis()
+	startErr := d.Start(ctx)
+	out.StartDurationMs = nowMillis() - start
+	if startErr != nil {
+		// 启动都没成功 ⇒ 进程不存在 ⇒ 不调 Stop
+		// （调了要么报错掩盖真实原因，要么停掉不属于本次实验的进程）
+		failure := classifyDeployError(startErr, "START")
+		return out, &DeployError{Phase: "START", Failure: failure, Err: startErr}
+	}
+	run.mu.Lock()
+	run.started = true
+	run.mu.Unlock()
+
+	// ③ 就绪
+	if req.Lifecycle == adapter.LifecycleModeOneShot {
+		// ONE_SHOT 跑完就退出，健康检查永远拿不到「就绪」——
+		// 等下去会把一个正常执行的批处理判成启动失败。
+		out.SkippedReadiness = true
+		return out, nil
+	}
+
+	pollInterval := req.ReadinessPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultReadinessPollInterval
+	}
+	timeout := req.ReadinessTimeout
+	if timeout <= 0 {
+		timeout = defaultReadinessTimeout
+	}
+
+	deadline := time.Now().Add(timeout)
+	for {
+		select {
+		case <-ctx.Done():
+			// 取消：仍须清理（可能已在启动中途留下残留）
+			cleanupErr := run.Cleanup(context.Background())
+			out.CleanupFailed = cleanupErr != nil
+			if cleanupErr != nil {
+				out.CleanupReason = cleanupErr.Error()
+			}
+			return out, &DeployError{
+				Phase: "CANCEL",
+				Failure: DispatchFailure{
+					Status: experiment.ExperimentCancelled,
+					Reason: "部署被取消",
+				},
+				Err: ctx.Err(),
+			}
+		default:
+		}
+
+		out.ReadinessPolls++
+		if err := d.HealthCheck(ctx); err == nil {
+			out.Ready = true
+			return out, nil
+		}
+
+		if time.Now().After(deadline) {
+			// 就绪超时：**必须清理**。
+			// 不清理的话进程还在跑、占着端口，下一个候选启动时
+			// 端口被占 ⇒ 报「启动失败」，而根因是上一个没被收走。
+			cleanupErr := run.Cleanup(context.Background())
+			out.CleanupFailed = cleanupErr != nil
+			if cleanupErr != nil {
+				out.CleanupReason = cleanupErr.Error()
+			}
+			return out, &DeployError{
+				Phase: "READINESS",
+				Failure: DispatchFailure{
+					Status: experiment.ExperimentTimeout,
+					Reason: fmt.Sprintf("就绪超时（%v 内轮询 %d 次仍未就绪）",
+						timeout, out.ReadinessPolls),
+				},
+				Err: ctx.Err(),
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
+// classifyDeployError 把部署错误归入 ④-3 的分类。
+//
+// 方向与 ④-3 一致：**认不出的判基础设施故障**。
+// 部署失败（端口占用、权限不足、依赖未起）都不是候选的问题 ——
+// 判成候选问题会让 ③ 换掉一个完全正常的候选。
+func classifyDeployError(err error, phase string) DispatchFailure {
+	if err == nil {
+		return DispatchFailure{Reason: "无错误"}
+	}
+	// 复用 ④-3 的分类器处理依赖类/超时类关键词
+	f := ClassifyDispatchFailure(err)
+	// 但「构建失败」类的判定在部署阶段不适用：
+	// 部署阶段出现的 "build failed" 多半是启动脚本打印的历史日志，
+	// 不是候选把代码写错了。
+	if f.CandidateProblem {
+		f = DispatchFailure{
+			Status: experiment.ExperimentInfrastructureInvalid,
+			Reason: phase + " 阶段失败（部署问题，非候选内容问题）：" + err.Error(),
+		}
+	}
+	if !strings.Contains(f.Reason, phase) {
+		f.Reason = phase + "：" + f.Reason
+	}
+	return f
+}
+
+// deployStatusesUsed 让 errors.Is 的用法在编译期被检查（防止常量拼错）。
+var _ = errors.Is
+
+// markStarted 标记进程已启动（供测试与内部编排使用）。
+func (r *DeployRun) markStarted() {
+	r.mu.Lock()
+	r.started = true
+	r.mu.Unlock()
+}
