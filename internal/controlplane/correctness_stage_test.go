@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"strings"
 	"errors"
 	"fmt"
 	"testing"
@@ -233,4 +234,226 @@ func (f *fakeCorrectnessAdapter) ValidateCorrectness(*adapter.Context) (*adapter
 		Status: adapter.StatusSuccess,
 		Data:   map[string]interface{}{"output_hash": out},
 	}, nil
+}
+
+// ============================================================
+// 4. 真实 Adapter 路径的输出指纹（codex 评审指出的核心缺陷）
+// ============================================================
+//
+// 真实 Adapter 返回的是 `checksum`（rustadapter.go:567、
+// cppadapter.go:384）或 `checks`（RunCorrectnessContract），
+// **不是** `output_hash`。
+//
+// 初版只读 output_hash，退化为 hash("SUCCESS"+"") ——
+// 于是「两次都成功但业务输出不同」永远发现不了。
+// 这不是「效果弱」，是「真实路径下完全失效」。
+
+// checksumAdapter 模拟 Rust/C++ Adapter：返回 checksum。
+type checksumAdapter struct {
+	checksums []string // 按调用次序返回
+	calls     int
+}
+
+func (c *checksumAdapter) ValidateCorrectness(*adapter.Context) (*adapter.Result, error) {
+	idx := c.calls
+	if idx >= len(c.checksums) {
+		idx = len(c.checksums) - 1
+	}
+	c.calls++
+	return &adapter.Result{
+		Status: adapter.StatusSuccess,
+		Data: map[string]interface{}{
+			"passed":   true,
+			"checksum": c.checksums[idx],
+		},
+	}, nil
+}
+
+// TestCorrectnessDetectsChecksumDifference 验证 checksum 不同被判不稳定。
+//
+// 这是本文件最关键的一条：真实 Adapter 只给 checksum。
+// 不认 checksum 时，一个每次算出不同校验和的程序（数据竞争）
+// 会被判「五次一致」。
+func TestCorrectnessDetectsChecksumDifference(t *testing.T) {
+	a := &checksumAdapter{checksums: []string{"abc123", "abc123", "def456"}}
+	out := ValidateCorrectnessRuns(CorrectnessInput{
+		Adapter: a, Context: &adapter.Context{}, Samples: 5,
+	})
+	if out.Status != CorrectnessFailed {
+		t.Fatalf("checksum 第 3 次不同应判 FAILED，实际 %s（只在指纹里认 output_hash 时发现不了）", out.Status)
+	}
+	if out.Stable {
+		t.Fatal("标了 Stable")
+	}
+	if !strings.Contains(out.Reason, "不一致") {
+		t.Fatalf("原因应说明不一致: %q", out.Reason)
+	}
+}
+
+// TestCorrectnessStableChecksumPasses 是对照组：checksum 一致时通过。
+func TestCorrectnessStableChecksumPasses(t *testing.T) {
+	a := &checksumAdapter{checksums: []string{"abc123"}}
+	out := ValidateCorrectnessRuns(CorrectnessInput{
+		Adapter: a, Context: &adapter.Context{}, Samples: 5,
+	})
+	if out.Status != CorrectnessPassed {
+		t.Fatalf("checksum 一致应通过，实际 %s（%s）", out.Status, out.Reason)
+	}
+	if out.OutputHash == "" {
+		t.Fatal("指纹为空：无法判断后续轮次是否一致")
+	}
+}
+
+// contractAdapter 模拟 RunCorrectnessContract 路径：返回 checks 列表。
+type contractAdapter struct {
+	variant string // 变化时 checks 内容不同
+	calls   int
+}
+
+func (c *contractAdapter) ValidateCorrectness(*adapter.Context) (*adapter.Result, error) {
+	c.calls++
+	checks := []interface{}{
+		map[string]interface{}{
+			"name":    "output_compare",
+			"type":    "output_compare",
+			"passed":  true,
+			"detail":  "输出一致（变体 " + c.variant + "）",
+		},
+	}
+	return &adapter.Result{
+		Status: adapter.StatusSuccess,
+		Data:   map[string]interface{}{"checks": checks, "passed": true},
+	}, nil
+}
+
+// TestCorrectnessDetectsContractChecksDifference 验证契约路径的 checks 差异被检出。
+//
+// 契约路径没有 checksum（它校验的是「输出是否符合期望」），
+// 此时 checks 的 detail 是唯一能反映「业务输出是否变化」的证据。
+// 不认它时，契约路径的稳定性检查同样失效。
+func TestCorrectnessDetectsContractChecksDifference(t *testing.T) {
+	a := &contractAdapter{variant: "A"}
+	// 通过第 1 次后切换变体（第 2 次起不同）
+	first := ValidateCorrectnessRuns(CorrectnessInput{Adapter: a, Context: &adapter.Context{}, Samples: 1})
+	if first.Status != CorrectnessPassed {
+		t.Fatalf("首次应通过: %s", first.Reason)
+	}
+	a.variant = "B"
+	out := ValidateCorrectnessRuns(CorrectnessInput{Adapter: a, Context: &adapter.Context{}, Samples: 3})
+	// 三次都是变体 B ⇒ 稳定
+	if out.Status != CorrectnessPassed {
+		t.Fatalf("同变体应稳定，实际 %s", out.Status)
+	}
+	// 但指纹必须与变体 A 不同 —— 证明 checks 参与了指纹
+	if out.OutputHash == first.OutputHash {
+		t.Fatal("checks 内容变了但指纹不变（指纹没覆盖契约路径的业务输出）")
+	}
+}
+
+// TestCorrectnessReportsMissingFingerprintEvidence 验证无任何业务输出证据时
+// 如实标注，而不是假装检查过。
+//
+// 退化为 hash("SUCCESS"+"") 时，检查会「通过」但实际没验任何东西 ——
+// 这比不检查更糟：报告显示「五次一致」而那是假的。
+func TestCorrectnessReportsMissingFingerprintEvidence(t *testing.T) {
+	a := &noEvidenceAdapter{}
+	out := ValidateCorrectnessRuns(CorrectnessInput{
+		Adapter: a, Context: &adapter.Context{}, Samples: 5,
+	})
+	if out.Status != CorrectnessPassed {
+		t.Fatalf("校验本身通过，应 PASSED，实际 %s", out.Status)
+	}
+	if out.FingerprintEvidence != FingerprintNone {
+		t.Fatalf("无业务输出证据时应标 FingerprintNone，实际 %q", out.FingerprintEvidence)
+	}
+	if out.StableChecked {
+		t.Fatal("无证据却标「已做稳定性检查」（报告会显示「五次一致」而那是假的）")
+	}
+	if out.Reason == "" {
+		t.Fatal("应说明为什么没做稳定性检查")
+	}
+}
+
+// noEvidenceAdapter 返回成功但不给任何业务输出证据。
+type noEvidenceAdapter struct{}
+
+func (noEvidenceAdapter) ValidateCorrectness(*adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{Status: adapter.StatusSuccess}, nil
+}
+
+// TestFingerprintEvidenceLevels 验证指纹证据等级的判定。
+func TestFingerprintEvidenceLevels(t *testing.T) {
+	cases := []struct {
+		name string
+		data map[string]interface{}
+		want FingerprintEvidence
+	}{
+		{"output_hash", map[string]interface{}{"output_hash": "h"}, FingerprintDeclared},
+		{"checksum", map[string]interface{}{"checksum": "c"}, FingerprintChecksum},
+		{"checks", map[string]interface{}{"checks": []interface{}{map[string]interface{}{"detail": "x"}}}, FingerprintChecks},
+		{"什么都没有", nil, FingerprintNone},
+		{"只有 passed", map[string]interface{}{"passed": true}, FingerprintNone},
+	}
+	for _, tc := range cases {
+		got := fingerprintEvidenceOf(&adapter.Result{Status: adapter.StatusSuccess, Data: tc.data})
+		if got != tc.want {
+			t.Fatalf("%s：期望 %q，实际 %q", tc.name, tc.want, got)
+		}
+	}
+}
+
+// ============================================================
+// 5. 失败后的信息保留（codex 评审 A3/A4）
+// ============================================================
+
+// TestFailurePreservesInstabilityInfo 验证失败时也记录「是否已发现不稳定」。
+//
+// codex 评审 A4：`StableChecked=false` 在失败时也设，丢掉了
+// 「我们已经知道至少两次结果不同」这个信息。
+//
+// 两者必须分开表达：
+//
+//	StableChecked=false, InstabilityObserved=true  ⇒ 已知不稳定
+//	StableChecked=false, InstabilityObserved=false ⇒ 只是没检查
+//
+// 处置不同：前者必淘汰（程序不确定），后者可能补一次检查。
+func TestFailurePreservesInstabilityInfo(t *testing.T) {
+	a := &checksumAdapter{checksums: []string{"a", "b"}}
+	out := ValidateCorrectnessRuns(CorrectnessInput{
+		Adapter: a, Context: &adapter.Context{}, Samples: 5,
+	})
+	if out.Status != CorrectnessFailed {
+		t.Fatalf("应失败，实际 %s", out.Status)
+	}
+	if !out.InstabilityObserved {
+		t.Fatal("已发现两次结果不同，却没标 InstabilityObserved（丢失关键信息）")
+	}
+	// 稳定性判定本身给出了结论（不稳定），所以 StableChecked 应为 true：
+	// 语义是「稳定性已经被判定过」，不是「跑满了 5 轮」。
+	// 「跑了几轮」由 Runs 表达，不需要 StableChecked 再重复。
+	if !out.StableChecked {
+		t.Fatal("已判定不稳定却标「未做稳定性检查」（判定做过就是做过）")
+	}
+	if out.Runs != 2 {
+		t.Fatalf("应在第 2 次发现不一致时停止，实际执行 %d 次", out.Runs)
+	}
+}
+
+// TestValidationFailureDoesNotClaimInstability 验证「一次不通过」不算发现不稳定。
+//
+// 校验不通过与输出不一致是两件事：前者程序算错了（一次就够判），
+// 后者程序不确定（需要多次比较才能发现）。把它们混成
+// InstabilityObserved=true 会让报告说「结果不稳定」，而真相是
+// 「结果稳定地错」。
+func TestValidationFailureDoesNotClaimInstability(t *testing.T) {
+	a := &fakeCorrectnessAdapter{passes: false}
+	out := ValidateCorrectnessRuns(CorrectnessInput{
+		Adapter: a, Context: &adapter.Context{}, Samples: 5,
+	})
+	if out.Status != CorrectnessFailed {
+		t.Fatalf("应失败，实际 %s", out.Status)
+	}
+	if out.InstabilityObserved {
+		t.Fatal("校验不通过被标成「不稳定」（真相是「稳定地错」）")
+	}
 }

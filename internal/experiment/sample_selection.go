@@ -173,3 +173,115 @@ func (sel SampleSelection) SupplementReason(minRequired int) string {
 	}
 	return strings.Join(parts, "；")
 }
+
+// ============================================================
+// 统一入口与降级影响范围（codex 评审 B2/B4）
+// ============================================================
+
+// WarmupScope 是预热降级的影响范围。
+//
+// 为什么需要区分（codex 评审 B2）：
+//
+//	初版 MarkWarmupDegraded 无条件标**全部**样本，于是
+//	「一次预热抖动」⇒ 全标降级 ⇒ Primary=0 ⇒ NEEDS_SUPPLEMENT，
+//	等于整个实验作废。这与报告 03 里「一律阻断会浪费整次实验」
+//	的担忧同源 —— 都是**粒度过粗**。
+type WarmupScope string
+
+const (
+	// WarmupScopeFirstRound 表示只影响首轮（如首轮预热超时、
+	// 首轮连接建立慢）。后续轮次已进入稳态。
+	WarmupScopeFirstRound WarmupScope = "FIRST_ROUND"
+	// WarmupScopeAll 表示影响全部轮次（如预热时程序不稳定、
+	// 运行环境一直在抖动）。
+	WarmupScopeAll WarmupScope = "ALL"
+	// WarmupScopeUnknown 表示无法判断影响范围。
+	//
+	// 处理同 All（宁少用不误用），但必须标出来 ——
+	// 报告要能说清「这次是因为不知道范围才偏保守」。
+	WarmupScopeUnknown WarmupScope = "UNKNOWN"
+)
+
+// WarmupState 是预热状态（供样本选择使用）。
+//
+// 与 controlplane 的 WarmupOutput 分开：experiment 包不依赖
+// controlplane（依赖方向是 controlplane → experiment）。
+type WarmupState struct {
+	// Degraded 表示预热降级。
+	Degraded bool
+	// Reason 是降级原因。
+	Reason string
+	// Scope 是影响范围（Degraded 为 true 时才有意义）。
+	Scope WarmupScope
+}
+
+// PreparedSamples 是准备进统计的样本。
+type PreparedSamples struct {
+	// Samples 是**已打标记**的样本（含被排除的）。
+	Samples []MetricSample
+	// Selection 是选择结果。
+	Selection SampleSelection
+	// EffectiveScope 是实际采用的影响范围（Unknown 归一为 All）。
+	EffectiveScope WarmupScope
+	// ScopeNote 说明范围归一的原因（供报告）。
+	ScopeNote string
+}
+
+// PrepareSamplesForStats 是**唯一推荐入口**：一次完成标记与选择。
+//
+// 为什么必须合成一个函数（codex 评审 B4）：
+//
+//	「先选择后标记」是本阶段真实发生过的 bug —— 降级样本被当成
+//	正常样本进了主统计。修一次不够：只要 API 允许两步分开，
+//	下一个人还会写错。
+//
+//	合成一个函数后，「标记早于选择」由**结构**保证，
+//	而不依赖调用方记得顺序。
+func PrepareSamplesForStats(
+	samples []MetricSample,
+	warmup *WarmupState,
+	policy *StatsSelectionPolicy,
+) PreparedSamples {
+	prep := PreparedSamples{
+		Samples:        samples,
+		EffectiveScope: WarmupScopeAll,
+	}
+
+	if warmup == nil || !warmup.Degraded {
+		prep.Selection = SelectSamplesForStats(samples, policy)
+		return prep
+	}
+
+	// 范围归一：Unknown 按 All 处理，但记下原因
+	scope := warmup.Scope
+	switch scope {
+	case WarmupScopeFirstRound, WarmupScopeAll:
+		prep.EffectiveScope = scope
+	case WarmupScopeUnknown, "":
+		prep.EffectiveScope = WarmupScopeAll
+		prep.ScopeNote = "降级影响范围未知，按全部轮次处理（宁少用不误用）"
+	default:
+		prep.EffectiveScope = WarmupScopeAll
+		prep.ScopeNote = fmt.Sprintf("未知的影响范围取值 %q，按全部轮次处理", scope)
+	}
+
+	prep.Samples = markDegradedByScope(samples, warmup.Reason, prep.EffectiveScope)
+	prep.Selection = SelectSamplesForStats(prep.Samples, policy)
+	return prep
+}
+
+// markDegradedByScope 按范围标记降级。
+//
+// 返回副本：不原地修改调用方的切片。
+func markDegradedByScope(samples []MetricSample, reason string, scope WarmupScope) []MetricSample {
+	out := make([]MetricSample, len(samples))
+	copy(out, samples)
+	for i := range out {
+		if scope == WarmupScopeFirstRound && out[i].Round != 1 {
+			continue
+		}
+		out[i].WarmupDegraded = true
+		out[i].DegradedReason = reason
+	}
+	return out
+}

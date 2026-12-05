@@ -136,6 +136,8 @@ type StageOutput struct {
 	Workload    *experiment.WorkloadSnapshot
 	Samples     []experiment.MetricSample
 	Selection   *experiment.SampleSelection
+	// ScopeNote 记录降级范围归一的原因（报告用）。
+	ScopeNote string
 	Correctness *CorrectnessOutput
 }
 
@@ -320,22 +322,23 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 			// 不可用样本永远排除；预热降级样本默认排除
 			// （codex：标记本身不构成保护，必须真的排除）；
 			// 冷启动首轮只标记不排除（剔了 n=3 只剩 2）。
-			// 先打降级标记，**再**做样本选择。
+			// 用**统一入口**完成「标记 + 选择」。
 			//
-			// 顺序很重要（这里改过一次）：
-			//   · 先标记后选择 ⇒ 选择器能看到降级标记，把降级样本排除
-			//   · 先选择后标记 ⇒ 选择器看到的样本全是「未降级」，
-			//     降级样本被当成正常样本进主统计，标记形同虚设
-			//
-			// codex 的原话是「标记本身不构成保护」—— 而
-			// 标记晚于选择时，连标记都不构成保护。
-			if carried.Warmup != nil && carried.Warmup.Degraded {
-				carried.Samples = experiment.MarkWarmupDegraded(samples, carried.Warmup.Reason)
+			// 不再分两步（先标记再 SelectSamplesForStats）：那样
+			// 「标记必须早于选择」只是一个隐含前置条件，写反了就
+			// 让降级样本进主统计（本阶段真实犯过）。合成一个函数后
+			// 这个顺序由**结构**保证。
+			warmup := &experiment.WarmupState{
+				Degraded: carried.Warmup.Degraded,
+				Reason:   carried.Warmup.Reason,
+				Scope:    warmupScopeOf(carried.Warmup),
 			}
-			samples = carried.Samples
-
-			sel := experiment.SelectSamplesForStats(samples, deps.Sampling.StatsPolicy)
-			carried.Selection = &sel
+			prep := experiment.PrepareSamplesForStats(samples, warmup, deps.Sampling.StatsPolicy)
+			carried.Samples = prep.Samples
+			carried.Selection = &prep.Selection
+			carried.ScopeNote = prep.ScopeNote
+			samples = prep.Samples
+			sel := prep.Selection
 
 			if len(sel.Primary) == 0 && sel.UnusableExcluded == len(samples) {
 				// 全部不可用：要看崩溃/校验失败的原因，不是补采样
@@ -407,6 +410,45 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 				"节点 " + string(code) + " 尚未实现"
 		}
 	}
+}
+
+// warmupScopeOf 把预热的失败信号映射成影响范围。
+//
+// 判定依据是**失败发生在哪个阶段**：
+//
+//	预热第一轮就失败，后续轮次未受影响 ⇒ FIRST_ROUND
+//	  典型：首轮连接建立慢、首轮 JIT 编译超时
+//	预热失败且原因指向「程序不稳定 / 环境抖动」⇒ ALL
+//	  典型：预热时进程崩溃、依赖间歇不可达
+//	其余（无法判断）⇒ UNKNOWN（按 ALL 处理但标明）
+//
+// 保守方向：认不出时按 UNKNOWN（=ALL），因为「把受污染样本
+// 当干净数据」比「少用几个样本」代价大得多。
+func warmupScopeOf(w *WarmupOutput) experiment.WarmupScope {
+	if w == nil || !w.Degraded {
+		return experiment.WarmupScopeAll
+	}
+	reason := strings.ToLower(w.Reason)
+	// 明确指向「整体不稳定」的
+	for _, k := range []string{
+		"crash", "crashed", "panic", "restart", "flapping",
+		"崩溃", "不稳定", "重连", "抖动",
+	} {
+		if strings.Contains(reason, k) {
+			return experiment.WarmupScopeAll
+		}
+	}
+	// 明确指向「只在首轮」的
+	for _, k := range []string{
+		"first round", "first-round", "initial", "cold",
+		"首轮", "第一次", "首次", "冷启动",
+	} {
+		if strings.Contains(reason, k) {
+			return experiment.WarmupScopeFirstRound
+		}
+	}
+	// 认不出 ⇒ 拿不准影响范围
+	return experiment.WarmupScopeUnknown
 }
 
 // configApplyAndRollback 是节点 7 需要的最小能力组合。

@@ -243,3 +243,107 @@ func TestColdStartNotExcludedByDefaultExplicitly(t *testing.T) {
 		t.Fatalf("默认策略下不该有冷启动排除，实际 %d", sel.ColdStartExcluded)
 	}
 }
+
+// ============================================================
+// 6. 统一入口：标记与选择不可分离（codex 评审 B4）
+// ============================================================
+//
+// 「先选择后标记」是本阶段真实发生过的 bug（降级样本被当成正常样本
+// 进了主统计）。修一次不够 —— 只要 API 允许两步分开，下一个人
+// 还会写错。所以提供**不可绕过**的单一入口。
+
+// TestPrepareSamplesMarksAndSelectsTogether 验证单一入口同时完成标记与选择。
+func TestPrepareSamplesMarksAndSelectsTogether(t *testing.T) {
+	samples := []MetricSample{
+		NewMetricSample(1, map[string]float64{"latency": 100}),
+		NewMetricSample(2, map[string]float64{"latency": 90}),
+		NewMetricSample(3, map[string]float64{"latency": 95}),
+	}
+	warmup := &WarmupState{Degraded: true, Reason: "预热抖动", Scope: WarmupScopeAll}
+
+	prep := PrepareSamplesForStats(samples, warmup, nil)
+	if len(prep.Selection.Primary) != 0 {
+		t.Fatalf("降级样本不该进主统计，实际 %d 个（两步分开时最容易犯这个错）", len(prep.Selection.Primary))
+	}
+	for i, s := range prep.Samples {
+		if !s.WarmupDegraded {
+			t.Fatalf("第 %d 个样本未标降级", i+1)
+		}
+	}
+}
+
+// ------------------------------------------------------------
+// 7. 降级的影响范围（codex 评审 B2：粒度过粗）
+// ------------------------------------------------------------
+
+// TestScopeFirstRoundOnlyMarksFirstSample 验证「只影响首轮」时只标首轮。
+//
+// 全量标记会把一次预热失败放大成整个实验作废（Primary=0 ⇒
+// NEEDS_SUPPLEMENT），这与「一律阻断会浪费整次实验」的担忧同源。
+func TestScopeFirstRoundOnlyMarksFirstSample(t *testing.T) {
+	samples := []MetricSample{
+		NewMetricSample(1, map[string]float64{"latency": 100}),
+		NewMetricSample(2, map[string]float64{"latency": 90}),
+		NewMetricSample(3, map[string]float64{"latency": 95}),
+	}
+	warmup := &WarmupState{Degraded: true, Reason: "首轮预热超时", Scope: WarmupScopeFirstRound}
+
+	prep := PrepareSamplesForStats(samples, warmup, nil)
+	if len(prep.Selection.Primary) != 2 {
+		t.Fatalf("只剩 2 个可用（3 减首轮），实际 %d", len(prep.Selection.Primary))
+	}
+	if prep.Samples[0].WarmupDegraded != true {
+		t.Fatal("首轮未标降级")
+	}
+	if prep.Samples[1].WarmupDegraded || prep.Samples[2].WarmupDegraded {
+		t.Fatal("后续轮次被误标降级（一次抖动不该作废整次实验）")
+	}
+}
+
+// TestScopeAllMarksEverySample 验证「影响全部」时全标。
+func TestScopeAllMarksEverySample(t *testing.T) {
+	samples := []MetricSample{
+		NewMetricSample(1, map[string]float64{"latency": 100}),
+		NewMetricSample(2, map[string]float64{"latency": 90}),
+	}
+	warmup := &WarmupState{Degraded: true, Reason: "预热时程序不稳定", Scope: WarmupScopeAll}
+	prep := PrepareSamplesForStats(samples, warmup, nil)
+	for i, s := range prep.Samples {
+		if !s.WarmupDegraded {
+			t.Fatalf("第 %d 个样本未标降级", i+1)
+		}
+	}
+}
+
+// TestScopeUnknownDefaultsToAll 验证「无法判断范围」时按全部处理。
+//
+// 方向选择：不知道影响范围时，宁愿少用样本也不要
+// 把可能受污染的样本当干净数据 —— 但必须**标出 UNKNOWN**，
+// 让报告能说清「这次是因为不知道范围才偏保守」。
+func TestScopeUnknownDefaultsToAll(t *testing.T) {
+	samples := []MetricSample{
+		NewMetricSample(1, map[string]float64{"latency": 100}),
+		NewMetricSample(2, map[string]float64{"latency": 90}),
+	}
+	warmup := &WarmupState{Degraded: true, Reason: "预热状态不明", Scope: WarmupScopeUnknown}
+	prep := PrepareSamplesForStats(samples, warmup, nil)
+	if prep.EffectiveScope != WarmupScopeAll {
+		t.Fatalf("未知范围应按全部处理，实际 %q", prep.EffectiveScope)
+	}
+	if !strings.Contains(prep.ScopeNote, "未知") {
+		t.Fatalf("应说明范围未知: %q", prep.ScopeNote)
+	}
+}
+
+// TestNotDegradedMarksNothing 是对照组：未降级时不标任何样本。
+func TestNotDegradedMarksNothing(t *testing.T) {
+	samples := []MetricSample{
+		NewMetricSample(1, map[string]float64{"latency": 100}),
+		NewMetricSample(2, map[string]float64{"latency": 90}),
+		NewMetricSample(3, map[string]float64{"latency": 95}),
+	}
+	prep := PrepareSamplesForStats(samples, &WarmupState{Degraded: false}, nil)
+	if len(prep.Selection.Primary) != 3 {
+		t.Fatalf("未降级应全部进主统计，实际 %d", len(prep.Selection.Primary))
+	}
+}

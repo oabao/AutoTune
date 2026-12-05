@@ -57,6 +57,34 @@ type CorrectnessInput struct {
 	Samples int
 }
 
+// FingerprintEvidence 说明输出指纹的证据来源。
+//
+// 为什么必须区分来源（codex 评审的核心缺陷）：
+//
+//	真实 Adapter 返回的是 `checksum`（rustadapter.go:567、
+//	cppadapter.go:384）或 `checks`（RunCorrectnessContract），
+//	**不是** `output_hash`。初版只认 output_hash，退化为
+//	hash("SUCCESS"+"") —— 于是「两次都成功但业务输出不同」
+//	永远发现不了。
+//
+//	而退化的指纹比「不检查」更糟：报告显示「五次一致」，
+//	但那句话没有依据。
+type FingerprintEvidence string
+
+const (
+	// FingerprintDeclared 表示 Adapter 自报 output_hash。
+	FingerprintDeclared FingerprintEvidence = "DECLARED"
+	// FingerprintChecksum 表示用 Adapter 的 checksum（Rust/C++ 主路径）。
+	FingerprintChecksum FingerprintEvidence = "CHECKSUM"
+	// FingerprintChecks 表示用契约检查项详情（契约路径）。
+	FingerprintChecks FingerprintEvidence = "CHECKS"
+	// FingerprintNone 表示没有任何业务输出证据。
+	//
+	// 此时**不做稳定性判定**：没有任何东西可比，
+	// 「五次一致」这句话无从成立。
+	FingerprintNone FingerprintEvidence = "NONE"
+)
+
 // CorrectnessOutput 是正确性验证的结果。
 type CorrectnessOutput struct {
 	Status CorrectnessStatus `json:"status"`
@@ -64,7 +92,16 @@ type CorrectnessOutput struct {
 	Runs int `json:"runs"`
 	// Stable 表示多次执行的输出指纹是否一致。
 	Stable bool `json:"stable"`
-	// StableChecked 表示是否真的做了稳定性检查（Samples >= 2）。
+	// InstabilityObserved 表示**已发现**至少两次输出不同。
+	//
+	// 与 StableChecked 分开（codex 评审 A4）：
+	//
+	//	StableChecked=false, InstabilityObserved=true  ⇒ 已知不稳定（必淘汰）
+	//	StableChecked=false, InstabilityObserved=false ⇒ 只是没检查
+	//
+	// 合并成一个字段会丢失「已知不稳定」这个关键信息。
+	InstabilityObserved bool `json:"instability_observed"`
+	// StableChecked 表示是否真的做了完整的稳定性检查（Samples >= 2 且跑完）。
 	//
 	// 单独一个字段而不是从 Samples 推断：报告要能回答
 	// 「这个候选的稳定性被验证过吗」，而「传了 5 次」在
@@ -72,6 +109,8 @@ type CorrectnessOutput struct {
 	StableChecked bool `json:"stable_checked"`
 	// OutputHash 是输出指纹（稳定时是共同值，不稳定时是空）。
 	OutputHash string `json:"output_hash,omitempty"`
+	// FingerprintEvidence 说明指纹来自哪类证据。
+	FingerprintEvidence FingerprintEvidence `json:"fingerprint_evidence"`
 	// CandidateProblem 表示失败是否归罪候选。
 	CandidateProblem bool `json:"candidate_problem"`
 	// Reason 是给人看的说明。
@@ -115,9 +154,10 @@ func ValidateCorrectnessRuns(in CorrectnessInput) CorrectnessOutput {
 		return out
 	}
 
-	// 只有当执行至少 2 次且都成功时才算「做过稳定性检查」
+	// 只有当执行至少 2 次、都成功、**且有可比证据**时才算做过稳定性检查
 	out.StableChecked = in.Samples >= 2
 	var firstHash string
+	var evidence FingerprintEvidence
 
 	for i := 0; i < in.Samples; i++ {
 		out.Runs++
@@ -144,9 +184,19 @@ func ValidateCorrectnessRuns(in CorrectnessInput) CorrectnessOutput {
 			return out
 		}
 
-		h := correctnessOutputHash(res)
+		h, ev := correctnessOutputHash(res)
 		if i == 0 {
 			firstHash = h
+			evidence = ev
+			out.FingerprintEvidence = ev
+			// 无证据 ⇒ 后续轮次无从比较，稳定性「未检查」
+			if ev == FingerprintNone {
+				out.StableChecked = false
+			}
+			continue
+		}
+		if firstHash == "" {
+			// 第 1 次就没有证据：所有轮次都无法比较
 			continue
 		}
 		if h != firstHash {
@@ -154,6 +204,7 @@ func ValidateCorrectnessRuns(in CorrectnessInput) CorrectnessOutput {
 			out.Status = CorrectnessFailed
 			out.CandidateProblem = true
 			out.Stable = false
+			out.InstabilityObserved = true
 			out.Reason = fmt.Sprintf(
 				"同输入第 %d 次执行输出与第 1 次不一致（%s ≠ %s）：存在不确定性，"+
 					"实验结论无法复现", i+1, shortHash(h), shortHash(firstHash))
@@ -162,11 +213,18 @@ func ValidateCorrectnessRuns(in CorrectnessInput) CorrectnessOutput {
 	}
 
 	out.Status = CorrectnessPassed
-	out.Stable = in.Samples >= 2
+	out.Stable = out.StableChecked
 	out.OutputHash = firstHash
+	out.FingerprintEvidence = evidence
 	if !out.StableChecked {
-		// 只跑 1 次时说清楚，避免审计误判「稳定性已验证」
-		out.Reason = "仅执行 1 次，未做同输入稳定性检查"
+		switch {
+		case in.Samples < 2:
+			out.Reason = "仅执行 1 次，未做同输入稳定性检查"
+		case evidence == FingerprintNone:
+			// 必须说清楚：不是「忘了做」，是「Adapter 没给可比证据」
+			out.Reason = "适配器未提供输出证据（output_hash / checksum / checks 均缺失），" +
+				"无法判断同输入是否一致"
+		}
 	}
 	return out
 }
@@ -188,24 +246,90 @@ func correctnessFailReason(res *adapter.Result, run int) string {
 	return fmt.Sprintf("第 %d 次校验不通过：%s", run, msg)
 }
 
-// correctnessOutputHash 计算输出指纹。
+// correctnessOutputHash 计算输出指纹，并说明证据来源。
 //
-// 优先用适配器自报的 output_hash（它知道什么算「同一个结果」）；
-// 没有时退化为「状态 + 错误文本」—— 这与「输出一致」不完全等价，
-// 但比「不检查」好：至少能发现「一次成功一次失败」以外的差异。
+// 四种证据按可信度排序：
 //
-// 刻意不把整个 Data map 序列化进 hash：map 序列化顺序在 Go 里
-// 由 encoding/json 保证（键排序），但嵌套的时间戳/耗时字段
-// 每次都会变 —— 那会让所有程序都被判「不稳定」。
-func correctnessOutputHash(res *adapter.Result) string {
-	if res.Data != nil {
-		if v, ok := res.Data["output_hash"].(string); ok && v != "" {
-			return "declared:" + v
+//	① output_hash  Adapter 自报的「什么算同一个结果」—— 最权威
+//	② checksum     Rust/C++ Adapter 的**实际主路径**（原本被漏掉）
+//	③ checks       契约路径的检查项详情（无 checksum 时的唯一证据）
+//	④ 无证据       返回空 + FingerprintNone，**不做稳定性判定**
+//
+// 关于 ④：初版在此退化为 hash("SUCCESS"+"")，于是所有程序
+// 都被判「五次一致」。那不是「检查较弱」，是**假阳性** ——
+// 报告里写的「五次一致」没有任何依据。
+//
+// 刻意不把整个 Data map 序列化：嵌套的时间戳/耗时字段每次都会变，
+// 那会让所有程序都被判「不稳定」。
+func correctnessOutputHash(res *adapter.Result) (string, FingerprintEvidence) {
+	if res.Data == nil {
+		return "", FingerprintNone
+	}
+	// ① 自报
+	if v, ok := res.Data["output_hash"].(string); ok && strings.TrimSpace(v) != "" {
+		return "declared:" + v, FingerprintDeclared
+	}
+	// ② checksum（Rust/C++ 主路径）
+	if v, ok := res.Data["checksum"].(string); ok && strings.TrimSpace(v) != "" {
+		return "checksum:" + v, FingerprintChecksum
+	}
+	// ③ 契约检查项：只取「能反映业务输出」的字段（name/type/passed/detail）
+	if v, ok := res.Data["checks"]; ok {
+		if h := hashChecks(v); h != "" {
+			return h, FingerprintChecks
 		}
 	}
-	raw := fmt.Sprintf("rsi-correctness-v1|%s|%s", res.Status, strings.TrimSpace(res.Error))
-	sum := sha256.Sum256([]byte(raw))
-	return "derived:" + hex.EncodeToString(sum[:8])
+	return "", FingerprintNone
+}
+
+// hashChecks 对契约检查项做稳定指纹。
+//
+// 只取 name/type/passed/detail 四个字段：
+//
+//	· 全部检查项都取 —— 任何一项的 detail 变化都说明业务输出变了
+//	· 不取耗时类字段（duration_ms 之类）—— 那每次都不同，
+//	  会让所有程序都被判「不稳定」
+//	· 顺序固定（按列表顺序拼接），不做排序 ——
+//	  检查项顺序本身由契约定义，是稳定的事实
+func hashChecks(v any) string {
+	list, ok := v.([]interface{})
+	if !ok || len(list) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("rsi-checks-v1")
+	wrote := false
+	for _, item := range list {
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		// 必须至少有一个可辨识字段，否则这个检查项不构成证据
+		name, _ := m["name"].(string)
+		typ, _ := m["type"].(string)
+		detail, _ := m["detail"].(string)
+		if name == "" && typ == "" && detail == "" {
+			continue
+		}
+		passed := fmt.Sprintf("%v", m["passed"])
+		sb.WriteString("|")
+		sb.WriteString(name + "," + typ + "," + passed + "," + detail)
+		wrote = true
+	}
+	if !wrote {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(sb.String()))
+	return "checks:" + hex.EncodeToString(sum[:8])
+}
+
+// fingerprintEvidenceOf 判断结果里有哪些可用的输出证据（供测试与审计）。
+func fingerprintEvidenceOf(res *adapter.Result) FingerprintEvidence {
+	if res == nil {
+		return FingerprintNone
+	}
+	_, ev := correctnessOutputHash(res)
+	return ev
 }
 
 // shortHash 取指纹前 8 位供人阅读。
