@@ -42,8 +42,9 @@ func TestRejectsMissingBaseline(t *testing.T) {
 	_, err := MaterializeExperimentSnapshot(ExperimentSnapshotInput{
 		ExperimentID:  "e1",
 		WorkspaceRoot: dir,
-		// Baseline 为 nil
-		CandidateFiles: []SnapshotFile{{RelPath: "app.yaml", Content: "workers: 16\n"}},
+		// 声明需要性能基线，但不给
+		RequiresBaseline: true,
+		CandidateFiles:   []SnapshotFile{{RelPath: "app.yaml", Content: "workers: 16\n"}},
 	})
 	if err == nil {
 		t.Fatal("缺基线却允许执行：那份结果对应的环境无从确认")
@@ -61,10 +62,11 @@ func TestRejectsUnconfirmedBaseline(t *testing.T) {
 	dir := t.TempDir()
 	baseline := &BaselineSnapshot{BaselineID: "b1", Confirmed: false}
 	_, err := MaterializeExperimentSnapshot(ExperimentSnapshotInput{
-		ExperimentID:   "e1",
-		WorkspaceRoot:  dir,
-		Baseline:       baseline,
-		CandidateFiles: []SnapshotFile{{RelPath: "app.yaml", Content: "workers: 16\n"}},
+		ExperimentID:     "e1",
+		WorkspaceRoot:    dir,
+		RequiresBaseline: true,
+		Baseline:         baseline,
+		CandidateFiles:   []SnapshotFile{{RelPath: "app.yaml", Content: "workers: 16\n"}},
 	})
 	if err == nil {
 		t.Fatal("未确认的基线被接受")
@@ -465,5 +467,75 @@ func TestSnapshotRejectsSymlinkEscape(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(outside, "pwned.txt")); statErr == nil {
 		t.Fatal("快照目录外真的出现了文件（证据目录被污染）")
+	}
+}
+
+// ============================================================
+// 7. 纯正确性实验不需要性能基线
+// ============================================================
+//
+// codex 评审指出的真实接口缺口：初版对所有实验强制要求 Confirmed 基线，
+// 会阻断三类合法场景：
+//
+//	① 只验证正确性、不比较性能的实验
+//	② 没有性能目标的程序（如一次性数据转换任务）
+//	③ 候选可执行性验证 / 独立回归测试
+//
+// 修法：把「是否需要基线」显式放进输入，而不是由控制面猜。
+
+// TestCorrectnessOnlyExperimentNeedsNoBaseline 验证纯正确性实验可以无基线。
+func TestCorrectnessOnlyExperimentNeedsNoBaseline(t *testing.T) {
+	dir := t.TempDir()
+	out, err := MaterializeExperimentSnapshot(ExperimentSnapshotInput{
+		ExperimentID:  "e1",
+		WorkspaceRoot: dir,
+		// RequiresBaseline 默认 false ⇒ 纯正确性实验
+		CandidateFiles: []SnapshotFile{{RelPath: "app.yaml", Content: "x: 1\n"}},
+	})
+	if err != nil {
+		t.Fatalf("纯正确性实验被基线要求阻断: %v", err)
+	}
+	if out.SnapshotHash == "" {
+		t.Fatal("无基线时快照 hash 为空")
+	}
+}
+
+// TestPerformanceExperimentStillRequiresBaseline 是对照组：
+// 声明需要基线却不给，必须阻断。
+//
+// 没有它，一个「永远不要求基线」的实现也能让上面那条通过 ——
+// 而性能实验没有基线时，产出的数字无从比较。
+func TestPerformanceExperimentStillRequiresBaseline(t *testing.T) {
+	dir := t.TempDir()
+	_, err := MaterializeExperimentSnapshot(ExperimentSnapshotInput{
+		ExperimentID:     "e1",
+		WorkspaceRoot:    dir,
+		RequiresBaseline: true,
+		CandidateFiles:   []SnapshotFile{{RelPath: "app.yaml", Content: "x: 1\n"}},
+	})
+	if err == nil {
+		t.Fatal("声明需要基线却不给，未被阻断（性能数字将无从比较）")
+	}
+	if !strings.Contains(err.Error(), codeBaselineMissing) {
+		t.Fatalf("错误码应为 %s: %v", codeBaselineMissing, err)
+	}
+}
+
+// TestCorrectnessOnlyRejectsUntraceableBaseline 验证即使不需要基线，
+// 若提供了基线就必须能追溯。
+//
+// 一份没有 ID 的基线在报告里无法被引用 —— 读者看到「有基线」
+// 却查不到是哪一个，等于没有。
+func TestCorrectnessOnlyRejectsUntraceableBaseline(t *testing.T) {
+	dir := t.TempDir()
+	_, err := MaterializeExperimentSnapshot(ExperimentSnapshotInput{
+		ExperimentID:  "e1",
+		WorkspaceRoot: dir,
+		// 提供了基线但缺 ID
+		Baseline:       &BaselineSnapshot{Confirmed: true},
+		CandidateFiles: []SnapshotFile{{RelPath: "app.yaml", Content: "x: 1\n"}},
+	})
+	if err == nil {
+		t.Fatal("无 ID 的基线被接受（报告里无法引用）")
 	}
 }

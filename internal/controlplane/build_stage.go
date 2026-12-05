@@ -127,8 +127,36 @@ func ExecuteBuild(ctx context.Context, req BuildRequest, b Builder) (BuildOutput
 		out.SkipReason = "构建模式 NONE：变更仅涉及运行时数据，无需构建"
 		return out, nil
 	case adapter.BuildModeArtifact:
+		// ARTIFACT 不现场编译，但**必须登记实际使用的制品**。
+		//
+		// codex 评审：只返回 Skipped=true 时，后续部署节点无法区分
+		// 「有合法制品」与「仅跳过构建」—— 前者可部署，后者无物可部署。
 		out.Skipped = true
 		out.SkipReason = "构建模式 ARTIFACT：使用预构建制品，不做现场编译"
+		artifacts, hash, err := registerArtifacts(req.OutputDir, nil)
+		if err != nil {
+			return out, &BuildError{
+				Failure: DispatchFailure{
+					Status: experiment.ExperimentInfrastructureInvalid,
+					Reason: "制品清单登记失败：" + err.Error(),
+				},
+				Err: err,
+			}
+		}
+		if len(artifacts) == 0 {
+			// 声明用制品却没有任何制品 ⇒ 后续无从部署。
+			// 判基础设施故障（不是候选问题）：制品来源是平台侧配置。
+			err := fmt.Errorf("ARTIFACT 模式但制品目录 %s 为空，无可部署制品", req.OutputDir)
+			return out, &BuildError{
+				Failure: DispatchFailure{
+					Status: experiment.ExperimentInfrastructureInvalid,
+					Reason: err.Error(),
+				},
+				Err: err,
+			}
+		}
+		out.Artifacts = artifacts
+		out.BuildHash = hash
 		return out, nil
 	}
 

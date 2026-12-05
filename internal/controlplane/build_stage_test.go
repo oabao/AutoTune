@@ -217,6 +217,13 @@ func TestBuildModeArtifactSkipsBuild(t *testing.T) {
 	}
 	req := buildRequest(dir)
 	req.BuildMode = adapter.BuildModeArtifact
+	// ARTIFACT 模式下制品必须提前存在（预构建产物）
+	if err := os.MkdirAll(req.OutputDir, 0o755); err != nil {
+		t.Fatalf("mkdir out: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(req.OutputDir, "app.bin"), []byte("prebuilt"), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
 
 	fb := newFakeBuilder()
 	out, err := ExecuteBuild(context.Background(), req, fb)
@@ -432,5 +439,65 @@ func TestBuildRejectsEscapingArtifact(t *testing.T) {
 	_, err := ExecuteBuild(context.Background(), buildRequest(dir), fb)
 	if err == nil {
 		t.Fatal("产物路径逃出输出目录却未报错")
+	}
+}
+
+// ============================================================
+// 7. ARTIFACT 模式必须登记实际制品（codex 评审缺口）
+// ============================================================
+//
+// 初版 `ARTIFACT` 只返回 `Skipped=true`，不登记制品。
+// 后续部署节点无法区分「有合法制品」与「仅跳过构建」——
+// 前者可部署，后者无物可部署，而两者在日志里长得一样。
+
+// TestArtifactModeRegistersArtifacts 验证 ARTIFACT 模式登记流水线上的制品。
+func TestArtifactModeRegistersArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "snapshot"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	req := buildRequest(dir)
+	req.BuildMode = adapter.BuildModeArtifact
+	// 预置制品
+	if err := os.MkdirAll(req.OutputDir, 0o755); err != nil {
+		t.Fatalf("mkdir out: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(req.OutputDir, "app.tar.gz"),
+		[]byte("prebuilt"), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	fb := newFakeBuilder()
+	out, err := ExecuteBuild(context.Background(), req, fb)
+	if err != nil {
+		t.Fatalf("ExecuteBuild: %v", err)
+	}
+	if !out.Skipped {
+		t.Fatal("ARTIFACT 模式应标 Skipped（不现场编译）")
+	}
+	if len(out.Artifacts) != 1 {
+		t.Fatalf("ARTIFACT 模式未登记制品（部署节点无法区分「有制品」与「仅跳过」）: %d", len(out.Artifacts))
+	}
+	if out.BuildHash == "" {
+		t.Fatal("ARTIFACT 模式缺 BuildHash")
+	}
+}
+
+// TestArtifactModeWithEmptyOutputFails 验证声明用制品但目录为空时失败。
+//
+// 静默通过的话，部署节点拿不到任何制品，而错误会出现在
+// 「启动失败」—— 根因被推到了下一个阶段。
+func TestArtifactModeWithEmptyOutputFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "snapshot"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	req := buildRequest(dir)
+	req.BuildMode = adapter.BuildModeArtifact
+
+	fb := newFakeBuilder()
+	_, err := ExecuteBuild(context.Background(), req, fb)
+	if err == nil {
+		t.Fatal("ARTIFACT 模式但无制品，未报错（根因会被推到部署阶段）")
 	}
 }
