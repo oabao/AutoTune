@@ -313,3 +313,153 @@ func TestEndToEndRequestToProjectedState(t *testing.T) {
 		t.Fatalf("失败原因 = %q，期望 ROLLBACK_FAILED（③ 靠它区分失败类型）", got.FailureReason)
 	}
 }
+
+// ---------- N23 / N24：装配入口与结果回灌 ----------
+
+// recordingSpecSource 记录被填充的 spec，模拟生产补全器。
+type recordingSpecSource struct {
+	last worker.JobSpec
+}
+
+func (r *recordingSpecSource) BuildJobSpec(req ExperimentRequest) (worker.JobSpec, error) {
+	// 生产补全器会把平台配置（程序/适配器/负载/沙箱）填进来
+	spec := worker.JobSpec{
+		ExperimentID:  req.ExperimentID,
+		CandidateID:   req.CandidateID,
+		ProgramID:     "go-demo",
+		AdapterID:     "go-adapter",
+		Rounds:        3,
+		Configuration: map[string]interface{}{"workers": 4},
+		Source:        worker.SourceRef{WorkDir: req.WorkspaceRoot, Command: req.WorkspaceRoot + "/bin/go-demo"},
+	}
+	r.last = spec
+	return spec, nil
+}
+
+// TestConnectProductionReturnsUsableDispatcher 是 N24 的核心。
+//
+// codex 评审指出：`JobSpecSource` 只有接口（唯一实现是测试夹具），
+// `SetStatusAdvancer` 也没有生产调用 —— 也就是说我做了机制
+// 但没有**装配入口**。这是本轮第三次犯同一个错误
+// （F9 有函数没人调、#107 有字段漏写、这里是接口没人实现）。
+//
+// ConnectProduction 就是那个装配入口：调用方只需给它一个补全器
+// 和一个 worker dispatcher，就能拿到可用的 ExperimentDispatcher。
+func TestConnectProductionReturnsUsableDispatcher(t *testing.T) {
+	src := &recordingSpecSource{}
+	be := &fakeBackend{result: &benchmark.BenchmarkResult{Status: benchmark.StatusCompleted}}
+
+	d := ConnectProduction(be, src)
+	if d == nil {
+		t.Fatal("ConnectProduction 返回 nil")
+	}
+
+	if _, err := d.Dispatch(context.Background(), ExperimentRequest{
+		ExperimentID: "e1", CandidateID: "c1",
+		CandidateHash: "h", ContractHash: "k", EnvFingerprint: "env", DatasetVersion: "d",
+		WorkspaceRoot: "/ws/c1",
+	}); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if src.last.ProgramID != "go-demo" {
+		t.Fatalf("装配后的补全器未被调用: %+v", src.last)
+	}
+}
+
+// TestDispatchFeedsBackFactsAutomatically 是 N23：结果回灌必须自动。
+//
+// codex 指出：#109 丢弃了 DispatchAndWait 返回的 BenchmarkResult，
+// 需要外部调 RecordFacts 才有 Stage/Facts，而生产上没人调。
+//
+// 正确做法：Dispatch 内部把结果翻译成事实并记录，
+// 不依赖外部记得调。
+func TestDispatchFeedsBackFactsAutomatically(t *testing.T) {
+	src := &recordingSpecSource{}
+	be := &fakeBackend{result: &benchmark.BenchmarkResult{
+		Status:  benchmark.StatusCompleted,
+		Metrics: map[string]*benchmark.MetricStats{"latency": {Mean: 12}},
+	}}
+	d := ConnectProduction(be, src)
+
+	if _, err := d.Dispatch(context.Background(), ExperimentRequest{
+		ExperimentID: "e1", CandidateID: "c1",
+		CandidateHash: "h", ContractHash: "k", EnvFingerprint: "env", DatasetVersion: "d",
+	}); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+
+	got, err := d.GetResult(context.Background(), "e1")
+	if err != nil {
+		t.Fatalf("GetResult: %v", err)
+	}
+	// 有指标 ⇒ HasMetrics 必须为 true（不靠外部调 RecordFacts）
+	if !got.Facts.HasMetrics {
+		t.Fatalf("执行有指标但 Facts.HasMetrics=false：结果没被自动回灌: %+v", got.Facts)
+	}
+	if got.Stage != experiment.ExperimentCompleted {
+		t.Fatalf("Stage = %q，期望 COMPLETED", got.Stage)
+	}
+}
+
+// TestConnectProductionWiresStatusAdvancer 补齐 N24 的另一半。
+//
+// codex 指出 `SetStatusAdvancer` 无生产调用。装配入口必须
+// 把它一起装上 —— 否则 `StatusAdvancer` 又是一个「只有测试在用」的机制。
+//
+// 断言方式：装配后取一个 AttemptContext，走 BeginAttempt 拿到的
+// 上下文必须自带推进器（而非 nil）。
+func TestConnectProductionWiresStatusAdvancer(t *testing.T) {
+	src := &recordingSpecSource{}
+	d := ConnectProduction(&fakeBackend{}, src)
+
+	ctx, err := d.BeginAttempt("e1", "c1", "C1", 0)
+	if err != nil {
+		t.Fatalf("BeginAttempt: %v", err)
+	}
+	if ctx.StatusAdvancer() == nil {
+		t.Fatal("装配后的 Attempt 没有状态推进器：SetStatusAdvancer 仍无生产调用")
+	}
+	// 且推进器从 CREATED 开始
+	if ctx.StatusAdvancer().Current() != experiment.ExperimentCreated {
+		t.Fatalf("初始状态 = %s，期望 CREATED", ctx.StatusAdvancer().Current())
+	}
+}
+
+// TestDispatchFeedsBackCorrectnessFailure 锁定 T2 缺口。
+//
+// 只测「正确性通过」时，把 `correctnessPassed = bench.Correctness.Passed`
+// 改成恒 `true` 也照样通过 —— 因为那条测试里 Pas走的是 true 分支。
+//
+// 必须测「执行成功但正确性未通过」：这是最危险的一种结果 ——
+// 指标有、实验跑完了，但程序行为已被候选改变，那份性能数字
+// 根本不该被采信。若正确性事实被写成恒 true，这种结果会被判 SUCCEEDED。
+func TestDispatchFeedsBackCorrectnessFailure(t *testing.T) {
+	src := &recordingSpecSource{}
+	be := &fakeBackend{result: &benchmark.BenchmarkResult{
+		Status:  benchmark.StatusCompleted,
+		Metrics: map[string]*benchmark.MetricStats{"latency": {Mean: 12}},
+		// 关键：指标存在，但正确性未通过
+		Correctness: benchmark.CorrectnessResult{Passed: false, Reason: "输出指纹不一致"},
+	}}
+	d := ConnectProduction(be, src)
+
+	if _, err := d.Dispatch(context.Background(), ExperimentRequest{
+		ExperimentID: "e1", CandidateID: "c1",
+		CandidateHash: "h", ContractHash: "k", EnvFingerprint: "env", DatasetVersion: "d",
+	}); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+
+	got, _ := d.GetResult(context.Background(), "e1")
+	if got.Facts.HasMetrics != true {
+		t.Fatal("有指标时 HasMetrics 应为 true")
+	}
+	if got.Facts.CorrectnessPassed {
+		t.Fatal("执行结果 Correctness.Passed=false，却被记成 true：行为已变的候选会被判 SUCCEEDED")
+	}
+	// 经投影必须判 FAILED + CORRECTNESS_FAILED
+	state, reason := ProjectWithFacts(got.Stage, got.Facts)
+	if state != DispatchFailed || reason != "CORRECTNESS_FAILED" {
+		t.Fatalf("投影 = %s/%q，期望 FAILED/CORRECTNESS_FAILED", state, reason)
+	}
+}
