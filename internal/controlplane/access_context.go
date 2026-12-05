@@ -235,6 +235,15 @@ type AccessContext struct {
 	//
 	// 非 nil 即表示契约已冻结，此后上下文不可修改。
 	FrozenContract *FrozenContract `json:"frozen_contract,omitempty"`
+
+	// Baseline 是节点 23 采集并确认的基线快照。
+	Baseline *BaselineSnapshot `json:"baseline,omitempty"`
+
+	// EvolutionEntry 是节点 24 产出的、交给 ①-B 的交接物。
+	//
+	// ①-B 只消费它，不直接读可变的 Discovery/Validation：
+	// 否则未来某处改了上下文，已进入进化的任务会读到不同前提。
+	EvolutionEntry *EvolutionEntry `json:"evolution_entry,omitempty"`
 }
 
 // AccessNodeInput 是传给执行器的入参。

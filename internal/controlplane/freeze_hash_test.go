@@ -375,6 +375,30 @@ func setDatasetVersion(t *testing.T, r *accessRun) {
 	}
 	r.ctx.Dependencies.Hash = ComputeDependencyHash(
 		r.ctx.Dependencies.Dependencies, r.ctx.Dependencies.AllowNone)
+
+	// 让节点 16 验证过的参数出现在发现结果里。
+	//
+	// ValidatedParameters 的语义是「被发现过 且 被验证为 VALIDATED」，
+	// 两边必须同名。测试链路里节点 16 用的是参数名 "p"，
+	// 而发现结果默认没有它 —— 不补齐的话搜索空间永远是空的，
+	// 节点 24 的交接物就没有可优化维度。
+	if r.ctx.Discovery != nil && r.ctx.Validation != nil {
+		for name := range r.ctx.Validation.ParameterResults {
+			found := false
+			for _, dp := range r.ctx.Discovery.Parameters.Params {
+				if dp.Name == name {
+					found = true
+					break
+				}
+			}
+			if !found {
+				r.ctx.Discovery.Parameters.Params = append(
+					r.ctx.Discovery.Parameters.Params,
+					ParameterFact{Name: name, Type: "int", State: ParameterObserved},
+				)
+			}
+		}
+	}
 }
 
 // contractHashesOf 取上下文里的契约 hash。
