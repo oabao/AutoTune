@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 )
@@ -117,7 +118,20 @@ type BudgetPool struct {
 
 	// active 是活跃预占，释放时按 ID 查回。
 	active map[string]*budgetReservation
+
+	// frozen 表示池被冻结（任务暂停）。
+	//
+	// 冻结不释放已有预占，只禁止新增 —— 这两个动作不能混：
+	//   释放 = 钱回到池子，别的组可以拿走
+	//   冻结 = 钱还在，但不许再花
+	//
+	// 暂停后要恢复。若把预占释放掉，恢复时额度可能已被别的组拿走，
+	// 直接「预算不足」失败 —— 暂停就变成了取消。
+	frozen bool
 }
+
+// ErrBudgetPoolFrozen 表示预算池被冻结，拒绝新增预占。
+var ErrBudgetPoolFrozen = errors.New("预算池已冻结（任务暂停中），禁止新增预占")
 
 // NewBudgetPool 创建预算池。
 func NewBudgetPool(id, name string, limit BudgetVector) *BudgetPool {
@@ -200,6 +214,9 @@ func (p *BudgetPool) AllocateChild(id string, amount BudgetVector) (*BudgetPool,
 	if amount.IsNegative() {
 		return nil, fmt.Errorf("子池额度不能为负：%+v", amount)
 	}
+	if p.IsFrozen() {
+		return nil, ErrBudgetPoolFrozen
+	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -239,6 +256,9 @@ func (p *BudgetPool) AllocateChild(id string, amount BudgetVector) (*BudgetPool,
 func (p *BudgetPool) Reserve(amount BudgetVector) (*BudgetReservation, error) {
 	if amount.IsNegative() {
 		return nil, fmt.Errorf("预占额度不能为负：%+v", amount)
+	}
+	if p.IsFrozen() {
+		return nil, ErrBudgetPoolFrozen
 	}
 
 	p.mu.Lock()
@@ -356,4 +376,54 @@ func (p *BudgetPool) ReleaseAll() {
 	for _, c := range children {
 		c.ReleaseAll()
 	}
+}
+
+// Freeze 冻结预算池：保留已有预占，禁止新增。
+//
+// 用于任务暂停。为什么不释放预占：
+//
+//	释放后额度回到池子，其他组会把它拿走；
+//	恢复时按原计划继续跑，却发现额度不足 ——
+//	暂停变成了取消，只是延迟到恢复时才报错。
+//
+// 冻结期间真正要防的是「预算在无人监督时被花掉」，
+// 所以只禁止新增，不动已有账目。
+func (p *BudgetPool) Freeze() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.frozen {
+		return nil // 幂等
+	}
+	p.frozen = true
+	// 子池同步冻结：只冻结父池的话，子池仍可预占，
+	// 而子池的预占会记账到父池 —— 冻结形同虚设。
+	for _, c := range p.children {
+		if err := c.Freeze(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Unfreeze 解冻预算池。
+func (p *BudgetPool) Unfreeze() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.frozen {
+		return nil // 幂等
+	}
+	p.frozen = false
+	for _, c := range p.children {
+		if err := c.Unfreeze(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// IsFrozen 返回是否被冻结。
+func (p *BudgetPool) IsFrozen() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.frozen
 }

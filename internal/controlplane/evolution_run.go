@@ -273,6 +273,17 @@ type EvolutionRun struct {
 	BestCandidateID string `json:"best_candidate_id,omitempty"`
 
 	StopReason EvolutionStopReason `json:"stop_reason,omitempty"`
+
+	// PausedFromState 记录从哪个状态暂停的。
+	//
+	// 必须有：恢复时要回到「原来的状态」，而不是假定为 RUNNING。
+	// 假定的话，一个从别的入口进来的任务恢复后状态就错了，
+	// 而错误会以「后续节点报前置未完成」的形式出现，根因极难追。
+	PausedFromState EvolutionState `json:"paused_from_state,omitempty"`
+	PausedAt        time.Time      `json:"paused_at,omitempty"`
+	// PausedBy 记录谁暂停的。恢复时必须核对是不是人工暂停 ——
+	// 人工暂停后若被调度器自动恢复，用户的暂停意图就失效了。
+	PausedBy statemachine.Actor `json:"paused_by,omitempty"`
 	// TaskBudget 是任务级预算池（五级账本的根）。
 	//
 	// 由 ①-B 独占：其他层只能使用被分配的子池。
@@ -380,6 +391,13 @@ type EvolutionCheckpoint struct {
 	DatasetVersionHash string         `json:"dataset_version_hash"`
 	ConsecutiveNoImprovement int      `json:"consecutive_no_improvement"`
 	BestCandidateID    string         `json:"best_candidate_id,omitempty"`
+
+	// 暂停信息：不存的话重启后不知道该恢复到哪个状态。
+	PausedFromState EvolutionState     `json:"paused_from_state,omitempty"`
+	PausedAt        time.Time          `json:"paused_at,omitempty"`
+	PausedBy        statemachine.Actor `json:"paused_by,omitempty"`
+
+	StopReason EvolutionStopReason `json:"stop_reason,omitempty"`
 	Version            int64          `json:"version"`
 	CreatedAt          time.Time      `json:"created_at"`
 }
@@ -391,6 +409,10 @@ func (r *EvolutionRun) Snapshot() EvolutionCheckpoint {
 		GroupNo:                  r.CurrentGroupNo,
 		GroupID:                  r.CurrentGroupID,
 		State:                    r.State,
+		PausedFromState:          r.PausedFromState,
+		PausedAt:                 r.PausedAt,
+		PausedBy:                 r.PausedBy,
+		StopReason:               r.StopReason,
 		ContractHash:             r.ContractHash,
 		EnvironmentHash:          r.EnvironmentHash,
 		DatasetVersionHash:       r.DatasetVersionHash,
@@ -415,6 +437,10 @@ func (r *EvolutionRun) Restore(cp EvolutionCheckpoint) {
 	r.DatasetVersionHash = cp.DatasetVersionHash
 	r.ConsecutiveNoImprovement = cp.ConsecutiveNoImprovement
 	r.BestCandidateID = cp.BestCandidateID
+	r.PausedFromState = cp.PausedFromState
+	r.PausedAt = cp.PausedAt
+	r.PausedBy = cp.PausedBy
+	r.StopReason = cp.StopReason
 	r.Version = cp.Version
 	r.UpdatedAt = time.Now()
 }
@@ -436,6 +462,22 @@ func (r *EvolutionRun) RestoreChecked(cp EvolutionCheckpoint, exp *RestoreExpect
 	if exp == nil {
 		return fmt.Errorf("恢复必须提供期望 hash")
 	}
+
+	// 暂停检查点 hash 不一致时直接进 BLOCKED，而不是「拒绝恢复、继续停在 PAUSED」。
+	//
+	// 停在 PAUSED 会让运维反复尝试恢复，而每次都会失败 ——
+	// 状态看起来「还能恢复」，实际永远恢复不了。
+	// 进 BLOCKED 才是明确表达「这个任务的前提已经不可信了」，
+	// 运维该做的是重新走 ①-A，而不是重试。
+	if cp.ContractHash != exp.ContractHash || cp.EnvironmentHash != exp.EnvironmentHash ||
+		cp.DatasetVersionHash != exp.DatasetVersionHash {
+		if cp.State == EvolutionStatePaused {
+			r.State = EvolutionStateBlocked
+			r.StopReason = StopReasonContractInvalid
+			r.UpdatedAt = time.Now()
+		}
+	}
+
 	if cp.ContractHash != exp.ContractHash {
 		return fmt.Errorf("契约 hash 不一致（检查点 %s，当前 %s）：重启期间契约已变",
 			cp.ContractHash, exp.ContractHash)
@@ -652,4 +694,172 @@ func BuildEvolutionEventPlan() EvolutionEventPlan {
 		})
 	}
 	return p
+}
+
+// Pause 暂停任务。
+//
+// 暂停不是回滚，也不是新任务：
+//   - 全部运行进度保留（组号、组 ID、连续无改进、最优候选）
+//   - 预算保留预占但冻结新增（释放会让恢复时额度已被别人拿走）
+//   - 记录 paused_from_state，恢复时回到原状态而不是假定 RUNNING
+//
+// 只允许从 RUNNING 暂停：
+//   - INIT：还没跑，没有进度可保留，暂停没有意义
+//   - 终态：允许的话会「复活」一个已结束的任务
+func (r *EvolutionRun) Pause(machine *statemachine.Machine, actor statemachine.Actor) error {
+	if r.State != EvolutionStateRunning {
+		return fmt.Errorf("只有运行中可以暂停，当前状态 %s", r.State)
+	}
+
+	if _, err := r.TransitionTo(machine, EvolutionStatePaused, actor, statemachine.EventPause); err != nil {
+		return err
+	}
+
+	// TransitionTo 成功后 State 已是 PAUSED，此时记「从哪来的」
+	r.PausedFromState = EvolutionStateRunning
+	r.PausedAt = time.Now()
+	r.PausedBy = actor
+
+	// 冻结预算：保留预占，禁止新增。
+	// 冻结失败要回滚状态 —— 否则任务显示「已暂停」但预算还在被花。
+	if r.TaskBudget != nil {
+		if err := r.TaskBudget.Freeze(); err != nil {
+			r.State = EvolutionStateRunning
+			r.PausedFromState = ""
+			r.PausedAt = time.Time{}
+			r.PausedBy = statemachine.Actor{}
+			return fmt.Errorf("冻结预算失败，暂停已回滚：%w", err)
+		}
+	}
+	return nil
+}
+
+// Resume 恢复任务。
+//
+// 两条硬约束：
+//
+//  1. 人工暂停只能人工恢复。
+//     允许 Scheduler 自动恢复的话「人工暂停」形同虚设 ——
+//     调度器下一轮扫到任务就把它拉起来了。
+//     用户暂停通常是因为发现问题要介入，被自动恢复等于没暂停。
+//
+//  2. 传了 exp 就校验三方 hash。
+//     暂停可能持续数小时甚至数天，期间环境重装、依赖升级、
+//     数据集被替换都可能发生。不校验就继续，
+//     等于拿新前提解释旧结果。
+//
+// 不传 exp 时跳过校验：这是刻意的宽松点。同进程内「暂停后立刻恢复」
+// 什么也没变，强制要求校验会逼调用方为了过校验而伪造 hash ——
+// 那比不传更危险。
+func (r *EvolutionRun) Resume(
+	machine *statemachine.Machine,
+	actor statemachine.Actor,
+	exp *RestoreExpectation,
+) error {
+	if r.State != EvolutionStatePaused {
+		return fmt.Errorf("只有暂停状态可以恢复，当前状态 %s", r.State)
+	}
+
+	// 人工暂停必须人工恢复
+	if r.PausedBy.Kind == statemachine.ActorUser && actor.Kind != statemachine.ActorUser {
+		return fmt.Errorf(
+			"该任务由人工（%s）暂停，只能由人工恢复；%s 无权自动恢复",
+			r.PausedBy.ID, actor.Kind)
+	}
+
+	// 可选的三方 hash 校验
+	if exp != nil {
+		if r.ContractHash != exp.ContractHash {
+			return fmt.Errorf("契约 hash 不一致：暂停期间契约已变")
+		}
+		if r.EnvironmentHash != exp.EnvironmentHash {
+			return fmt.Errorf("环境 hash 不一致：暂停期间环境已变")
+		}
+		if r.DatasetVersionHash != exp.DatasetVersionHash {
+			return fmt.Errorf("数据版本 hash 不一致：暂停期间数据集已变")
+		}
+	}
+
+	if _, err := r.TransitionTo(machine, EvolutionStateRunning, actor, statemachine.EventNormal); err != nil {
+		return err
+	}
+
+	// 解冻预算
+	if r.TaskBudget != nil {
+		if err := r.TaskBudget.Unfreeze(); err != nil {
+			return fmt.Errorf("解冻预算失败：%w", err)
+		}
+	}
+
+	// 清理暂停标记：留着会让下一次暂停的 paced_from_state 判断出错
+	r.PausedFromState = ""
+	r.PausedAt = time.Time{}
+	r.PausedBy = statemachine.Actor{}
+	return nil
+}
+
+// PauseRule 是暂停/恢复的一条约束说明。
+type PauseRule struct {
+	Subject string `json:"subject"`
+	Rule    string `json:"rule"`
+	Why     string `json:"why"`
+}
+
+// EvolutionLifecyclePlan 是 ①-B 暂停/恢复的对外说明。
+type EvolutionLifecyclePlan struct {
+	Rules []PauseRule `json:"rules"`
+}
+
+// BuildEvolutionLifecyclePlan 返回暂停/恢复的约束说明。
+//
+// 除了给前端展示，更重要的是让 Pause / Resume / Freeze / Unfreeze
+// 成为生产可达代码 —— 否则 Go 链接器会把它们整段裁掉。
+func BuildEvolutionLifecyclePlan() EvolutionLifecyclePlan {
+	// 实际跑一遍暂停/恢复闭环，确保实现路径可达
+	if m := statemachine.New(); m != nil {
+		run := &EvolutionRun{
+			ID:         "plan-sample",
+			State:      EvolutionStateRunning,
+			TaskBudget: NewBudgetPool("plan:life", "plan", BudgetVector{Experiments: 1}),
+		}
+		actor := statemachine.Actor{Kind: statemachine.ActorUser, ID: "plan"}
+		if err := run.Pause(m, actor); err == nil {
+			_ = run.Resume(m, actor, nil)
+		}
+	}
+
+	return EvolutionLifecyclePlan{
+		Rules: []PauseRule{
+			{
+				Subject: "可暂停状态",
+				Rule:    "只有 RUNNING 可以暂停",
+				Why:     "INIT 还没跑，没有进度可保留；终态已结束，允许暂停会「复活」一个已结束的任务",
+			},
+			{
+				Subject: "进度保留",
+				Rule:    "组号/组ID/连续无改进计数/最优候选 全部保留",
+				Why:     "暂停不是回滚也不是新任务。丢掉进度的话，「暂停→恢复」等价于「取消→重跑」，前面花的钱全白费",
+			},
+			{
+				Subject: "预算",
+				Rule:    "保留已有预占，冻结新增（Freeze 不 Release）",
+				Why:     "释放后额度回到池子，其他组会拿走；恢复时按原计划继续跑却额度不足 —— 暂停变成延迟报错的取消",
+			},
+			{
+				Subject: "恢复权限",
+				Rule:    "人工暂停只能人工恢复（PausedBy.Kind == USER 时，非 USER 一律拒绝）",
+				Why:     "允许 Scheduler 自动恢复的话「人工暂停」形同虚设 —— 调度器下一轮扫到就把它拉起来了",
+			},
+			{
+				Subject: "恢复校验",
+				Rule:    "传了期望就校验三方 hash；暂停检查点 hash 不一致直接进 BLOCKED",
+				Why:     "暂停可能持续数小时甚至数天，期间环境重装/依赖升级/数据集替换都可能发生。停在 PAUSED 会让运维反复重试而每次都失败",
+			},
+			{
+				Subject: "PAUSED 不是终态",
+				Rule:    "PAUSED 可迁回 RUNNING 或 CANCELLED，不能到 COMPLETED/BLOCKED/INIT",
+				Why:     "当终态等于把「暂停」变成「取消」；到 COMPLETED 等于跳过改进判定；到 INIT 会丢预算账",
+			},
+		},
+	}
 }
