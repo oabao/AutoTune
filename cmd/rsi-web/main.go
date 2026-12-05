@@ -641,6 +641,41 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildCandidateIdentityPlan())
 	})
 
+	// ③-2 物化规则：只写 source/、三道路径检查、只撤销本次改动的回滚（只读）。
+	public.GET("/candidate/materialization-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildCandidateMaterializationPlan())
+	})
+
+	// ③-3 预筛四态与参数/依赖规则（只读）。
+	public.GET("/candidate/prefilter-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildCandidatePrefilterPlan())
+	})
+
+	// ③-4 候选层与实验层两层去重、四元组缓存规则（只读）。
+	public.GET("/candidate/dedup-cache-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildCandidateDedupCachePlan())
+	})
+
+	// ③-5 五级预算与「重试只消耗 Retries」规则（只读）。
+	public.GET("/candidate/budget-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildCandidateBudgetPlan())
+	})
+
+	// ③-6 执行面端口：三个操作、六个执行态、不含任何评价结论（只读）。
+	public.GET("/candidate/dispatcher-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildCandidateDispatcherPlan())
+	})
+
+	// ③-7 双收益、评价顺序与 Pareto 资格规则（只读）。
+	public.GET("/candidate/evaluation-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildCandidateEvaluationPlan())
+	})
+
+	// ③-8 不可变持久化与回传 ② 的六类状态（只读）。
+	public.GET("/candidate/persistence-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildCandidatePersistencePlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
