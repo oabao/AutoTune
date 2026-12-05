@@ -158,13 +158,19 @@ type accessRun struct {
 	states map[AccessNodeID]NodeStatus
 	// order 是节点顺序（用于 CanProceed 判断前序）
 	order map[AccessNodeID]int
+	// executors 已注册的节点执行器。未注册的节点返回 NOT_IMPLEMENTED。
+	//
+	// 用注册表而非在 Step 里写 switch：24 个节点会让那个函数变成
+	// 500 行不可维护的巨型分支，且每加一个节点都要改 Step 本身。
+	executors map[AccessNodeID]NodeExecutor
 }
 
 // newAccessRun 创建一次运行，所有节点初始 PENDING。
 func newAccessRun() *accessRun {
 	r := &accessRun{
-		states: make(map[AccessNodeID]NodeStatus, len(accessPlan)),
-		order:  make(map[AccessNodeID]int, len(accessPlan)),
+		states:    make(map[AccessNodeID]NodeStatus, len(accessPlan)),
+		order:     make(map[AccessNodeID]int, len(accessPlan)),
+		executors: make(map[AccessNodeID]NodeExecutor),
 	}
 	for i, n := range accessPlan {
 		r.states[n.ID] = NodeStatusPending
@@ -195,11 +201,34 @@ func (r *accessRun) Step(id AccessNodeID, input interface{}) (NodeStatus, error)
 		return NodeStatusBlocked, fmt.Errorf("前序节点被阻断，%s 不可执行", id)
 	}
 
-	// 骨架阶段：全部未实现。
+	// 查执行器。未注册 = 该节点逻辑尚未实现。
+	//
 	// 这里刻意不返回 DONE —— 假装成功会让流程看起来可用，
 	// 直到真接程序时才发现没有任何真实副作用。
-	r.states[id] = NodeStatusNotImplemented
-	return NodeStatusNotImplemented, nil
+	exec, ok := r.executors[id]
+	if !ok {
+		r.states[id] = NodeStatusNotImplemented
+		return NodeStatusNotImplemented, nil
+	}
+
+	// 执行器在持锁状态下调用会导致死锁风险（执行器可能回调 StateOf）。
+	// 先释放锁，执行完再取回。
+	r.states[id] = NodeStatusRunning
+	r.mu.Unlock()
+
+	status, err := exec(input)
+
+	r.mu.Lock()
+	if status == "" {
+		// 执行器没给状态：按结果推断
+		if err != nil {
+			status = NodeStatusFailed
+		} else {
+			status = NodeStatusDone
+		}
+	}
+	r.states[id] = status
+	return status, err
 }
 
 // StateOf 返回某节点的当前状态。
@@ -312,6 +341,11 @@ type AccessNodeDetail struct {
 	Name     string `json:"name"`
 	Group    string `json:"group"`
 	Optional bool   `json:"optional"`
+	// Implemented 表示该节点是否已有真实执行器。
+	//
+	// 必须透出：如果没有这个字段，前端/运维看到的 24 个节点
+	// 看起来一视同仁，实际只有 1 个能跑 —— 会误以为流程已可用。
+	Implemented bool `json:"implemented"`
 }
 
 // BuildAccessPlanResponse 构造 ①-A 计划的对外表示。
@@ -322,13 +356,17 @@ func BuildAccessPlanResponse() AccessPlanResponse {
 	groupCount := map[string]int{}
 	groupOrder := []string{}
 
+	// 用真实运行的实例查「哪些节点已实现」
+	probe := NewAccessRunWithBuiltinNodes()
+
 	for i, n := range nodes {
 		resp.Nodes = append(resp.Nodes, AccessNodeDetail{
-			Order:    i + 1,
-			ID:       string(n.ID),
-			Name:     n.Name,
-			Group:    n.Group,
-			Optional: n.Optional,
+			Order:       i + 1,
+			ID:          string(n.ID),
+			Name:        n.Name,
+			Group:       n.Group,
+			Optional:    n.Optional,
+			Implemented: probe.HasExecutor(n.ID),
 		})
 		if _, seen := groupCount[n.Group]; !seen {
 			groupOrder = append(groupOrder, n.Group)
@@ -341,4 +379,44 @@ func BuildAccessPlanResponse() AccessPlanResponse {
 	}
 
 	return resp
+}
+
+// NewAccessRunWithBuiltinNodes 创建已注册内置执行器的运行实例。
+//
+// 与 newAccessRun 的区别：
+//   - newAccessRun：纯骨架，所有节点 NOT_IMPLEMENTED（测试用）
+//   - 本函数：注册已实现的节点，其余仍为 NOT_IMPLEMENTED
+//
+// 这样「已实现 / 未实现」在运行时是显式可查的：
+// 调用方 Step 到某个节点，得到 NOT_IMPLEMENTED 就知道该节点还没做，
+// 而不是被一个虚假的 DONE 骗过去。
+func NewAccessRunWithBuiltinNodes() *accessRun {
+	r := newAccessRun()
+	registerBuiltinNodes(r)
+	return r
+}
+
+// registerBuiltinNodes 注册所有已实现的节点执行器。
+//
+// 目前只有节点 1（登记程序）。
+// 后续每填实一个节点，就在这里加一行 —— 这一行就是「该节点已可用」的声明。
+func registerBuiltinNodes(r *accessRun) {
+	r.Register(AccessNodeRegisterProgram, func(input interface{}) (NodeStatus, error) {
+		return runRegisterProgramNode(input)
+	})
+}
+
+// HasExecutor 判断某节点是否已注册执行器。
+func (r *accessRun) HasExecutor(id AccessNodeID) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.executors[id]
+	return ok
+}
+
+// ImplementedCount 返回已实现的节点数量（供进度展示与验收）。
+func (r *accessRun) ImplementedCount() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.executors)
 }
