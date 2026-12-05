@@ -204,6 +204,13 @@ type AccessContext struct {
 	Binding        BindingRecord       `json:"binding"`
 	Dependencies   DependencyManifest  `json:"dependencies"`
 	Workspace      WorkspaceRecord     `json:"workspace"`
+
+	// Discovery 是节点 6-11 汇聚的发现结果。
+	//
+	// 与 CapabilityProfile（Adapter 声明）分开存放，不可互相覆盖：
+	// 声明是「我说我能做什么」，发现是「这次实际查到了什么」。
+	// 合并成一个字段就再也无法回答「声明与实际是否一致」。
+	Discovery *DiscoveryResult `json:"discovery,omitempty"`
 }
 
 // AccessNodeInput 是传给执行器的入参。

@@ -268,6 +268,24 @@ func (r *accessRun) applyOutputLocked(output interface{}) {
 		if v != nil {
 			r.ctx.Workspace = v.Workspace
 		}
+	case DiscoverBuildOutput:
+		d := r.ensureDiscoveryLocked()
+		d.Build = v.Build
+	case *DiscoverBuildOutput:
+		if v != nil {
+			d := r.ensureDiscoveryLocked()
+			d.Build = v.Build
+		}
+	case DiscoverLifecycleOutput:
+		d := r.ensureDiscoveryLocked()
+		d.Lifecycle = v.Lifecycle
+		d.Blockers = append(d.Blockers, v.Blockers...)
+	case *DiscoverLifecycleOutput:
+		if v != nil {
+			d := r.ensureDiscoveryLocked()
+			d.Lifecycle = v.Lifecycle
+			d.Blockers = append(d.Blockers, v.Blockers...)
+		}
 	case EnvironmentSnapshot:
 		r.ctx.Environment = v
 	case *EnvironmentSnapshot:
@@ -654,6 +672,20 @@ func registerBuiltinNodes(r *accessRun) {
 	r.Register(AccessNodeBindAgent, runBindAgentNode)
 	r.Register(AccessNodeFillDependency, runFillDependencyNode)
 	r.Register(AccessNodeCreateWorkspace, runCreateWorkspaceNode)
+	r.Register(AccessNodeDiscoverProgram, runDiscoverBuildNode)
+	r.Register(AccessNodeDiscoverLifecycle, runDiscoverLifecycleNode)
+}
+
+// ensureDiscoveryLocked 确保 DiscoveryResult 已初始化（调用方须持锁）。
+//
+// 延迟初始化而非在 newAccessRun 里建：AccessContext 会被 Snapshot/Restore
+// 整体复制，若提前建好，Restore 一个旧快照（无 Discovery 字段）时
+// 会出现「指针为 nil 但以为非 nil」的静默问题。
+func (r *accessRun) ensureDiscoveryLocked() *DiscoveryResult {
+	if r.ctx.Discovery == nil {
+		r.ctx.Discovery = &DiscoveryResult{Version: discoveryVersion}
+	}
+	return r.ctx.Discovery
 }
 
 // HasExecutor 判断某节点是否已注册执行器。
