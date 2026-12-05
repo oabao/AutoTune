@@ -1,0 +1,315 @@
+package controlplane
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/experiment"
+	"rsi-platform/internal/worker"
+)
+
+// fakeBackend 记录派发出去的真实 spec，并可注入结果。
+type fakeBackend struct {
+	got      []worker.JobSpec
+	result   *benchmark.BenchmarkResult
+	err      error
+}
+
+func (f *fakeBackend) DispatchAndWait(ctx context.Context, spec worker.JobSpec) (*benchmark.BenchmarkResult, error) {
+	f.got = append(f.got, spec)
+	return f.result, f.err
+}
+
+// fixedSpecSource 返回固定 spec（记录收到的请求）。
+type fixedSpecSource struct {
+	spec worker.JobSpec
+	got  []ExperimentRequest
+	err  error
+}
+
+func (s *fixedSpecSource) BuildJobSpec(req ExperimentRequest) (worker.JobSpec, error) {
+	s.got = append(s.got, req)
+	if s.err != nil {
+		return worker.JobSpec{}, s.err
+	}
+	out := s.spec
+	return out, nil
+}
+
+// TestDispatchTranslatesRequestToJobSpec 验证 ① 转换。
+//
+// 断言的是**真实字段**而不是「被调用过」：
+// 若实现只是把 req 原样丢掉、spec 用零值派发，
+// 断言 spec 的 ProgramID/AdapterID 就会红。
+func TestDispatchTranslatesRequestToJobSpec(t *testing.T) {
+	be := &fakeBackend{result: &benchmark.BenchmarkResult{Status: benchmark.StatusCompleted}}
+	src := &fixedSpecSource{spec: worker.JobSpec{
+		ProgramID: "go-demo", AdapterID: "go-adapter", Rounds: 3,
+		Source: worker.SourceRef{WorkDir: "/ws/c1", Command: "/ws/c1/bin/go-demo"},
+	}}
+	d := NewWorkerExperimentDispatcher(be, src)
+
+	_, err := d.Dispatch(context.Background(), ExperimentRequest{
+		ExperimentID: "e1", CandidateID: "c1",
+		CandidateHash: "h", ContractHash: "k", EnvFingerprint: "env", DatasetVersion: "d",
+		WorkspaceRoot: "/ws/c1",
+	})
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if len(be.got) != 1 {
+		t.Fatalf("应派发 1 次，实际 %d", len(be.got))
+	}
+	got := be.got[0]
+	// 补全器给的平台配置必须保留
+	if got.ProgramID != "go-demo" || got.AdapterID != "go-adapter" || got.Rounds != 3 {
+		t.Fatalf("平台配置丢失: %+v", got)
+	}
+	if got.Source.Command != "/ws/c1/bin/go-demo" {
+		t.Fatalf("可执行入口丢失: %+v", got.Source)
+	}
+	// 请求里的 ID 必须覆盖（权威在请求侧）
+	if got.ExperimentID != "e1" || got.CandidateID != "c1" {
+		t.Fatalf("实验/候选 ID 未以请求为准: exp=%q cand=%q", got.ExperimentID, got.CandidateID)
+	}
+}
+
+// TestDispatchPropagatesSpecBuildError 验证补全失败时不派发。
+func TestDispatchPropagatesSpecBuildError(t *testing.T) {
+	be := &fakeBackend{}
+	src := &fixedSpecSource{err: errors.New("找不到程序 go-demo 的适配器")}
+	d := NewWorkerExperimentDispatcher(be, src)
+
+	_, err := d.Dispatch(context.Background(), ExperimentRequest{
+		ExperimentID: "e1", CandidateHash: "h", ContractHash: "k",
+		EnvFingerprint: "env", DatasetVersion: "d",
+	})
+	if err == nil {
+		t.Fatal("补全失败必须返回错误")
+	}
+	if len(be.got) != 0 {
+		t.Fatal("补全失败却仍派发了任务")
+	}
+}
+
+// TestDispatchExecutionFailureIsFactNotError 是这条链上最容易做错的一处。
+//
+// 执行失败（候选跑崩）是**事实**，不是派发错误。
+// 若这里返回 error，③ 会把「候选跑失败」当成「派发环节出错」，
+// 进而重试派发 —— 那个候选被跑第二次，预算白扣。
+func TestDispatchExecutionFailureIsFactNotError(t *testing.T) {
+	be := &fakeBackend{err: errors.New("目标程序退出码 1")}
+	src := &fixedSpecSource{spec: worker.JobSpec{ProgramID: "p", AdapterID: "a"}}
+	d := NewWorkerExperimentDispatcher(be, src)
+
+	if _, err := d.Dispatch(context.Background(), ExperimentRequest{
+		ExperimentID: "e1", CandidateHash: "h", ContractHash: "k",
+		EnvFingerprint: "env", DatasetVersion: "d",
+	}); err != nil {
+		t.Fatalf("执行失败不应变成派发错误（会把预算扣在重派上）: %v", err)
+	}
+}
+
+// TestGetResultCarriesStageAndFacts 验证 ③ 转换 —— N18 投影的输入来源。
+//
+// 若不填 Stage/Facts，GetResult 的投影会判 NO_METRICS，
+// 「生产实现」就只是把请求转成 JobSpec 再丢掉结果。
+func TestGetResultCarriesStageAndFacts(t *testing.T) {
+	be := &fakeBackend{}
+	d := NewWorkerExperimentDispatcher(be, &fixedSpecSource{})
+
+	d.RecordFacts(
+		experiment.ExperimentCompleted,
+		SuccessFacts{HasMetrics: true, CorrectnessPassed: true,
+			RollbackSucceeded: true, RollbackVerified: true},
+		worker.RollbackStatus{Attempted: true, Succeeded: true},
+	)
+
+	got, err := d.GetResult(context.Background(), "e1")
+	if err != nil {
+		t.Fatalf("GetResult: %v", err)
+	}
+	if got.Stage != experiment.ExperimentCompleted {
+		t.Fatalf("Stage 未透传: %q", got.Stage)
+	}
+	if !got.Facts.HasMetrics || !got.Facts.RollbackVerified {
+		t.Fatalf("Facts 未透传: %+v", got.Facts)
+	}
+}
+
+// TestFactsFromExecutionIsConservative 验证事实翻译是保守的。
+//
+// 「证据缺失时不做判定」：拿不到的项必须是 false，不能默认成功。
+func TestFactsFromExecutionIsConservative(t *testing.T) {
+	// 全部缺失
+	f := FactsFromExecution(nil, false, worker.RollbackStatus{}, false)
+	if f.HasMetrics || f.CorrectnessPassed || f.RollbackSucceeded || f.RollbackVerified {
+		t.Fatalf("全部缺失时不应有任何一项为 true: %+v", f)
+	}
+
+	// 对照组：全部齐备
+	f = FactsFromExecution(
+		map[string]float64{"latency": 1}, true,
+		worker.RollbackStatus{Attempted: true, Succeeded: true}, true,
+	)
+	if !f.HasMetrics || !f.CorrectnessPassed || !f.RollbackSucceeded || !f.RollbackVerified {
+		t.Fatalf("齐备时应全 true: %+v", f)
+	}
+
+	// 回滚「没尝试」不算成功（否则纯参数化程序会被当成回滚成功）
+	//
+	// ⚠️ 这里必须用 {Attempted:false, Succeeded:true} 这个**矛盾组合**：
+	// 用 {Attempted:false} 时 Succeeded 本来就是零值 false，
+	// 把判据从 `Attempted && Succeeded` 改成只看 `Succeeded` 也照样通过
+	// （变异 R5 首轮就是这样漏检的）。
+	// 矛盾组合才能区分「两个字段一起看」与「只看一个」。
+	f = FactsFromExecution(
+		map[string]float64{"l": 1}, true,
+		worker.RollbackStatus{Attempted: false, Succeeded: true}, true,
+	)
+	if f.RollbackSucceeded {
+		t.Fatal("未尝试回滚被判为回滚成功：环境状态未被确认却当成已确认")
+	}
+}
+
+// TestCancelReturnsExplicitError 验证不支持取消时明确报错。
+//
+// 返回 nil 会让 ③ 以为实验已停，而它还在烧机器。
+func TestCancelReturnsExplicitError(t *testing.T) {
+	d := NewWorkerExperimentDispatcher(&fakeBackend{}, &fixedSpecSource{})
+	if err := d.Cancel(context.Background(), "e1"); err == nil {
+		t.Fatal("不支持取消却返回成功：实验还在跑而被当成已停")
+	}
+}
+
+// TestDispatchRequiresDeadlineAwareness 保证 Dispatch 不会永久阻塞。
+//
+// 真实后端在这里是同步等待，所以 ctx 必须生效。
+func TestDispatchHonoursContextCancellation(t *testing.T) {
+	// 用一个会阻塞到 ctx 取消的后端
+	be := &blockingBackend{}
+	d := NewWorkerExperimentDispatcher(be, &fixedSpecSource{spec: worker.JobSpec{}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := d.Dispatch(ctx, ExperimentRequest{
+		ExperimentID: "e1", CandidateHash: "h", ContractHash: "k",
+		EnvFingerprint: "env", DatasetVersion: "d",
+	})
+	if err == nil {
+		t.Fatal("ctx 超时却无错误：Dispatch 会永久阻塞")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("ctx 取消未生效：Dispatch 阻塞超过预期")
+	}
+}
+
+// blockingBackend 阻塞到 ctx 取消。
+type blockingBackend struct{}
+
+func (b *blockingBackend) DispatchAndWait(ctx context.Context, spec worker.JobSpec) (*benchmark.BenchmarkResult, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestContextCancelVsExecutionFailure 锁定两类错误的**相反**处置。
+//
+// 这是同一段代码里最容易做错的一处：
+//
+//	ctx 取消/超时  ⇒ 必须返回 error（否则调用方以为发出了，实际没跑完）
+//	执行失败       ⇒ 必须不返回 error（否则候选被重派，预算白扣）
+//
+// 两条测试必须成对存在：只有一条时，把整段错误处理删掉也能让那一条过。
+func TestContextCancelVsExecutionFailure(t *testing.T) {
+	req := ExperimentRequest{
+		ExperimentID: "e1", CandidateHash: "h", ContractHash: "k",
+		EnvFingerprint: "env", DatasetVersion: "d",
+	}
+	src := &fixedSpecSource{spec: worker.JobSpec{}}
+
+	t.Run("ctx取消必须报错", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // 立即取消
+		d := NewWorkerExperimentDispatcher(&blockingBackend{}, src)
+		if _, err := d.Dispatch(ctx, req); err == nil {
+			t.Fatal("ctx 已取消却返回成功：调用方会以为实验在跑")
+		}
+	})
+
+	t.Run("执行失败不得报错", func(t *testing.T) {
+		d := NewWorkerExperimentDispatcher(&fakeBackend{err: errors.New("退出码 1")}, src)
+		if _, err := d.Dispatch(context.Background(), req); err != nil {
+			t.Fatalf("执行失败被当成派发错误（会导致重派白扣预算）: %v", err)
+		}
+		// 且失败事实要能被 GetResult 取到
+		got, _ := d.GetResult(context.Background(), "e1")
+		if got.Stage != experiment.ExperimentFailed {
+			t.Fatalf("执行失败后 Stage = %q，期望 FAILED", got.Stage)
+		}
+	})
+}
+
+// TestEndToEndRequestToProjectedState 是 N21 的**端到端**验证。
+//
+// 走完整条链：
+//
+//	ExperimentRequest
+//	  → JobSpecSource.BuildJobSpec
+//	  → WorkerDispatcherBackend.DispatchAndWait
+//	  → RecordFacts（事实翻译）
+//	  → ExperimentService.GetResult
+//	  → ProjectWithFacts 投影
+//
+// 断言最终拿到的是 **FAILED + ROLLBACK_FAILED**，而不是
+// RUNNING/UNKNOWN。这条链上任一环断开，测试都会红：
+//
+//	· 不转换 spec     ⇒ 后端收到的 spec 是零值，断言 ProgramID 红
+//	· 不传 Stage      ⇒ 投影落到 inferStateForEmpty，得到 RUNNING
+//	· 不填 Facts      ⇒ 投影判 NO_METRICS，而非 ROLLBACK_FAILED
+func TestEndToEndRequestToProjectedState(t *testing.T) {
+	be := &fakeBackend{result: &benchmark.BenchmarkResult{Status: benchmark.StatusCompleted}}
+	src := &fixedSpecSource{spec: worker.JobSpec{
+		ProgramID: "go-demo", AdapterID: "go-adapter", Rounds: 3,
+		Source: worker.SourceRef{WorkDir: "/ws/c1", Command: "/ws/c1/bin/go-demo"},
+	}}
+	prod := NewWorkerExperimentDispatcher(be, src)
+	svc := NewExperimentService(prod)
+
+	req := ExperimentRequest{
+		ExperimentID: "e1", CandidateID: "c1",
+		CandidateHash: "h", ContractHash: "k", EnvFingerprint: "env", DatasetVersion: "d",
+		WorkspaceRoot: "/ws/c1",
+	}
+	if _, err := svc.Dispatch(context.Background(), req); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+
+	// 模拟 Worker 侧事实回灌：跑完了，但回滚失败
+	prod.RecordFacts(
+		experiment.ExperimentCompleted,
+		FactsFromExecution(
+			map[string]float64{"latency": 12},
+			true,
+			worker.RollbackStatus{Attempted: true, Succeeded: false, Err: errors.New("磁盘只读")},
+			false,
+		),
+		worker.RollbackStatus{Attempted: true, Succeeded: false},
+	)
+
+	got, err := svc.GetResult(context.Background(), "e1")
+	if err != nil {
+		// 完整性校验会拒掉「失败但无原因」——若失败，说明投影没填 FailureReason
+		t.Fatalf("GetResult: %v", err)
+	}
+	if got.State != DispatchFailed {
+		t.Fatalf("状态 = %s，期望 FAILED（投影未生效会得到 RUNNING/UNKNOWN）", got.State)
+	}
+	if got.FailureReason != "ROLLBACK_FAILED" {
+		t.Fatalf("失败原因 = %q，期望 ROLLBACK_FAILED（③ 靠它区分失败类型）", got.FailureReason)
+	}
+}
