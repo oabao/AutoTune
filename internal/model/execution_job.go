@@ -23,6 +23,12 @@ type ExecutionJob struct {
 	// CandidateID / TaskID 用于按候选/任务归集。
 	CandidateID string `gorm:"size:160;index:idx_ejob_cand" json:"candidate_id,omitempty"`
 	TaskID      string `gorm:"size:160;index:idx_ejob_task" json:"task_id,omitempty"`
+	// WorkerID 是执行该 Job 的 worker。
+	//
+	// 隔离是按**实例**而非按 Job：同一个 worker 在脏环境上执行过，
+	// 它后续派发的任务都不可信。没有这一列，隔离清单只能列出
+	// 「哪些 Job 出过问题」，却无法回答「哪个实例必须避开」。
+	WorkerID string `gorm:"size:128;index:idx_ejob_worker" json:"worker_id,omitempty"`
 
 	// Status 取 SUCCEEDED / FAILED（与 worker.JobStatus 一致）。
 	Status string `gorm:"size:32;not null;index:idx_ejob_status" json:"status"`

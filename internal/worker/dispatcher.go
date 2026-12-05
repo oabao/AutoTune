@@ -48,6 +48,13 @@ type Dispatcher struct {
 // 测试必须准备整套仓储。
 type JobPersister interface {
 	SaveExecutionJob(rec *model.ExecutionJob) error
+	// ListJobsRequiringIsolation 返回要求隔离的执行记录（供调度门禁）。
+	ListJobsRequiringIsolation(limit int) ([]model.ExecutionJob, error)
+	// LoadExecutionJob 用于判断「这个 Job 是否已回过结果」。
+	//
+	// 需要读因为重排时不能覆盖已回传的事实：
+	// 把「回滚成功」改成「结果未知」会让正常的 worker 被误锁进隔离池。
+	LoadExecutionJob(jobID string) (*model.ExecutionJob, error)
 }
 
 // NewDispatcher 创建 Dispatcher。
@@ -120,6 +127,19 @@ func (d *Dispatcher) EnqueueBatch(specs []JobSpec) ([]*Job, error) {
 func (d *Dispatcher) Claim(workerID string) (*JobSpec, *Lease, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	// 隔离门禁（N17 第三缺口，codex 评审指出「查询结果不会改变生产调度」）。
+	//
+	// 有未清除隔离记录的 worker **不得派新活**：它在脏环境上执行过，
+	// 后续任务的结果不可信。只记录标记而不拦调度，等于
+	// 「知道有问题但还是继续用」。
+	//
+	// 返回 ok=false 而不是 error：被隔离是**正常状态**，
+	// 调度方应当换一个 worker 试，而不是把整次派发判失败。
+	if d.isQuarantined(workerID) {
+		return nil, nil, false, nil
+	}
+
 	for i := 0; i < len(d.queue); i++ {
 		jobID := d.queue[i]
 		job, ok := d.jobs[jobID]
@@ -263,6 +283,17 @@ func (d *Dispatcher) RequeueExpiredJobs() []string {
 			d.releaseLeaseLocked(lease.WorkerID, lease.LeaseID)
 			continue
 		}
+		// 重排前先留下「上一 attempt 结果未知」的事实（N17 第二缺口）。
+		//
+		// 场景：worker 执行完实验、回滚失败、但在**回传结果之前**崩溃。
+		// lease 过期后 Job 被重排给另一个 worker。此时环境可能仍是
+		// 候选状态，而 execution_jobs 里什么都没有 —— 没有任何人知道，
+		// 新 worker 会在脏环境上跑出「看起来完全正常」的数字。
+		//
+		// 所以这里必须记一条 UNKNOWN_OUTCOME 并要求隔离该 worker：
+		// 它执行过，但没告诉我们结果。
+		d.persistUnknownOutcomeLocked(job, &lease)
+
 		job.Status = JobPending
 		job.WorkerID = ""
 		job.LeaseID = ""
@@ -388,4 +419,73 @@ func hasAllCapabilities(caps, req []string) bool {
 		}
 	}
 	return true
+}
+
+// persistUnknownOutcomeLocked 记录「上一 attempt 执行过但结果未知」。
+//
+// 只在**从未落过终态记录**时写：若已有记录（说明结果已回传），
+// 不得覆盖 —— 那会把「回滚成功」改成「结果未知」，
+// 导致正常的 worker 被误锁进隔离池。
+//
+// 「要求隔离」的判据是 Attempted=true && Succeeded=false：
+//
+//	我们不知道它有没有回滚（结果没回来），所以必须假设
+//	「尝试过但没成功」—— 这是安全的一侧。若它其实没改环境，
+//	隔离的代价是多起一个 worker 实例；若它改了而没隔离，
+//	代价是后续实验全部建在脏环境上。两者不对等。
+func (d *Dispatcher) persistUnknownOutcomeLocked(job *Job, lease *Lease) {
+	if d.persist == nil || job == nil {
+		return
+	}
+	// 已有记录的：说明这个 Job 的结果已经回过一次，不动。
+	if _, err := d.persist.LoadExecutionJob(job.Spec.JobID); err == nil {
+		return
+	}
+
+	rec := &model.ExecutionJob{
+		JobID:        job.Spec.JobID,
+		ExperimentID: job.Spec.ExperimentID,
+		CandidateID:  job.Spec.CandidateID,
+		TaskID:       job.Spec.TaskID,
+		// WorkerID 必须记：隔离是按**实例**的，不是按 Job。
+		// 漏了这一列，隔离清单只能回答「哪个 Job 出过问题」，
+		// 却回答不了「哪个实例必须避开」—— 门禁就没有依据。
+		WorkerID: lease.WorkerID,
+		Status:   "UNKNOWN_OUTCOME",
+		Err: fmt.Sprintf("worker %s 在回传结果前失效（lease %s 过期，attempt %d）：环境状态未知",
+			lease.WorkerID, lease.LeaseID, job.Attempt),
+		RollbackAttempted: true,
+		RollbackSucceeded: false,
+		RollbackError:     "结果未回传，无法确认是否回滚",
+	}
+	if perr := d.persist.SaveExecutionJob(rec); perr != nil {
+		log.Printf("worker: 重排时记录结果未知失败 job=%s（隔离依据会缺失）: %v",
+			job.Spec.JobID, perr)
+	}
+}
+
+// isQuarantined 判断 worker 是否有未清除的隔离记录。
+//
+// 判据：该 worker 名下存在 `RollbackAttempted && !RollbackSucceeded`
+// 的执行记录。这正是「尝试过回滚但没成功」—— 环境可能仍是
+// 候选状态。
+//
+// 查询失败时**按隔离处理**（保守方向）：库不可用时无法证明
+// 它是干净的，而「误隔离」的代价是多起一个实例，
+// 「误放行」的代价是后续所有实验建在脏环境上。
+func (d *Dispatcher) isQuarantined(workerID string) bool {
+	if d.persist == nil || workerID == "" {
+		return false
+	}
+	recs, err := d.persist.ListJobsRequiringIsolation(1000)
+	if err != nil {
+		log.Printf("worker: 查询隔离清单失败，按隔离处理 worker=%s: %v", workerID, err)
+		return true
+	}
+	for _, r := range recs {
+		if r.WorkerID == workerID {
+			return true
+		}
+	}
+	return false
 }

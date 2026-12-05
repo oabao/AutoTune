@@ -62,6 +62,7 @@
 | N18 投影接线 | PR #104；`TestServiceProjectsStageStatus`（执行面只报 ④ 状态，断言服务层投影出 FAILED + 原因码） |
 | 失败态原因码 | PR #104；`TestFailedStatusesCarryReason` / `TestNonFailureStatusesHaveNoReason` |
 | N17 回滚事实落库 | PR #105；`TestDispatcherCompletePersistsRollback` / `TestNoRollbackCapabilityDoesNotRequireIsolation` / `TestSaveExecutionJobIsIdempotentUpsert` |
+| N17 补：重排与隔离门禁 | PR #106；`TestRequeueExpiredJobRecordsUnknownOutcome` / `TestPersistUnknownOutcomeRespectsExistingRecord` / `TestClaimRefusesQuarantinedWorker` |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -142,6 +143,10 @@
 | N16 | **`TestUnimplementedNodesAreBlocked` 名单手写**，每实现一个节点都要记得删一行，删错了会静默少测 | ④-7b 自查发现 | ④-7b | ✅ PR #98；改为 `AllNodeCodes()` 反推 + 双向对账（G1/G2 变异均检出） |
 | N17 | **`Job.Rollback` 只在 Dispatcher 内存**，进程重启后回滚失败事实丢失 | ④-7g 评审 | ④-7i | ✅ PR #105；`model.ExecutionJob` 落库 + `Complete` 接线 + `ListJobsRequiringIsolation` 查询出口 |
 | N18 | **`ProjectExperimentStatus`/`ProjectWithFacts` 无任何生产调用** —— F9 只是孤立函数，未接线 | ④-7g 评审 | ④-7h | ✅ PR #104；`ExperimentResult.Stage/Facts` + `ExperimentService.GetResult` 走投影 |
+| N19 | **回传前失效的回滚事实未落库**（Agent 崩溃/lease 过期发生在 Complete 之前）| codex 评审 | ④-7j | ✅ PR #106；`persistUnknownOutcomeLocked` 记 UNKNOWN_OUTCOME + 要求隔离 |
+| N20 | **隔离清单不改变调度**（`ListJobsRequiringIsolation` 无生产消费方）| codex 评审 | ④-7j | ✅ PR #106；`Claim` 增加 `isQuarantined` 门禁 |
+| N21 | **④ 的生产 `ExperimentDispatcher` 实现缺失** —— ③→④→③ 只有接口与测试路径，无真实接线 | codex 评审 | ④-7k | ⏳ |
+| N22 | **`experiment.CanTransition` 状态机未接入生产状态推进** | codex 评审 | ④-7k | ⏳ |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
 `validate_input`(1) / `preflight`(3) / `prepare_inputs`(4) / `generate_conclusion`(17) /
