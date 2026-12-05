@@ -60,6 +60,12 @@ type StageDeps struct {
 	Reconcile ReconcileDeps
 	// Verify 是节点 14/15/16 的依赖（④-5c/5d）。
 	Verify VerifyDeps
+	// Validation 是节点 1 的依赖（④-7c）。
+	Validation ValidationDeps
+	// Preflight 是节点 3 的依赖（④-7c）。
+	Preflight PreflightDeps
+	// Retry 是节点 18 的依赖（④-7c）。
+	Retry RetryDeps
 }
 
 // OrchestrationDeps 是编排基础设施。
@@ -94,6 +100,35 @@ type MaterializeDeps struct {
 	Input MaterializeInput
 	// Enabled 表示是否需要物化（纯参数类候选不碰源码）。
 	Enabled bool
+}
+
+// ValidationDeps 是节点 1（输入校验）的依赖。
+//
+// 节点只做一件事：调用 ValidateCandidateConstraints，
+// 把结论（PASS/REJECTED/BLOCKED/INVALID）翻译成节点状态。
+// **不在节点里重写约束判断** —— 两套口径会各自演化，
+// 最后「节点说通过、阶段层说不通过」。
+type ValidationDeps struct {
+	Input ConstraintCheckInput
+}
+
+// PreflightDeps 是节点 3（能力预检）的依赖。
+//
+// 复用 adapter.PreflightCapabilities。刻意不用
+// AdapterService 的 CapabilityPreflight（adapter_service.go）：
+// 那是**对外展示 DTO**，节点 3 是本次实验运行时的门禁，
+// 两者一旦共用一份实现，展示层需求会反向影响门禁判定。
+type PreflightDeps struct {
+	// Adapter 是要预检的适配器（需要 Describe）。
+	Adapter any
+}
+
+// RetryDeps 是节点 18（生成重试身份）的依赖。
+type RetryDeps struct {
+	// Parent 是被重试的候选身份（必须是已存在的，不能凭空造）。
+	Parent CandidateIdentity
+	// RetryNo 是重试序号，必须 >= 1。
+	RetryNo int
 }
 
 // SnapshotDeps 是节点 2（创建快照）的依赖。
@@ -246,6 +281,10 @@ type StageOutput struct {
 	Reconcile   *ReconcileOutput
 	// Conclusion 是节点 17 汇总出的结论对象（可落库）。
 	Conclusion *ConclusionOutput
+	// Preflight 是节点 3 的能力预检结论。
+	Preflight *adapter.PreflightResult
+	// RetryIdentity 是节点 18 生成的重试身份。
+	RetryIdentity *CandidateIdentity
 }
 
 // ConclusionOutput 是节点 17 的产物：**执行事实的汇总**，不含新计算。
@@ -292,6 +331,15 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 		}
 
 		switch code {
+		case experiment.NodeValidateInput:
+			return nodeValidateInput(carried, deps, gctx, reg, cleanupCtx)
+
+		case experiment.NodePreflight:
+			return nodePreflight(carried, deps, gctx, reg, cleanupCtx)
+
+		case experiment.NodeCreateRetryIdentity:
+			return nodeCreateRetryIdentity(carried, deps, gctx, reg, cleanupCtx)
+
 		case experiment.NodeCreateSnapshot:
 			return nodeCreateSnapshot(carried, deps, gctx, reg, cleanupCtx)
 
