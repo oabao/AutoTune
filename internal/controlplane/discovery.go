@@ -166,8 +166,10 @@ type DiscoveryBlocker struct {
 type DiscoveryResult struct {
 	Version string `json:"version"`
 
-	Build     BuildDiscovery     `json:"build"`
-	Lifecycle LifecycleDiscovery `json:"lifecycle"`
+	Build      BuildDiscovery      `json:"build"`
+	Lifecycle  LifecycleDiscovery  `json:"lifecycle"`
+	Parameters ParameterDiscovery  `json:"parameters"`
+	Dependency DependencyDiscovery `json:"dependency"`
 
 	// Blockers 是发现阶段累积的阻断原因。
 	//

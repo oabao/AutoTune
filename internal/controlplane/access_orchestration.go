@@ -276,6 +276,18 @@ func (r *accessRun) applyOutputLocked(output interface{}) {
 			d := r.ensureDiscoveryLocked()
 			d.Build = v.Build
 		}
+	case DiscoverParametersOutput:
+		r.ensureDiscoveryLocked().Parameters = v.Parameters
+	case *DiscoverParametersOutput:
+		if v != nil {
+			r.ensureDiscoveryLocked().Parameters = v.Parameters
+		}
+	case DiscoverDependencyOutput:
+		r.ensureDiscoveryLocked().Dependency = v.Dependency
+	case *DiscoverDependencyOutput:
+		if v != nil {
+			r.ensureDiscoveryLocked().Dependency = v.Dependency
+		}
 	case DiscoverLifecycleOutput:
 		d := r.ensureDiscoveryLocked()
 		d.Lifecycle = v.Lifecycle
@@ -674,6 +686,8 @@ func registerBuiltinNodes(r *accessRun) {
 	r.Register(AccessNodeCreateWorkspace, runCreateWorkspaceNode)
 	r.Register(AccessNodeDiscoverProgram, runDiscoverBuildNode)
 	r.Register(AccessNodeDiscoverLifecycle, runDiscoverLifecycleNode)
+	r.Register(AccessNodeDiscoverParameters, runDiscoverParametersNode)
+	r.Register(AccessNodeDiscoverDependency, runDiscoverDependencyNode)
 }
 
 // ensureDiscoveryLocked 确保 DiscoveryResult 已初始化（调用方须持锁）。
