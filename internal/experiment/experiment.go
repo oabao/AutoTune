@@ -35,7 +35,19 @@ const (
 	ExperimentTimeout            ExperimentStatus = "TIMEOUT"
 	ExperimentResourceExceeded   ExperimentStatus = "RESOURCE_EXCEEDED"
 	ExperimentEnvironmentInvalid ExperimentStatus = "ENVIRONMENT_INVALID"
-	ExperimentWaitingApproval    ExperimentStatus = "WAITING_APPROVAL"
+	// ExperimentInfrastructureInvalid 表示基础设施故障（程序未启动、
+	// 依赖不可达、部署失败、Worker 崩溃、租约丢失）。
+	//
+	// 必须与 FAILED 分开：它说明「候选本身没问题，是环境没准备好」，
+	// ③ 侧要据此重试，而不是换候选。压进 FAILED 会让一个反复因
+	// Worker 抖动失败的候选被当成「试过了、没用」而永久淘汰。
+	ExperimentInfrastructureInvalid ExperimentStatus = "INFRASTRUCTURE_INVALID"
+	// ExperimentRollbackFailed 表示回滚失败。
+	//
+	// 语义（用户拍板）：**原始指标保留，但实验永远不得进入有效评价**。
+	// 因为环境可能仍是候选状态，那份指标是「脏环境下测出来的」。
+	// 同时必须隔离该 Worker/Adapter 实例。
+	ExperimentRollbackFailed ExperimentStatus = "ROLLBACK_FAILED"
 )
 
 // JobStatus 是 Job 状态（D04 §4.3）。
@@ -110,25 +122,36 @@ type Job struct {
 
 // experimentTransitions 定义合法转换（D04 §4.1）。
 var experimentTransitions = map[ExperimentStatus][]ExperimentStatus{
-	ExperimentCreated:    {ExperimentValidating, ExperimentCancelled, ExperimentFailed},
-	ExperimentValidating: {ExperimentQueued, ExperimentEnvironmentInvalid, ExperimentCancelled, ExperimentFailed},
-	ExperimentQueued:     {ExperimentPreparing, ExperimentCancelled, ExperimentFailed},
-	ExperimentPreparing:  {ExperimentBuilding, ExperimentCancelled, ExperimentFailed},
-	ExperimentBuilding:   {ExperimentTesting, ExperimentCancelled, ExperimentFailed},
-	ExperimentTesting:    {ExperimentWarmingUp, ExperimentCancelled, ExperimentFailed},
-	ExperimentWarmingUp:  {ExperimentBenchmarking, ExperimentCancelled, ExperimentFailed},
+	ExperimentCreated: {ExperimentValidating, ExperimentCancelled, ExperimentFailed,
+		ExperimentInfrastructureInvalid},
+	ExperimentValidating: {ExperimentQueued, ExperimentEnvironmentInvalid, ExperimentCancelled,
+		ExperimentFailed, ExperimentInfrastructureInvalid},
+	ExperimentQueued: {ExperimentPreparing, ExperimentCancelled, ExperimentFailed,
+		ExperimentInfrastructureInvalid},
+	ExperimentPreparing: {ExperimentBuilding, ExperimentCancelled, ExperimentFailed,
+		ExperimentInfrastructureInvalid, ExperimentRollbackFailed},
+	ExperimentBuilding: {ExperimentTesting, ExperimentCancelled, ExperimentFailed,
+		ExperimentInfrastructureInvalid, ExperimentRollbackFailed},
+	ExperimentTesting: {ExperimentWarmingUp, ExperimentCancelled, ExperimentFailed,
+		ExperimentInfrastructureInvalid, ExperimentRollbackFailed},
+	ExperimentWarmingUp: {ExperimentBenchmarking, ExperimentCancelled, ExperimentFailed,
+		ExperimentInfrastructureInvalid, ExperimentRollbackFailed},
 	ExperimentBenchmarking: {
-		ExperimentCollecting, ExperimentTimeout, ExperimentResourceExceeded, ExperimentCancelled, ExperimentFailed,
+		ExperimentCollecting, ExperimentTimeout, ExperimentResourceExceeded,
+		ExperimentCancelled, ExperimentFailed, ExperimentRollbackFailed,
 	},
-	ExperimentCollecting:         {ExperimentAggregating, ExperimentCancelled, ExperimentFailed},
-	ExperimentAggregating:        {ExperimentCompleted, ExperimentFailed},
+	ExperimentCollecting: {ExperimentAggregating, ExperimentCancelled, ExperimentFailed,
+		ExperimentInfrastructureInvalid, ExperimentRollbackFailed},
+	ExperimentAggregating: {ExperimentCompleted, ExperimentFailed,
+		ExperimentInfrastructureInvalid, ExperimentRollbackFailed},
 	ExperimentCompleted:          {},
 	ExperimentFailed:             {},
 	ExperimentCancelled:          {},
 	ExperimentTimeout:            {},
 	ExperimentResourceExceeded:   {},
 	ExperimentEnvironmentInvalid: {},
-	ExperimentWaitingApproval:    {},
+	ExperimentInfrastructureInvalid: {},
+	ExperimentRollbackFailed:        {},
 }
 
 // jobTransitions 定义 Job 合法转换（D04 §4.3）。
