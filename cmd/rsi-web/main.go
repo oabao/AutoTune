@@ -616,6 +616,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildHypothesisProtocolPlan())
 	})
 
+	// ② 节点 1-2 的瓶颈分析规则（只读）。
+	public.GET("/hypothesis/bottleneck-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildBottleneckAnalysisPlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
