@@ -159,19 +159,17 @@ func TestFactsFromExecutionIsConservative(t *testing.T) {
 		t.Fatalf("齐备时应全 true: %+v", f)
 	}
 
-	// 回滚「没尝试」不算成功（否则纯参数化程序会被当成回滚成功）
+	// 回滚「尝试了但 Succeeded 为假」必须判失败 ——
+	// 用**矛盾组合** {Attempted:true, Succeeded:false} 才是这一条的正例。
 	//
-	// ⚠️ 这里必须用 {Attempted:false, Succeeded:true} 这个**矛盾组合**：
-	// 用 {Attempted:false} 时 Succeeded 本来就是零值 false，
-	// 把判据从 `Attempted && Succeeded` 改成只看 `Succeeded` 也照样通过
-	// （变异 R5 首轮就是这样漏检的）。
-	// 矛盾组合才能区分「两个字段一起看」与「只看一个」。
+	// （「没尝试」的语义已移到 TestFactsDistinguishNoCapabilityFromNotExecuted：
+	// 那需要能力声明才能判定，不能只看 RollbackStatus。）
 	f = FactsFromExecution(
 		map[string]float64{"l": 1}, true,
-		worker.RollbackStatus{Attempted: false, Succeeded: true}, true,
+		worker.RollbackStatus{Attempted: true, Succeeded: false}, false,
 	)
 	if f.RollbackSucceeded {
-		t.Fatal("未尝试回滚被判为回滚成功：环境状态未被确认却当成已确认")
+		t.Fatal("尝试回滚但失败，却被判为成功")
 	}
 }
 
@@ -462,4 +460,65 @@ func TestDispatchFeedsBackCorrectnessFailure(t *testing.T) {
 	if state != DispatchFailed || reason != "CORRECTNESS_FAILED" {
 		t.Fatalf("投影 = %s/%q，期望 FAILED/CORRECTNESS_FAILED", state, reason)
 	}
+}
+
+// TestFactsDistinguishNoCapabilityFromNotExecuted 锁定三种回滚情形的区分。
+//
+// 这是 2026-12-06 真机端到端发现的缺陷：
+//
+//	go-adapter 不实现 RollbackConfig，RollbackStatus 是
+//	{Attempted:false, Succeeded:false} —— 与「根本没调用过 Execute」
+//	**完全相同的零值**。
+//
+// 初版从 Attempted=false 推断「无需回滚」，于是：
+//   · 纯参数化程序 ✅ 正确通过
+//   · 但「什么都没执行」也会被判 RollbackSucceeded=true ⇒ 假绿
+//
+// 正确做法：能力由调用方**显式声明**，不从状态推断。
+func TestFactsDistinguishNoCapabilityFromNotExecuted(t *testing.T) {
+	metrics := map[string]float64{"latency": 1}
+
+	t.Run("无回滚能力：环境未动过，算成功", func(t *testing.T) {
+		f := FactsFromExecutionWithCapability(
+			metrics, true, worker.RollbackStatus{Attempted: false}, false, false)
+		if !f.RollbackSucceeded || !f.RollbackVerified {
+			t.Fatalf("无回滚能力应视为「无需恢复」: %+v", f)
+		}
+		// 且整体可判 SUCCEEDED
+		if st, _ := ProjectWithFacts(experiment.ExperimentCompleted, f); st != DispatchSucceeded {
+			t.Fatalf("纯参数化程序应能 SUCCEEDED，实际 %s（否则全部被拒）", st)
+		}
+	})
+
+	t.Run("有回滚能力但没尝试：异常，不宣称成功", func(t *testing.T) {
+		f := FactsFromExecutionWithCapability(
+			metrics, true, worker.RollbackStatus{Attempted: false}, true, true)
+		if f.RollbackSucceeded || f.RollbackVerified {
+			t.Fatalf("能回滚却不回滚是异常，不得宣称已恢复: %+v", f)
+		}
+		if st, _ := ProjectWithFacts(experiment.ExperimentCompleted, f); st == DispatchSucceeded {
+			t.Fatal("能回滚却不回滚被判 SUCCEEDED：环境状态未知却被当成已恢复")
+		}
+	})
+
+	t.Run("尝试且失败：回滚失败", func(t *testing.T) {
+		f := FactsFromExecutionWithCapability(
+			metrics, true,
+			worker.RollbackStatus{Attempted: true, Succeeded: false}, false, true)
+		if f.RollbackSucceeded {
+			t.Fatal("回滚失败被判成功")
+		}
+		if st, reason := ProjectWithFacts(experiment.ExperimentCompleted, f); st != DispatchFailed || reason != "ROLLBACK_FAILED" {
+			t.Fatalf("投影 = %s/%q，期望 FAILED/ROLLBACK_FAILED", st, reason)
+		}
+	})
+
+	t.Run("尝试且成功：通过", func(t *testing.T) {
+		f := FactsFromExecutionWithCapability(
+			metrics, true,
+			worker.RollbackStatus{Attempted: true, Succeeded: true}, true, true)
+		if !f.RollbackSucceeded || !f.RollbackVerified {
+			t.Fatalf("回滚成功且核验通过应两项都为 true: %+v", f)
+		}
+	})
 }

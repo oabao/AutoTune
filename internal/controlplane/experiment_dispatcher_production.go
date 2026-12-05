@@ -52,6 +52,11 @@ type WorkerExperimentDispatcher struct {
 	lastRollback worker.RollbackStatus
 	// lastErrMsg 是最近一次执行的错误文本（失败时供排障）。
 	lastErrMsg string
+	// rollbackCapable 声明适配器是否具备回滚能力。
+	//
+	// 必须由装配方显式设置（见 FactsFromExecutionWithCapability 注释）：
+	// 从 RollbackStatus.Attempted 推断会把「无能力」与「没执行」混为一谈。
+	rollbackCapable bool
 }
 
 // JobSpecSource 把 ExperimentRequest 补全成可派发的 JobSpec。
@@ -194,7 +199,8 @@ func (d *WorkerExperimentDispatcher) recordSuccess(bench *benchmark.BenchmarkRes
 	}
 
 	d.lastStage = experiment.ExperimentCompleted
-	d.lastFacts = FactsFromExecution(metrics, correctnessPassed, rb, verified)
+	d.lastFacts = FactsFromExecutionWithCapability(
+		metrics, correctnessPassed, rb, verified, d.rollbackCapable)
 	d.lastRollback = rb
 }
 
@@ -220,12 +226,83 @@ func (d *WorkerExperimentDispatcher) recordFailure(err error) {
 //
 // 任何一条拿不到就为 false —— 保守方向。
 // 「证据缺失时不做判定」：不是「默认成功」。
+// FactsFromExecution 是**保守**版本：不声明回滚能力。
+//
+// 参数 rollbackCapable 取 false 的语义是「不知道有没有回滚能力」，
+// 而**不是**「确定没有」。两者必须分开：
+//
+//	确定没有（装配方声明 rollbackCapable=false 并走 WithCapability）
+//	    ⇒ 环境从未被改动，可判 SUCCEEDED
+//	不知道（本函数）
+//	    ⇒ 不宣称已恢复 —— 「证据缺失时不做判定」
+//
+// 若这里也传 false 给 WithCapability，「全部事实缺失」会被判成
+// 「无需回滚」⇒ RollbackSucceeded=true ⇒ 假绿。
+// 所以本函数走「未知」分支：Attempted 为假时一律不宣称成功。
 func FactsFromExecution(metrics map[string]float64, correctnessPassed bool, rb worker.RollbackStatus, verified bool) SuccessFacts {
+	if rb.Attempted {
+		return SuccessFacts{
+			HasMetrics:        len(metrics) > 0,
+			CorrectnessPassed: correctnessPassed,
+			RollbackSucceeded: rb.Succeeded,
+			RollbackVerified:  verified && rb.Succeeded,
+		}
+	}
+	// 未尝试且能力未知：不宣称已恢复。
 	return SuccessFacts{
 		HasMetrics:        len(metrics) > 0,
 		CorrectnessPassed: correctnessPassed,
-		RollbackSucceeded: rb.Attempted && rb.Succeeded,
-		RollbackVerified:  verified,
+		RollbackSucceeded: false,
+		RollbackVerified:  false,
+	}
+}
+
+// FactsFromExecutionWithCapability 是带「回滚能力」声明的版本。
+//
+// 为什么必须显式传能力（2026-12-06 真机发现）：
+//
+//	go-adapter 不实现 RollbackConfig（纯参数化程序不改环境），
+//	它的 RollbackStatus 是 {Attempted:false, Succeeded:false}。
+//
+//	而「根本没调用过 Execute」也是同一个零值。两者在 RollbackStatus
+//	上**无法区分**：
+//
+//	  · 无回滚能力 ⇒ 环境从未被改动，「已恢复」成立 ⇒ 可 SUCCEEDED
+//	  · 根本没执行 ⇒ 什么都不该判定 ⇒ 必须阻止判定
+//
+//	从 Attempted=false 推断会在这两种情形里二选一猜一个 ——
+//	猜错的两个方向都很糟：判可评价会把没跑过的实验放过去，
+//	判失败会把所有纯参数化程序拒掉。
+//
+//	所以能力必须由调用方**显式声明**（与 RollbackNoopDeclarer
+//	的设计一致：能力契约不能由控制面猜）。
+func FactsFromExecutionWithCapability(
+	metrics map[string]float64, correctnessPassed bool, rb worker.RollbackStatus, verified, rollbackCapable bool,
+) SuccessFacts {
+	var rollbackOK, rollbackVerified bool
+
+	switch {
+	case rb.Attempted:
+		// 尝试过：以实际结果为准
+		rollbackOK = rb.Succeeded
+		rollbackVerified = verified && rb.Succeeded
+	case rollbackCapable:
+		// 有回滚能力但没尝试：这是**异常**（能回滚却不回滚），
+		// 环境状态未知 ⇒ 不宣称成功、不宣称核验过。
+		rollbackOK = false
+		rollbackVerified = false
+	default:
+		// 无回滚能力：环境从未被改动，「已恢复」成立，
+		// 核验也无意义（没东西可核验）。
+		rollbackOK = true
+		rollbackVerified = true
+	}
+
+	return SuccessFacts{
+		HasMetrics:        len(metrics) > 0,
+		CorrectnessPassed: correctnessPassed,
+		RollbackSucceeded: rollbackOK,
+		RollbackVerified:  rollbackVerified,
 	}
 }
 
@@ -278,6 +355,14 @@ func (b WorkerDispatcherBackend) DispatchAndWait(ctx context.Context, spec worke
 // 就能通过换适配器伪造实验结果。
 func ConnectProduction(backend workerDispatcherBackend, src JobSpecSource) *WorkerExperimentDispatcher {
 	return NewWorkerExperimentDispatcher(backend, src)
+}
+
+// SetRollbackCapability 声明适配器是否具备回滚能力（装配时调用）。
+//
+// 见 FactsFromExecutionWithCapability 的注释：这是**能力契约**，
+// 不能由控制面从 Attempted 推断。
+func (d *WorkerExperimentDispatcher) SetRollbackCapability(capable bool) {
+	d.rollbackCapable = capable
 }
 
 // BeginAttempt 创建一个**已装配好状态推进器**的 AttemptContext。
