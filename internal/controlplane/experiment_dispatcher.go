@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 
+	"rsi-platform/internal/experiment"
 	"rsi-platform/internal/optimizer"
 )
 
@@ -118,6 +119,19 @@ type ExperimentResult struct {
 	Samples map[string][]float64 `json:"samples,omitempty"`
 	// FailureReason 是失败原因（FAILED 时必填）。
 	FailureReason string `json:"failure_reason,omitempty"`
+
+	// Stage 是 ④ 的执行状态（18 态，执行事实的权威来源）。
+	//
+	// 有了它，State 就**不要**由执行面自己填 —— 应由服务层
+	// 通过 ProjectWithFacts 推导。理由（backlog N18）：
+	//
+	//	执行面自己判「成不成」与「跑到哪」是两件事。
+	//	一旦执行面直接填 State='SUCCEEDED'，服务层就无从发现
+	//	「指标有了但回滚失败」这类情形 —— 那份指标会被当作
+	//	有效结果采纳，而环境其实还停在候选状态。
+	Stage experiment.ExperimentStatus `json:"stage,omitempty"`
+	// Facts 是四项成功事实（Stage == COMPLETED 时用于判定）。
+	Facts SuccessFacts `json:"facts,omitempty"`
 }
 
 // HasMetrics 判断结果是否带指标。
@@ -261,6 +275,22 @@ func (s *ExperimentService) GetResult(ctx context.Context, id string) (Experimen
 	}
 	if r.ExperimentID == "" {
 		r.ExperimentID = id
+	}
+
+	// ④ 状态优先（backlog N18 接线点）：
+	//
+	// 执行面只要报了 Stage，State 就必须由投影**推导**，
+	// 不允许执行面自己填 —— 否则「指标有了但回滚失败」这种情形
+	// 会带着 SUCCEEDED 一路走到评价层。
+	//
+	// 投影同时给出 FailureReason（如 ROLLBACK_FAILED），
+	// 下游据此区分「回滚失败」与「候选本身不达标」。
+	if r.Stage != "" {
+		state, reason := ProjectWithFacts(r.Stage, r.Facts)
+		r.State = state
+		if reason != "" {
+			r.FailureReason = reason
+		}
 	}
 	if r.State == "" {
 		r.State = inferStateForEmpty(known)

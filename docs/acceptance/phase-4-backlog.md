@@ -56,9 +56,11 @@
 | N16 覆盖测试双向对账 | PR #98；`TestUnimplementedNodesAreBlocked`（变异 G1/G2 均检出） |
 | N15 部分（1/3/18） | PR #99；`TestNode1RejectsHardConstraintViolation` / `TestNode3BlocksOnMissingCapability` / `TestNode18CreatesRetryIdentity` |
 | N15 部分（4/19/22/23） | PR #100；`TestNode4DeclaresDelegationNotVerification` / `TestNode19AbandonsWhenRetryNotAllowed` / `TestNode22PersistsEvidenceAndIsReadableBack` / `TestNode23SubmitsRoundAndIsReadableBack` |
-| F9 状态投影接线 | PR #101；`TestProjectExperimentStatusCoversAllEighteen` / `TestRollbackFailedNeverProjectsToSucceeded` / `TestSucceededRequiresAllFacts` |
+| F9（仅函数层） | PR #101；`TestProjectExperimentStatusCoversAllEighteen` / `TestRollbackFailedNeverProjectsToSucceeded` / `TestSucceededRequiresAllFacts`。**注意：函数无生产调用，接线未完成** |
 | N10 JumpBudget 入上下文 | PR #102；`TestJumpBudgetSurvivesAcrossPipelineRuns` / `TestPipelineUsesContextBudget` |
 | N2 回跳产物复用 | PR #103；`TestJumpToWorkloadRerunsOnlySamplingNodes` / `TestResetFromToSnapshotInvalidatesDownstream`（**结论为「不存在该问题」**，附核实理由） |
+| N18 投影接线 | PR #104；`TestServiceProjectsStageStatus`（执行面只报 ④ 状态，断言服务层投影出 FAILED + 原因码） |
+| 失败态原因码 | PR #104；`TestFailedStatusesCarryReason` / `TestNonFailureStatusesHaveNoReason` |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -83,7 +85,7 @@
 | F6 | 阶段 adapter switch 拆分 | 报告 03 §5.4 | ④-6 | ✅ PR #96；557 行拆成 4 个文件（78~188 行） |
 | F7 | 统一 artifact manifest（快照/产物/部署/清理共用） | 报告 02 §5.4 | ④-7 | ⏳ |
 | F8 | `ExecuteBuild` 的制品来源与可执行入口 | 报告 02 §5.4 | ④-7 | ⏳ |
-| F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-7e | ✅ PR #101；`ProjectExperimentStatus` 18 态逐项 + `ProjectWithFacts` 四项事实 |
+| F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-7h | 🟡 PR #101 只做了**函数**（18 态逐项 + 四项事实），codex 评审指出**无任何生产调用** ⇒ 未接线 |
 | F10 | 预算、隔离实例、清理失败后的恢复与人工介入 | 报告 02 §5.4 | ④-7 | ⏳ |
 | F11 | 23 节点未实现 | 报告 04 §4.4 | ④-6 / ④-7 | ✅ PR #96–#100；23 节点全部实现（`TestUnimplementedNodesAreBlocked` 双向对账） |
 | F12 | `WarmupScope` 判定靠关键词（与 ④-3 同源问题） | 报告 04 §6.3 | ④-7（随结构化 Code 一起） | ⏳ |
@@ -137,6 +139,8 @@
 | N14 | **`adapter.Context` 不持有 `context.Context`**，取消语义无法传到适配器回调内部。当前 `ApplyRunRollback` 只能构造空 `adapter.Context`。若将来有适配器需按 ProgramID/WorkDir 定位快照，必须改签名显式传入。 | ④-7 自查发现 | ④-8（随 L3 真实程序验证评估） | ⏳ |
 | N15 | **F11 剩余节点未实现** | ④-7b 后重算 | ④-7c/7d | ✅ ④-7c 完成 1/3/18（PR #99）；④-7d 完成 4/19/22/23（PR #100）。**23 节点全部实现** |
 | N16 | **`TestUnimplementedNodesAreBlocked` 名单手写**，每实现一个节点都要记得删一行，删错了会静默少测 | ④-7b 自查发现 | ④-7b | ✅ PR #98；改为 `AllNodeCodes()` 反推 + 双向对账（G1/G2 变异均检出） |
+| N17 | **`Job.Rollback` 只在 Dispatcher 内存**，进程重启后回滚失败事实丢失（codex 评审发现）| ④-7g 评审 | ④-7h | ⏳ |
+| N18 | **`ProjectExperimentStatus`/`ProjectWithFacts` 无任何生产调用** —— F9 只是孤立函数，未接线 | ④-7g 评审 | ④-7h | ✅ PR #104；`ExperimentResult.Stage/Facts` + `ExperimentService.GetResult` 走投影 |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
 `validate_input`(1) / `preflight`(3) / `prepare_inputs`(4) / `generate_conclusion`(17) /
