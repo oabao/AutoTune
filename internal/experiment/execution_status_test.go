@@ -329,3 +329,41 @@ func TestWaitingApprovalCannotBeUsedAsStatus(t *testing.T) {
 		t.Fatal("可以迁移到 WAITING_APPROVAL：执行层没有审批能力，停在那个状态永远推不动")
 	}
 }
+
+// ============================================================
+// 6. 取消必须与「什么都没失败」可区分
+// ============================================================
+
+// TestCancelledIsDistinguishableFromCompleted 验证取消与完成在
+// FailureFlags 判定下给出不同状态。
+//
+// 这一条是 ④-3 发现的真实缺口：FailureFlags 原本没有 Cancelled 位，
+// 于是「被取消」与「什么都没失败」都落到 COMPLETED 分支 ——
+// 一次被取消的实验会被记成「执行完成」，③ 去取它的指标（空集合），
+// 判 INCONCLUSIVE。看起来是「证据不足」，实际是「根本没跑完」。
+func TestCancelledIsDistinguishableFromCompleted(t *testing.T) {
+	cancelled := ResolveFailureStatus(FailureFlags{Cancelled: true})
+	completed := ResolveFailureStatus(FailureFlags{})
+
+	if cancelled == completed {
+		t.Fatalf("取消与完成判成同一状态 %s：被取消的实验会被记成执行完成", cancelled)
+	}
+	if cancelled != ExperimentCancelled {
+		t.Fatalf("取消应判 CANCELLED，实际 %s", cancelled)
+	}
+	if completed != ExperimentCompleted {
+		t.Fatalf("无失败应判 COMPLETED，实际 %s", completed)
+	}
+}
+
+// TestRollbackFailureOutranksCancel 验证「取消后清理又失败」时
+// 判回滚失败而不是取消。
+//
+// 取消是人的决定，但清理失败意味着环境可能未恢复 ——
+// 这比「谁取消了它」重要得多：后续实验会在脏环境上跑。
+func TestRollbackFailureOutranksCancel(t *testing.T) {
+	got := ResolveFailureStatus(FailureFlags{Cancelled: true, RollbackFailed: true})
+	if got != ExperimentRollbackFailed {
+		t.Fatalf("取消+回滚失败应判 ROLLBACK_FAILED，实际 %s（脏环境会被忽略）", got)
+	}
+}

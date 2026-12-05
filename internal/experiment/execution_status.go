@@ -120,6 +120,14 @@ type FailureFlags struct {
 	//
 	// 这一项**属于候选自己的问题**，不是基础设施故障。
 	CorrectnessFailed bool
+	// Cancelled 表示被人为取消。
+	//
+	// 必须有这一位，否则「取消」与「什么都没失败」在 FailureFlags 里
+	// 无法区分 —— 两者都会落到 COMPLETED 分支，
+	// 于是一次被取消的实验会被记成「执行完成」，
+	// ③ 会去取它的指标（空集合），判 INCONCLUSIVE。
+	// 看起来是「证据不足」，实际是「根本没跑完」。
+	Cancelled bool
 }
 
 // ResolveFailureStatus 是「多个失败同时存在时判哪个状态」的唯一裁决。
@@ -127,7 +135,8 @@ type FailureFlags struct {
 // 优先级（固定，顺序敏感）：
 //
 //	① 回滚失败              ⇒ ROLLBACK_FAILED
-//	② 基础设施故障          ⇒ INFRASTRUCTURE_INVALID
+//	② 人为取消              ⇒ CANCELLED
+//	③ 基础设施故障          ⇒ INFRASTRUCTURE_INVALID
 //	③ 环境无效              ⇒ ENVIRONMENT_INVALID
 //	④ 超时                  ⇒ TIMEOUT
 //	⑤ 资源超限              ⇒ RESOURCE_EXCEEDED
@@ -149,7 +158,11 @@ type FailureFlags struct {
 func ResolveFailureStatus(f FailureFlags) ExperimentStatus {
 	switch {
 	case f.RollbackFailed:
+		// 回滚失败优先于取消：取消后仍要清理，而清理失败
+		// 意味着环境可能未恢复 —— 这比「谁取消了它」更重要。
 		return ExperimentRollbackFailed
+	case f.Cancelled:
+		return ExperimentCancelled
 	case f.InfrastructureInvalid:
 		return ExperimentInfrastructureInvalid
 	case f.EnvironmentInvalid:
