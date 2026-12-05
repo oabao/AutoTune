@@ -231,12 +231,35 @@ func TestTransitionSequenceMonotonic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("合法迁移被拒：%v", err)
 	}
-	// 判定层不负责分配 seq（那是存储层职责），但必须给出可用的键
-	if rec.IdempotencyKey == "" {
-		t.Error("迁移记录必须带幂等键")
+
+	// 判定层的职责边界：**不**分配 seq、**不**生成幂等键。
+	//
+	// 原断言要求这里给出非空键，但那正是 bug 的来源：
+	// 判定层没有 seq，只能用 from+"->"+to 加恒为 0 的序号凑一个，
+	// 于是「不同实体做同一迁移」和「同一实体反复暂停/恢复」
+	// 都得到相同键，存储层判重时静默丢弃正常迁移。
+	//
+	// 正确的键是 (entityType, entityID, seq)，seq 由存储层在事务内分配。
+	// 判定层留空是诚实的：填个假值会让存储层失去「这是第几次迁移」的信息。
+	if rec.Seq != 0 {
+		t.Errorf("判定层不应分配 seq，实际 %d", rec.Seq)
+	}
+	if rec.IdempotencyKey != "" {
+		t.Errorf("判定层不应生成幂等键（应由存储层按真实 seq 生成），实际 %q", rec.IdempotencyKey)
 	}
 	if rec.EventKind != EventNormal {
 		t.Errorf("默认事件类型应为 Normal，实际 %s", rec.EventKind)
+	}
+
+	// 存储层补齐后的键必须唯一确定一次迁移
+	key1 := IdempotencyKey(EntityTask, "task_1", 1)
+	key2 := IdempotencyKey(EntityTask, "task_1", 2)
+	key3 := IdempotencyKey(EntityTask, "task_2", 1)
+	if key1 == key2 {
+		t.Error("同一实体的不同 seq 必须产生不同键")
+	}
+	if key1 == key3 {
+		t.Error("不同实体的同一 seq 必须产生不同键")
 	}
 }
 

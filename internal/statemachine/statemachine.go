@@ -8,6 +8,17 @@ const (
 	EntityTask       = "task"
 	EntityCandidate  = "candidate"
 	EntityExperiment = "experiment"
+
+	// EntityEvolutionRun 是 ①-B 进化任务。
+	//
+	// 为什么不复用 EntityTask：Task 的状态枚举
+	// （CREATED/DISCOVERING/BASELINING/.../COMPLETED）描述的是
+	// 「一个程序从接入到优化完成」的完整链路；
+	// 而 EvolutionRun 描述的是「契约冻结之后，进化循环跑到第几组」。
+	// 两者生命周期不同（①-A 只跑一次，①-B 循环多组），
+	// 混在同一个实体里会让迁移表变成 15 条边的大杂烩，
+	// 且「COMPLETED」在两套语义下含义不同。
+	EntityEvolutionRun = "evolution_run"
 )
 
 // Task 主链状态（docs 15.1）。
@@ -36,6 +47,7 @@ func New() *Machine {
 	m.initTask()
 	m.initCandidate()
 	m.initExperiment()
+	m.initEvolutionRun()
 	m.initTerminals()
 	return m
 }
@@ -65,6 +77,41 @@ func (m *Machine) initTerminals() {
 	for _, s := range []string{"SUCCEEDED", "FAILED", "INVALID"} {
 		m.markTerminal(EntityExperiment, s)
 	}
+	// EvolutionRun 终态：正常完成 / 阻断 / 取消。
+	//
+	// PAUSED 不是终态：暂停后可恢复，且暂停期间预算仍被预占。
+	// 把 PAUSED 当终态会导致「暂停后无法恢复」——
+	// 那等于把「暂停」变成了「取消」，只是名字不同。
+	for _, s := range []string{"COMPLETED", "BLOCKED", "CANCELLED"} {
+		m.markTerminal(EntityEvolutionRun, s)
+	}
+}
+
+// initEvolutionRun 注册 ①-B 进化任务的迁移表。
+//
+// 为什么明确禁止 RUNNING → INIT / PAUSED → INIT：
+// 回初始态看起来像「重置」，实际会丢掉已完成的工作与预算账 ——
+// 状态回到起点但钱已经花了，账对不上。
+//
+// 为什么禁止 PAUSED → COMPLETED：
+// 停着不动就宣布完成，等于跳过了「这一组到底有没有改进」的判定。
+func (m *Machine) initEvolutionRun() {
+	// 初始态：可以启动，也可以直接阻断/取消（前置校验失败时）
+	m.add(EntityEvolutionRun, "INIT", "RUNNING")
+	m.add(EntityEvolutionRun, "INIT", "BLOCKED")
+	m.add(EntityEvolutionRun, "INIT", "CANCELLED")
+
+	// 运行中：可暂停、可完成、可阻断、可取消
+	m.add(EntityEvolutionRun, "RUNNING", "PAUSED")
+	m.add(EntityEvolutionRun, "RUNNING", "COMPLETED")
+	m.add(EntityEvolutionRun, "RUNNING", "BLOCKED")
+	m.add(EntityEvolutionRun, "RUNNING", "CANCELLED")
+
+	// 暂停后：只能恢复运行或取消。
+	// 不能直接到 COMPLETED（跳过判定），不能到 BLOCKED
+	// （阻断原因必须在运行中发现，暂停时没有「发现」这个动作）。
+	m.add(EntityEvolutionRun, "PAUSED", "RUNNING")
+	m.add(EntityEvolutionRun, "PAUSED", "CANCELLED")
 }
 
 func (m *Machine) add(entity, from, to string) {

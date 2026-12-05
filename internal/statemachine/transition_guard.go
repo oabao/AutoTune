@@ -157,6 +157,37 @@ func IdempotencyKey(entityType, entityID string, seq int64) string {
 // 为什么终态检查放在边检查之前：如果先检查边，一个终态会得到
 // 「非法迁移」，调用方会去查状态名拼写，而真正原因是「任务已经结束了」。
 func (m *Machine) Transition(entityType, from, to string, actor Actor) (TransitionRecord, error) {
+	return m.TransitionWithEvent(entityType, "", from, to, actor, EventNormal)
+}
+
+// TransitionWithEvent 判定一次迁移，并带上触发事件与实体 ID。
+//
+// 为什么不把 event 塞进 Transition 的现有签名：
+// 既有调用方（Task/Candidate/Experiment 的迁移）不需要关心事件类型，
+// 改签名会迫使它们传一个恒为 NORMAL 的参数，纯噪音。
+//
+// 判定顺序（顺序本身是语义的一部分）：
+//  1. 实体类型是否注册
+//  2. 源状态是否终态 —— 终态拒绝优先于「边不存在」，因为它是最可能的误用
+//  3. 迁移边是否存在
+//
+// 关于 IdempotencyKey 为什么留空：
+//
+//	旧实现是 IdempotencyKey(entityType, from+"->"+to, 0)，
+//	把「状态迁移边」当成 entityID，seq 恒为 0。
+//	后果：两个不同实体做相同迁移得到同一个键 → 存储层判重时
+//	把第二个实体的正常迁移当成重复消息丢弃；
+//	同一实体 RUNNING→PAUSED→RUNNING→PAUSED 循环里每次键都一样
+//	→ 第二次暂停静默丢失。
+//
+//	正确的键是 (entityType, entityID, seq)，而 seq 必须由存储层
+//	在事务内分配（保证 (entity,id) 内严格单调）。
+//	判定层不知道 seq，所以这里留空，由存储层补齐 ——
+//	留空是诚实的，填个假值会让存储层失去「这是第几次迁移」的信息。
+func (m *Machine) TransitionWithEvent(
+	entityType, entityID, from, to string,
+	actor Actor, event EventKind,
+) (TransitionRecord, error) {
 	if _, ok := m.transitions[entityType]; !ok {
 		return TransitionRecord{}, fmt.Errorf("%w: %s", ErrUnknownEntity, entityType)
 	}
@@ -171,15 +202,20 @@ func (m *Machine) Transition(entityType, from, to string, actor Actor) (Transiti
 			ErrIllegalTransition, from, to)
 	}
 
+	if event == "" {
+		event = EventNormal
+	}
+
 	return TransitionRecord{
 		EntityType: entityType,
+		EntityID:   entityID,
 		From:       from,
 		To:         to,
 		Actor:      actor,
-		EventKind:  EventNormal,
-		// 判定层不知道 seq，用 from→to 生成一个可用的占位键；
-		// 真正入库时由存储层用分配的 seq 重新生成。
-		IdempotencyKey: IdempotencyKey(entityType, from+"->"+to, 0),
+		EventKind:  event,
+		// 判定层不生成最终幂等键：见上面注释。
+		IdempotencyKey: "",
+		Seq:            0,
 	}, nil
 }
 
