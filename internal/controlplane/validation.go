@@ -155,6 +155,21 @@ type ValidationState struct {
 	// 用 map 而非切片：节点可能乱序完成（未来并行时），
 	// 且按序号查找是主要访问模式。
 	Results map[int]ValidationResult `json:"results"`
+
+	// ParameterResults 是节点 16 的参数验证结果（按参数名索引）。
+	//
+	// 单独存而非塞进 Results：节点 16 的产物是「多个参数的判定」，
+	// 不是一个整体结论。混在一起会让 ValidatedParameters 无法查询。
+	ParameterResults map[string]ParameterVerification `json:"parameter_results,omitempty"`
+
+	// Correctness 是节点 18 的稳定性结论。
+	Correctness CorrectnessVerification `json:"correctness,omitempty"`
+
+	// WorkPoint 是节点 19 确认的稳定工作点。
+	//
+	// 节点 23 采集基线必须复用它，不得重新摸底 ——
+	// 两次摸底得到不同工作点，基线与后续实验就不可比。
+	WorkPoint *WorkPoint `json:"work_point,omitempty"`
 }
 
 // Get 取某节点的结果。
@@ -183,5 +198,28 @@ func (r *accessRun) applyValidationOutputLocked(v ValidationOutput) {
 	switch v.Result.Status {
 	case NodeStatusDone, NodeStatusSkipped, NodeStatusBlocked:
 		r.ctx.Validation.Results[v.Result.Node] = v.Result
+	}
+
+	// 各节点的结构化产物分别落位。
+	//
+	// 与 Results 分开存：Results 是「这个节点成没成」，
+	// Payload 是「它算出了什么」。合并会让查询方
+	// 每次都要断言 Payload 的类型，且类型断言失败时静默丢数据。
+	switch pl := v.Payload.(type) {
+	case VerifyParamsOutput:
+		if r.ctx.Validation.ParameterResults == nil {
+			r.ctx.Validation.ParameterResults = map[string]ParameterVerification{}
+		}
+		for _, p := range pl.Verified {
+			r.ctx.Validation.ParameterResults[p.ParameterID] = p
+		}
+	case CorrectnessVerification:
+		r.ctx.Validation.Correctness = pl
+	case WorkPoint:
+		// 只保存稳定工作点：不稳定的一堆数字对节点 23 没有意义
+		if pl.Stable {
+			wp := pl
+			r.ctx.Validation.WorkPoint = &wp
+		}
 	}
 }
