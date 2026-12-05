@@ -1,0 +1,162 @@
+package controlplane
+
+import (
+	"testing"
+
+	"rsi-platform/internal/experiment"
+)
+
+// 本文件覆盖 backlog F9：④ 的 18 态投影到 ③ 的 6 态。
+//
+// 设计依据 docs/design/phase-4-consensus.md §2.2，「禁止用 default 兜底」。
+// 这条禁令不是风格偏好：
+//
+//	default 兜底会让**新增状态时自动获得某个投影**。而投影决定
+//	「控制面认为这次实验成不成功」—— 新状态若静默落到 SUCCEEDED，
+//	就是「控制面已成功 → 评价层已采纳 → 执行面又失败」的不可逆错账。
+
+// TestProjectExperimentStatusCoversAllEighteen 是 18 态逐项断言。
+//
+// 表里每一条都必须写清楚期望值，不允许出现「其余都映射到 X」的写法 ——
+// 那正是 default 兜底的变体。
+func TestProjectExperimentStatusCoversAllEighteen(t *testing.T) {
+	want := map[experiment.ExperimentStatus]DispatchState{
+		experiment.ExperimentCreated:               DispatchPending,
+		experiment.ExperimentValidating:            DispatchRunning,
+		experiment.ExperimentQueued:                DispatchPending,
+		experiment.ExperimentPreparing:             DispatchRunning,
+		experiment.ExperimentBuilding:              DispatchRunning,
+		experiment.ExperimentTesting:               DispatchRunning,
+		experiment.ExperimentWarmingUp:             DispatchRunning,
+		experiment.ExperimentBenchmarking:          DispatchRunning,
+		experiment.ExperimentCollecting:            DispatchRunning,
+		experiment.ExperimentAggregating:           DispatchRunning,
+		experiment.ExperimentCompleted:             DispatchSucceeded,
+		experiment.ExperimentFailed:                DispatchFailed,
+		experiment.ExperimentCancelled:             DispatchCancelled,
+		experiment.ExperimentTimeout:               DispatchFailed,
+		experiment.ExperimentResourceExceeded:      DispatchFailed,
+		experiment.ExperimentEnvironmentInvalid:    DispatchFailed,
+		experiment.ExperimentInfrastructureInvalid: DispatchFailed,
+		experiment.ExperimentRollbackFailed:        DispatchFailed,
+	}
+
+	all := experiment.AllExperimentStatuses()
+	if len(all) != 18 {
+		t.Fatalf("状态总数 = %d，期望 18（投影表必须与状态全集同步）", len(all))
+	}
+
+	// 正向：每个状态都有确定投影
+	for _, s := range all {
+		exp, ok := want[s]
+		if !ok {
+			t.Fatalf("状态 %s 在投影表里没有期望值（新增状态必须同步这张表）", s)
+		}
+		got, known := ProjectExperimentStatus(s)
+		if !known {
+			t.Fatalf("状态 %s 未被识别（不允许 default 兜底）", s)
+		}
+		if got != exp {
+			t.Fatalf("状态 %s 投影 = %s，期望 %s", s, got, exp)
+		}
+	}
+
+	// 反向：投影表里不允许有状态全集之外的项
+	// （删/改状态名时忘了同步，会让覆盖率虚高）
+	inSet := map[experiment.ExperimentStatus]bool{}
+	for _, s := range all {
+		inSet[s] = true
+	}
+	for s := range want {
+		if !inSet[s] {
+			t.Fatalf("投影表里有未知状态 %s", s)
+		}
+	}
+}
+
+// TestProjectExperimentStatusRejectsUnknown 验证未知状态不被兜底。
+//
+// 未知状态必须返回 known=false，由调用方显式处理 ——
+// 而不是被默认成 PENDING / FAILED 之类的"看起来合理"的值。
+func TestProjectExperimentStatusRejectsUnknown(t *testing.T) {
+	got, known := ProjectExperimentStatus(experiment.ExperimentStatus("NO_SUCH_STATE"))
+	if known {
+		t.Fatalf("未知状态被识别为已知，投影成 %s（default 兜底）", got)
+	}
+}
+
+// TestRollbackFailedNeverProjectsToSucceeded 是设计文档点名的防护测试。
+//
+// 回滚失败时环境仍是候选状态，在脏环境上继续跑会得到"看起来完全正常"
+// 的数字。若投影成 SUCCEEDED，③ 会把那份指标当作有效结果采纳 ——
+// 而这个错误不可逆（候选已被记为改进）。
+func TestRollbackFailedNeverProjectsToSucceeded(t *testing.T) {
+	got, known := ProjectExperimentStatus(experiment.ExperimentRollbackFailed)
+	if !known {
+		t.Fatal("ROLLBACK_FAILED 必须被识别")
+	}
+	if got == DispatchSucceeded {
+		t.Fatal("ROLLBACK_FAILED 投影成 SUCCEEDED：脏环境指标会被当作有效结果采纳")
+	}
+	if got != DispatchFailed {
+		t.Fatalf("ROLLBACK_FAILED 投影 = %s，期望 FAILED", got)
+	}
+}
+
+// TestSucceededRequiresAllFacts 验证「SUCCEEDED 必须四项事实齐备」。
+//
+// 设计约束：SUCCEEDED = 指标存在 + 正确性通过 + 回滚成功 + 核验通过。
+// 本测试通过一个独立的事实求值函数锁定这四项，避免有人
+// 只把「有指标」当作成功。
+func TestSucceededRequiresAllFacts(t *testing.T) {
+	base := SuccessFacts{
+		HasMetrics:         true,
+		CorrectnessPassed:  true,
+		RollbackSucceeded:  true,
+		RollbackVerified:   true,
+	}
+	if st, _ := ProjectWithFacts(experiment.ExperimentCompleted, base); st != DispatchSucceeded {
+		t.Fatalf("四项齐备应 SUCCEEDED，实际 %s", st)
+	}
+
+	cases := []struct {
+		name  string
+		mut   func(*SuccessFacts)
+		reason string
+	}{
+		{"缺指标", func(f *SuccessFacts) { f.HasMetrics = false }, "NO_METRICS"},
+		{"正确性未通过", func(f *SuccessFacts) { f.CorrectnessPassed = false }, "CORRECTNESS_FAILED"},
+		{"回滚未成功", func(f *SuccessFacts) { f.RollbackSucceeded = false }, "ROLLBACK_FAILED"},
+		{"回滚未核验", func(f *SuccessFacts) { f.RollbackVerified = false }, "ROLLBACK_UNVERIFIED"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := base
+			c.mut(&f)
+			st, reason := ProjectWithFacts(experiment.ExperimentCompleted, f)
+			if st == DispatchSucceeded {
+				t.Fatalf("%s 却投影成 SUCCEEDED", c.name)
+			}
+			if st != DispatchFailed {
+				t.Fatalf("状态 = %s，期望 FAILED", st)
+			}
+			if reason != c.reason {
+				t.Fatalf("原因码 = %q，期望 %q", reason, c.reason)
+			}
+		})
+	}
+}
+
+// TestProjectWithFactsIgnoresFactsForNonCompleted 验证事实求值只影响 COMPLETED。
+//
+// 对它前面那些中间态求值 SUCCEEDED 是错的：
+// 实验还在跑，四项事实必然不全（指标还没产生），
+// 若也走事实求值就会把「进行中」报成「失败」。
+func TestProjectWithFactsIgnoresFactsForNonCompleted(t *testing.T) {
+	// 全部事实为假（实验进行中很正常）
+	f := SuccessFacts{}
+	st, _ := ProjectWithFacts(experiment.ExperimentBenchmarking, f)
+	if st != DispatchRunning {
+		t.Fatalf("进行中状态 = %s，期望 RUNNING（不得因事实不全判失败）", st)
+	}
+}

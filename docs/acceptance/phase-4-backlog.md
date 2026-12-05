@@ -56,6 +56,7 @@
 | N16 覆盖测试双向对账 | PR #98；`TestUnimplementedNodesAreBlocked`（变异 G1/G2 均检出） |
 | N15 部分（1/3/18） | PR #99；`TestNode1RejectsHardConstraintViolation` / `TestNode3BlocksOnMissingCapability` / `TestNode18CreatesRetryIdentity` |
 | N15 部分（4/19/22/23） | PR #100；`TestNode4DeclaresDelegationNotVerification` / `TestNode19AbandonsWhenRetryNotAllowed` / `TestNode22PersistsEvidenceAndIsReadableBack` / `TestNode23SubmitsRoundAndIsReadableBack` |
+| F9 状态投影接线 | PR #101；`TestProjectExperimentStatusCoversAllEighteen` / `TestRollbackFailedNeverProjectsToSucceeded` / `TestSucceededRequiresAllFacts` |
 
 ## 一、阻断级（不解决不能 ACCEPTED）
 
@@ -80,7 +81,7 @@
 | F6 | 阶段 adapter switch 拆分 | 报告 03 §5.4 | ④-6 | ✅ PR #96；557 行拆成 4 个文件（78~188 行） |
 | F7 | 统一 artifact manifest（快照/产物/部署/清理共用） | 报告 02 §5.4 | ④-7 | ⏳ |
 | F8 | `ExecuteBuild` 的制品来源与可执行入口 | 报告 02 §5.4 | ④-7 | ⏳ |
-| F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-6 | ⏳ |
+| F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-7e | ✅ PR #101；`ProjectExperimentStatus` 18 态逐项 + `ProjectWithFacts` 四项事实 |
 | F10 | 预算、隔离实例、清理失败后的恢复与人工介入 | 报告 02 §5.4 | ④-7 | ⏳ |
 | F11 | 23 节点未实现 | 报告 04 §4.4 | ④-6 / ④-7 | ✅ PR #96–#100；23 节点全部实现（`TestUnimplementedNodesAreBlocked` 双向对账） |
 | F12 | `WarmupScope` 判定靠关键词（与 ④-3 同源问题） | 报告 04 §6.3 | ④-7（随结构化 Code 一起） | ⏳ |
