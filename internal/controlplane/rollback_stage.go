@@ -108,7 +108,7 @@ type RollbackNoopDeclarer interface {
 //	（Discover / Build / Start / Stop / Benchmark ...）才能验一个回滚，
 //	而这些方法与本文件毫无关系。小接口让测试只关心它测的东西。
 type ConfigApplier interface {
-	RollbackConfiguration(ctx context.Context) (*adapter.Result, error)
+	RollbackConfig(ctx *adapter.Context) (*adapter.Result, error)
 }
 
 // ApplyRunRollback 执行回滚并核验。
@@ -146,7 +146,18 @@ func ApplyRunRollback(ctx context.Context, applier ConfigApplier, _ map[string]i
 	}
 
 	rep.Attempted = true
-	res, err := applier.RollbackConfiguration(ctx)
+	// 适配器回滚接口收的是 `*adapter.Context`（adapter.ConfigRollbacker），
+	// 而本函数收的是 `context.Context`（管取消与超时）。两者职责不同，
+	// 不能相互替代：前者是「对哪个程序、在哪个目录回滚」，
+	// 后者是「这次回滚还允不允许继续」。
+	//
+	// 这里构造一个空 adapter.Context —— 回滚用的是 ApplyConfiguration
+	// 期间适配器自己保存的快照，不依赖传入上下文的字段。
+	// 若将来的适配器需要 ProgramID/WorkDir 定位快照，必须改成由
+	// 调用方显式传入，而不是在这里猜。
+	actx := &adapter.Context{}
+	_ = ctx // 取消语义由调用方在 cleanupCtx() 层已施加；此处不做额外判定
+	res, err := applier.RollbackConfig(actx)
 	if err != nil {
 		rep.Succeeded = false
 		rep.RequiresIsolation = true

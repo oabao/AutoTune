@@ -29,38 +29,59 @@ func nodeApplyRuntimeChange(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
 ) (any, experiment.NodeStatus, string, string) {
-			// 节点 7：应用配置与运行时变更。
-			//
-			// 与 worker/executor.go 里的 apply 是同一件事，但这里
-			// **不重复实现**——它复用同一个 Adapter 方法。
-			// 区别在于编排器路径要显式注册回滚（④-4c 的
-			// ApplyRunRollback 才能接管），而不是依赖 defer。
-			applier, ok := deps.Runtime.Applier.(configApplyAndRollback)
-			if !ok {
-				// 没有配置应用能力：纯参数化的程序可能不需要 apply。
-				// 如实 SKIPPED，不判失败。
-				return carried, experiment.NodeSkipped, "", "适配器无配置应用能力，跳过"
+	// 先判能力，再判所有权。
+	//
+	// 顺序不能反：适配器**根本没有** apply 能力时（纯参数化程序），
+	// 不存在「谁来 apply」的问题，也就无所谓所有权声明 ——
+	// 如实 SKIPPED 即可。先判所有权会把这类程序误判成 BLOCKED，
+	// 等于用一条为「双层所有权」设的规则去惩罚一个不相干的情形。
+	applier, hasApplier := deps.Runtime.Applier.(configApplyAndRollback)
+	if !hasApplier {
+		return carried, experiment.NodeSkipped, "", "适配器无配置应用能力，跳过"
+	}
+
+	// 节点 7：应用配置与运行时变更。
+	//
+	// 所有权归属由 deps.Runtime.ApplyOwnedBy **显式声明**（backlog B2）：
+	//
+	//	ApplyOwnerExecutionLayer —— worker.Execute 会在同一次执行内
+	//	  apply → run → rollback，本节点只校验配置并放行。
+	//	ApplyOwnerNode —— 纯进程内路径，没有执行层接管，本节点自己
+	//	  apply 并注册回滚清理（④-4c 的 ApplyRunRollback 接管）。
+	//	ApplyOwnerUndeclared —— 判 BLOCKED。零值不得默认成「节点自持」，
+	//	  否则新增调用点忘声明就静默回到双层所有权。
+	switch deps.Runtime.ApplyOwnedBy {
+	case ApplyOwnerExecutionLayer:
+		// 执行层拥有 apply/rollback：这里不碰适配器。
+		return carried, experiment.NodePassed, "", ""
+
+	case ApplyOwnerNode:
+		if _, err := applier.ApplyConfiguration(&adapter.Context{Configuration: deps.Runtime.Config}, deps.Runtime.Config); err != nil {
+			f := ClassifyFailure(err)
+			code := "APPLY_FAILED"
+			if f.CandidateProblem {
+				code = "APPLY_REJECTED_BY_CANDIDATE"
 			}
-			if _, err := applier.ApplyConfiguration(gctx, deps.Runtime.Config); err != nil {
-				f := ClassifyFailure(err)
-				code := "APPLY_FAILED"
-				if f.CandidateProblem {
-					code = "APPLY_REJECTED_BY_CANDIDATE"
-				}
-				return carried, experiment.NodeFailed, code, err.Error()
+			return carried, experiment.NodeFailed, code, err.Error()
+		}
+		// 注册回滚：节点 20 的清理会执行它
+		r := applier
+		reg(func(any) error {
+			ctx2, cancel := cleanupCtx()
+			defer cancel()
+			rep := ApplyRunRollback(ctx2, r, deps.Runtime.Config)
+			if !rep.Succeeded {
+				return fmt.Errorf("回滚未成功：%s", rep.Reason)
 			}
-			// 注册回滚：节点 20 的清理会执行它
-			r := applier
-			reg(func(any) error {
-				ctx2, cancel := cleanupCtx()
-				defer cancel()
-				rep := ApplyRunRollback(ctx2, r, deps.Runtime.Config)
-				if !rep.Succeeded {
-					return fmt.Errorf("回滚未成功：%s", rep.Reason)
-				}
-				return nil
-			})
-			return carried, experiment.NodePassed, "", ""
+			return nil
+		})
+		return carried, experiment.NodePassed, "", ""
+
+	default:
+		// 未声明所有权：不做任何 apply，如实 BLOCKED。
+		return carried, experiment.NodeBlocked, "APPLY_OWNER_UNDECLARED",
+			"未声明 apply/rollback 所有权（RuntimeDeps.ApplyOwnedBy），拒绝执行以免双层 apply"
+	}
 }
 
 // nodeDeployComponents 处理节点 experiment.NodeDeployComponents。

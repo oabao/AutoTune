@@ -27,6 +27,9 @@ type fakeAdapter struct {
 	applyErr      error
 	rollbackErr   error
 	rollbackCalls int
+	// applyCalls 统计 apply 次数。用计数而非布尔：B2「双层所有权」的症状是
+	// 次数变成 2，布尔标志抓不到。
+	applyCalls int
 }
 
 func newFakeAdapter() *fakeAdapter {
@@ -59,6 +62,7 @@ func (f *fakeAdapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result,
 	return adapter.NewSuccessResult(), nil
 }
 func (f *fakeAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
+	f.applyCalls++
 	if f.applyErr != nil {
 		return nil, f.applyErr
 	}

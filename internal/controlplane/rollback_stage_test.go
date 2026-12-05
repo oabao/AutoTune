@@ -68,7 +68,7 @@ func (f *fakeConfigAdapter) ApplyConfiguration(_ context.Context, _ map[string]i
 	return &adapter.Result{Status: adapter.StatusSuccess}, nil
 }
 
-func (f *fakeConfigAdapter) RollbackConfiguration(_ context.Context) (*adapter.Result, error) {
+func (f *fakeConfigAdapter) RollbackConfig(_ *adapter.Context) (*adapter.Result, error) {
 	f.mu.Lock()
 	f.rollbackCalls++
 	f.order = append(f.order, "rollback")
@@ -357,7 +357,7 @@ type noVerifyAdapter struct {
 	rollbackCalls int
 }
 
-func (n *noVerifyAdapter) RollbackConfiguration(_ context.Context) (*adapter.Result, error) {
+func (n *noVerifyAdapter) RollbackConfig(_ *adapter.Context) (*adapter.Result, error) {
 	n.rollbackCalls++
 	return &adapter.Result{Status: adapter.StatusSuccess}, nil
 }

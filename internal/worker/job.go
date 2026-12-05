@@ -57,7 +57,10 @@ type Job struct {
 	IdempotencyKey string                     `json:"idempotency_key"`
 	Result         *benchmark.BenchmarkResult `json:"result,omitempty"`
 	Err            string                     `json:"error,omitempty"`
-	done           chan struct{}
+	// Rollback 是本次执行带出的回滚事实（见 ResultReport.Rollback）。
+	// 与环境状态相关的判定（能否进入评价、是否隔离实例）都以它为依据。
+	Rollback RollbackStatus `json:"rollback"`
+	done     chan struct{}
 }
 
 // ClaimResponse 是 claim 端点的响应。
@@ -76,6 +79,17 @@ type ResultReport struct {
 	IdempotencyKey string                     `json:"idempotency_key,omitempty"`
 	Result         *benchmark.BenchmarkResult `json:"result,omitempty"`
 	Error          string                     `json:"error,omitempty"` // 执行基础设施失败
+
+	// Rollback 是回滚事实，**任何路径都填充**（backlog B5）。
+	//
+	// 为什么必须放在协议里（而不是只写 worker 日志）：
+	//
+	//	控制面判定「这份指标能否进入评价」唯一的依据就是本报告。
+	//	回滚失败时环境可能仍是候选状态，在脏环境上跑的后续实验
+	//	会得到看起来完全正常的性能数字 —— 那是最危险的静默污染。
+	//	没有这个字段，worker 侧再小心也无法把事实传出来，
+	//	这是**结构上无法传递**，不是「调用方忘了看」。
+	Rollback RollbackStatus `json:"rollback"`
 }
 
 // ResultAck 是 result 端点的幂等应答。

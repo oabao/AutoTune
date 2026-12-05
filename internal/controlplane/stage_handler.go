@@ -94,11 +94,43 @@ type BuildDeps struct {
 }
 
 // RuntimeDeps 是节点 7/8/9（配置/部署/就绪）的依赖。
+// ApplyOwner 声明「一次实验里 apply → run → rollback 由谁拥有」。
+//
+// 背景（backlog B2）：节点 7 与 worker.Execute 都会 apply 并各自回滚。
+// 两条路径对同一份配置各做一次，计数翻倍、回滚顺序颠倒，
+// 而且「回滚失败该由哪一层负责」无法回答。
+//
+// 唯一正确归属：执行层（worker.Execute）拥有一次执行内的原子生命周期；
+// 控制面只提交请求、接收结果、记录事实。
+//
+// 用**显式声明**而不是「检测到 Deployer 就走执行层」这种隐式推断：
+// 隐式推断在「同一实验既有部署又有独立 metrics 采集」时无法判断，
+// 而猜错的代价是环境被留在候选状态（真机事故形态）。
+type ApplyOwner int
+
+const (
+	// ApplyOwnerUndeclared 是零值。**刻意不映射到任何合法语义**：
+	// 零值若默认成 ApplyOwnerNode，新增调用点忘了声明就会静默
+	// 回到双层所有权。宁可 BLOCKED，不让「没人声明」变成「节点接管」。
+	ApplyOwnerUndeclared ApplyOwner = iota
+	// ApplyOwnerExecutionLayer 表示执行层（worker.Execute）已经接管
+	// apply 与 rollback，节点 7 只做前置校验与放行。
+	ApplyOwnerExecutionLayer
+	// ApplyOwnerNode 表示本次没有执行层接管（纯进程内路径），
+	// 由节点 7 自己 apply 并注册回滚清理。
+	ApplyOwnerNode
+)
+
+// RuntimeDeps 是节点 7/8/9（配置应用/部署/就绪）的依赖。
 type RuntimeDeps struct {
-	// Applier 是配置应用适配器（需 ApplyConfiguration + RollbackConfiguration）。
+	// Applier 是配置应用适配器（需 ApplyConfiguration + RollbackConfig）。
 	Applier any
 	// Config 是要应用的配置。
 	Config map[string]interface{}
+	// ApplyOwnedBy 声明 apply/rollback 的所有权归属。
+	//
+	// 必须显式设置（见 ApplyOwner 注释）：零值 ⇒ 节点 7 判 BLOCKED。
+	ApplyOwnedBy ApplyOwner
 	// DeployRequest 是部署输入。
 	DeployRequest DeployRequest
 	// Deployer 是部署适配器（需 Start/Stop/HealthCheck）。
@@ -313,9 +345,18 @@ func warmupScopeOf(w *WarmupOutput) experiment.WarmupScope {
 //
 // 只声明这两个方法而不是全量 adapter.Adapter：
 // 依赖全量接口会迫使测试夹具实现十几个无关方法。
+//
+// 注意 RollbackConfig 的签名来自 `adapter.ConfigRollbacker`：
+//
+//	RollbackConfig(ctx *adapter.Context) (*adapter.Result, error)
+//
+// 不是 `RollbackConfiguration`（那是 `adapter.RollbackConfiguration`
+// 这个包级函数的线性化包装名，不是接口方法名）。
+// 早先这里写错了方法名，导致任何真实 Adapter 都断言失败 ⇒ 节点 7
+// 一律走「无配置应用能力，跳过」分支，配置从未真正 apply 过。
 type configApplyAndRollback interface {
-	ApplyConfiguration(ctx context.Context, cfg map[string]interface{}) (*adapter.Result, error)
-	RollbackConfiguration(ctx context.Context) (*adapter.Result, error)
+	ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error)
+	RollbackConfig(ctx *adapter.Context) (*adapter.Result, error)
 }
 
 // 错误码提取：各阶段错误类型不同，统一在这里转成稳定机器码。
