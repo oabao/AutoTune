@@ -67,6 +67,8 @@ var allModels = []interface{}{
 	&model.TaskCheckpoint{},
 	&model.EvolutionGroupApplication{},
 	&model.EvolutionEvent{},
+	&model.AccessRun{},
+	&model.AccessNodeRun{},
 }
 
 // Migrate 执行数据库迁移，创建/更新全部核心表。
@@ -84,6 +86,7 @@ func ResetDB(db *gorm.DB) error {
 		"audit_logs", "memberships", "users", "model_profiles",
 		"knowledge_items", "artifact_index", "worker_registry", "task_events",
 		"program_registry", "meta_iterations", "task_checkpoints",
+		"access_node_runs", "access_runs",
 	}
 	for _, t := range tables {
 		if err := db.Exec("TRUNCATE TABLE " + t + " CASCADE").Error; err != nil {
