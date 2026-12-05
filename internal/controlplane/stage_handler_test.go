@@ -1,0 +1,446 @@
+package controlplane
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/experiment"
+)
+
+// 本文件测试编排器的阶段适配层（stage_handler.go）。
+//
+// 适配层最容易漏的两件事：
+//
+//	① 部署句柄无条件注册 —— 失败路径也可能留下进程
+//	② 未实现的节点如实 BLOCKED —— 不伪造 PASSED
+//
+// 这两条都属于「有测试也测不出、没测试必然出问题」的类型：
+// 前者只在启动失败并留下残留进程时才暴露；后者只在补实现时
+// 才发现「报告说做过了，实际没做」。
+
+// newDeployOnlyDeps 造一份只配了部署的依赖。
+func newDeployOnlyDeps(t *testing.T, a any, lifecycle adapter.LifecycleMode, reg CleanupRegistrar) StageDeps {
+	t.Helper()
+	return StageDeps{
+		RegisterCleanup: reg,
+		Deployer:        a,
+		DeployRequest: deployRequest(lifecycle),
+	}
+}
+
+// TestDeployHandlerRegistersCleanupOnSuccess 验证部署成功后注册清理。
+func TestDeployHandlerRegistersCleanupOnSuccess(t *testing.T) {
+	a := &fakeDeployAdapter{}
+	var registered []experiment.CleanupFunc
+	h := NewStageHandler(context.Background(), newDeployOnlyDeps(t, a, adapter.LifecycleModeLongRunning,
+		func(fn experiment.CleanupFunc) { registered = append(registered, fn) }))
+
+	_, st, _, _ := h(nil, experiment.NodeDeployComponents)
+	if st != experiment.NodePassed {
+		t.Fatalf("部署应成功，实际 %s", st)
+	}
+	if len(registered) != 1 {
+		t.Fatalf("应注册 1 个清理动作，实际 %d（成功路径不注册 ⇒ 进程一直跑）", len(registered))
+	}
+	// 清理必须真的能停进程
+	if err := registered[0](nil); err != nil {
+		t.Fatalf("清理失败: %v", err)
+	}
+	_, stop, _ := a.calls()
+	if stop != 1 {
+		t.Fatalf("清理动作未真的调 Stop，实际 %d 次", stop)
+	}
+}
+
+// TestDeployHandlerRegistersCleanupOnFailure 验证**启动失败也注册清理**。
+//
+// 这是本文件最重要的一条。
+//
+// 启动失败不代表没有残留：启动可能是「起了 3 个组件，第 4 个失败」，
+// 前 3 个已经在跑。只在成功时注册清理的话，它们永远不会被停 ——
+// 而失败路径恰恰是最常发生、也最容易被忽略的那条。
+func TestDeployHandlerRegistersCleanupOnFailure(t *testing.T) {
+	a := &fakeDeployAdapter{startErr: errors.New("start failed: port in use")}
+	var registered []experiment.CleanupFunc
+	h := NewStageHandler(context.Background(), newDeployOnlyDeps(t, a, adapter.LifecycleModeLongRunning,
+		func(fn experiment.CleanupFunc) { registered = append(registered, fn) }))
+
+	_, st, code, _ := h(nil, experiment.NodeDeployComponents)
+	if st != experiment.NodeFailed {
+		t.Fatalf("部署应失败，实际 %s", st)
+	}
+	if code == "" {
+		t.Fatal("失败没给机器码")
+	}
+	if len(registered) != 1 {
+		t.Fatalf("启动失败路径未注册清理（部分组件可能已在跑）: %d", len(registered))
+	}
+}
+
+// TestDeployNoneModeIsSkipped 验证 NONE 模式如实跳过。
+//
+// 记成 PASSED 会让报告显示「部署通过」，而实际什么都没部署 ——
+// 后续「就绪检查」也容易被误判成真的检查过。
+func TestDeployNoneModeIsSkipped(t *testing.T) {
+	h := NewStageHandler(context.Background(), newDeployOnlyDeps(t, &fakeDeployAdapter{},
+		adapter.LifecycleModeNone, func(experiment.CleanupFunc) {}))
+
+	out, st, _, _ := h(nil, experiment.NodeDeployComponents)
+	if st != experiment.NodeSkipped {
+		t.Fatalf("NONE 模式应判 SKIPPED，实际 %s", st)
+	}
+	so, _ := out.(*StageOutput)
+	if so == nil || so.Deploy == nil || !so.Deploy.Skipped {
+		t.Fatal("产物里没标 Skipped")
+	}
+}
+
+// TestCheckReadyReflectsSkip 验证未做就绪检查时判 SKIPPED 而不是 PASSED。
+func TestCheckReadyReflectsSkip(t *testing.T) {
+	h := NewStageHandler(context.Background(), newDeployOnlyDeps(t, &fakeDeployAdapter{},
+		adapter.LifecycleModeOneShot, func(experiment.CleanupFunc) {}))
+
+	out, st, _, _ := h(nil, experiment.NodeDeployComponents)
+	if st != experiment.NodePassed {
+		t.Fatalf("ONE_SHOT 部署应 PASSED，实际 %s", st)
+	}
+	_, st2, _, reason := h(out, experiment.NodeCheckReady)
+	if st2 != experiment.NodeSkipped {
+		t.Fatalf("ONE_SHOT 未做就绪检查应判 SKIPPED，实际 %s（判 PASSED 会让报告显示「检查通过」）", st2)
+	}
+	if reason == "" {
+		t.Fatal("跳过原因缺失")
+	}
+}
+
+// TestUnimplementedNodesAreBlocked 验证未实现节点如实 BLOCKED。
+//
+// 伪造 PASSED 的后果：后续 PR 补实现时，从报告与落库记录上看不出
+// 「之前其实没做」—— 会误以为一直有覆盖。
+func TestUnimplementedNodesAreBlocked(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{})
+	unimplemented := []experiment.NodeCode{
+		experiment.NodeValidateInput,
+		experiment.NodePreflight,
+		experiment.NodePrepareInputs,
+		experiment.NodeReconcileDependencies,
+		experiment.NodeVerifyCorrectness,
+		experiment.NodeCheckWorkPoint,
+		experiment.NodeRepeatOrSupplement,
+		experiment.NodeGenerateConclusion,
+		experiment.NodeCreateRetryIdentity,
+		experiment.NodeAbandonCandidate,
+		experiment.NodeCleanupAndRestore,
+		experiment.NodeVerifyRollback,
+		experiment.NodePersistEvidence,
+		experiment.NodeSubmitToCandidateMgr,
+	}
+	for _, code := range unimplemented {
+		_, st, errCode, _ := h(nil, code)
+		if st != experiment.NodeBlocked {
+			t.Fatalf("未实现节点 %s 判成 %s（必须如实 BLOCKED）", code, st)
+		}
+		if errCode != "NOT_IMPLEMENTED" {
+			t.Fatalf("未实现节点 %s 的错误码应为 NOT_IMPLEMENTED，实际 %q", code, errCode)
+		}
+	}
+}
+
+// TestSnapshotHandlerPassesOutputDownstream 验证快照产物被带下去。
+func TestSnapshotHandlerPassesOutputDownstream(t *testing.T) {
+	dir := t.TempDir()
+	deps := StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+		SnapshotInput: ExperimentSnapshotInput{
+			ExperimentID:  "e1",
+			WorkspaceRoot: dir,
+			CandidateFiles: []SnapshotFile{
+				{RelPath: "app.yaml", Content: "x: 1\n"},
+			},
+		},
+	}
+	h := NewStageHandler(context.Background(), deps)
+
+	out, st, _, reason := h(nil, experiment.NodeCreateSnapshot)
+	if st != experiment.NodePassed {
+		t.Fatalf("快照应成功，实际 %s（%s）", st, reason)
+	}
+	so, ok := out.(*StageOutput)
+	if !ok || so.Snapshot == nil {
+		t.Fatal("产物里没有快照")
+	}
+	if so.Snapshot.SnapshotHash == "" {
+		t.Fatal("快照 hash 为空")
+	}
+}
+
+// TestCollectMetricsRequiresWarmup 验证缺预热结果时判 BLOCKED。
+//
+// 不知道预热是否降级，就无法判断样本可信度。
+// 硬采的话，下游会把冷启动样本当正常样本用。
+func TestCollectMetricsRequiresWarmup(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+	})
+	_, st, code, _ := h(&StageOutput{Samples: []experiment.MetricSample{
+		experiment.NewMetricSample(1, map[string]float64{"m": 1}),
+	}}, experiment.NodeCollectMetrics)
+	if st != experiment.NodeBlocked || code != "WARMUP_MISSING" {
+		t.Fatalf("缺预热结果应 BLOCKED/WARMUP_MISSING，实际 %s/%s", st, code)
+	}
+}
+
+// TestCollectMetricsRejectsEmptySamples 验证无样本判 FAILED。
+func TestCollectMetricsRejectsEmptySamples(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+	})
+	_, st, code, _ := h(&StageOutput{Warmup: &WarmupOutput{}}, experiment.NodeCollectMetrics)
+	if st != experiment.NodeFailed || code != "NO_SAMPLES" {
+		t.Fatalf("无样本应 FAILED/NO_SAMPLES，实际 %s/%s", st, code)
+	}
+}
+
+// TestCollectMetricsRejectsIncompleteMetrics 验证缺指标判 FAILED。
+//
+// 缺指标时任何「这项改善了多少」的结论都不成立 ——
+// 而报告里它可能显示为「该项未改善」，看起来像候选真的没改善。
+func TestCollectMetricsRejectsIncompleteMetrics(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+		RequiredMetrics: []string{"latency", "throughput"},
+	})
+	in := &StageOutput{
+		Warmup:  &WarmupOutput{},
+		Samples: []experiment.MetricSample{experiment.NewMetricSample(1, map[string]float64{"latency": 1})},
+	}
+	_, st, code, reason := h(in, experiment.NodeCollectMetrics)
+	if st != experiment.NodeFailed || code != "INCOMPLETE_METRICS" {
+		t.Fatalf("缺指标应 FAILED/INCOMPLETE_METRICS，实际 %s/%s", st, code)
+	}
+	if !strings.Contains(reason, "throughput") {
+		t.Fatalf("原因应指出缺哪个指标: %q", reason)
+	}
+}
+
+// TestCollectMetricsMarksDegradedSamples 验证预热降级时标记样本。
+//
+// codex 评审的核心要求：降级后样本必须可区分，
+// 否则统计层无法分层，也无法判断偏差是否与候选特征相关。
+func TestCollectMetricsMarksDegradedSamples(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+	})
+	in := &StageOutput{
+		Warmup: &WarmupOutput{Degraded: true, Reason: "预热抖动，已降级"},
+		Samples: []experiment.MetricSample{
+			experiment.NewMetricSample(1, map[string]float64{"m": 1}),
+			experiment.NewMetricSample(2, map[string]float64{"m": 2}),
+		},
+	}
+	out, st, _, _ := h(in, experiment.NodeCollectMetrics)
+	if st != experiment.NodePassed {
+		t.Fatalf("应通过，实际 %s", st)
+	}
+	so, _ := out.(*StageOutput)
+	for i, s := range so.Samples {
+		if !s.WarmupDegraded {
+			t.Fatalf("第 %d 个样本未标降级（统计层无法分层）", i+1)
+		}
+	}
+}
+
+// TestRunWorkloadRejectsLowRounds 验证轮次低于下限判 FAILED。
+//
+// 不能压到下限：压了之后「配置 1 轮」悄悄变成 3 轮，
+// 报告里写 1 轮，与实际跑的轮次对不上。
+func TestRunWorkloadRejectsLowRounds(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+		Rounds:          1,
+		Workload:        experiment.WorkloadSnapshot{ID: "wl", DurationSeconds: 60, Concurrency: 1},
+	})
+	_, st, code, _ := h(nil, experiment.NodeRunWorkload)
+	if st != experiment.NodeFailed || code != "INVALID_REPEATS" {
+		t.Fatalf("1 轮应 FAILED/INVALID_REPEATS，实际 %s/%s", st, code)
+	}
+}
+
+// TestBuildWithoutBuilderIsBlocked 验证没有构建器时判 BLOCKED 而非 FAILED。
+//
+// 区别在于归因：没有构建器是**平台配置缺失**，不是候选有问题。
+// 判 FAILED 会让候选被记成「构建失败」而淘汰。
+func TestBuildWithoutBuilderIsBlocked(t *testing.T) {
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+	})
+	_, st, code, _ := h(nil, experiment.NodeBuildOrFetchArtifact)
+	if st != experiment.NodeBlocked || code != "BUILDER_MISSING" {
+		t.Fatalf("无构建器应 BLOCKED/BUILDER_MISSING，实际 %s/%s（判 FAILED 会让候选被淘汰）", st, code)
+	}
+}
+
+// TestStageHandlerEndToEndThroughPipeline 验证阶段 handler 能接进编排器跑通
+// 到第一个未实现节点。
+//
+// 这是「适配层真的接上了」的证据 —— 单测 handler 只证明它能返回正确值，
+// 不证明编排器能用它。
+func TestStageHandlerEndToEndThroughPipeline(t *testing.T) {
+	dir := t.TempDir()
+	a := &fakeDeployAdapter{}
+	deps := StageDeps{
+		SnapshotInput: ExperimentSnapshotInput{
+			ExperimentID:   "e1",
+			WorkspaceRoot:  dir,
+			CandidateFiles: []SnapshotFile{{RelPath: "app.yaml", Content: "x: 1\n"}},
+		},
+		Deployer: a,
+		DeployRequest: deployRequest(adapter.LifecycleModeOneShot),
+		Builder:        newFakeBuilder(),
+		BuildRequest:   buildRequest(dir),
+		Workload:       experiment.WorkloadSnapshot{ID: "wl", DurationSeconds: 60, Concurrency: 1},
+		Rounds:         3,
+		RequiredMetrics: []string{"latency"},
+		WarmupInput:    WarmupInput{Policy: WarmupPolicyWarnAndContinue},
+		Samples: []experiment.MetricSample{
+			experiment.NewMetricSample(1, map[string]float64{"latency": 1}),
+		},
+	}
+
+	ctx, err := experiment.NewAttemptContext("e1", "c1", "c1", 0)
+	if err != nil {
+		t.Fatalf("NewAttemptContext: %v", err)
+	}
+	deps.RegisterCleanup = ctx.RegisterCleanup
+
+	// 前 4 个节点（校验/预检/准备）本 PR 未实现，预置为已完成。
+	// 节点 5 物化在本 PR 接入了，用 MaterializerEnabled=false 让它如实 SKIPPED
+	// （纯参数类候选不碰源码 —— 这是真实场景，不是为测试开的后门）。
+	for _, c := range experiment.AllNodeCodes()[:4] {
+		if err := ctx.RecordResult(experiment.NodeResult{Code: c, Status: experiment.NodePassed}); err != nil {
+			t.Fatalf("RecordResult: %v", err)
+		}
+	}
+
+	h := NewStageHandler(context.Background(), deps)
+	err = experiment.RunPipeline(ctx, nil, h)
+	if err == nil {
+		t.Fatal("下游有未实现节点，应报错")
+	}
+
+	// 已实现的节点必须真的通过
+	for _, c := range []experiment.NodeCode{
+		experiment.NodeCreateSnapshot,
+		experiment.NodeBuildOrFetchArtifact,
+		experiment.NodeApplyRuntimeChange,
+		experiment.NodeDeployComponents,
+		experiment.NodeCheckReady,
+		experiment.NodeWarmup,
+		experiment.NodeRunWorkload,
+		experiment.NodeCollectMetrics,
+	} {
+		got := ctx.State(c)
+		if !got.IsSuccess() {
+			r, _ := ctx.Result(c)
+			t.Fatalf("节点 %s 应成功，实际 %s（%s：%s）", c, got, r.ErrorCode, r.Reason)
+		}
+	}
+
+	// 部署清理必须已注册并被执行（RunPipeline 结束时清理）
+	_, stop, _ := a.calls()
+	if stop != 1 {
+		t.Fatalf("流水线结束时部署清理未执行，Stop 调用 %d 次", stop)
+	}
+}
+
+// TestSnapshotRejectsWorkspaceEscapeThroughHandler 验证 handler 不透传逃逸路径。
+func TestSnapshotRejectsWorkspaceEscapeThroughHandler(t *testing.T) {
+	dir := t.TempDir()
+	h := NewStageHandler(context.Background(), StageDeps{
+		RegisterCleanup: func(experiment.CleanupFunc) {},
+		SnapshotInput: ExperimentSnapshotInput{
+			ExperimentID:   "e1",
+			WorkspaceRoot:  dir,
+			CandidateFiles: []SnapshotFile{{RelPath: "../escape.yaml", Content: "x"}},
+		},
+	})
+	_, st, _, _ := h(nil, experiment.NodeCreateSnapshot)
+	if st == experiment.NodePassed {
+		t.Fatal("逃逸路径未被拒绝")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "escape.yaml")); err == nil {
+		t.Fatal("工作区外真的出现了文件")
+	}
+}
+
+// ============================================================
+// 10. 启动失败仍须能清理残留（补 M3 变异漏洞）
+// ============================================================
+
+// partialStartAdapter 模拟「多组件适配器：起了 3 个，第 4 个失败」。
+//
+// Start 返回错误，但确实有组件在跑 —— 所以 Stop 必须能被调用到。
+type partialStartAdapter struct {
+	stops int
+}
+
+func (p *partialStartAdapter) Start(context.Context) error {
+	return errors.New("start failed: component 4/4 crashed")
+}
+func (p *partialStartAdapter) Stop(context.Context) error {
+	p.stops++
+	return nil
+}
+func (p *partialStartAdapter) HealthCheck(context.Context) error { return nil }
+
+// TestPartialStartFailureStillCleansUp 验证启动报失败时仍能清理已起的组件。
+//
+// 首次变异（Cleanup 只判 started）没被检出 —— 因为既有夹具的
+// Start 报错时确实什么都没起，跳过清理看起来是对的。
+//
+// 真实场景里这是**最常见的残留来源**：多组件部署中前 N-1 个起好了、
+// 最后一个挂掉，于是部署节点判失败、流水线停住，而那 N-1 个
+// 组件一直占着端口。下一个候选实验启动时报「端口被占」，
+// 根因却在上一轮。
+func TestPartialStartFailureStillCleansUp(t *testing.T) {
+	a := &partialStartAdapter{}
+	var registered []experiment.CleanupFunc
+	h := NewStageHandler(context.Background(), newDeployOnlyDeps(t, a, adapter.LifecycleModeLongRunning,
+		func(fn experiment.CleanupFunc) { registered = append(registered, fn) }))
+
+	_, st, _, _ := h(nil, experiment.NodeDeployComponents)
+	if st != experiment.NodeFailed {
+		t.Fatalf("启动失败应判 FAILED，实际 %s", st)
+	}
+	if len(registered) != 1 {
+		t.Fatalf("启动失败未注册清理（已起的组件会一直占端口）: %d", len(registered))
+	}
+	if err := registered[0](nil); err != nil {
+		t.Fatalf("清理失败: %v", err)
+	}
+	if a.stops != 1 {
+		t.Fatalf("应调 Stop 1 次清理残留，实际 %d 次", a.stops)
+	}
+}
+
+// TestNeverStartedNeverCallsStop 是对照组：连 Start 都没调过时不调 Stop。
+//
+// 没有它，一个「清理时总是调 Stop」的实现也能让上一条通过 ——
+// 而那会停掉不属于本次实验的进程（例如同一个 Adapter 实例被
+// 另一次实验正在使用）。
+func TestNeverStartedNeverCallsStop(t *testing.T) {
+	a := &fakeDeployAdapter{}
+	run := NewDeployRun(a, deployRequest(adapter.LifecycleModeLongRunning))
+	if err := run.Cleanup(context.Background()); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	_, stop, _ := a.calls()
+	if stop != 0 {
+		t.Fatalf("从未启动却调了 Stop（可能停掉别人的进程）: %d", stop)
+	}
+}

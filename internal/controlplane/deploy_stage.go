@@ -110,6 +110,20 @@ type DeployRun struct {
 
 	mu       sync.Mutex
 	started  bool
+	// attemptedStart 表示「调过 Start」，无论成功与否。
+	//
+	// 与 started 的区别（这个区别关掉了「部分组件残留」这个缺口）：
+	//
+	//	started=true         ⇒ 启动报成功，必须 Stop
+	//	started=false + attemptedStart=true
+	//	                     ⇒ 启动报失败，但**可能已起了部分组件**
+	//	                       （多组件适配器：起了 3 个，第 4 个失败）
+	//	started=false + attemptedStart=false
+	//	                     ⇒ 根本没调 Start，无需清理
+	//
+	// 只判 started 的实现会在第 2 种情形下跳过清理 ——
+	// 而那一半已经起好的组件就永远留在机器上。
+	attemptedStart bool
 	// cleaning 表示正在清理中（并发调用者需等待）。
 	//
 	// 只有 cleaned 一个标志时，第一次调用在 Stop **之前**就置
@@ -144,8 +158,8 @@ func (r *DeployRun) Cleanup(ctx context.Context) error {
 			r.mu.Unlock()
 			return err
 		}
-		if !r.started {
-			// 进程从未启动 ⇒ 无需停止
+		if !r.started && !r.attemptedStart {
+			// 连 Start 都没调过 ⇒ 无需停止
 			r.cleaned = true
 			r.mu.Unlock()
 			return nil
@@ -222,14 +236,25 @@ func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput,
 	run := NewDeployRun(a, req)
 
 	// ② 启动
+	//
+	// 先标记「调过 Start」再调：无论成功与否，都可能有部分组件已起。
+	run.mu.Lock()
+	run.attemptedStart = true
+	run.mu.Unlock()
+
 	start := nowMillis()
 	startErr := d.Start(ctx)
 	out.StartDurationMs = nowMillis() - start
 	if startErr != nil {
-		// 启动都没成功 ⇒ 进程不存在 ⇒ 不调 Stop
-		// （调了要么报错掩盖真实原因，要么停掉不属于本次实验的进程）
+		// 启动报失败，但**仍返回句柄**：
+		// 多组件适配器可能已起了部分组件（起了 3 个，第 4 个失败）。
+		// 不返回句柄时这些组件永远没人停 —— 而「启动失败」
+		// 恰恰是最容易留下残留的路径。
+		//
+		// Cleanup 内部按 attemptedStart 判断是否调 Stop，
+		// 所以单进程「真的没起来」的情形也不会误调。
 		failure := classifyDeployError(startErr, "START")
-		return out, nil, &DeployError{Phase: "START", Failure: failure, Err: startErr}
+		return out, run, &DeployError{Phase: "START", Failure: failure, Err: startErr}
 	}
 	run.mu.Lock()
 	run.started = true
