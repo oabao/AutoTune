@@ -626,6 +626,11 @@ func main() {
 		c.JSON(http.StatusOK, controlplane.BuildHypothesisValidationPlan())
 	})
 
+	// ② 节点 7-9 的策略选择与预算分配规则（只读）。
+	public.GET("/hypothesis/strategy-plan", func(c *gin.Context) {
+		c.JSON(http.StatusOK, controlplane.BuildSearchStrategyPlan())
+	})
+
 	// 登录：唯一匿名业务端点。
 	authSvc := controlplane.NewAuthService(repo, signer)
 	public.POST("/auth/login", controlplane.LoginHandler(authSvc))
