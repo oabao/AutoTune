@@ -124,27 +124,64 @@ func TestCheckReadyReflectsSkip(t *testing.T) {
 //
 // 伪造 PASSED 的后果：后续 PR 补实现时，从报告与落库记录上看不出
 // 「之前其实没做」—— 会误以为一直有覆盖。
+//
+// 名单**不再手写**（④-7b 修正）：原来手写 10 个 NodeCode，每实现一个
+// 节点就要记得从这里删一行，忘了就红、删错了就静默少测。现在改为
+// 从 AllNodeCodes() 反推「哪些节点在本测试的 StageDeps 下仍判
+// NOT_IMPLEMENTED」，并把这份实际结果与显式维护的**已实现清单**
+// 对账 —— 两个方向都不会漏：
+//
+//	· 新实现了节点但没加进已实现清单 ⇒ 这里报「意外实现」
+//	· 已实现清单里写了但实际没实现   ⇒ 这里报「应实现却未实现」
+var implementedNodes = map[experiment.NodeCode]bool{
+	experiment.NodeCreateSnapshot:       true,
+	experiment.NodeMaterializeCandidate: true,
+	experiment.NodeBuildOrFetchArtifact: true,
+	experiment.NodeApplyRuntimeChange:   true,
+	experiment.NodeDeployComponents:     true,
+	experiment.NodeCheckReady:           true,
+	experiment.NodeWarmup:               true,
+	experiment.NodeRunWorkload:          true,
+	experiment.NodeCollectMetrics:       true,
+	experiment.NodeReconcileDependencies: true,
+	experiment.NodeVerifyCorrectness:    true,
+	experiment.NodeCheckWorkPoint:       true,
+	experiment.NodeRepeatOrSupplement:   true,
+	experiment.NodeGenerateConclusion:   true,
+	experiment.NodeCleanupAndRestore:    true,
+	experiment.NodeVerifyRollback:       true,
+}
+
 func TestUnimplementedNodesAreBlocked(t *testing.T) {
 	h := NewStageHandler(context.Background(), StageDeps{})
-	unimplemented := []experiment.NodeCode{
-		experiment.NodeValidateInput,
-		experiment.NodePreflight,
-		experiment.NodePrepareInputs,
-		experiment.NodeGenerateConclusion,
-		experiment.NodeCreateRetryIdentity,
-		experiment.NodeAbandonCandidate,
-		experiment.NodeCleanupAndRestore,
-		experiment.NodeVerifyRollback,
-		experiment.NodePersistEvidence,
-		experiment.NodeSubmitToCandidateMgr,
-	}
-	for _, code := range unimplemented {
-		_, st, errCode, _ := h(nil, code)
+
+	for _, code := range experiment.AllNodeCodes() {
+		_, st, errCode, reason := h(nil, code)
+
+		if implementedNodes[code] {
+			// 已实现：不得落到 NOT_IMPLEMENTED。
+			// 但**允许** BLOCKED —— 空依赖下已实现节点判 BLOCKED
+			// 恰恰是正确行为（缺依赖不做判定），只需不是 NOT_IMPLEMENTED。
+			if errCode == "NOT_IMPLEMENTED" {
+				t.Fatalf("节点 %s 标为已实现，却落到 NOT_IMPLEMENTED（%s）", code, reason)
+			}
+			continue
+		}
+
+		// 未实现：必须如实 BLOCKED + NOT_IMPLEMENTED。
 		if st != experiment.NodeBlocked {
 			t.Fatalf("未实现节点 %s 判成 %s（必须如实 BLOCKED）", code, st)
 		}
 		if errCode != "NOT_IMPLEMENTED" {
 			t.Fatalf("未实现节点 %s 的错误码应为 NOT_IMPLEMENTED，实际 %q", code, errCode)
+		}
+	}
+
+	// 反向对账：已实现清单里不允许出现 AllNodeCodes 之外的项
+	// （改名/删除节点时忘了同步清单，会让覆盖率被高估）。
+	for code := range implementedNodes {
+		if experiment.NodeCodeSeq(code) == 0 {
+			t.Fatalf("已实现清单里有未知节点 %q", code)
 		}
 	}
 }
