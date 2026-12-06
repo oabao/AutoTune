@@ -130,6 +130,39 @@ func TestServiceTCPAddr(t *testing.T) {
 	}
 }
 
+// TestObserveUnparsableServiceURLIsNotProbed 验证解析不出地址时记「没探」。
+//
+// 与「不健康」区分：解析不出目标地址时平台**根本没机会去看**，
+// 说「不健康」是编造结论。Admin 那一侧配了就照常探，整体仍 observed=true。
+func TestObserveUnparsableServiceURLIsNotProbed(t *testing.T) {
+	admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer admin.Close()
+
+	a := New(admin.URL, "pulsar://") // 只有 scheme，解析不出 host:port
+	obs := a.ObserveDependencyStatus()
+	if !obs.Observed {
+		t.Fatal("Admin 配了就是观测过（一侧解析失败不等于整体没观测）")
+	}
+	if !pulsarFactByID(t, obs.Facts, "pulsar-broker").Probed() {
+		t.Fatal("broker 端点配了，应是探测结果")
+	}
+	service := pulsarFactByID(t, obs.Facts, "pulsar-service")
+	if service.Probed() {
+		t.Fatalf("Service 地址解析不出来，这条不该是探测结果: %+v", service)
+	}
+	if service.UnhealthyNow() {
+		t.Fatal("「没探」不能表达成「不健康」")
+	}
+	if service.NotProbed == "" {
+		t.Fatal("未探测必须说明原因")
+	}
+	if service.Endpoint != "" {
+		t.Fatalf("未探测不该带端点: %q", service.Endpoint)
+	}
+}
+
 // TestObserveDependenciesMatchesStatus 验证两个接口口径一致。
 func TestObserveDependenciesMatchesStatus(t *testing.T) {
 	a := New("", "")

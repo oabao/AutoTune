@@ -66,16 +66,47 @@ const (
 	QualRollbackFailed = "ROLLBACK_FAILED"
 	// QualRollbackEnvDirty 表示有证据表明环境仍是候选状态。
 	QualRollbackEnvDirty = "ROLLBACK_ENV_DIRTY"
+
+	// 依赖门禁的四个码（P1-3 T02）。
+	//
+	// 字符串**直接复用** adapter 包里的常量，不在这里重打一遍字面量：
+	// 同一个事实在两条链路上必须是同一个码，手抄一次就多一次漂移机会。
+	//
+	// 剥夺与否见 disqualifyingCodes —— **其中两个必须显式登记为 false**，
+	// 因为它们表示「结论仍可用，只是有保留」，而不是「数据不可用」。
+
+	// QualDependencyUnobserved 表示一条依赖都没核对过（没法观测）。**剥夺**。
+	QualDependencyUnobserved = adapter.QualDependencyUnobserved
+	// QualDependencyDrifted 表示环境与声明不符（多出/换版）。**剥夺**。
+	QualDependencyDrifted = adapter.QualDependencyDrifted
+	// QualDependencyPartiallyUnprobed 表示声明的一部分依赖没探测，其余已核对。
+	// **不剥夺**：核过的那部分仍可用；未探测是接线缺口，不是数据不可信。
+	QualDependencyPartiallyUnprobed = adapter.QualDependencyPartiallyUnprobed
+	// QualDependencyUnhealthy 表示探到不健康但未做声明对账。**不剥夺**：
+	// 无声明时端点来源未经确认，把来源不明的事实当权威会误伤。
+	QualDependencyUnhealthy = adapter.QualDependencyUnhealthy
 )
 
 // disqualifyingCodes 是「剥夺评价资格」的码集合。
 //
-// 未登记的码按**剥夺资格**处理（见 isDisqualifying 的默认分支）：
+// 未登记的码按**剥夺资格**处理（见 IsDisqualifying 的默认分支）：
 // 新增码时忘登记，后果应该是「多判」而不是「把未核验的数据放进结论」。
+//
+// ★ 反过来说：**表示「有限保留」的码必须显式写 false**，否则它会静默变成
+// 剥夺 —— 没有编译错误、没有运行期告警，只是数据悄悄进了「不可用」那一堆。
+// 这就是下面两条 false 存在的全部理由，且各配一条断言（qualification_test.go）。
 var disqualifyingCodes = map[string]bool{
 	QualRollbackUnverified: true,
 	QualRollbackFailed:     true,
 	QualRollbackEnvDirty:   true,
+
+	QualDependencyUnobserved: true,
+	QualDependencyDrifted:    true,
+	// 部分未探测：已核对的部分是有效结论，未探测的部分是接线缺口。
+	// 剥夺它等于「少配一个环境变量 ⇒ 所有数据不可用」，与 ③ 的处置也矛盾。
+	QualDependencyPartiallyUnprobed: false,
+	// 未做声明对账时探到的不健康：端点可能本身就是平台缺省猜的，来源不明。
+	QualDependencyUnhealthy: false,
 }
 
 // IsDisqualifying 判断某个码是否剥夺评价资格。
