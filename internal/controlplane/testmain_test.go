@@ -189,18 +189,7 @@ func cpTestDB(t *testing.T) *gorm.DB {
 	return testDB
 }
 
-// cpTestRepo 返回共享连接池上的仓库，并先清空全库。
-//
-// 「清空」保留在每个测试自己手里（而不是 TestMain 统一做一次）：包内测试串行
-// 执行，每个测试从干净库开始是它们既有的前提；改成「只在 TestMain 清一次」
-// 会改变测试语义（例如 TestSeedDemoAdminIdempotent 的首次/二次 seed 对比、
-// TestAdapterServiceSetStatusIdempotent 的前置状态都依赖它）。
-// 共用同一个 ResetDB 实现后，变化只是「不再各自开连接池」。
-func cpTestRepo(t *testing.T) *store.Repository {
-	t.Helper()
-	db := cpTestDB(t)
-	if err := store.ResetDB(db); err != nil {
-		t.Fatalf("ResetDB 失败: %v", err)
-	}
-	return store.NewRepository(db)
-}
+// 注：**没有**「cpTestRepo(t) = ResetDB + NewRepository」这样的合并 helper。
+// 19 处调用点的后半段各不相同（有的 ResetDB 后还要 SetBuildSpec / 造 artifact /
+// 起 router），硬合并只会逼出条件分支；而「每个测试自己 ResetDB」这条语义
+// 必须留在调用点上（见本文档开头第 2 条）。故只统一「连接」这一件事。
