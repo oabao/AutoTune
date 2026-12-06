@@ -322,6 +322,10 @@ func (a *Adapter) ApplyBrokerConfig(ctx *adapter.Context, configuration map[stri
 }
 
 // RollbackConfig 回滚 Broker 运行时配置到 ApplyBrokerConfig/ApplyConfiguration 前。
+//
+// N41 起在清空 lastApplied **之前**把「实验前是什么」交接给核验基准 rollbackExpect：
+// 回滚返回值只说明「请求发出去了」，VerifyRolledBack 需要的期望值必须来自
+// 应用前读到的快照，不能来自刚 POST 进去的值。
 func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) {
 	a.mu.Lock()
 	if len(a.lastApplied) == 0 {
@@ -333,6 +337,11 @@ func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) 
 		rollback[k] = v
 	}
 	a.lastApplied = nil
+	// 交接核验基准（与清空快照在同一次加锁内完成，避免中间态被核验看到）。
+	a.rollbackExpect = make(map[string]string, len(rollback))
+	for k, v := range rollback {
+		a.rollbackExpect[k] = v
+	}
 	a.mu.Unlock()
 
 	var failed []string

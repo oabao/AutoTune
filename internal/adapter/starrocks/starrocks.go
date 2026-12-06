@@ -29,6 +29,22 @@ type Adapter struct {
 	mu          sync.Mutex
 	lastApplied map[string]string // ApplyBEConfig 记录的旧值，供 RollbackConfig 回滚
 	paramScopes map[string]string // 参数名 → fe/be（DiscoverParameters 时填充）
+
+	// rollbackExpect 是回滚时交接的**核验基准**（实验前读到的原值 + 作用域）。
+	//
+	// 为什么不复用 lastApplied：lastApplied 的语义是「还有待恢复的快照」，
+	// 回滚时必须清空 —— 否则核验无法区分「回滚没执行」与「回滚已执行」这两种
+	// 完全不同的现场（前者要报未回滚，后者要按读回值比对）。
+	// 与 rustadapter 的 tomlBackups（待回滚）/ restoreRecords（核验基准）同构。
+	rollbackExpect map[string]rollbackExpectation
+	// rollbackBEURL 是回滚时使用的 BE 基地址：核验必须用**同一条**路径推导读回，
+	// 不能自己另算一个（另算一个就等于对着另一个目标核对）。
+	rollbackBEURL string
+	// verifyFEValues 是核验时读回 FE 配置的注入缝（nil = 生产路径 connect + queryFrontendConfig）。
+	//
+	// 存在的理由：核验接口只给标准库 context，而 FE 读回需要 MySQL。
+	// 单测没有 FE 集群，用它替换「读回」这一个动作，比对逻辑本身仍是被测对象。
+	verifyFEValues func() (map[string]string, error)
 }
 
 // New 创建 StarRocks Adapter。dsn 形如 "root@tcp(127.0.0.1:9030)/"。
