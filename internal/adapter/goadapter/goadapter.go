@@ -219,6 +219,15 @@ func (g *GoAdapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, 
 		Data: map[string]interface{}{
 			"passed":   true,
 			"checksum": r.Checksum,
+			// output_hash 是四级证据的**最高级**（B3）：由 Adapter 明确声明
+			// 「什么算同一个结果」，而不是让控制面去猜 checksum 的语义。
+			//
+			// 对 go-demo 而言两者同源（checksum = sha256(求和值)），
+			// 但语义不同：checksum 是「程序输出的一个字段」，
+			// output_hash 是「本 Adapter 认定的一致性判据」。
+			// 后者才是契约 —— 若将来 checksum 的算法变了（比如加了前缀），
+			// 一致性判定不该跟着变，output_hash 就是那个稳定的抽象。
+			"output_hash": r.Checksum,
 		},
 	}, nil
 }
