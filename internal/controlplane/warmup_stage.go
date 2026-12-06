@@ -8,6 +8,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/experiment"
+	"rsi-platform/internal/warmup"
 )
 
 // 本文件实现 ④-5a：预热策略与 readiness 结果。
@@ -31,15 +32,20 @@ import (
 //	  而抖动的成因往往与候选无关（宿主机噪声、GC 时机）。
 
 // WarmupPolicy 是预热失败策略。
-type WarmupPolicy string
+//
+// 类型别名到 adapter.WarmupMode：策略只有**一份**枚举定义。
+// 预热失败的分流规则有两个消费者（internal/benchmark 的实际执行路径
+// 与 ④ 的阶段化流水线）。若两处各定义一套，就会出现「同一份失败在
+// 执行路径判阻断、在流水线判降级」——而落库的只有一个结论。
+type WarmupPolicy = adapter.WarmupMode
 
 const (
 	// WarmupPolicyWarnAndContinue 表示抖动时降级继续（通用程序的默认）。
-	WarmupPolicyWarnAndContinue WarmupPolicy = "WARN_AND_CONTINUE"
+	WarmupPolicyWarnAndContinue WarmupPolicy = adapter.WarmupModeWarnAndContinue
 	// WarmupPolicyBlockOnNotReady 表示任何失败都阻断
 	// （长驻服务、分布式适配器：预热是建立连接/加载缓存 /
 	// JIT 就绪的必要步骤，不是「优化」）。
-	WarmupPolicyBlockOnNotReady WarmupPolicy = "BLOCK_ON_NOT_READY"
+	WarmupPolicyBlockOnNotReady WarmupPolicy = adapter.WarmupModeBlockOnNotReady
 )
 
 // WarmupInput 是一次预热的输入。
@@ -70,7 +76,10 @@ type WarmupInput struct {
 // 谁能给出这个信号：**执行预热的一方**（Adapter / Warmer）。
 // 只有它知道失败发生在第几轮、后续轮次是否恢复。
 // 它通过 adapter.Result.Data[WarmupFailureStageKey] 上报。
-type WarmupFailureStage string
+//
+// 类型别名到 warmup.Stage：规则与取值只有一份实现（internal/warmup），
+// 执行路径（internal/benchmark）与本流水线读的是同一套常量。
+type WarmupFailureStage = warmup.Stage
 
 const (
 	// WarmupFailureStageUnspecified 表示**未提供**结构化阶段信号。
@@ -78,13 +87,13 @@ const (
 	// 这是零值，也是默认值。语义是「不知道」——不是「没有失败」。
 	// 判定侧必须把它当成 UNKNOWN（按全部轮次保守处理），
 	// **绝不能**从 Reason 文案猜一个出来。
-	WarmupFailureStageUnspecified WarmupFailureStage = ""
+	WarmupFailureStageUnspecified = warmup.StageUnspecified
 	// WarmupFailureStageFirstRound 表示失败只发生在预热首轮，
 	// 后续轮次恢复正常（典型：首轮连接池未建立、首轮 JIT 未完成）。
-	WarmupFailureStageFirstRound WarmupFailureStage = "FIRST_ROUND"
+	WarmupFailureStageFirstRound = warmup.StageFirstRound
 	// WarmupFailureStageSteadyState 表示失败持续到稳态
 	// （典型：进程反复崩溃、依赖间歇不可达、环境一直抖动）。
-	WarmupFailureStageSteadyState WarmupFailureStage = "STEADY_STATE"
+	WarmupFailureStageSteadyState = warmup.StageSteadyState
 )
 
 // WarmupFailureStageKey 是 Adapter 在 adapter.Result.Data 里上报
@@ -93,7 +102,7 @@ const (
 // 取值应为 WarmupFailureStage 的字符串形式（FIRST_ROUND / STEADY_STATE）。
 // 无法上报时**不要填**：留空 ⇒ 平台诚实判 UNKNOWN。
 // 不要填一个「看起来对」的值——那会把不确定性变成假结论。
-const WarmupFailureStageKey = "warmup_failure_stage"
+const WarmupFailureStageKey = warmup.StageKey
 
 // WarmupFailureKind 是预热失败的**结构化类别**。
 //
@@ -104,19 +113,21 @@ const WarmupFailureStageKey = "warmup_failure_stage"
 //
 // 由 CodedError 的错误码映射而来（见 warmupFailureKindOf）。
 // 没有结构化错误码时留空 ⇒ 归因退回关键词表（弱证据，方向保守）。
-type WarmupFailureKind string
+//
+// 类型别名到 warmup.Kind：与 internal/benchmark 共用同一套类别。
+type WarmupFailureKind = warmup.Kind
 
 const (
 	// WarmupFailureKindUnspecified 表示未提供结构化类别。
-	WarmupFailureKindUnspecified WarmupFailureKind = ""
+	WarmupFailureKindUnspecified = warmup.KindUnspecified
 	// WarmupFailureKindCandidateDefect 表示候选内容本身有问题。
-	WarmupFailureKindCandidateDefect WarmupFailureKind = "CANDIDATE_DEFECT"
+	WarmupFailureKindCandidateDefect = warmup.KindCandidateDefect
 	// WarmupFailureKindDependency 表示外部依赖不可达/饱和。
-	WarmupFailureKindDependency WarmupFailureKind = "DEPENDENCY_UNAVAILABLE"
+	WarmupFailureKindDependency = warmup.KindDependency
 	// WarmupFailureKindInfrastructure 表示执行面/环境问题。
-	WarmupFailureKindInfrastructure WarmupFailureKind = "INFRASTRUCTURE"
+	WarmupFailureKindInfrastructure = warmup.KindInfrastructure
 	// WarmupFailureKindUnknown 表示 Code 已给但平台未登记该类别。
-	WarmupFailureKindUnknown WarmupFailureKind = "UNKNOWN"
+	WarmupFailureKindUnknown = warmup.KindUnknown
 )
 
 // WarmupOutput 是预热结果。
@@ -184,14 +195,16 @@ type Warmer interface {
 // 声明之后，预热失败即视为程序未就绪 —— **策略不能覆盖这个声明**。
 // 长驻服务、分布式适配器的预热承担的是「建立连接、加载缓存、JIT 就绪」，
 // 不是「多跑一轮让数字好看」。
-type WarmupGateDeclarer interface {
-	WarmupIsReadinessGate() bool
-}
+//
+// 类型别名到 warmup.GateDeclarer：同一份能力契约不能在两个包里各定义一次 ——
+// 否则 Adapter 实现了执行路径认的那份，流水线这边却断言另一份，
+// 表现为「明明声明了 gate，判定却是 false」。
+type WarmupGateDeclarer = warmup.GateDeclarer
 
 // WarmupSupporter 声明适配器是否支持预热。
-type WarmupSupporter interface {
-	SupportsWarmup() bool
-}
+//
+// 类型别名同理：执行路径（internal/benchmark）与本流水线必须问同一个问题。
+type WarmupSupporter = warmup.Supporter
 
 // RunWarmup 执行预热并按策略分流失败。
 //
@@ -347,46 +360,15 @@ func RunWarmup(ctx context.Context, a any, in WarmupInput) (WarmupOutput, error)
 	return out, nil
 }
 
-// blockingWarmupKeywords 是「必须阻断」的预热失败关键词。
+// blockingWarmupKeywords / candidateCrashKeywords **已迁移到 internal/warmup**。
 //
-// 与 ④-3 的失败分类共享同一套判断方向，但这里的判定更窄：
-// 只有「程序根本没起来」与「依赖不可用」两类必须阻断。
-// 其余（超时、抖动、未知）走策略。
-var blockingWarmupKeywords = []string{
-	// 程序根本没起来
-	"program not started", "process exited", "deploy failed",
-	"程序未启动",
-	// 预热期间崩溃：程序活着但一加压就挂 —— 后面的正式轮次
-	// 只会更糟，继续跑毫无意义。
-	"crashed", "panic", "segmentation fault", "fatal error",
-	"崩溃",
-	// 依赖不可用
-	"dependency unavailable", "dependency not ready",
-	"connection refused", "no such host",
-	"依赖不可达", "依赖不可用",
-}
+// 为什么必须迁移而不是在这里再留一份：预热分流的真实执行路径在
+// internal/benchmark（Runner / Worker 都走它），而它不能 import 本包
+// （controlplane → benchmark 已存在，反过去成环）。两处各存一份词表，
+// 就会出现「同一份失败在执行路径判降级、在流水线判阻断」——
+// 而落库的结论只有一个。判定统一走 internal/warmup 的单点实现。
 
-// candidateCrashKeywords 是「明确由候选代码导致」的崩溃。
-//
-// 与 blockingWarmupKeywords 分开，因为语义不同：
-//   · blocking 回答「要不要阻断」
-//   · candidateCrash 回答「算谁的错」
-//
-// 只有「候选自己的代码在预热时崩溃」才归罪候选。
-// Worker/Sandbox 崩溃、依赖进程崩溃都不是候选的问题 ——
-// 而归罪候选的代价是不可修复的（候选被永久淘汰）。
-var candidateCrashKeywords = []string{
-	// Go
-	"panic: ", "goroutine stack exceeded",
-	// C/C++/Rust
-	"segmentation fault", "double free", "stack overflow",
-	// Java
-	"java.lang.OutOfMemoryError", "java.lang.NullPointerException",
-	// 通用：程序自己退出且无外部原因
-	"process exited with code 139", "process exited with code 134",
-}
-
-// isCandidateAttributableWarmupFailure 判断预热失败能否归罪候选代码。
+// isCandidateAttributableWarmupFailure 判断预热失败能否归罪候选代码（弱证据）。
 //
 // 方向与全局规则一致：**认不出的不归罪候选**（infra 可重试方向）。
 // 归罪候选是不可修复的（永久淘汰），所以宁可多试一次。
@@ -394,13 +376,7 @@ var candidateCrashKeywords = []string{
 // 这是**弱证据**路径：只在没有结构化 FailureKind 时使用。
 // 强证据路径见 candidateAttributableWarmupFailure。
 func isCandidateAttributableWarmupFailure(reason string) bool {
-	lower := strings.ToLower(reason)
-	for _, k := range candidateCrashKeywords {
-		if strings.Contains(lower, strings.ToLower(k)) {
-			return true
-		}
-	}
-	return false
+	return warmup.IsCandidateAttributable(WarmupFailureKindUnspecified, reason)
 }
 
 // candidateAttributableWarmupFailure 按**证据强度**判定归因（F12 同源缺陷）。
@@ -413,21 +389,10 @@ func isCandidateAttributableWarmupFailure(reason string) bool {
 // 为什么需要这一层：只靠关键词时，`"panic: "` 换个写法（例如 Java 的
 // `Exception in thread "main"`）就认不出，同一个候选今天归罪明天不归罪。
 // 结构化码把这件事从「文案工程」变成「契约」。
+//
+// 实现在 internal/warmup（与执行路径共用），本函数是保留给既有调用点的委托。
 func candidateAttributableWarmupFailure(kind WarmupFailureKind, reason string) bool {
-	switch kind {
-	case WarmupFailureKindCandidateDefect:
-		return true
-	case WarmupFailureKindDependency, WarmupFailureKindInfrastructure, WarmupFailureKindUnknown:
-		// 明确不是候选的问题：**不要**再让关键词表翻案。
-		// 「依赖不可达」的报错里常常带 "panic"（依赖进程自己 panic），
-		// 让关键词覆盖结构化结论会重新归罪候选。
-		return false
-	case WarmupFailureKindUnspecified:
-		return isCandidateAttributableWarmupFailure(reason)
-	default:
-		// 未来新增的 Kind 未在此登记：保守退回弱证据。
-		return isCandidateAttributableWarmupFailure(reason)
-	}
+	return warmup.IsCandidateAttributable(kind, reason)
 }
 
 // warmupFailureKindOf 从错误链里提取**结构化**失败类别。
@@ -459,43 +424,16 @@ func warmupFailureKindOf(err error) WarmupFailureKind {
 
 // warmupFailureStageOf 从适配器结果里提取**结构化**失败阶段。
 //
-// 只读 adapter.Result.Data 里显式上报的键。缺失 / 类型不符 / 取值不认识
-// ⇒ Unspecified。**绝不**退回到读 res.Error 的文案。
+// 实现在 internal/warmup（与执行路径共用同一套键与取值），
+// 本函数保留给既有调用点。
 func warmupFailureStageOf(res *adapter.Result) WarmupFailureStage {
-	if res == nil || len(res.Data) == 0 {
-		return WarmupFailureStageUnspecified
-	}
-	raw, ok := res.Data[WarmupFailureStageKey]
-	if !ok {
-		return WarmupFailureStageUnspecified
-	}
-	var s string
-	switch v := raw.(type) {
-	case string:
-		s = v
-	case WarmupFailureStage:
-		s = string(v)
-	default:
-		// 类型不符：上报方给错了格式。不能猜，如实留空。
-		return WarmupFailureStageUnspecified
-	}
-	switch WarmupFailureStage(strings.ToUpper(strings.TrimSpace(s))) {
-	case WarmupFailureStageFirstRound:
-		return WarmupFailureStageFirstRound
-	case WarmupFailureStageSteadyState:
-		return WarmupFailureStageSteadyState
-	default:
-		return WarmupFailureStageUnspecified
-	}
+	return warmup.StageOfResult(res)
 }
 
 // isBlockingWarmupFailure 判断预热失败是否属于必须阻断的类型。
+//
+// 实现在 internal/warmup（与执行路径共用同一张词表），
+// 本函数保留给既有调用点。
 func isBlockingWarmupFailure(reason string) bool {
-	lower := strings.ToLower(reason)
-	for _, k := range blockingWarmupKeywords {
-		if strings.Contains(lower, k) {
-			return true
-		}
-	}
-	return false
+	return warmup.IsBlocking(reason)
 }

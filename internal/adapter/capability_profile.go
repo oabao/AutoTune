@@ -155,6 +155,11 @@ type CapabilityProfile struct {
 	Correctness    CorrectnessMode    `json:"correctness"`
 	Rollback       RollbackMode       `json:"rollback"`
 	Reconciliation ReconciliationMode `json:"reconciliation"`
+	// Warmup 声明预热失败的处置策略（P0-1，phase-4-consensus §1.2）。
+	//
+	// 零值（未声明）⇒ 按 Lifecycle 推导（见 EffectiveWarmupPolicy），
+	// 不写进 JSON（omitempty）⇒ 既有 Adapter 的 contract_hash 不变。
+	Warmup WarmupMode `json:"warmup,omitempty"`
 }
 
 // BlockerCode 是可阻断优化的能力缺失码。
@@ -325,7 +330,11 @@ func (p CapabilityProfile) Validate() error {
 	if err := validateReconciliationMode(p.EffectiveReconciliation()); err != nil {
 		return err
 	}
-
+	// Warmup 校验的是**声明值**，不是 EffectiveWarmupPolicy 的推导结果：
+	// 推导结果恒为合法枚举，校验它等于什么都没校验（拼写错误会被漏掉）。
+	if !IsValidWarmupMode(p.Warmup) {
+		return fmt.Errorf("Warmup 取值非法：%q（允许空/NONE/WARN_AND_CONTINUE/BLOCK_ON_NOT_READY）", p.Warmup)
+	}
 	// 组合自洽性：声明了可执行的生命周期，就必须能定义出工作负载。
 	// 否则是「能执行但不知道执行什么」，属于自相矛盾的能力声明。
 	lifecycle := p.EffectiveLifecycle()

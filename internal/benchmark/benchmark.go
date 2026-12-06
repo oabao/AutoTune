@@ -6,6 +6,7 @@ package benchmark
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -82,6 +83,12 @@ type BenchmarkResult struct {
 	Metrics        map[string]*MetricStats `json:"metrics"`
 	Correctness    CorrectnessResult       `json:"correctness"`
 	Rounds         int                     `json:"rounds"`
+	// Warmup 是预热阶段的结论（是否跳过 / 是否降级 / 失败类别）。
+	//
+	// 指针 + omitempty：无预热语义的调用方（矩阵、serve）不填，JSON 载荷不变。
+	// 但只要有预热且降级，本字段就必须存在 —— 「样本可能偏冷」这件事
+	// 不能在最终结论里消失。
+	Warmup *WarmupReport `json:"warmup,omitempty"`
 }
 
 // Engine 是 Benchmark 执行引擎。
@@ -134,6 +141,12 @@ func (e *Engine) RunBenchmark(a adapter.Adapter, actx *adapter.Context, workload
 	if err != nil {
 		return nil, fmt.Errorf("前置正确性检查执行失败: %w", err)
 	}
+	// (nil, nil) 是 Adapter 的契约违规。与多轮采集里的 m == nil 是**两条独立路径** ——
+	// 保护一条不等于保护另一条（这个 bug 是我写测试时实测撞到的，
+	// 工程师此前只加了 m == nil 那条）。
+	if pre == nil {
+		return nil, errors.New("前置正确性检查返回空结果（err 为 nil）：Adapter 违反契约")
+	}
 	if pre.Status != adapter.StatusSuccess {
 		res.Status = StatusCorrectnessFailed
 		res.Correctness.Passed = false
@@ -142,9 +155,21 @@ func (e *Engine) RunBenchmark(a adapter.Adapter, actx *adapter.Context, workload
 	}
 
 	// 预热（D04 §10.1 warmup_seconds / D03 §6.2 Step 7）：正式采集前先跑一轮丢弃结果，
-	// 预热 JIT 编译、缓存、连接池，避免首轮冷启动数据污染统计。预热失败不阻断（尽力而为）。
-	if workload.WarmupSeconds > 0 {
-		_, _ = a.Benchmark(actx)
+	// 预热 JIT 编译、缓存、连接池，避免首轮冷启动数据污染统计。
+	//
+	// 预热失败**必须分流**（docs/design/phase-4-consensus.md §1.2）：
+	//
+	//	程序未启动 / 依赖不可达 / 部署失败      ⇒ 阻断（本次实验作废，判 INFRASTRUCTURE_INVALID）
+	//	Adapter 声明预热是 readiness gate       ⇒ 阻断
+	//	瞬时抖动（正式轮次仍正常）              ⇒ 记 warmup_degraded 告警后继续
+	//	Adapter 不支持预热                      ⇒ 跳过，不算失败
+	//
+	// 为什么不能像以前那样 `_, _ = a.Benchmark(actx)` 忽略错误：
+	// 程序根本没起来时，后面 3 轮采到的全是垃圾数据，而报告看起来完全正常。
+	warmupReport, warmupErr := e.runWarmup(a, actx, workload)
+	res.Warmup = &warmupReport
+	if warmupErr != nil {
+		return nil, warmupErr
 	}
 
 	// 多轮采集（D04 §11.2）。RunBenchmark 语义上执行 Benchmark（而非仅系统指标采集）。
@@ -153,6 +178,12 @@ func (e *Engine) RunBenchmark(a adapter.Adapter, actx *adapter.Context, workload
 		m, err := a.Benchmark(actx)
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 轮 Benchmark 失败: %w", i+1, err)
+		}
+		// nil 结果 + nil error 是 Adapter 的契约违规。必须显式判：
+		// 直接读 m.Status 会 panic，把「Adapter 少返回一个值」变成整个 Runner 崩溃，
+		// 而调用方拿不到任何可判别的失败原因。
+		if m == nil {
+			return nil, fmt.Errorf("第 %d 轮 Benchmark 返回空结果（err 为 nil）", i+1)
 		}
 		if m.Status != adapter.StatusSuccess {
 			return nil, fmt.Errorf("第 %d 轮 Benchmark 失败: %s", i+1, m.Error)
