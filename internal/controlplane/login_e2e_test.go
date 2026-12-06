@@ -17,10 +17,7 @@ func TestLoginE2E(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("RSI_DEMO_ADMIN_PASSWORD", "admin123")
 
-	db, err := store.Open(store.TestDSNControlPlane)
-	if err != nil {
-		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
-	}
+	db := cpTestDB(t)
 	if err := store.Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败: %v", err)
 	}
