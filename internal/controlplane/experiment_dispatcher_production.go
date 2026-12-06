@@ -192,10 +192,15 @@ func (d *WorkerExperimentDispatcher) recordSuccess(bench *benchmark.BenchmarkRes
 		LastRollback(string) worker.RollbackStatus
 	}); ok {
 		rb = lr.LastRollback(experimentID)
-		// 只有「尝试且成功」才认为已核验通过；
-		// 真正的核验结果由适配器的 VerifyRolledBack 决定，
-		// 这里拿到的是 worker 侧汇总 —— 保守取 rb.Succeeded。
-		verified = rb.Attempted && rb.Succeeded
+		// N32 P0-2：这里原来写的是 `verified = rb.Attempted && rb.Succeeded`
+		// —— 即「回滚函数报成功 ⇒ 视为已核验」。那不是核验，那是把同一个
+		// 事实数了两遍：适配器说它回滚成了，于是我们宣布它核验过了。
+		//
+		// 现在读 Worker 侧真实核验结论（adapter.AssessRollback 产出）。
+		// 拿不到核验证据（老记录 / 适配器无核验能力）时 verified 保持 false：
+		// 「证据缺失时不做判定」，而不是「默认通过」。
+		confirmed := rb.Verified
+		verified = rb.Attempted && rb.Succeeded && confirmed
 	}
 
 	d.lastStage = experiment.ExperimentCompleted

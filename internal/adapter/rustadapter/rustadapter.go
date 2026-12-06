@@ -72,7 +72,13 @@ type Adapter struct {
 	// tomlMu 保护 tomlBackups（与 mu 分离，避免「运行期锁」与「文件快照锁」互相牵连）。
 	tomlMu sync.Mutex
 	// tomlBackups 保存被改写的 Cargo.toml 原始内容（path → 快照）。
+	//
+	// 语义（N32 P0-2 修正后）：只包含**尚未恢复**的快照。恢复成功一条删一条，
+	// 于是 VerifyRolledBack 可以用「非空」直接判定「还有没回滚完的文件」。
 	tomlBackups map[string]*tomlBackup
+	// restoreRecords 保存最近一次恢复的**期望值**（path → 恢复后应有的内容摘要），
+	// 供 VerifyRolledBack 按事实核对（见 cargotoml.go 的 tomlRestoreRecord）。
+	restoreRecords map[string]*tomlRestoreRecord
 }
 
 // New 创建 Rust Adapter。

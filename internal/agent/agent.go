@@ -601,9 +601,14 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			// 候选评价完即回滚：下一个候选（以及后续源码优化）必须从干净的工程状态出发，
 			// 否则后续候选是在上一个候选改过的 Cargo.toml/profile 上做实验，基线不可信。
 			// 回滚失败 ⇒ 后面全是脏数据，直接中止（理由见 abortByRollbackFailure）。
+			//
+			// 资格限定只挂在**继续跑下去**的那条路径上（与 Engine.Run 一致）：
+			// 中止时 Run 返回 (nil, err)，挂上去的限定没有消费者，
+			// 资格事件还会与「已中止优化」重复说同一件事。
 			if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
 				return nil, r.abortByRollbackFailure(round, rerr)
 			}
+			r.attachRollbackQualification(round, evals[len(evals)-1])
 		}
 
 		// 本轮结束：落库检查点（未注入 CheckpointStore 时 no-op，保存失败只记日志）。
@@ -632,13 +637,12 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	}
 
 	// 6. Pareto 排序（Evaluator 层）。
-	var valid []*optimizer.EvaluatedCandidate
-	for _, ev := range evals {
-		if ev.Evaluation.Classification == optimizer.ClassValid {
-			ev.Evaluation.Classification = optimizer.ClassDominated
-			valid = append(valid, ev)
-		}
-	}
+	//
+	// 与 optimizer.Engine 共用 SelectFrontInputs：除了「未被证伪」，
+	// 还要求「数据具备评价资格」（N32 P0-2）。两处各写一遍必然漂移，
+	// 而漂移的后果是「LLM 路径按资格过滤、规则引擎路径不过滤」——
+	// 同一份数据在两条路径上得出不同结论且没有任何报错。
+	valid := optimizer.SelectFrontInputs(evals)
 	front := optimizer.ParetoFront(valid, goal.Minimize)
 	if m := r.rankingMetric(); m != "" {
 		// candidate_ranking 策略：Pareto 前沿内按指定指标升序（回灌生效）。
@@ -1688,6 +1692,24 @@ func (r *Runner) abortByRollbackFailure(round int, cause error) error {
 	msg := optimizer.CandidateRollbackFailed(cause)
 	r.emit("experiment", "error", "EXPERIMENTING", round, msg)
 	return fmt.Errorf("%s", msg)
+}
+
+// attachRollbackQualification 把最近一次回滚的核验结论记到候选上（N32 P0-2）。
+//
+// 与 optimizer.Engine 的同名方法共用 RollbackQualifications / QualificationNotice：
+// 映射表与文案只有一份，两条执行体不会各说各话。
+func (r *Runner) attachRollbackQualification(round int, ev *optimizer.EvaluatedCandidate) {
+	if ev == nil {
+		return
+	}
+	qs := optimizer.RollbackQualifications(r.rollback.Last())
+	if len(qs) == 0 {
+		return
+	}
+	ev.AddQualification(qs...)
+	if msg := optimizer.QualificationNotice(shortID(ev.Candidate.ID), qs); msg != "" {
+		r.emit("evaluator", "status", "EVALUATING", round, msg)
+	}
 }
 
 // evaluationSummary 生成候选评价的一行事件文案。

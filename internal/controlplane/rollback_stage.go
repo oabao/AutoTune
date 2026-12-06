@@ -75,16 +75,19 @@ type RollbackReport struct {
 
 // RollbackVerifier 是可核验回滚的适配器能力。
 //
-// 单独立一个接口而不是塞进 adapter.Adapter：
+// N32 P0-2：接口定义已**下沉到 internal/adapter**（rollback_verify.go），
+// 这里保留类型别名以维持源码兼容。为什么要下沉：
 //
-//	核验是**可选能力**。塞进主接口会迫使所有既有适配器实现它，
-//	而其中大部分根本没有可核验的状态（如纯运行时参数变更）。
-//	可选接口让「有核验能力的适配器」与「没有的」自然区分。
-type RollbackVerifier interface {
-	// VerifyRolledBack 核验配置是否已恢复到实验前状态。
-	// 返回 nil 表示恢复确认无误。
-	VerifyRolledBack(ctx context.Context) error
-}
+//	接口原来定义在本文件 —— 那是**消费方**。实现者（各 Language Adapter）
+//	要反向 import controlplane 才能拿到接口名，依赖方向被倒过来；
+//	而本文件所在链路是 23 节点死路径（N32 已确认），
+//	于是「全库零实现者」成了稳定状态：没人会为一个跑不到的接口
+//	去给自己的适配器加方法。与 N4 的 DependencyObserver 是同一个病，修法相同。
+//
+// 别名而不是新类型：用了 `=`，`controlplane.RollbackVerifier` 与
+// `adapter.RollbackVerifier` 是**同一个类型**，既有实现与类型断言
+// （含测试夹具）无需任何改动即可继续工作。
+type RollbackVerifier = adapter.RollbackVerifier
 
 // RollbackNoopDeclarer 是「回滚无状态变更」的能力契约。
 //
@@ -94,11 +97,9 @@ type RollbackVerifier interface {
 //
 // 这是 codex 评审的结论：可评价资格要基于能力契约，
 // 不能由 `any` 的多重类型断言隐式推断。
-type RollbackNoopDeclarer interface {
-	// RollbackIsVerifiableNoop 返回 true 表示本次回滚无状态变更，
-	// 且该事实可被静态证明（不是「大概没事」）。
-	RollbackIsVerifiableNoop(ctx context.Context) bool
-}
+//
+// N32 P0-2：定义已下沉到 internal/adapter，此处保留别名（理由同上）。
+type RollbackNoopDeclarer = adapter.RollbackNoopDeclarer
 
 // ConfigApplier 是配置回滚的适配器能力。
 //
