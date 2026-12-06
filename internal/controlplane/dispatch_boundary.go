@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"rsi-platform/internal/experiment"
+	"rsi-platform/internal/warmup"
 )
 
 // 本文件实现 ④-3 的「Worker/Sandbox 执行边界」：把底层执行面的失败
@@ -334,8 +335,54 @@ func dispatchFailureOfCode(code FailureCode, err error) DispatchFailure {
 // 新代码都应该调它。直接调 ClassifyDispatchFailure 会绕过
 // 结构化路径 —— 而那正是 codex 评审要求消除的脆弱点。
 func ClassifyFailure(err error) DispatchFailure {
+	if f, ok := classifyWarmupBlocked(err); ok {
+		return f
+	}
 	if f, ok := ClassifyDispatchFailureCoded(err); ok {
 		return f
 	}
 	return ClassifyDispatchFailure(err)
+}
+
+// classifyWarmupBlocked 把「预热阻断」错误翻译成 ④ 的执行状态。
+//
+// 为什么要单独这一条（P0-1）：
+//
+//	预热阻断是**在采集之前**就已确定的结论（程序未启动 / 依赖不可达 / 未就绪），
+//	它必须稳定地判成 INFRASTRUCTURE_INVALID。若依赖关键词表兜底，
+//	"program not started" 之类文案一变就会落进「未识别 ⇒ infra 可重试」，
+//	甚至被误判成候选问题 —— 而「候选问题」是不可修复方向（好候选被永久淘汰）。
+//
+// 归因规则与 warmup_stage.go 一致：
+//
+//	候选在预热期崩溃 ⇒ 候选问题（ExperimentFailed + CandidateProblem）
+//	依赖不可用       ⇒ INFRASTRUCTURE_INVALID + InvalidDependency（供 ③ 分流）
+//	其余（未启动等）  ⇒ INFRASTRUCTURE_INVALID
+func classifyWarmupBlocked(err error) (DispatchFailure, bool) {
+	if err == nil {
+		return DispatchFailure{}, false
+	}
+	var blocked *warmup.BlockedError
+	if !errors.As(err, &blocked) {
+		return DispatchFailure{}, false
+	}
+	switch blocked.Kind {
+	case warmup.KindCandidateDefect:
+		return DispatchFailure{
+			Status:           experiment.ExperimentFailed,
+			CandidateProblem: true,
+			Reason:           blocked.Reason,
+		}, true
+	case warmup.KindDependency:
+		return DispatchFailure{
+			Status:      experiment.ExperimentInfrastructureInvalid,
+			InvalidKind: InvalidDependency,
+			Reason:      blocked.Reason,
+		}, true
+	default:
+		return DispatchFailure{
+			Status: experiment.ExperimentInfrastructureInvalid,
+			Reason: blocked.Reason,
+		}, true
+	}
 }
