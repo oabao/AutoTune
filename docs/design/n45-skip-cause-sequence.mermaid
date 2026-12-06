@@ -1,0 +1,96 @@
+%% N45 跳过原因体系 —— 时序图
+%%
+%% 覆盖：候选循环的三个 skip 点 → 分类 → 记 SkipRecord → 报告 → DTO → 落库 → 历史重建 → 回放
+%% 关键不变量：
+%%   ① 跳过的候选从不进入 evals（因此与 QualificationsDisqualified 按构造互斥）
+%%   ② 分类只认结构化信号（errors.As / errors.Is / 结构化字段），从不读中文文案
+%%   ③ 报告三字段由 AttachSkips 一次写死（明细 / 计数 / 总数不相等就是 bug）
+
+sequenceDiagram
+    autonumber
+    participant CP as controlplane.Runner
+    participant ENG as optimizer.Engine<br/>(或 agent.Runner)
+    participant AD as adapter.Adapter
+    participant CM as CandidateManager
+    participant GATE as adapter.GateDependencies
+    participant CLS as optimizer.SkipClassifier
+    participant REP as optimizer.Report
+    participant DTO as controlplane.Report(DTO)
+    participant DB as model.OptimizationTask
+    participant RP as replay.Executor
+
+    CP->>ENG: Run(goal, actx)
+    ENG->>ENG: 基线采集（失败 ⇒ 整轮中止，不产报告）
+
+    loop 每个候选 cfg（configs）
+        ENG->>CM: Add(cfg, "")  ⚠️ 前移到 apply 之前
+        CM-->>ENG: Candidate{ID: "cand-…"}
+
+        rect rgb(255, 240, 240)
+            Note over ENG,AD: skip 点 ① 配置应用失败（STAGE=APPLY）
+            ENG->>AD: ApplyConfiguration(actx, cfg)
+            AD->>AD: ParamValidator.ValidateConfiguration<br/>（拒绝 ⇒ 返回带码错误）
+            AD->>AD: ReadConfigSnapshot + MissingSnapshotKeys<br/>（失败/缺键 ⇒ Result.Cause 带码）
+            AD-->>ENG: (*Result, error)
+            ENG->>CLS: ClassifyApplySkip(err, res)
+            CLS->>CLS: CauseOf(err,res) → warmup.KindOfError → Unclassified
+            CLS-->>ENG: SkipCause
+            ENG->>ENG: rollback（失败 ⇒ 整轮中止，不产报告）
+            ENG->>REP: 记 SkipRecord{ID, Config, APPLY, Cause, Reason}
+            ENG->>CP: emit(CandidateApplyFailed(cause, reason))
+        end
+
+        rect rgb(240, 245, 255)
+            Note over ENG,GATE: skip 点 ② 依赖门禁（STAGE=PRECHECK）
+            ENG->>GATE: GateDependencies(SnapshotDependencies(adapter), policy)
+            GATE-->>ENG: DependencyVerdict{Block: true, Reason}
+            ENG->>ENG: rollback（失败 ⇒ 中止）
+            ENG->>REP: 记 SkipRecord{ID, Config, PRECHECK,<br/>DEPENDENCY_BLOCKED, Reason}
+            ENG->>CP: emit(CandidateDependencyBlocked(id, reason))
+            Note over ENG: depBlocked / depGated 计数照旧<br/>（全阻断 ⇒ 中止，语义不变）
+        end
+
+        rect rgb(245, 255, 245)
+            Note over ENG,AD: skip 点 ③ 测量未产出数据（STAGE=MEASURE）
+            ENG->>AD: Start / RunServe 或 RunBenchmark / DispatchAndWait
+            AD-->>ENG: (err | ServeOutcome{Err, InsufficientErr, Wiring})
+            ENG->>CLS: ClassifyServeSkip(out) 或 ClassifyMeasureSkip(err)
+            CLS->>CLS: errors.Is(ErrInsufficientWindows) → warmup.KindOfError<br/>→ CauseOfError → Unclassified
+            CLS-->>ENG: (SkipCause, SkipStage)
+            ENG->>ENG: rollback（失败 ⇒ 中止）
+            ENG->>REP: 记 SkipRecord{ID, Config, MEASURE, Cause, Reason}
+            ENG->>CP: emit("候选 … 未计入打分（原因码 X）：原文")
+        end
+
+        rect rgb(250, 250, 235)
+            Note over ENG: 有结果的候选（唯一进入 evals 的路径）
+            ENG->>ENG: Evaluate(...) → EvaluatedCandidate
+            ENG->>ENG: rollback → attachRollback/DependencyQualification
+            Note over ENG: 资格剥夺只挂在这条路径上<br/>（跳过的候选没有数据，没有资格可谈）
+        end
+    end
+
+    ENG->>ENG: ParetoFront(SelectFrontInputs(evals))
+    ENG->>REP: BuildReport(goal, baseline, evals, front)  （签名不变）
+    ENG->>REP: AttachSkips(skips)  ⚠️ 唯一写入口
+    REP->>REP: SkipsTotal = len(Skips)<br/>SkipCounts = 按 Cause 计数
+    ENG->>CP: emit(SkipSummaryLine(report))<br/>"预算 8：5 个有结论；3 个未测量（…）；0 个未生成"
+    ENG-->>CP: *Report
+
+    CP->>DTO: reportFromOptimizer(report)  （逐字段拷贝）
+    DTO->>DTO: 每条 SkipRecord 派生 Retriable / BlamesCandidate /<br/>NeedsDeclarationAudit（照抄 Qualifications 的 Disqualifying 做法）
+    DTO->>DB: SaveOutcome + SkipRecords(jsonb) + skips_status=recorded
+    CP-->>CP: SSE / API 返回（live 路径）
+
+    Note over CP,DB: —— 之后任意时刻读历史任务 ——
+    CP->>DB: GetHistoricalTask(taskID)
+    DB-->>CP: SkipRecords（旧任务为 NULL）
+    CP->>DTO: buildReportFromTask → Skips / SkipCounts / SkipsTotal
+    DTO->>DTO: NULL ⇒ skips_status=not_persisted（"不知道"）<br/>[] ⇒ recorded（"确实没跳过"）
+    Note over DTO: 禁止用 len()==0 判断"没有跳过"
+
+    Note over RP: —— 回放：不许把"没测成"读成"策略退化" ——
+    RP->>ENG: engine.Run(goal, ctx)
+    ENG-->>RP: Report{SkipsTotal>0, ParetoFront 空}
+    RP->>RP: SkipsTotal>0 && len(front)==0 &&<br/>QualificationsDisqualified==0
+    RP->>RP: ⇒ 记 Skipped（不计入 SuccessRate/Regression）<br/>文案："本次什么都没测成，不是策略退化"

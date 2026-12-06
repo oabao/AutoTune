@@ -37,8 +37,10 @@ func (a *rollbackFailAdapter) RollbackConfig(*adapter.Context) (*adapter.Result,
 // 「应用失败」「已跳过」「不影响其余候选」—— 前两条是定位线索，第三条是给用户的定心丸
 // （否则用户会以为整个任务废了）。具体原因必须被带上。
 func TestCandidateApplyFailedTextIsReadable(t *testing.T) {
-	got := CandidateApplyFailed("参数 workers=2 不被该程序接受")
-	for _, want := range []string{"候选配置应用失败", "已跳过", "不影响其余候选", "workers=2"} {
+	got := CandidateApplyFailed(adapter.SkipCauseCandidateParamRejected, "参数 workers=2 不被该程序接受")
+	// 码与原文必须**同时**出现在文案里：码回答「找谁修」，原文回答「发生了什么」。
+	for _, want := range []string{"候选配置应用失败", "已跳过", "不影响其余候选", "workers=2",
+		"CANDIDATE_PARAM_REJECTED"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("文案缺少 %q：%s", want, got)
 		}
@@ -72,7 +74,7 @@ func TestEngineEmitsApplyFailedEvent(t *testing.T) {
 		// 基线也可能因为假适配器而失败；只要走到了 apply 失败这条就行。
 		t.Fatalf("Run 意外失败: %v", err)
 	}
-	want := CandidateApplyFailed("参数 workers 超出允许范围")
+	want := CandidateApplyFailed(adapter.SkipCauseUnclassified, "参数 workers 超出允许范围")
 	if !log.has(want) {
 		t.Fatalf("引擎缺少应用失败事件（期望 %q），实际事件：\n%s", want, log.dump())
 	}

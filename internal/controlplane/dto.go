@@ -265,6 +265,178 @@ type Report struct {
 	// 放在报告层而不是 Goal 层，是因为它必须能被前端展示与事后复核 ——
 	// 「这批候选按什么门槛判的」是结论的一部分，不该只存在于服务端日志里。
 	PracticalEffects map[string]float64 `json:"practical_effects,omitempty"`
+
+	// Skips / SkipCounts / SkipsTotal 是「测量前跳过」的明细、按码计数与总数（N45）。
+	//
+	// 三者由服务端的唯一入口一次算出（明细 → 计数 → 总数），任何一处不相等就是 bug。
+	// 三级粒度的理由：
+	//
+	//	Skips      —— 排障：哪一组参数没测、为什么（含原始错误）
+	//	SkipCounts —— 一眼读出「3 个没测，其中 2 个要平台对账、1 个可重试」
+	//	SkipsTotal —— 只关心「测了几个」的下游不必枚举码
+	//
+	// ★ SkipCounts 的零值与**收口事件**的不对称是刻意的（别去「统一」）：
+	//
+	//	skip_counts（本字段）  只列**出现过**的码。计数为 0 的码不出现，绝不铺
+	//	                      `"": 0` 的底 —— 本字段可复算（明细就在同一份响应里），
+	//	                      `Σ skip_counts == skips_total` 是硬不变量，而零值底
+	//	                      会让「哪些码真的出现过」这个集合不可信。
+	//	收口事件（事件流）     必须**无条件**写「未归因 N 个」，N=0 也要写 ——
+	//	                      事件是一次的，漏了就再也看不到，「这一轮确实没有未归因」
+	//	                      与「这一版忘了统计」必须可区分。
+	//
+	// 一句话：**事件回答「有没有断」，报告回答「断在哪」。**
+	// 看到两处不一致就动手统一的人会弄坏上面那条不变量 —— 所以这段写在这儿。
+	Skips      []SkipRecord   `json:"skips,omitempty"`
+	SkipCounts map[string]int `json:"skip_counts,omitempty"`
+	SkipsTotal int            `json:"skips_total,omitempty"`
+
+	// SkipsStatus 是**契约层的唯一真源**：这份响应的跳过数据是"记录过"还是"没记录"。
+	//
+	//	recorded       —— 跳过记录来自引擎（实时路径）或来自落库的跳过列（历史路径）
+	//	not_persisted  —— 该任务写于 N45 之前，跳过**未记录**（已知限制）
+	//
+	// ★ **任何消费方都不许用 `len(Skips)==0` 判断"没有跳过"**，必须读本字段。
+	//
+	// 理由与 Candidate.QualificationsStatus 完全相同（同一条教训的第三次出现）：
+	// 多数客户端语言把 JSON `null` 与 `[]` 都读成空数组，而这两种情况的结论相反 ——
+	// `not_persisted` 是「不知道」，`recorded` + 空数组是「核对过、一个都没跳过」。
+	//
+	// ★ 落地提醒：`skips` 带 omitempty，**空的时候字段会缺席**。这不是可以靠
+	// 「看字段在不在」替代本字段的理由 —— 那等于要求每个客户端自己实现一套
+	// 「缺席 = 不知道」的约定，而 omission 与「服务端版本旧」无法区分。
+	SkipsStatus string `json:"skips_status"`
+}
+
+// 跳过记录状态（见 Report.SkipsStatus）。
+const (
+	// SkipsRecorded 表示跳过数据是**记录过的**（可能为空 = 确实没跳过）。
+	SkipsRecorded = "recorded"
+	// SkipsNotPersisted 表示该任务没有记录跳过（N45 之前的旧数据）。
+	// 消费方必须把它显示为「不知道 / 未记录」，**不得**显示为「没有跳过」。
+	SkipsNotPersisted = "not_persisted"
+)
+
+// SkipRecord 是一条「候选没有被测到」的对外形状。
+//
+// 为什么不直接暴露 optimizer.SkipRecord：DTO 是对外契约（API/前端），让内部类型
+// 出现在契约里意味着 optimizer 里加一个字段就静默改了 API 形状。
+type SkipRecord struct {
+	// CandidateID 供与事件流对账（源码候选可能为空）。
+	CandidateID string `json:"candidate_id,omitempty"`
+	// Config 是没被测到的那一组参数。
+	Config map[string]interface{} `json:"config,omitempty"`
+	// Stage 是位置轴：APPLY（配置未生效）/ PRECHECK（配置已生效、测量未开始）/
+	// MEASURE（测量已开始、未产出可比数据）。
+	Stage string `json:"stage"`
+	// Cause 是原因码（空串 = 未归因）。
+	Cause string `json:"cause"`
+	// Reason 是原样保留的自由文本（含 `%v` 的具体错误：排障第一手信息）。
+	Reason string `json:"reason"`
+
+	// 以下三个布尔由**服务端派生**（原因码的判据），不落库。
+	//
+	// 必须由服务端算好：前端若自己维护码表，新增码时会漂移成「可重试」与
+	// 「需对账」不分 —— 而这两者的用户可见后果完全不同（一个该重跑，一个该改代码）。
+	//
+	// Retriable 报告「重跑一次有没有可能变好」。
+	Retriable bool `json:"retriable"`
+	// BlamesCandidate 报告「这件事算不算候选的错」。
+	//
+	// 归因方向是**保守**的：判成环境最多多试一次，判成候选会让好候选被永久淘汰。
+	BlamesCandidate bool `json:"blames_candidate"`
+	// NeedsDeclarationAudit 报告「是否需要对账声明与实际能力」。
+	NeedsDeclarationAudit bool `json:"needs_declaration_audit"`
+}
+
+// skipRecordsFromOptimizer 把引擎侧跳过记录转成 DTO（含三个派生布尔）。
+func skipRecordsFromOptimizer(recs []optimizer.SkipRecord) []SkipRecord {
+	if len(recs) == 0 {
+		return nil
+	}
+	out := make([]SkipRecord, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, skipRecordDTO(r.CandidateID, r.Config, string(r.Stage), string(r.Cause), r.Reason))
+	}
+	return out
+}
+
+// skipRecordsFromModel 把落库形态转成 DTO（历史路径）。
+//
+// 派生布尔由原因码**重新计算**：落库不存它们（同一事实存两份必然漂移 ——
+// 判据改一次，历史行里仍是旧结论，读的人无从知道该信哪个）。
+func skipRecordsFromModel(recs []model.SkipRecordRecord) []SkipRecord {
+	if len(recs) == 0 {
+		return nil
+	}
+	out := make([]SkipRecord, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, skipRecordDTO(r.CandidateID, r.Config, r.Stage, r.Cause, r.Reason))
+	}
+	return out
+}
+
+// skipRecordDTO 组装一条 DTO（派生布尔只在这里算，两条路径共用同一份实现）。
+func skipRecordDTO(candidateID string, config map[string]interface{}, stage, cause, reason string) SkipRecord {
+	c := adapter.SkipCause(cause)
+	return SkipRecord{
+		CandidateID:           candidateID,
+		Config:                config,
+		Stage:                 stage,
+		Cause:                 cause,
+		Reason:                reason,
+		Retriable:             c.Retriable(),
+		BlamesCandidate:       c.BlamesCandidate(),
+		NeedsDeclarationAudit: c.NeedsDeclarationAudit(),
+	}
+}
+
+// skipRecordsToModel 把引擎侧跳过记录转成落库形态（空也返回非 nil 空切片）。
+//
+// 为什么空也要非 nil：JSONB 里 `[]` 与 NULL 结论相反，见 Report.SkipsStatus。
+func skipRecordsToModel(recs []optimizer.SkipRecord) []model.SkipRecordRecord {
+	out := make([]model.SkipRecordRecord, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, model.SkipRecordRecord{
+			CandidateID: r.CandidateID,
+			Config:      r.Config,
+			Stage:       string(r.Stage),
+			Cause:       string(r.Cause),
+			Reason:      r.Reason,
+		})
+	}
+	return out
+}
+
+// attachSkipFields 把跳过三字段 + 状态写进 DTO（唯一写入点，保证三者自洽）。
+//
+// counts 与 total 由明细**重新统计**，不信任任何传入的旧值：明细/计数/总数不相等
+// 就是 bug，而最省事的做法（各自赋值）恰恰会制造这种 bug。
+//
+// status 必须由调用方显式给（recorded / not_persisted）：**不许**用 `skips == nil`
+// 推断状态。那条推断在两个方向上都会错：引擎记录过「0 个跳过」时 skips 也可以是空的
+// （结论是"核对过、没跳过"），而未记录的旧任务恰好也是空的（结论是"不知道"）。
+func attachSkipFields(r *Report, skips []SkipRecord, status string) {
+	r.SkipsStatus = status
+	if status == SkipsNotPersisted {
+		// 未记录：明细/计数/总数全部留零，唯一的结论来源是 SkipsStatus。
+		return
+	}
+	if skips == nil {
+		// recorded + 空明细：非 nil 空切片，让「记录过、一个都没跳过」在 Go 侧
+		// 也读得出来（不依赖 JSON 的 null/[] 差别）。
+		skips = make([]SkipRecord, 0)
+	}
+	r.Skips = skips
+	r.SkipsTotal = len(skips)
+	counts := make(map[string]int, 4)
+	for _, s := range skips {
+		counts[s.Cause]++
+	}
+	if len(counts) == 0 {
+		return
+	}
+	r.SkipCounts = counts
 }
 
 // AgentEvent 是推送到前端的实时事件。
@@ -420,5 +592,12 @@ func reportFromOptimizer(r *optimizer.Report) *Report {
 	for _, ec := range r.ParetoFront {
 		out.ParetoFront = append(out.ParetoFront, candidateFromOptimizer(ec))
 	}
+	// 跳过记录（N45）：实时路径的数据一定来自引擎，所以状态恒为 recorded。
+	//
+	// 注意 report.Skips == nil 时仍标 recorded：引擎侧的 nil 只可能出现在
+	// 「自己拼了一份 Report」的非引擎路径上（测试/工装），而实时 API 返回的
+	// Report 一律由 AttachSkips 写过。这里标 recorded + 空明细 = 「核对过、没跳过」，
+	// 这个结论在实时路径上是安全的：跳过事件与报告同一次运行产出。
+	attachSkipFields(out, skipRecordsFromOptimizer(r.Skips), SkipsRecorded)
 	return out
 }

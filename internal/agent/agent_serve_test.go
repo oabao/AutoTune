@@ -184,6 +184,14 @@ func TestAgentServeBranchMapsInsufficientWindowsToSkip(t *testing.T) {
 	if !containsAll(got.skipReason, "不可比", "跳过该候选", "2 个窗口") {
 		t.Fatalf("跳过原因应说明「数据不可比 + 非任务失败 + 已执行窗口数」，实际 %q", got.skipReason)
 	}
+	// 原因码与阶段（N45）：两条执行体必须对同一个失败给出同一个码 ——
+	// 这里与 optimizer 侧的 skip_classify_test 断的是同一个事实。
+	if got.cause != adapter.SkipCauseSampleInsufficient {
+		t.Fatalf("窗口不足的原因码应为 SAMPLE_INSUFFICIENT，实际 %q", got.cause)
+	}
+	if got.stage != optimizer.SkipStageMeasure {
+		t.Fatalf("serve 路径的跳过阶段应为 MEASURE，实际 %q", got.stage)
+	}
 }
 
 // TestAgentServeBranchMapsInfraErrorToSkip 证明基础设施失败被翻译成跳过候选（不是任务失败）。
@@ -200,6 +208,11 @@ func TestAgentServeBranchMapsInfraErrorToSkip(t *testing.T) {
 	}
 	if !containsAll(got.skipReason, "无法执行", "跳过该候选", "镜像缺失") {
 		t.Fatalf("跳过原因应说明「无法执行 + 非任务失败 + 具体原因」，实际 %q", got.skipReason)
+	}
+	// 原因码（N45）：启动失败属执行面未就绪（可重试），**不是**平台接线缺口 ——
+	// 这个区分是本项最要紧的一格：接线缺口重试一万次都一样。
+	if got.cause != adapter.SkipCauseEnvironmentNotReady {
+		t.Fatalf("启动失败的原因码应为 ENVIRONMENT_NOT_READY，实际 %q", got.cause)
 	}
 	// 启动失败时仍要回收：Stop 对未启动目标是幂等的。
 	if ad.stopCalls != 1 {

@@ -71,6 +71,12 @@ type candidateEval struct {
 	result *benchmark.BenchmarkResult
 	// skipReason 是「为什么跳过这个候选」的可读文案。
 	skipReason string
+	// cause 是 skipReason 的结构化原因码（N45）；零值 = 未能归因。
+	cause adapter.SkipCause
+	// stage 是跳过发生的位置（APPLY / PRECHECK / MEASURE）。
+	//
+	// 本文件只产「测量」阶段的跳过：调用本函数时配置已经应用成功。
+	stage optimizer.SkipStage
 	// notes 是 serve 采样透出的数据可信度提示。
 	notes []string
 }
@@ -85,11 +91,16 @@ type candidateEval struct {
 func (r *Runner) evaluateCandidate(actx *adapter.Context, jobID string, mode benchmark.EvalMode) candidateEval {
 	if mode == benchmark.EvalModeServe && r.serveRunner != nil {
 		out := r.serveEvaluation(actx)
+		// 分类只在这里做一次（唯一实现 optimizer.ClassifyServeSkip）：serve 三态的
+		// 分流由 ServeOutcome 的字段结构决定，不从文案猜。
+		cause, stage := optimizer.ClassifyServeSkip(out)
 		switch {
 		case out.Err != nil:
 			// 基础设施失败：跳过该候选，任务继续（不能让一个候选的容器抖动拖垮整轮优化）。
 			return candidateEval{
 				skipReason: fmt.Sprintf("serve 评测无法执行（跳过该候选，不是任务失败）：%v", out.Err),
+				cause:      cause,
+				stage:      stage,
 				notes:      out.Notes,
 			}
 		case out.InsufficientErr != nil:
@@ -97,6 +108,8 @@ func (r *Runner) evaluateCandidate(actx *adapter.Context, jobID string, mode ben
 			return candidateEval{
 				skipReason: fmt.Sprintf("serve 采样数据不可比（跳过该候选，不是任务失败；已执行 %d 个窗口）：%v",
 					out.Windows, out.InsufficientErr),
+				cause: cause,
+				stage: stage,
 				notes: out.Notes,
 			}
 		}
@@ -104,7 +117,12 @@ func (r *Runner) evaluateCandidate(actx *adapter.Context, jobID string, mode ben
 	}
 	res, err := r.runCandidate(actx, jobID)
 	if err != nil {
-		return candidateEval{skipReason: fmt.Sprintf("实验执行失败（跳过该候选）：%v", err)}
+		// 分布式路径的错误到不了结构化的码（跨进程只传了字符串），会落未知。
+		return candidateEval{
+			skipReason: fmt.Sprintf("实验执行失败（跳过该候选）：%v", err),
+			cause:      optimizer.ClassifyMeasureSkip(err),
+			stage:      optimizer.SkipStageMeasure,
+		}
 	}
 	return candidateEval{result: res}
 }
@@ -124,16 +142,22 @@ func (r *Runner) evaluateCandidate(actx *adapter.Context, jobID string, mode ben
 func (r *Runner) evaluateSourceCandidate(actx *adapter.Context, jobID string, mode benchmark.EvalMode) candidateEval {
 	if mode == benchmark.EvalModeServe && r.serveRunner != nil {
 		out := r.serveEvaluation(actx)
+		// 与参数候选同一份分类实现（源码候选不是「另一套语义」）。
+		cause, stage := optimizer.ClassifyServeSkip(out)
 		switch {
 		case out.Err != nil:
 			return candidateEval{
 				skipReason: fmt.Sprintf("serve 评测无法执行（跳过源码候选，不是任务失败）：%v", out.Err),
+				cause:      cause,
+				stage:      stage,
 				notes:      out.Notes,
 			}
 		case out.InsufficientErr != nil:
 			return candidateEval{
 				skipReason: fmt.Sprintf("serve 采样数据不可比（跳过源码候选，不是任务失败；已执行 %d 个窗口）：%v",
 					out.Windows, out.InsufficientErr),
+				cause: cause,
+				stage: stage,
 				notes: out.Notes,
 			}
 		}
@@ -141,7 +165,11 @@ func (r *Runner) evaluateSourceCandidate(actx *adapter.Context, jobID string, mo
 	}
 	res, err := r.runExperiment(actx, jobID)
 	if err != nil {
-		return candidateEval{skipReason: fmt.Sprintf("实验执行失败（跳过源码候选）：%v", err)}
+		return candidateEval{
+			skipReason: fmt.Sprintf("实验执行失败（跳过源码候选）：%v", err),
+			cause:      optimizer.ClassifyMeasureSkip(err),
+			stage:      optimizer.SkipStageMeasure,
+		}
 	}
 	return candidateEval{result: res}
 }

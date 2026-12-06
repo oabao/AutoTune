@@ -212,10 +212,27 @@ type OptimizationTask struct {
 	HypothesesMin         int                    `gorm:"not null;default:0" json:"hypotheses_min"`
 	HypothesesMax         int                    `gorm:"not null;default:0" json:"hypotheses_max"`
 	SearchBudget          map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"search_budget"`
-	BudgetConsumed        map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"budget_consumed"`
-	BaselineMetrics       map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"baseline_metrics"`
-	Hypothesis            string                 `gorm:"type:text" json:"hypothesis"`
-	Improvement           map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"improvement"`
+	// SkipRecords 是本次任务「测量前跳过」的逐候选记录（N45）。
+	//
+	// # 为什么是任务级列而不是候选级
+	//
+	// 被跳过的候选**没有候选行**（它连测量都没进，没有评价、没有指标），
+	// 挂到 candidates 表上等于为一个「不存在的结果」造一行。跳过是任务级的会计信息：
+	// 「预算 8，5 个有结论，3 个没测（2 个需对账 + 1 个可重试）」。
+	//
+	// # 为什么可空（nil 有意义）
+	//
+	//	nil  = 该行写于本列引入之前 ⇒ **未记录**（"不知道"）
+	//	[]   = 记录过、确实没有跳过（"核对过，无问题"）
+	//
+	// 两者结论相反，所以列必须可空，且消费方必须以
+	// `controlplane.Report.SkipsStatus` 为准（多数语言把 JSON null 与 [] 都读成空数组）。
+	// 新增列由 store.Migrate 的 AutoMigrate 补齐。
+	SkipRecords     []SkipRecordRecord     `gorm:"type:jsonb;serializer:json" json:"skip_records"`
+	BudgetConsumed  map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"budget_consumed"`
+	BaselineMetrics map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"baseline_metrics"`
+	Hypothesis      string                 `gorm:"type:text" json:"hypothesis"`
+	Improvement     map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"improvement"`
 	// LastError 记录任务失败/中断原因（如「服务重启中断，需要手动重跑」），供页面与运维排查。
 	LastError   string     `gorm:"type:text" json:"last_error"`
 	StartedAt   *time.Time `json:"started_at"`
@@ -373,6 +390,28 @@ type QualificationRecord struct {
 	Code string `json:"code"`
 	// Reason 是给人看的中文说明。
 	Reason string `json:"reason,omitempty"`
+}
+
+// SkipRecordRecord 是一条「候选没有被测到」的**落库形态**（N45）。
+//
+// 与 optimizer.SkipRecord 字段一一对应但不直接复用类型：model 是被 store /
+// controlplane / replay 共用的最底层包，让它依赖 optimizer 会把依赖方向倒过来。
+// 转换在 controlplane 一侧做（那里两边都能 import）。
+//
+// 三个派生布尔（可重试 / 怪候选 / 需对账）**不落库**：它们由原因码**计算**出来
+// （adapter.SkipCause 的判据方法）。落库等于把同一事实存两份，而两份必然会漂移
+// —— 判据改一次，历史行里仍是旧结论，读的人无从知道该信哪个。
+type SkipRecordRecord struct {
+	// CandidateID 供与事件流对账（源码候选可能为空）。
+	CandidateID string `json:"candidate_id,omitempty"`
+	// Config 是没被测到的那一组参数。
+	Config map[string]interface{} `json:"config,omitempty"`
+	// Stage 是位置轴：APPLY / PRECHECK / MEASURE。
+	Stage string `json:"stage"`
+	// Cause 是原因码（空串 = 未归因）。
+	Cause string `json:"cause"`
+	// Reason 是原样保留的自由文本（含具体错误）。
+	Reason string `json:"reason"`
 }
 
 func NewEvaluation(taskID, candidateID string) *Evaluation {

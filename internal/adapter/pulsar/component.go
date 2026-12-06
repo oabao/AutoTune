@@ -365,11 +365,15 @@ func (a *Adapter) prepareBrokerSnapshot(configuration map[string]interface{}) (m
 
 	snapshot, err := adapter.ReadConfigSnapshot(a.snapshotAttempts, a.snapshotBackoff, a.readBrokerConfigValues)
 	if err != nil {
-		return nil, adapter.NewFailedResult(
+		// 原因码（N45）：读不到 = 可重试的基础设施问题；与「读成功但没这个键」是
+		// 两件处置相反的事，所以两者各给一个码，绝不共用一条文案。
+		return nil, adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotUnavailable,
 			adapter.ConfigSnapshotUnavailableReason(brokerConfigSource, a.snapshotAttempts, err))
 	}
 	if missing := adapter.MissingSnapshotKeys(need, snapshot); len(missing) > 0 {
-		return nil, adapter.NewFailedResult(adapter.ConfigSnapshotMissingReason(brokerConfigSource, missing))
+		// 键缺失 ≠ 读不到：重试无用，需要对账「声明 ↔ 真实支持的参数集」。
+		return nil, adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotKeyMissing,
+			adapter.ConfigSnapshotMissingReason(brokerConfigSource, missing))
 	}
 
 	a.mu.Lock()

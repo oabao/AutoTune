@@ -221,6 +221,11 @@ func TestN42_ApplyBrokerConfig_SnapshotUnavailable_DoesNotTouchCluster(t *testin
 	if posts := f.postPaths(); len(posts) != 0 {
 		t.Errorf("没有可信回滚目标时不得改动集群，实际发出 POST %v", posts)
 	}
+	// 原因码（N45）：读不到 ⇒ 可重试的 SNAPSHOT_UNAVAILABLE。
+	// 与下面的「缺键」用例是**两个码**：处置相反（重试 vs 对账），不能共用一条文案。
+	if res != nil && res.Cause != adapter.SkipCauseSnapshotUnavailable {
+		t.Errorf("读不到快照的原因码应为 SNAPSHOT_UNAVAILABLE，实际 %q", res.Cause)
+	}
 
 	// 缺陷的最终落点：回滚。
 	rb, rbErr := a.RollbackConfig(&adapter.Context{})
@@ -278,6 +283,10 @@ func TestN42_ApplyBrokerConfig_KeyMissingFromSnapshot_FailsBeforeMutation(t *tes
 	}
 	if snap := a.snapshotOf(); len(snap) != 0 {
 		t.Errorf("缺原值时不得留下快照，实际 %v", snap)
+	}
+	// 原因码（N45）：读成功但缺键 ⇒ SNAPSHOT_KEY_MISSING（**可重试无效**，需要对账）。
+	if res.Cause != adapter.SkipCauseSnapshotKeyMissing {
+		t.Errorf("缺键的原因码应为 SNAPSHOT_KEY_MISSING，实际 %q", res.Cause)
 	}
 }
 

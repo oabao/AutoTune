@@ -43,6 +43,19 @@ type ServeOutcome struct {
 	InsufficientErr error
 	// Err 非 nil 表示基础设施失败。
 	Err error
+
+	// Wiring 表示 Err 是**平台自己的接线缺口**（N45）。
+	//
+	// # 为什么要一个字段而不是读文案
+	//
+	// 本文件有 5 处失败是「少注入了一个东西」：adapter 为空 / 未注入采样引擎 /
+	// 适配器没实现句柄提供者 / Start 报成功却没登记句柄 / 采样引擎没返回结果。
+	// 它们的共同点是**重试一万次都一样**，与「目标不可达」这类可重试的环境失败
+	// 处置完全相反。唯一能区分它们的信号本来是中文括号里的「接线缺陷」四个字 ——
+	// 以它为判据就是关键词表（措辞一改就认不出），所以改成显式置位。
+	//
+	// 置位的 5 处见 Evaluate。
+	Wiring bool
 }
 
 // serveEvalEmit 是执行器的事件出口（nil = 静默）。
@@ -74,10 +87,10 @@ type ServeEvaluator struct {
 // 窗口不足 / 基础设施失败的全部退出路径都经过它，调用方不需要（也不允许）再写清理分支。
 func (s *ServeEvaluator) Evaluate(actx *adapter.Context, spec benchmark.ServeRunSpec) ServeOutcome {
 	if s.Adapter == nil {
-		return ServeOutcome{Err: errors.New("serve 评测拒绝执行：adapter 为空（接线缺陷）")}
+		return ServeOutcome{Err: errors.New("serve 评测拒绝执行：adapter 为空（接线缺陷）"), Wiring: true}
 	}
 	if s.Runner == nil {
-		return ServeOutcome{Err: errors.New("serve 评测拒绝执行：未注入 serve 采样引擎（接线缺陷）")}
+		return ServeOutcome{Err: errors.New("serve 评测拒绝执行：未注入 serve 采样引擎（接线缺陷）"), Wiring: true}
 	}
 
 	// 任务专属压测网络必须在 Start **之前**准备好：serve 容器只在 `docker run` 那一刻入网，
@@ -110,11 +123,12 @@ func (s *ServeEvaluator) Evaluate(actx *adapter.Context, spec benchmark.ServeRun
 	h, ok := adapter.ServeHandleOf(s.Adapter, actx)
 	if !ok {
 		return ServeOutcome{Err: errors.New(
-			"适配器未实现 ServeHandleProvider：serve 模式下平台拿不到句柄，无法确认目标是否真的就绪（接线缺陷）")}
+			"适配器未实现 ServeHandleProvider：serve 模式下平台拿不到句柄，无法确认目标是否真的就绪（接线缺陷）"),
+			Wiring: true}
 	}
 	if h == nil {
 		return ServeOutcome{Err: errors.New(
-			"serve 句柄为空：Start 报告成功但适配器没有登记句柄（接线缺陷）")}
+			"serve 句柄为空：Start 报告成功但适配器没有登记句柄（接线缺陷）"), Wiring: true}
 	}
 
 	// 引擎的 Run / 本函数都没有 context 参数（既有 API，本轮不改），因此这里用 background：
@@ -131,7 +145,7 @@ func (s *ServeEvaluator) Evaluate(actx *adapter.Context, spec benchmark.ServeRun
 		return ServeOutcome{Err: err, Windows: summaryWindows(summary), Notes: notes}
 	}
 	if summary == nil || summary.Benchmark == nil {
-		return ServeOutcome{Err: errors.New("serve 评测未返回结果（summary/benchmark 为空，接线缺陷）")}
+		return ServeOutcome{Err: errors.New("serve 评测未返回结果（summary/benchmark 为空，接线缺陷）"), Wiring: true}
 	}
 	// 走到这里没有 error：Status==CORRECTNESS_FAILED 也**照常返回结果**，由上层交给
 	// Evaluate 判 INVALID —— 候选算错了是有效实验信息，不是失败，更不该被跳过。

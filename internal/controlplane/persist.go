@@ -194,13 +194,26 @@ func (p *Persister) CreateTaskEvent(row *model.TaskEvent) error {
 }
 
 // SaveOutcome 落库任务产物：每个候选 → Candidate + Evaluation + Experiment
-// （对齐《核心数据模型》§4.4 / §5.1 / §5.3）。
+// （对齐《核心数据模型》§4.4 / §5.1 / §5.3），外加任务级的跳过记录（N45）。
 //
 // 全部走 upsert：任务重跑或补偿重写时不会因主键冲突失败，也不会产生重复行。
 // 实验行用确定性 ID（"exp_"+候选ID）保证「一个候选一次实验」幂等。
 func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
 	if report == nil {
 		return nil
+	}
+	// 跳过记录（N45）。**先写**：它比逐候选行更能解释「报告里为什么少了几个人」，
+	// 而逐候选写入若中途失败，SkipRecords 至少已经落库，任务详情仍能读出缺口。
+	//
+	// report.Skips == nil ⇒ 传 nil ⇒ 落 SQL NULL ⇒ 历史路径读成 not_persisted。
+	// report.Skips == [] ⇒ 落 jsonb [] ⇒ 读成「记录过、没跳过」。
+	// 两者结论相反，所以这里不做任何「nil 归一化成空切片」的便利处理。
+	var skipRecs []model.SkipRecordRecord
+	if report.Skips != nil {
+		skipRecs = skipRecordsToModel(report.Skips)
+	}
+	if err := p.repo.SaveTaskSkips(taskID, skipRecs); err != nil {
+		return fmt.Errorf("跳过记录落库失败: %w", err)
 	}
 	for _, ec := range report.Candidates {
 		if ec == nil || ec.Candidate == nil || ec.Evaluation == nil {
@@ -469,14 +482,28 @@ func (p *Persister) ListHistoricalTasks() ([]Task, error) {
 		task.Baseline = metricsFromAny(t.BaselineMetrics)
 		task.Hypothesis = t.Hypothesis
 		task.Candidates = p.loadCandidates(t.ID)
-		task.Report = buildReportFromTask(task, metricsFromAny(t.Improvement))
+		task.Report = buildReportFromTask(task, metricsFromAny(t.Improvement), t.SkipRecords)
 		out = append(out, task)
 	}
 	return out, nil
 }
 
-// buildReportFromTask 从任务 DTO 重建 Report（改善率 + Pareto 前沿 + 分类计数）。
-func buildReportFromTask(task Task, improvement map[string]float64) *Report {
+// buildReportFromTask 从任务 DTO 重建 Report（改善率 + Pareto 前沿 + 分类计数 + 跳过记录）。
+//
+// # 为什么要多一个 skips 参数而不是从 task.Candidates 反推
+//
+// 被跳过的候选**没有候选行**（它连测量都没进）。所以历史路径上「少了几个候选」
+// 这件事，除了落库的跳过列之外没有任何证据来源。
+//
+// # nil 与 [] 必须分开表达（设计 R4）
+//
+//	skips == nil  ⇒ SkipsStatus = not_persisted（"不知道"）
+//	skips == []   ⇒ SkipsStatus = recorded      （"核对过、没跳过"）
+//
+// 这条区分与 T05 的 QualificationsStatus 是同一个教训：**被折叠掉的区分等于没有区分**。
+// 历史任务的旧行 NULL 若被读成「没有跳过」，用户会得出「报告里不少候选」的错误结论 ——
+// 而真因是他那份报告根本没记录过这件事。
+func buildReportFromTask(task Task, improvement map[string]float64, skips []model.SkipRecordRecord) *Report {
 	report := &Report{
 		Goal:                task.Goal,
 		Baseline:            task.Baseline,
@@ -490,6 +517,11 @@ func buildReportFromTask(task Task, improvement map[string]float64) *Report {
 		if c.Classification == "PARETO_OPTIMAL" {
 			report.ParetoFront = append(report.ParetoFront, c)
 		}
+	}
+	if skips == nil {
+		attachSkipFields(report, nil, SkipsNotPersisted)
+	} else {
+		attachSkipFields(report, skipRecordsFromModel(skips), SkipsRecorded)
 	}
 	return report
 }
@@ -529,7 +561,7 @@ func (p *Persister) GetHistoricalTask(taskID string) (*Task, error) {
 	task.Baseline = metricsFromAny(t.BaselineMetrics)
 	task.Hypothesis = t.Hypothesis
 	task.Candidates = p.loadCandidates(t.ID)
-	task.Report = buildReportFromTask(*task, metricsFromAny(t.Improvement))
+	task.Report = buildReportFromTask(*task, metricsFromAny(t.Improvement), t.SkipRecords)
 	return task, nil
 }
 

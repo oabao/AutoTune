@@ -467,6 +467,11 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 账本记的是「预占/消耗」，更接近真实资源使用。
 	gate := newBudgetGate(optimizer.BudgetLimits{MaxExperiments: goal.MaxExperiments})
 	var evals []*optimizer.EvaluatedCandidate
+	// skips 收集「测量前跳过」的逐候选记录（N45），跨轮累加。
+	//
+	// 为什么在循环里收集而不是事后从 evals 反推：跳过的候选**从不进入 evals**
+	// （这是本次修复的核心约束），唯一证据来源就是产生跳过的那一刻。
+	var skips []optimizer.SkipRecord
 	// F-补4 第 2/3 条事件：候选级「因资源指标不可得被判 INFEASIBLE」与任务级覆盖率告警。
 	var coverage optimizer.ResourceCoverage
 	// memo 取代原来的 tested map：键从「配置内容」升级为「四元组」。
@@ -585,6 +590,10 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			}
 
 			applied, aerr := applyCandidateConfig(r.adapter, actx, baselineConfig, cfg)
+			// ★ 候选先登记再应用（N45 前移，与 optimizer.Engine 同）：应用失败正是
+			// **最需要**候选 ID 的一类跳过 —— 用户要能拿报告里的 candidate_id 去
+			// 事件流里找到那一条。前移之前 apply 失败分支根本没有候选可引用。
+			c := cm.Add(cfg, "")
 			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 				// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
 				// 但这里的回滚失败要中止 —— 工程脏了，后面每个候选都会测出假数据。
@@ -599,15 +608,21 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				memo.Untest(cfg)
 				// 应用失败属于「没跑成」，归还预占额度（不能算作一次实验消耗）。
 				gate.cancelAttempt(attemptID)
+				// 分类只认适配器给的码（含 (StatusFailed, nil) 这个载体），认不出就是未知。
+				cause := optimizer.ClassifyApplySkip(aerr, applied)
+				reason := resultError(applied, aerr)
+				skips = append(skips, optimizer.SkipRecord{
+					CandidateID: c.ID,
+					Config:      cfg,
+					Stage:       optimizer.SkipStageApply,
+					Cause:       cause,
+					Reason:      reason,
+				})
 				// 跳过必须带原因（文案与规则引擎共用，避免两处执行体措辞漂移）。
 				r.emit("experiment", "error", "EXPERIMENTING", round,
-					optimizer.CandidateApplyFailed(resultError(applied, aerr)))
+					optimizer.CandidateApplyFailed(cause, reason))
 				continue
 			}
-			// 候选先登记再执行：跳过/失败的事件里能带上候选 ID，
-			// 用户才能对应上「报告里没有的那一个」到底是哪一组参数。
-			// （与本次依赖门禁的位置一致：门禁在**测量前**，需要 ID 才能说清是谁被跳过。）
-			c := cm.Add(cfg, "")
 
 			// 候选依赖门禁（P1-3 T03）：apply 成功、测量未开始 ⇒ 阻断能省机器时间；
 			// 但**正确性**的要求是回滚必须先于 continue，否则下一个候选跑在脏配置上，
@@ -625,6 +640,14 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				gate.cancelAttempt(attemptID)
 				depBlockedThisRound++
 				depBlockedReason = curGate.Reason
+				// 门禁跳过的原因码只有一处实现（optimizer.ClassifyGateSkip）。
+				skips = append(skips, optimizer.SkipRecord{
+					CandidateID: c.ID,
+					Config:      cfg,
+					Stage:       optimizer.SkipStagePrecheck,
+					Cause:       optimizer.ClassifyGateSkip(curGate),
+					Reason:      curGate.Reason,
+				})
 				r.emit("experiment", "status", "EVALUATING", round,
 					optimizer.CandidateDependencyBlocked(shortID(c.ID), curGate.Reason))
 				continue
@@ -639,8 +662,16 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				gate.endAttempt(attemptID, false)
 				// 两种「跳过」（窗口不足 / 基础设施失败）都在这里汇合：原因由
 				// evaluateCandidate 组装成可直接展示的文案，绝不静默 continue。
+				skips = append(skips, optimizer.SkipRecord{
+					CandidateID: c.ID,
+					Config:      cfg,
+					Stage:       run.stage,
+					Cause:       run.cause,
+					Reason:      run.skipReason,
+				})
 				r.emit("experiment", "experiment", "EXPERIMENTING", round,
-					fmt.Sprintf("候选未计入打分：%s（%s）", run.skipReason, gate.describe()))
+					fmt.Sprintf("%s（%s）",
+						optimizer.CandidateNotScored("候选", run.cause, run.skipReason), gate.describe()))
 				if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
 					return nil, r.abortByRollbackFailure(round, rerr)
 				}
@@ -705,7 +736,22 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。
 	// 源码候选与参数候选必须用同一份带阈值的目标：否则「源码改动」这条路径会退回
 	// 平台缺省门槛，而报告里两条路径的 REGRESSION 看起来同样权威 —— 静默降级。
-	if err := r.runSourceOptimization(ctx, evalGoal, baseline, baselineStats, baselineConfig, actx, cm, &evals, mode); err != nil {
+	if err := r.runSourceOptimization(ctx, evalGoal, baseline, baselineStats, baselineConfig, actx, cm, &evals, mode, &skips); err != nil {
+		// ★ 已知缺口（N45 如实登记，**不**在这里补一条 SkipRecord）：
+		//
+		// 源码候选在解析 / 申请 Patch / 编译 / 跑测试阶段失败时，本函数返回 error，
+		// 于是它**没有**进 Skips —— 而按「谁该修」它多半属于候选缺陷。
+		//
+		// 不在这里补记录的理由有两个，都不含糊：
+		//
+		//	① 这个出口同时承载「源码优化根本没开始」（optimizer_source 未配置 /
+		//	   适配器不支持源码优化）。把那些也算成「候选被跳过」，会让会计恒等式
+		//	   （预算 = 有结论 + 未跳过 + 从未生成）出现凭空的条目。
+		//	② 那几处失败都是 fmt.Errorf 拼出来的字符串，没有结构化码；按文案归类
+		//	   就是关键词表（本项明令禁止）。给它们码要改 Adapter 契约（同 N36）。
+		//
+		// 也就是说：这一格目前「如实不知道」= 连记录都没有。补它的前提是 ① 能把
+		// 「未启用」与「候选失败」分开，② 失败带码。
 		r.emit("optimizer", "status", "OPTIMIZING", 0, "源码优化跳过: "+err.Error())
 	}
 
@@ -733,6 +779,12 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 只有 evalGoal 知道这次判定实际按什么门槛判的（含回落的平台缺省）。
 	report := optimizer.BuildReport(goal, baseline, evals, front)
 	report.PracticalEffects = evalGoal.EffectivePracticalEffects()
+	// 跳过记录的唯一写入口（N45）：明细/计数/总数一次落定。
+	// 与 report.PracticalEffects 同一做法 —— BuildReport 签名保持不变。
+	optimizer.AttachSkips(report, skips)
+	// 收口事件：一句话回答「预算的几个候选分别去哪了」。
+	// 未归因计数恒在（即使是 0），否则「没有任何未归因」与「忘了统计」不可区分。
+	r.emit("evaluator", "status", "EVALUATING", 0, optimizer.SkipSummaryLine(report))
 	return report, nil
 }
 
@@ -1299,7 +1351,28 @@ func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseli
 // mode 必须传进来：源码候选和参数候选必须用**同一套打分口径**。serve 模式下若源码候选
 // 仍走 once 自测量，它的指标名（latency_ms / memory_bytes）与基线（latency_p99_ms 等）
 // 完全对不上，evaluator 的回归判定会整段跳过 —— 一个明显变慢的源码候选会被判 VALID。
-func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, baselineStats map[string]benchmark.MetricStats, baselineConfig map[string]interface{}, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode) error {
+func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, baselineStats map[string]benchmark.MetricStats, baselineConfig map[string]interface{}, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode, skipSink ...*[]optimizer.SkipRecord) error {
+	// recordSkip 是本路径的「跳过记录」出口（N45）。
+	//
+	// # 为什么是变参而不是必选参数
+	//
+	// 本函数有 9 处既有调用点（多为只验某一行为的单测），加必选参数会让它们全部
+	// 编译失败，而那些用例并不关心跳过记录。变参让「不传 = 不记录」成为默认，
+	// 生产路径（Runner.Run）显式传 &skips。
+	//
+	// # 为什么源码候选也要记录
+	//
+	// 「源码候选没测成」与「参数候选没测成」在报告上是同一件事（都属测量前跳过）：
+	// 只在一边记录，用户会看到「报告少了一个候选，但跳过清单里没有它」。
+	//
+	// 允许差别：CandidateID 可能为空 —— 本路径的登记点在后，前移会改动 worktree
+	// 清理与错误语义；用 source_patch 足以定位（见 skipConfig）。
+	recordSkip := func(rec optimizer.SkipRecord) {
+		if len(skipSink) == 0 || skipSink[0] == nil {
+			return
+		}
+		*skipSink[0] = append(*skipSink[0], rec)
+	}
 	sa, ok := r.adapter.(adapter.SourceOptimizationAdapter)
 	if !ok {
 		return fmt.Errorf("adapter 不支持源码优化")
@@ -1448,12 +1521,34 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	srcGate := adapter.GateDependencies(adapter.SnapshotDependencies(r.adapter), r.depPolicy)
 	r.emit("experiment", "status", "EXPERIMENTING", 0,
 		optimizer.DependencyGateNotice("源码候选", srcGate))
+	// 源码候选的 Config：本路径登记点在后（见下方 cm.Add），因此在这里先拼一份
+	// 「足以定位是哪个候选」的最小配置，用于跳过记录（N45）。
+	//
+	// 为什么允许 CandidateID 为空：源码候选的登记点在本函数末尾，前移会改动
+	// runSourceOptimization 的错误语义与 worktree 清理时机；而 source_patch
+	// （函数名 / coding-agent）+ rationale 足以让人定位。
+	skipConfig := func() map[string]interface{} {
+		return map[string]interface{}{"source_patch": candidateLabel, "rationale": "源码优化候选"}
+	}
 	if srcGate.Block {
+		// 与参数候选的门禁跳过同形：配置已生效（源码已编译通过）、测量未开始。
+		recordSkip(optimizer.SkipRecord{
+			Config: skipConfig(),
+			Stage:  optimizer.SkipStagePrecheck,
+			Cause:  optimizer.ClassifyGateSkip(srcGate),
+			Reason: srcGate.Reason,
+		})
 		return fmt.Errorf("%s", optimizer.CandidateDependencyBlocked("源码候选", srcGate.Reason))
 	}
 
 	run := r.evaluateSourceCandidate(&wtCtx, "source-"+candidateLabel, mode)
 	if run.result == nil {
+		recordSkip(optimizer.SkipRecord{
+			Config: skipConfig(),
+			Stage:  run.stage,
+			Cause:  run.cause,
+			Reason: run.skipReason,
+		})
 		return fmt.Errorf("源码候选未计入打分：%s", run.skipReason)
 	}
 	r.emitNotes(0, "源码候选", run.notes)

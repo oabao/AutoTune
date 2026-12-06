@@ -55,6 +55,47 @@ type Report struct {
 	//
 	// 混在一起会让「什么都没测」与「测了但数据不可用」再次不可区分。
 	QualificationsDisqualified int `json:"qualifications_disqualified,omitempty"`
+
+	// Skips / SkipCounts / SkipsTotal 是「测量前跳过」的三份记录（N45）。
+	//
+	// # 为什么三者同时存在
+	//
+	//	Skips      —— 明细：哪一组参数、什么原因（APPLY/PRECHECK/MEASURE）、原文
+	//	SkipCounts —— 按码计数：一眼看出「3 个没测，其中 2 个是平台要修的」
+	//	SkipsTotal —— 一个数：给只关心「测了几个」的下游用
+	//
+	// 三者由 AttachSkips 一次写死，**不许分别赋值**：不相等就是 bug。
+	//
+	// # 与 QualificationsDisqualified 的关系：按构造互斥
+	//
+	// 被跳过的候选从不进入 evals（跳过发生在评价之前），所以本字段数不到它们，
+	// 反之亦然。于是「预算 8、报告 5 个候选」这件事有了会计恒等式：
+	//
+	//	MaxExperiments = len(Candidates) + SkipsTotal + 从未生成候选
+	//
+	// 前两项都在报告里，第三项由事件流解释（每轮上限 / 轮数 / 去重）。
+	//
+	// # nil 与 [] 的区别（下游禁止用 len()==0 判断）
+	//
+	//	nil（字段缺失）—— 这份报告**没有记录过**跳过（历史工件），结论是「不知道」
+	//	[]              —— 记录过，且**确实一个都没跳过**
+	//
+	// 两者结论相反。多数字段带 omitempty，所以空切片会被省略 —— 这正是为什么
+	// 「知不知道」必须由一个显式的状态位表达（controlplane 侧 skips_status）。
+	//
+	// # SkipCounts 只列**出现过**的码（与收口事件刻意不对称）
+	//
+	// 某个码计数为 0 时它的键**不出现**，不是 `"": 0`：本字段是**可复算**的，
+	// `Σ SkipCounts == SkipsTotal` 是硬不变量，而塞一个零值底会让「哪些码真的
+	// 出现过」这个集合不可信。收口事件（SkipSummaryLine）相反 —— 那里「未归因 0 个」
+	// 必须写出来，因为事件是一次性的，漏了就再也看不到。
+	//
+	//	事件回答「归因链有没有断」；报告回答「断在哪」。
+	//
+	// ⚠️ 别把这两处「统一」：统一任何一个方向都会丢掉上面某一条区分。
+	Skips      []SkipRecord   `json:"skips,omitempty"`
+	SkipCounts map[string]int `json:"skip_counts,omitempty"`
+	SkipsTotal int            `json:"skips_total,omitempty"`
 }
 
 // BenchRunner 是「候选评价执行」的 seam：由 controlplane 注入分布式分发实现，
@@ -230,6 +271,11 @@ type candidateRun struct {
 	result *benchmark.BenchmarkResult
 	// skipReason 非空表示本候选不进打分，且该文案可直接进事件（不静默 continue）。
 	skipReason string
+	// skipCause 是 skipReason 的**结构化原因码**（N45）。零值 = 未能归因。
+	//
+	// 与 skipReason 并列而不是塞进文案：下游要按码判断「重跑有没有用」，
+	// 而人手要看原文。两者一旦合成一个字符串，就回到「从文案猜」。
+	skipCause adapter.SkipCause
 	// notes 是 serve 采样透出的数据可信度提示（资源指标降级 / 环境未隔离等）。
 	notes []string
 }
@@ -246,11 +292,15 @@ type candidateRun struct {
 func (e *Engine) runCandidate(actx *adapter.Context, mode benchmark.EvalMode) candidateRun {
 	if mode == benchmark.EvalModeServe && e.serveRunner != nil {
 		outcome := e.runServeEvaluation(actx)
+		// 分类只在这里做一次（唯一实现见 skip_classify.go）：serve 三态的分流由
+		// ServeOutcome 的字段结构决定，不从文案猜。
+		cause, _ := ClassifyServeSkip(outcome)
 		switch {
 		case outcome.Err != nil:
 			// 基础设施失败：跳过该候选，任务继续。
 			return candidateRun{
 				skipReason: fmt.Sprintf("serve 评测无法执行（跳过该候选，不是任务失败）：%v", outcome.Err),
+				skipCause:  cause,
 				notes:      outcome.Notes,
 			}
 		case outcome.InsufficientErr != nil:
@@ -258,7 +308,8 @@ func (e *Engine) runCandidate(actx *adapter.Context, mode benchmark.EvalMode) ca
 			return candidateRun{
 				skipReason: fmt.Sprintf("serve 采样数据不可比（跳过该候选，不是任务失败；已执行 %d 个窗口）：%v",
 					outcome.Windows, outcome.InsufficientErr),
-				notes: outcome.Notes,
+				skipCause: cause,
+				notes:     outcome.Notes,
 			}
 		}
 		return candidateRun{result: outcome.Result, notes: outcome.Notes}
@@ -266,13 +317,20 @@ func (e *Engine) runCandidate(actx *adapter.Context, mode benchmark.EvalMode) ca
 	if e.benchRunner != nil {
 		res, err := e.benchRunner.Run(actx, e.spec)
 		if err != nil {
-			return candidateRun{skipReason: fmt.Sprintf("分布式候选评价失败（跳过该候选）：%v", err)}
+			// 分布式路径的错误到不了结构化的码（跨进程只传了字符串），会落未知。
+			return candidateRun{
+				skipReason: fmt.Sprintf("分布式候选评价失败（跳过该候选）：%v", err),
+				skipCause:  ClassifyMeasureSkip(err),
+			}
 		}
 		return candidateRun{result: res}
 	}
 	res, err := e.benchmark.RunBenchmark(e.adapter, actx, e.workload, e.spec)
 	if err != nil {
-		return candidateRun{skipReason: fmt.Sprintf("候选实验执行失败（跳过该候选）：%v", err)}
+		return candidateRun{
+			skipReason: fmt.Sprintf("候选实验执行失败（跳过该候选）：%v", err),
+			skipCause:  ClassifyMeasureSkip(err),
+		}
 	}
 	return candidateRun{result: res}
 }
@@ -541,10 +599,22 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	depGated := 0
 	// F-补4 第 2/3 条事件：候选级「因资源指标不可得被判 INFEASIBLE」与任务级覆盖率告警。
 	var coverage ResourceCoverage
+	// skips 收集「测量前跳过」的逐候选记录（N45）。报告层由 AttachSkips 一次落定。
+	//
+	// 为什么在循环里收集而不是事后从 evals 反推：跳过的候选**从不进入 evals**
+	// （这是本次修复的核心约束），所以唯一的证据来源就是产生跳过的那一刻。
+	var skips []SkipRecord
 	for _, cfg := range configs {
 		// 应用候选配置（幂等覆盖）。检查结构化结果状态，失败则跳过该候选。
 		// 先把上下文恢复成原始配置，保证每个候选的「基座」相同。
 		adapter.ResetConfiguration(actx, baselineConfig)
+		// ★ 候选先登记再应用（N45 前移）：应用失败正是**最需要**候选 ID 的一类跳过 ——
+		// 用户要能拿报告里的 candidate_id 去事件流里找到那一条。前移之前这一段是空的，
+		// 因为 apply 失败分支根本没有候选可引用。
+		//
+		// 前移不改变任何既有语义：cm 只是登记与父子关系，不参与应用过程；
+		// 而「登记了但没测」正是本次要如实记录的东西。
+		c := cm.Add(cfg, "")
 		applied, err := e.adapter.ApplyConfiguration(actx, cfg)
 		if err != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 			// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
@@ -556,13 +626,19 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			if err != nil {
 				reason = err.Error()
 			}
+			// 分类：只认适配器给的码（含 (StatusFailed, nil) 这个载体），认不出就是未知。
+			cause := ClassifyApplySkip(err, applied)
+			skips = append(skips, SkipRecord{
+				CandidateID: c.ID,
+				Config:      cfg,
+				Stage:       SkipStageApply,
+				Cause:       cause,
+				Reason:      reason,
+			})
 			// 跳过必须带原因：静默 continue 会让用户看到「候选少了一个」却无从定位。
-			e.emit("experiment", "status", "EVALUATING", CandidateApplyFailed(reason))
+			e.emit("experiment", "status", "EVALUATING", CandidateApplyFailed(cause, reason))
 			continue
 		}
-		// 候选先登记再执行：这样跳过/失败的事件里能带上候选 ID，
-		// 用户才能对应上「报告里没有的那一个」到底是哪一组参数。
-		c := cm.Add(cfg, "")
 		// 候选依赖门禁（P1-3 T03）：apply 已成功、测量尚未开始 ⇒ 阻断能省下机器时间。
 		//
 		// 但**正确性**的理由比省时间更要紧：若判定要跳过这个候选，
@@ -577,6 +653,14 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			}
 			depBlocked++
 			depBlockedReason = curGate.Reason
+			// 门禁跳过的原因码只有一处实现（ClassifyGateSkip）：两条执行体都走它。
+			skips = append(skips, SkipRecord{
+				CandidateID: c.ID,
+				Config:      cfg,
+				Stage:       SkipStagePrecheck,
+				Cause:       ClassifyGateSkip(curGate),
+				Reason:      curGate.Reason,
+			})
 			e.emit("experiment", "status", "EVALUATING",
 				CandidateDependencyBlocked(shortID(c.ID), curGate.Reason))
 			continue
@@ -590,7 +674,15 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
 				return nil, e.abortByRollbackFailure(rerr)
 			}
-			e.emit("evaluator", "status", "EVALUATING", fmt.Sprintf("候选 %s 未计入打分：%s", shortID(c.ID), run.skipReason))
+			skips = append(skips, SkipRecord{
+				CandidateID: c.ID,
+				Config:      cfg,
+				Stage:       SkipStageMeasure,
+				Cause:       run.skipCause,
+				Reason:      run.skipReason,
+			})
+			e.emit("evaluator", "status", "EVALUATING",
+				CandidateNotScored("候选 "+shortID(c.ID), run.skipCause, run.skipReason))
 			continue
 		}
 		if run.result.Status == benchmark.StatusCorrectnessFailed {
@@ -687,6 +779,12 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// 原样提交的那份（不含阈值），只有 evalGoal 知道这次判定实际按什么门槛判的。
 	report := BuildReport(goal, baseline, evals, front)
 	report.PracticalEffects = evalGoal.EffectivePracticalEffects()
+	// 跳过记录的唯一写入口（N45）：明细/计数/总数一次落定。
+	// 与 report.PracticalEffects 同一做法 —— BuildReport 签名保持不变（既有调用点零改动）。
+	AttachSkips(report, skips)
+	// 收口事件：一句话回答「预算的几个候选分别去哪了」。
+	// 未归因计数恒在（即使是 0），否则「没有任何未归因」与「忘了统计」不可区分。
+	e.emit("evaluator", "status", "EVALUATING", SkipSummaryLine(report))
 	return report, nil
 }
 

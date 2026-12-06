@@ -114,11 +114,14 @@ func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]i
 		snapshot, err := adapter.ReadConfigSnapshot(a.snapshotAttempts, a.snapshotBackoff,
 			func() (map[string]string, error) { return a.fetchBEConfigs(ctx) })
 		if err != nil {
-			return adapter.NewFailedResult(
+			// 读不到 ⇒ 可重试（N45 原因码）；文案一字不改，只在结果上多一个码。
+			return adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotUnavailable,
 				adapter.ConfigSnapshotUnavailableReason(beConfigSource, a.snapshotAttempts, err)), nil
 		}
 		if missing := adapter.MissingSnapshotKeys(need, snapshot); len(missing) > 0 {
-			return adapter.NewFailedResult(adapter.ConfigSnapshotMissingReason(beConfigSource, missing)), nil
+			// 读成功但没这个键 ⇒ 重试无用，需要对账声明（与「读不到」处置相反）。
+			return adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotKeyMissing,
+				adapter.ConfigSnapshotMissingReason(beConfigSource, missing)), nil
 		}
 		a.recordSnapshot(need, snapshot)
 		for _, key := range need {

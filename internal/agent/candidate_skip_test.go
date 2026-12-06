@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -179,11 +180,40 @@ func TestCandidateApplyFailureIsReportedAndRetryable(t *testing.T) {
 	}
 
 	// 1. 事件必须存在，且与共享文案逐字一致。
-	want := optimizer.CandidateApplyFailed(ad.failReason)
+	//
+	// 这个假适配器用 NewFailedResult（不带码）表达失败，所以原因码是「未归因」——
+	// 与真实适配器的「无码 ⇒ 未知」完全一致（N45-G5：不因为听起来像环境就归环境）。
+	want := optimizer.CandidateApplyFailed(adapter.SkipCauseUnclassified, ad.failReason)
 	// 逐字相等而不是 contains：两处执行体的文案必须完全一致，差一个字也算漂移。
 	if !hasExactEvent(*events, want) {
 		t.Fatalf("缺少应用失败事件（期望文案 %q），实际事件：\n%s", want, strings.Join(*events, "\n"))
 	}
+	// 1b. 码与原文必须**同时**出现在文案里（N45）。
+	//
+	// 这里刻意用**字面量**断言而不是拿共享函数的输出对比：上一条断言用的是
+	// `want := optimizer.CandidateApplyFailed(...)`，那对「文案里有没有原文」是自证的
+	// —— 函数一旦把 reason 丢掉，want 与事件会一起变，断言照样绿。
+	// 原文是排障第一手信（bad address / EACCES / 参数名），丢了就只剩一个码。
+	if !containsEvent(*events, ad.failReason) {
+		t.Fatalf("事件里必须保留失败原文 %q，实际事件：\n%s", ad.failReason, strings.Join(*events, "\n"))
+	}
+	if !containsEvent(*events, "原因码") {
+		t.Fatalf("事件里必须带原因码，实际事件：\n%s", strings.Join(*events, "\n"))
+	}
+	// 1c. 跳过必须进报告（N45）：这一轮第一次 apply 失败 ⇒ 1 条跳过记录，
+	// 第二次成功 ⇒ 1 个候选。两者之和说明预算去向。
+	if report != nil && report.SkipsTotal != 1 {
+		t.Fatalf("应记录 1 条跳过（第一次 apply 失败），实际 %d", report.SkipsTotal)
+	}
+	if report != nil && len(report.Skips) == 1 {
+		if report.Skips[0].Stage != optimizer.SkipStageApply {
+			t.Fatalf("apply 失败的阶段应为 APPLY，实际 %q", report.Skips[0].Stage)
+		}
+		if report.Skips[0].CandidateID == "" {
+			t.Fatal("跳过记录必须带候选 ID（cm.Add 已前移到 apply 之前）")
+		}
+	}
+
 	// 2. 必须真的重试：第一次失败 + 第二次成功 = 2 次应用。
 	if ad.applyCalls != 2 {
 		t.Fatalf("失败后应被重试一次（共 2 次应用），实际 %d 次 —— tested 标记没有被撤销", ad.applyCalls)
@@ -311,4 +341,66 @@ func (a *tailFailRollbackAdapter) RollbackConfig(ctx *adapter.Context) (*adapter
 		return adapter.NewFailedResult("恢复工程文件失败: permission denied"), nil
 	}
 	return adapter.NewSuccessResult(), nil
+}
+
+// measureFailAdapter 让**候选**的测量失败（基线照常成功）。
+//
+// 区分手段是「有没有经过 ApplyConfiguration」：基线不走 apply（它直接用 ctx.Configuration
+// 起测），候选一定走。这个区分是必须的 —— 基线失败会让 Run 直接中止，测不到跳过路径。
+type measureFailAdapter struct {
+	*flakyAdapter
+	candidateApplied bool
+}
+
+func (a *measureFailAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
+	res, err := a.flakyAdapter.ApplyConfiguration(ctx, cfg)
+	if err == nil && res != nil && res.Status == adapter.StatusSuccess {
+		a.candidateApplied = true
+	}
+	return res, err
+}
+
+func (a *measureFailAdapter) Benchmark(ctx *adapter.Context) (*adapter.Result, error) {
+	if a.candidateApplied {
+		// 无结构化码 ⇒ 归「未归因」（N45-G1：不因为听起来像环境就归环境）。
+		return nil, errors.New("采样失败：压测客户端不可达")
+	}
+	return a.flakyAdapter.Benchmark(ctx)
+}
+
+// TestMeasureFailureIsRecordedAsMeasureStageSkip 断言测量阶段的跳过被如实记账。
+//
+// 与 apply 失败分开守的理由：两者的 Stage 不同（APPLY vs MEASURE），而 Stage 是
+// 「配置有没有生效」的唯一可见信号 —— 写死成 APPLY 会让用户以为配置没生效，
+// 而实际上配置已经生效、测量已经开始（那意味着环境被动过，排障方向完全不同）。
+func TestMeasureFailureIsRecordedAsMeasureStageSkip(t *testing.T) {
+	ad := &measureFailAdapter{flakyAdapter: &flakyAdapter{}}
+	report, err, events := runWithAdapter(t, ad)
+	if err != nil {
+		t.Fatalf("单个候选测量失败是可跳过的，Run 不应整体失败：%v", err)
+	}
+	if report == nil || report.SkipsTotal != 1 {
+		n := 0
+		if report != nil {
+			n = report.SkipsTotal
+		}
+		t.Fatalf("应记录 1 条跳过，实际 %d\n事件：\n%s", n, strings.Join(*events, "\n"))
+	}
+	s := report.Skips[0]
+	if s.Stage != optimizer.SkipStageMeasure {
+		t.Fatalf("测量失败的阶段必须是 MEASURE，实际 %q（写成 APPLY 会误导排障方向）", s.Stage)
+	}
+	if s.CandidateID == "" {
+		t.Fatal("跳过记录必须带候选 ID")
+	}
+	if len(s.Config) == 0 {
+		t.Fatal("跳过记录必须带下那组参数")
+	}
+	if s.Cause != adapter.SkipCauseUnclassified {
+		t.Fatalf("无码的测量失败必须记未知，实际 %q", s.Cause)
+	}
+	// 事件里必须同时有码与原文。
+	if !containsEvent(*events, "未计入打分") || !containsEvent(*events, "原因码") {
+		t.Fatalf("测量跳过事件必须带原因码：\n%s", strings.Join(*events, "\n"))
+	}
 }

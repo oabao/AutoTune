@@ -161,6 +161,10 @@ func TestN42_ApplyConfiguration_FESnapshotUnavailable_DoesNotTouchCluster(t *tes
 	if writes := f.writes(); len(writes) != 0 {
 		t.Errorf("没有可信回滚目标时不得改动集群，实际写入 %v", writes)
 	}
+	// 原因码（N45）：读不到 ⇒ 可重试的 SNAPSHOT_UNAVAILABLE。
+	if res != nil && res.Cause != adapter.SkipCauseSnapshotUnavailable {
+		t.Errorf("读不到快照的原因码应为 SNAPSHOT_UNAVAILABLE，实际 %q", res.Cause)
+	}
 
 	// 缺陷的最终落点：回滚。
 	rb, rbErr := a.RollbackConfig(ctx)
@@ -212,6 +216,10 @@ func TestN42_ApplyConfiguration_FEKeyMissingFromSnapshot_FailsBeforeMutation(t *
 	}
 	if snap := a.snapshotOfStarRocks(); len(snap) != 0 {
 		t.Errorf("缺原值时不得留下快照，实际 %v", snap)
+	}
+	// 原因码（N45）：读成功但缺键 ⇒ SNAPSHOT_KEY_MISSING（重试无效，需对账声明）。
+	if res.Cause != adapter.SkipCauseSnapshotKeyMissing {
+		t.Errorf("缺键的原因码应为 SNAPSHOT_KEY_MISSING，实际 %q", res.Cause)
 	}
 }
 
@@ -266,6 +274,11 @@ func TestN42_ApplyConfiguration_BEKeyMissingFromSnapshot_FailsBeforeMutation(t *
 	if snap := a.snapshotOfStarRocks(); len(snap) != 0 {
 		t.Errorf("缺原值时不得留下快照，实际 %v", snap)
 	}
+	// 原因码（N45）：BE 侧缺键同样是 SNAPSHOT_KEY_MISSING（与 FE 侧同一个码 ——
+	// 两条路径处理同一个事实，各给一个码就会让报告按「哪个组件」分裂）。
+	if res.Cause != adapter.SkipCauseSnapshotKeyMissing {
+		t.Errorf("BE 缺键的原因码应为 SNAPSHOT_KEY_MISSING，实际 %q", res.Cause)
+	}
 }
 
 // TestN42_ApplyConfiguration_BELegitEmptyOriginalIsTrusted 是
@@ -296,6 +309,10 @@ func TestN42_ApplyConfiguration_BELegitEmptyOriginalIsTrusted(t *testing.T) {
 	}
 	if got := f.value("some_be_string"); got != "v1" {
 		t.Fatalf("BE 应被改成 v1，实际 %q", got)
+	}
+	// 合法空串原值不是「缺失」：成功结果上不得带任何原因码（N45）。
+	if res.Cause != adapter.SkipCauseUnclassified {
+		t.Fatalf("原值合法为空串时不该带原因码，实际 %q", res.Cause)
 	}
 
 	// 回滚必须恢复成**空串**——那才是原值，不是「没有原值」。
