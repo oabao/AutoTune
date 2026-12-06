@@ -525,9 +525,13 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		}
 		// 评价完即回滚：下一个候选必须从干净的工程状态出发，否则基线不可信。
 		// 回滚失败 ⇒ 后续候选全在脏工程上测 ⇒ 中止（理由见 abortByRollbackFailure）。
+		//
+		// 资格限定只挂在**继续跑下去**的那条路径上：中止时 Run 返回 (nil, err)，
+		// 挂上去的限定没有任何消费者，而资格事件会与「已中止优化」重复说同一件事。
 		if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
 			return nil, e.abortByRollbackFailure(rerr)
 		}
+		e.attachRollbackQualification(evals[len(evals)-1])
 	}
 
 	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
@@ -538,21 +542,26 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	}
 
 	// 6. Pareto Front（对通过正确性/约束/性能的候选做非支配排序）。
-	var valid []*EvaluatedCandidate
-	for _, ev := range evals {
-		if ev.Evaluation.Classification == ClassValid {
-			ev.Evaluation.Classification = ClassDominated // 默认被支配，进入 front 的改 PARETO_OPTIMAL
-			valid = append(valid, ev)
-		}
-	}
+	//
+	// 筛选条件收口在 SelectFrontInputs 里（与 agent.Runner 共用）：
+	// 除了「未被证伪」，还要求「数据具备评价资格」（N32 P0-2）。
+	// 资格受限的候选留在 evals 里（指标与分类都保留），只是不进前沿/改善率/知识。
+	valid := SelectFrontInputs(evals)
 	front := ParetoFront(valid, goal.Minimize)
 	for _, f := range front {
 		f.Evaluation.Classification = ClassParetoOptimal
 	}
 
 	// 7. 知识自动沉淀（D05 §11，在 Pareto 排序后使用最终分类，避免被支配候选误记为有效）。
+	//
+	// 资格受限的候选**不入知识库**（N32 P0-2）：AGENTS.md 的禁令是「不允许将未验证的
+	// 优化结论写入已验证知识库」，而「回滚未核验」的候选恰恰是「结论本身算出来了，
+	// 但环境是否可信没人核对」——它的 VALID 分类不能当作已验证结论沉淀下去。
 	if e.store != nil {
 		for _, ev := range evals {
+			if !ev.Qualified() {
+				continue
+			}
 			for _, k := range knowledge.ExtractKnowledge(knowledge.ExperimentOutcome{
 				ExperimentID:   e.spec.ExperimentID,
 				CandidateID:    ev.Candidate.ID,
@@ -715,4 +724,28 @@ func (e *Engine) abortByRollbackFailure(cause error) error {
 	msg := CandidateRollbackFailed(cause)
 	e.emit("experiment", "error", "EVALUATING", msg)
 	return fmt.Errorf("%s", msg)
+}
+
+// attachRollbackQualification 把最近一次回滚的核验结论记到候选上（N32 P0-2 第 4 步）。
+//
+// 这是「保留事实、剥夺资格」在规则引擎里的**唯一落地形式**：
+//
+//	指标、原始采样、分类   → 全部保留在报告里（事实）
+//	Pareto 前沿 / 改善率 / 知识沉淀 → 排除（资格）
+//
+// 之前的版本里，`Rollback` 只把结论存在 tracker 上（供任务结束汇总文案用），
+// 候选自己不知道「我这份数据没人核对过」——于是它会照常参与 Pareto 排序并
+// 进入知识库，即「默认 PASSED」。
+func (e *Engine) attachRollbackQualification(ev *EvaluatedCandidate) {
+	if ev == nil {
+		return
+	}
+	qs := RollbackQualifications(e.rollback.Last())
+	if len(qs) == 0 {
+		return
+	}
+	ev.AddQualification(qs...)
+	if msg := QualificationNotice(shortID(ev.Candidate.ID), qs); msg != "" {
+		e.emit("evaluator", "status", "EVALUATING", msg)
+	}
 }

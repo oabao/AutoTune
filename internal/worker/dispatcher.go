@@ -251,6 +251,8 @@ func (d *Dispatcher) Complete(rep ResultReport) (ResultAck, error) {
 		rec.ApplyRollback(model.RollbackStatusInput{
 			Attempted: rep.Rollback.Attempted,
 			Succeeded: rep.Rollback.Succeeded,
+			Verified:  rep.Rollback.Verified,
+			Dirty:     rep.Rollback.Dirty(),
 			ErrText:   rollbackReason(rep.Rollback),
 		})
 		if perr := d.persist.SaveExecutionJob(rec); perr != nil {

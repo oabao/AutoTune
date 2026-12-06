@@ -19,6 +19,18 @@ type Candidate struct {
 type EvaluatedCandidate struct {
 	Candidate  *Candidate
 	Evaluation *Evaluation
+
+	// Qualifications 是「资格受限」记录（N32 P0-2）。
+	//
+	// 与 Evaluation 并列而不是塞进 Evaluation：两者是**两条独立的轴**——
+	// Evaluation 判「候选项本身好不好」，Qualifications 判「这份数据能不能拿来下结论」。
+	// 回滚核验失败属于清理环节的问题，把候选判成 INVALID 会把一个无辜的候选项换掉
+	// （设计 §1.1 的 CandidateProblem 必须为 false）。
+	//
+	// 语义对齐 experiment.Qualification（Code + Reason），只少了 Node：
+	// 规则引擎里没有流水线节点，伪造一个 NodeCode 等于把死路径的语义偷渡回来。
+	// 见 qualification.go 的详细论证。
+	Qualifications []Qualification `json:"qualifications,omitempty"`
 }
 
 // CandidateManager 管理候选的生成与演进关系（D02 §8）。

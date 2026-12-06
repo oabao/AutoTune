@@ -6,8 +6,8 @@
 package worker
 
 import (
-	"log"
 	"fmt"
+	"log"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
@@ -34,10 +34,38 @@ func NewExecutor(resolve func(adapterID string) (adapter.Adapter, error)) *Execu
 type RollbackStatus struct {
 	// Attempted 表示是否真的尝试了回滚（适配器无能力时为 false）。
 	Attempted bool
-	// Succeeded 表示回滚是否报成功。
+	// Succeeded 表示回滚**函数**是否报成功。
+	//
+	// 注意：这不等于「环境恢复了」。N32 P0-2 之前的代码把它当等价物用
+	// （`verified = Attempted && Succeeded`），于是「适配器报成功但什么都没恢复」
+	// 在整条链路上看起来与真回滚完全一致。
 	Succeeded bool
+	// Verified 表示**核验**确认环境已恢复到实验前状态（N32 P0-2）。
+	//
+	// 三种情形为 true：
+	//	① 适配器实现了 VerifyRolledBack 且核验通过；
+	//	② 适配器显式声明「回滚无状态变更且可静态证明」；
+	//	③ 回滚报错但核验证明环境与实验前一致（未改动外部状态）。
+	//
+	// 「既无核验能力、也未声明」时为 false —— 不假定通过。
+	Verified bool
+	// Verdict 是核验结论的稳定机器码（取值见 adapter.RollbackVerdict）。
+	Verdict string
 	// Err 是回滚失败原因。
+	//
+	// 注意它只表示「回滚函数报错」，不代表环境状态；
+	// 环境是否干净看 Verified 与 Verdict。
 	Err error
+}
+
+// Dirty 返回「有证据表明环境仍是候选状态」。
+//
+// 与 !Verified 的区别：!Verified 是**没有证据**（能力缺失），
+// Dirty 是**有反证**（核验读了文件/配置，发现没恢复）。
+// 前者不该隔离实例（否则所有纯参数化适配器都会被隔离，门禁随即被当成噪音），
+// 后者必须隔离。
+func (r RollbackStatus) Dirty() bool {
+	return r.Verdict == string(adapter.RollbackFailedDirty)
 }
 
 // ExecuteResult 是一次执行的完整结果：指标 + 回滚事实。
@@ -178,16 +206,38 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	return out
 }
 
-// rollback 执行回滚并返回事实。失败同时写日志（供无法改返回值的路径排障）。
+// rollback 执行「回滚 + 核验」并返回事实。失败同时写日志（供无法改返回值的路径排障）。
+//
+// N32 P0-2：本函数原来只调 adapter.RollbackConfiguration，也就是**只记录适配器
+// 自述**。于是即使适配器返回 success 而实际没恢复，带出的 RollbackStatus
+// 也是 {Attempted:true, Succeeded:true} —— 上层据此判「已恢复」，指标进有效评价。
+//
+// 现在改为调 adapter.AssessRollback（与 optimizer / agent 侧**同一份**判定实现），
+// 把核验结论一并带出。判定表在 adapter/rollback_verify.go，此处不重复实现 ——
+// 两处各写一份的结果必然是一处先漂移。
 func (e *Executor) rollback(a adapter.Adapter, actx *adapter.Context, experimentID string) RollbackStatus {
 	st := RollbackStatus{}
-	out, rerr := adapter.RollbackConfiguration(a, actx)
+	out, as, rerr := adapter.AssessRollback(a, actx)
 	st.Attempted = out.Supported
 	st.Succeeded = out.Supported && rerr == nil
+	st.Verdict = string(as.Verdict)
+	// Verified 的语义是「环境状态已被证明是实验前那样」，因此它包含
+	// FailedNoState（回滚报错但环境已证明干净）。三者都由同一个枚举决定。
+	switch as.Verdict {
+	case adapter.RollbackVerified, adapter.RollbackVerifiedNoop, adapter.RollbackFailedNoState:
+		st.Verified = true
+	}
 	st.Err = rerr
+
 	if rerr != nil {
 		log.Printf("worker: 实验 %s 回滚失败（环境可能仍是候选状态，需隔离该适配器实例）: %v",
 			experimentID, rerr)
+	}
+	if as.RequiresIsolation {
+		// 「适配器报成功但核验发现没恢复」是最危险的一类：没有任何 error 可供
+		// 打日志，只有结论。单独一条日志，否则这类问题在日志里完全不可见。
+		log.Printf("worker: 实验 %s 回滚后环境仍为候选状态（%s），必须隔离该适配器实例: %s",
+			experimentID, as.Verdict, as.Reason)
 	}
 	return st
 }

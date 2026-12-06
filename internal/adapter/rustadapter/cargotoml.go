@@ -1,6 +1,8 @@
 package rustadapter
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -63,6 +65,32 @@ type tomlBackup struct {
 	originalValid bool
 	// backupPath 是侧车备份文件路径。
 	backupPath string
+}
+
+// tomlRestoreRecord 是「本次回滚声称达到了什么状态」的期望值（N32 P0-2 核验用）。
+//
+// 为什么要把期望值单独记下来：回滚完成后 `tomlBackups` 就空了，
+// 而核验要回答的恰恰是「文件现在的内容是不是我以为的那个」——
+// 没有期望值，核验只能核「文件存在」，那等于没核。
+//
+// 记录在**写入之前**（而不是成功之后）：写入失败时同样需要这条期望值，
+// 否则「回滚写失败」会变成「核验无话可说 ⇒ 通过」，正是要堵的那个洞。
+type tomlRestoreRecord struct {
+	// path 是被恢复的文件绝对路径。
+	path string
+	// expectedHash 是恢复后应有的内容 sha256（hex）。
+	expectedHash string
+	// backupPath 是侧车备份路径（核验时检查不得残留）。
+	backupPath string
+}
+
+// contentHash 返回内容的 sha256 十六进制摘要。
+//
+// 用摘要而不是保存整份原始内容：核验只需要「是不是同一份」，
+// 而 Cargo.toml 在多候选长跑里会被反复记录，保存全文是纯浪费。
+func contentHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // readCargoManifest 在 dir 下定位并解析 Cargo.toml。
@@ -394,33 +422,74 @@ func (a *Adapter) applyCargoProfileToFile(path string, profile map[string]string
 // rollbackCargoToml 把所有被改写的 Cargo.toml 恢复到原始内容并清理侧车备份。
 //
 // 幂等：没有快照时返回空列表且无副作用。
+//
+// N32 P0-2 改了两处（都是为了「核验」能成立，不是为了改语义）：
+//
+//  1. **快照按「恢复成功」逐条删除，而不是开头整批清空。**
+//     原实现先 `a.tomlBackups = nil` 再逐个写；中途某个文件写失败时，
+//     剩下的快照就永久丢了 —— 既没法重试，核验也看不到「还有没恢复的」。
+//     「先把证据清掉再动手」正是「报成功但其实没恢复」这类 bug 的温床。
+//  2. 每次恢复都登记期望值（path + 内容 sha256 + 侧车路径），供
+//     VerifyRolledBack 事后按事实比对。登记在写入**之前**：
+//     写失败时这条期望值恰恰是最需要的证据。
 func (a *Adapter) rollbackCargoToml() ([]string, error) {
 	a.tomlMu.Lock()
-	backups := a.tomlBackups
-	a.tomlBackups = nil
-	a.tomlMu.Unlock()
-
-	restored := make([]string, 0, len(backups))
-	paths := make([]string, 0, len(backups))
-	for path := range backups {
+	paths := make([]string, 0, len(a.tomlBackups))
+	for path := range a.tomlBackups {
 		paths = append(paths, path)
 	}
+	a.tomlMu.Unlock()
+
 	sort.Strings(paths) // 保证错误信息与结果确定性
+	restored := make([]string, 0, len(paths))
 	for _, path := range paths {
-		backup := backups[path]
+		a.tomlMu.Lock()
+		backup := a.tomlBackups[path]
+		a.tomlMu.Unlock()
+		if backup == nil {
+			// 并发回滚已处理掉这一条（幂等：不重复写文件、不重复登记）。
+			continue
+		}
 		data := backup.original
 		if !backup.originalValid {
 			if raw, err := os.ReadFile(backup.backupPath); err == nil {
 				data = raw
 			}
 		}
+		a.recordRestoreExpectation(path, data, backup.backupPath)
 		if len(data) > 0 || backup.originalValid {
 			if err := os.WriteFile(path, data, 0o644); err != nil {
+				// 快照**保留**：本次没恢复成功，重试与核验都还要用它。
 				return restored, fmt.Errorf("恢复 %s 失败: %w", path, err)
 			}
 		}
 		_ = os.Remove(backup.backupPath)
+		a.forgetTomlBackup(path)
 		restored = append(restored, path)
 	}
 	return restored, nil
+}
+
+// recordRestoreExpectation 登记「这个文件回滚后应该长什么样」。
+//
+// 同一路径覆盖而非追加：一次回滚回合里同一文件只会有一个最终期望值，
+// 追加会让核验在旧期望值上报假失败。
+func (a *Adapter) recordRestoreExpectation(path string, data []byte, backupPath string) {
+	a.tomlMu.Lock()
+	defer a.tomlMu.Unlock()
+	if a.restoreRecords == nil {
+		a.restoreRecords = make(map[string]*tomlRestoreRecord, 1)
+	}
+	a.restoreRecords[path] = &tomlRestoreRecord{
+		path:         path,
+		expectedHash: contentHash(data),
+		backupPath:   backupPath,
+	}
+}
+
+// forgetTomlBackup 删除一条已完成恢复的快照。
+func (a *Adapter) forgetTomlBackup(path string) {
+	a.tomlMu.Lock()
+	defer a.tomlMu.Unlock()
+	delete(a.tomlBackups, path)
 }
