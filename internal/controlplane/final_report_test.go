@@ -28,10 +28,7 @@ type finalTestEnv struct {
 func newFinalTestEnv(t *testing.T) *finalTestEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	db, err := store.Open(store.TestDSNControlPlane)
-	if err != nil {
-		t.Skipf("PostgreSQL 未就绪，跳过集成测试: %v", err)
-	}
+	db := cpTestDB(t)
 	if err := store.Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败: %v", err)
 	}

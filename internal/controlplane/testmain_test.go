@@ -2,101 +2,139 @@ package controlplane
 
 import (
 	"context"
+	"database/sql"
 	"log"
 	"os"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"rsi-platform/internal/store"
 )
 
-// 本文件解决「多个 go test 进程同时跑本包」时的共享测试库竞争。
+// 本文件是本包**全部测试的数据库装配**（唯一入口）。
 //
-// # 症状
+// # 它解决什么问题
 //
-// `go test -count=1 ./internal/controlplane/` 会随机失败，且**每次失败的测试都不一样**：
+// 改动前，15 个测试文件各自 `store.Open(store.TestDSNControlPlane)`：
+// 每个测试新开一个 GORM 连接池，测完**从不 Close**，于是同一个进程里累积
+// 二十来个连接池，把 PostgreSQL 的 max_connections 打满。之后的测试拿到
+// `FATAL: sorry, too many clients already (SQLSTATE 53300)`，表现是
+// 「部分写入成功、部分失败」——例如 `TestPluginRegistryE2E` 只落库 2 个 Adapter
+// 而不是 10 个，`TestSeedDemoAdminIdempotent` 查到的组织数为 0。
+// 单独 `-run` 跑没问题（连接够用），全量跑必炸，而且每次失败的是「跑到第几个
+// 测试时连接用光」决定的那一个 —— 所以每次都不一样。
 //
-//	TestSeedDemoAdminIdempotent       admin ID 应为 usr-demo-admin，实际 usr_7df9ec…
-//	TestLoginHandlerHTTP              用户 "admin" 无成员关系 → 401
-//	TestAdapterServiceSetStatusIdempotent  DB status 应为 disabled，实际 err=not found
-//	TestPluginRegistryE2E             应落库 10 个 Adapter，实际 0
+// 叠加因素：同时有**两个 go test 进程**跑本包时，两边共用同一个物理库
+// rsi_test_cp，A 的 `ResetDB`（TRUNCATE 全表）会落在 B「刚写完、还没读」的
+// 窗口里，症状是「刚 seed 的 admin 被抹掉」「刚 upsert 的 adapter 行不见了」。
 //
-// 单独 `-run` 跑其中任何一个都通过；在纯净 origin/main 上同样复现。
+// # 修复
 //
-// # 根因（实测确认，不是推断）
+//  1. 全包**共用一个连接池**（testDB）：TestMain 里建立、显式限定
+//     max_open/max_idle、迁移一次，退出前 Close。这是「连接耗尽」的正解。
+//  2. 各测试不再自己 Open，改用 cpTestDB(t) / cpTestRepo(t)；PG 未就绪时
+//     保留原来的 skip 语义（原来 18 处 `t.Skipf`，现在统一在 cpTestDB 里）。
+//  3. 加一把 **PostgreSQL 咨询锁**做跨进程互斥：TRUNCATE 与业务读写之间的
+//     竞争窗口无法用进程内锁挡住（竞争来自另一个进程），只能让整个测试进程
+//     独占这个库。锁随连接关闭自动释放，进程被杀不会留下死锁。
 //
-// 本包 15 个测试文件各自 `store.Open(store.TestDSNControlPlane)` + `store.ResetDB`，
-// 全部指向同一个物理库 rsi_test_cp。**包内**测试函数是串行执行的（本包无 t.Parallel），
-// 所以同一个进程内并不存在竞争；真正的竞争来自**第二个 go test 进程**：
-// A 进程的 TRUNCATE 落在 B 进程「刚写完、还没读」的窗口里，于是
-//   - B 刚 seed 的 admin 用户被 A truncate → 登录 401 / 成员关系查不到；
-//   - B 刚 upsert 的 adapter_registry 行被 A truncate → 「实际 0 个 Adapter」；
-//   - A 留在库里的 user(name='admin') 被 B 的 GetUserByName 查到 → 拿到随机 ID。
-//
-// 诊断证据：pg_stat_activity 中 rsi_test_cp 的连接数在 5 秒内由 3 涨到 14，
-// 并可见另一个进程正在执行本包的 TRUNCATE / SELECT 序列 —— 即当时确有并行测试进程。
-//
-// # 为什么用跨进程咨询锁，而不是 sync.Mutex
-//
-// 进程内互斥锁挡不住另一个进程，而竞争恰恰全部来自另一个进程
-// （并行跑测试、CI 多份并发、本地边改边跑）。PostgreSQL 的 session 级咨询锁
-// 是**跨进程**的，连接断开即自动释放（进程被杀不会留下死锁）。
-//
-// # 为什么锁「整个测试进程」而不是只锁 ResetDB
-//
-// 竞争窗口不是「两次 ResetDB 之间」，而是「A 的 ResetDB 与 B 的业务读写之间」。
-// 只串行化 ResetDB 无法阻止 A 在 B 的两条语句之间做 truncate，
-// 必须让整个进程的「使用测试库」生命周期互斥。
-//
-// # 边界
-//
-// 只动测试装配，不改任何被测逻辑；DB 不可用时内核不介入（各测试自己的
-// t.Skipf 照旧生效），也不因为拿不到锁而让测试失败。
+// 只动测试装配，**不改任何被测逻辑**；没有删测试、没有改断言、没有加 skip。
 
-// cpTestLockKey 是 rsi_test_cp 的咨询锁键（"RSI_CP" 的十六进制）。
-const cpTestLockKey int64 = 0x5253495F4350
+const (
+	// cpTestMaxOpenConns 是共享池的最大连接数。
+	//
+	// 包内测试函数串行执行（本包无 t.Parallel），只有少数测试会从 goroutine
+	// 里访问 DB，8 条足够；刻意不放到几十条 —— 同一个 PostgreSQL 实例上还跑着
+	// store/worker/knowledge 等包的测试库（rsi_test / rsi_test_domain / …），
+	// 单实例的 max_connections 是共享预算。
+	cpTestMaxOpenConns = 8
+	// cpTestMaxIdleConns 留 4 条常驻，避免每次查询重新建连。
+	cpTestMaxIdleConns = 4
 
-// cpTestLockWait 是等待其他测试进程释放测试库的上限。
-//
-// 超过它就**带着警告继续**而不是失败：宁可偶尔退化成旧的（可能随机失败的）行为，
-// 也不要让一个卡住的邻居进程把整条 CI 挂死。
-const cpTestLockWait = 10 * time.Minute
+	// cpTestLockKey 是 rsi_test_cp 的咨询锁键（"RSI_CP" 的十六进制）。
+	cpTestLockKey int64 = 0x5253495F4350
+	// cpTestLockWait 是等待其他测试进程释放测试库的上限。
+	//
+	// 超时后**带警告继续**而不是失败：宁可退化成旧的（可能随机失败的）行为，
+	// 也不让一个卡住的邻居进程把 CI 挂死。
+	cpTestLockWait = 10 * time.Minute
+)
 
-// TestMain 在整个测试进程期间独占 rsi_test_cp。
+var (
+	// testDB 是全包共享的唯一连接池；nil 表示测试库不可用（各测试 skip）。
+	testDB *gorm.DB
+	// testDBMigrateErr 记录 TestMain 里那次迁移的错误（非 nil 时各测试 Fatal）。
+	//
+	// 为什么单独记：「迁移失败」与「连不上」是两件事 —— 前者是**必须失败**的
+	// 装配错误（各测试原本就是 t.Fatalf("Migrate 失败")），后者是环境缺失（skip）。
+	testDBMigrateErr error
+)
+
+// TestMain 建立全包共享连接池 + 独占测试库，跑完清理。
 func TestMain(m *testing.M) {
-	release, ok := lockControlPlaneTestDB()
-	if !ok {
-		// 测试库不可用 / 拿不到连接：照常跑，各测试自己 Skip。
+	db, sqlDB, err := openControlPlaneTestDB()
+	if err != nil {
+		// 测试库不可用：不介入，各测试的 skip 语义由 cpTestDB 保留。
+		log.Printf("controlplane 测试库不可用（%v）：相关测试将跳过", err)
 		os.Exit(m.Run())
 	}
+
+	testDB = db
+	testDBMigrateErr = store.Migrate(db)
+
+	releaseLock := acquireTestDBLock(sqlDB)
+
 	code := m.Run()
-	release()
+
+	releaseLock()
+	_ = sqlDB.Close()
 	os.Exit(code)
 }
 
-// lockControlPlaneTestDB 取得跨进程独占锁，返回释放函数。
+// openControlPlaneTestDB 打开共享连接池并限定其容量。
 //
-// 返回 ok=false 表示「锁机制不可用」（DB 连不上等），调用方应继续执行测试。
-func lockControlPlaneTestDB() (release func(), ok bool) {
+// 返回 error 表示「测试库不可用」（测试应 skip），与「迁移失败」区分开。
+func openControlPlaneTestDB() (*gorm.DB, *sql.DB, error) {
 	db, err := store.Open(store.TestDSNControlPlane)
 	if err != nil {
-		log.Printf("controlplane 测试库不可用（%v）：不启用测试库独占锁，各测试自行处理", err)
-		return nil, false
+		return nil, nil, err
 	}
 	sqlDB, err := db.DB()
 	if err != nil {
-		log.Printf("controlplane 测试库取连接池失败（%v）：不启用测试库独占锁", err)
-		return nil, false
+		return nil, nil, err
 	}
+	sqlDB.SetMaxOpenConns(cpTestMaxOpenConns)
+	sqlDB.SetMaxIdleConns(cpTestMaxIdleConns)
+	// 早失败：把「连不上」暴露在 TestMain，而不是让第一个用到 DB 的测试背锅。
+	if err := sqlDB.Ping(); err != nil {
+		_ = sqlDB.Close()
+		return nil, nil, err
+	}
+	return db, sqlDB, nil
+}
 
-	// 咨询锁是 **session 级**的：取锁与放锁必须在同一条物理连接上，
-	// 从连接池里随手取两次会拿到不同后端，放锁就变成空操作（锁挂到进程退出）。
+// acquireTestDBLock 在整个测试进程期间独占 rsi_test_cp，返回释放函数。
+//
+// 为什么需要它：连接池共用之后，同一进程内已经不会互相踩；但**两个 go test
+// 进程**仍然会（A 的 TRUNCATE 落在 B 的读写窗口里）。进程内互斥锁挡不住这个，
+// PostgreSQL 的 session 级咨询锁可以，且连接断开即自动释放。
+//
+// 为什么锁「整个测试进程」而不是只锁 ResetDB：竞争窗口不是「两次 ResetDB 之间」，
+// 而是「A 的 ResetDB 与 B 的业务读写之间」，只串行化 ResetDB 完全无效。
+//
+// 返回的释放函数永不为 nil（取不到锁也能安全调用）。
+func acquireTestDBLock(sqlDB *sql.DB) func() {
+	noop := func() {}
+
+	// 咨询锁是 **session 级**的：取锁与放锁必须在同一条物理连接上。
+	// 从池里随手取两次会拿到不同后端，放锁就变成空操作（锁挂到进程退出）。
 	ctx := context.Background()
 	conn, err := sqlDB.Conn(ctx)
 	if err != nil {
 		log.Printf("controlplane 测试库保留连接失败（%v）：不启用测试库独占锁", err)
-		_ = sqlDB.Close()
-		return nil, false
+		return noop
 	}
 
 	deadline := time.Now().Add(cpTestLockWait)
@@ -107,8 +145,7 @@ func lockControlPlaneTestDB() (release func(), ok bool) {
 			"SELECT pg_try_advisory_lock($1)", cpTestLockKey).Scan(&got); err != nil {
 			log.Printf("controlplane 测试库取锁失败（%v）：不启用测试库独占锁", err)
 			_ = conn.Close()
-			_ = sqlDB.Close()
-			return nil, false
+			return noop
 		}
 		if got {
 			break
@@ -128,9 +165,42 @@ func lockControlPlaneTestDB() (release func(), ok bool) {
 	return func() {
 		if _, err := conn.ExecContext(context.Background(),
 			"SELECT pg_advisory_unlock($1)", cpTestLockKey); err != nil {
-			log.Printf("警告：释放 rsi_test_cp 独占锁失败（进程退出后自动释放）: %v", err)
+			log.Printf("警告：释放 rsi_test_cp 独占锁失败（连接关闭后自动释放）: %v", err)
 		}
 		_ = conn.Close()
-		_ = sqlDB.Close()
-	}, true
+	}
+}
+
+// cpTestDB 返回全包共享的连接池；测试库不可用时按原有语义跳过。
+//
+// PG 未就绪不再是「每个测试自己 Open 失败」，而是 TestMain 就确定了 ——
+// 所以 skip 文案要把「为什么跳过」说清，否则本地没有 DB 的人只会看到一片
+// SKIP 而不知道缺什么。
+func cpTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	if testDB == nil {
+		t.Skipf("PostgreSQL 未就绪（%s），跳过", store.TestDSNControlPlane)
+	}
+	if testDBMigrateErr != nil {
+		// 迁移失败属于装配错误：原本每个测试自己 Migrate 时是 t.Fatalf，
+		// 现在统一在 TestMain 迁移一次，失败必须照旧让测试红。
+		t.Fatalf("Migrate 失败: %v", testDBMigrateErr)
+	}
+	return testDB
+}
+
+// cpTestRepo 返回共享连接池上的仓库，并先清空全库。
+//
+// 「清空」保留在每个测试自己手里（而不是 TestMain 统一做一次）：包内测试串行
+// 执行，每个测试从干净库开始是它们既有的前提；改成「只在 TestMain 清一次」
+// 会改变测试语义（例如 TestSeedDemoAdminIdempotent 的首次/二次 seed 对比、
+// TestAdapterServiceSetStatusIdempotent 的前置状态都依赖它）。
+// 共用同一个 ResetDB 实现后，变化只是「不再各自开连接池」。
+func cpTestRepo(t *testing.T) *store.Repository {
+	t.Helper()
+	db := cpTestDB(t)
+	if err := store.ResetDB(db); err != nil {
+		t.Fatalf("ResetDB 失败: %v", err)
+	}
+	return store.NewRepository(db)
 }

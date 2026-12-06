@@ -466,10 +466,7 @@ func TestSyncProgramsWithoutDB(t *testing.T) {
 // TestProgramPersistenceRoundTrip 验证落库后「重启」能重新加载（含环境与构建契约），
 // 内置程序不因 DB 同步而丢失或重复。
 func TestProgramPersistenceRoundTrip(t *testing.T) {
-	db, err := store.Open(store.TestDSNControlPlane)
-	if err != nil {
-		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
-	}
+	db := cpTestDB(t)
 	if err := store.Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败: %v", err)
 	}
@@ -537,10 +534,7 @@ func TestProgramPersistenceRoundTrip(t *testing.T) {
 // TestBuiltinEnvironmentSurvivesRestart 验证「为内置 demo 配置的环境」重启后仍在，
 // 且内置程序本身不会被 DB 记录覆盖丢字段。
 func TestBuiltinEnvironmentSurvivesRestart(t *testing.T) {
-	db, err := store.Open(store.TestDSNControlPlane)
-	if err != nil {
-		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
-	}
+	db := cpTestDB(t)
 	if err := store.Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败: %v", err)
 	}
@@ -602,10 +596,7 @@ func TestBuiltinEnvironmentSurvivesRestart(t *testing.T) {
 //  2. 历史空值修复：DB 里已被写成空 build_spec 的内置程序，下次同步要按代码补齐；
 //  3. 用户改过的 build_spec 不得被代码覆盖（内置程序的构建契约用户可改）。
 func TestSyncProgramsPersistsBuiltinBuildSpec(t *testing.T) {
-	db, err := store.Open(store.TestDSNControlPlane)
-	if err != nil {
-		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
-	}
+	db := cpTestDB(t)
 	if err := store.Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败: %v", err)
 	}

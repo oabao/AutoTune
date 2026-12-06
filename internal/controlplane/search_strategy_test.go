@@ -183,10 +183,7 @@ func TestRerunCarriesRunParams(t *testing.T) {
 // 覆盖三条读路径：任务行（Rerun 重建请求用）、历史任务 DTO（页面对外展示用）、
 // SaveTask 整体 upsert（启动恢复/外部补偿用，别把这两列覆盖成零值）。
 func TestSaveTaskRunParamsRoundTrip(t *testing.T) {
-	db, err := store.Open(store.TestDSNControlPlane)
-	if err != nil {
-		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
-	}
+	db := cpTestDB(t)
 	if err := store.Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败: %v", err)
 	}

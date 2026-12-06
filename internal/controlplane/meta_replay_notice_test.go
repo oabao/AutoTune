@@ -193,10 +193,7 @@ func TestApplyMetaResultToRowCarriesReplayNotices(t *testing.T) {
 //   - 删掉 applyMetaResultToRow 的赋值 ⇒ 本用例构造的行仍会带值（直接赋值），
 //     故本用例只管列与序列化，映射由上一个用例守。
 func TestMetaIterationReplayNoticesPersistRoundTrip(t *testing.T) {
-	db, err := store.Open(store.TestDSNControlPlane)
-	if err != nil {
-		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
-	}
+	db := cpTestDB(t)
 	// AutoMigrate 必须能补出 replay_notices 列（老库升级路径）。
 	if err := store.Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败（replay_notices 列未建出）: %v", err)
@@ -252,10 +249,7 @@ func TestMetaIterationReplayNoticesPersistRoundTrip(t *testing.T) {
 //   - 删掉 applyMetaResultToRow 里的 ReplayNotices 赋值 ⇒ 红；
 //   - 只在结果里加字段、不落库（跳过 CreateMetaIteration 的该列）⇒ 红。
 func TestRunIterationPersistsReplayNotices(t *testing.T) {
-	db, err := store.Open(store.TestDSNControlPlane)
-	if err != nil {
-		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
-	}
+	db := cpTestDB(t)
 	if err := store.Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败: %v", err)
 	}

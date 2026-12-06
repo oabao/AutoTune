@@ -13,10 +13,7 @@ import (
 // TestPersistWiringEndToEnd 验证三包注入 repo → 写穿 → 新建实例 Hydrate → 一致性。
 // 模拟 composition root 的接线语义（PG 集成，未就绪 skip）。
 func TestPersistWiringEndToEnd(t *testing.T) {
-	db, err := store.Open(store.TestDSNControlPlane)
-	if err != nil {
-		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
-	}
+	db := cpTestDB(t)
 	if err := store.Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败: %v", err)
 	}
