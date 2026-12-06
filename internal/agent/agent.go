@@ -670,7 +670,10 @@ func (r *Runner) runExperiment(actx *adapter.Context, jobID string) (*benchmark.
 	if off := r.workerMgr.DetectFailures(); containsStr(off, r.workerID) {
 		return nil, fmt.Errorf("worker %s 离线", r.workerID)
 	}
-	lease, err := r.workerMgr.Assign(r.workerID, jobID, worker.Requirements{CPU: 1, MemoryMB: 512})
+	// 资源需求与 runCandidate 用同一个来源（worker.DefaultRunRequirements）：
+	// 进程内路径与分布式路径对「一个候选评价要多少资源」必须给出同一个答案，
+	// 否则同一次实验在两条路径上消耗的配额不同，而账面上看不出来。
+	lease, err := r.workerMgr.Assign(r.workerID, jobID, worker.DefaultRunRequirements())
 	if err != nil {
 		return nil, fmt.Errorf("worker 调度失败: %w", err)
 	}
@@ -687,15 +690,7 @@ func (r *Runner) runCandidate(actx *adapter.Context, jobID string) (*benchmark.B
 	if r.dispatcher == nil {
 		return r.runExperiment(actx, jobID)
 	}
-	req := worker.Requirements{CPU: 1, MemoryMB: 512}
-	spec := worker.NewJobSpec(actx, r.spec, r.workload, r.bench.Rounds(), req)
-	if r.adapter != nil {
-		if m := r.adapter.Describe(); m != nil {
-			spec.AdapterID = m.AdapterID
-			spec.AdapterVersion = m.Version
-			spec.Requirements.Capabilities = canonicalCaps(m.SupportedLanguages)
-		}
-	}
+	spec := r.candidateJobSpec(actx)
 	// 只有存在「能力 + 资源都匹配」的在线远端 worker 才走分布式，否则回退进程内，
 	// 避免能力不匹配时入队后无人认领（P1-1）。
 	if !r.dispatcher.CanDispatch(spec.Requirements) {
@@ -708,15 +703,24 @@ func (r *Runner) runCandidate(actx *adapter.Context, jobID string) (*benchmark.B
 	return res, nil
 }
 
-// canonicalCaps 将 adapter 支持语言归一化为 worker capability（如 "Go" → "go"）。
-func canonicalCaps(langs []string) []string {
-	out := make([]string, 0, len(langs))
-	for _, l := range langs {
-		if c := adapter.CanonicalLanguage(l); c != "" {
-			out = append(out, c)
-		}
-	}
-	return out
+// candidateJobSpec 组装候选评价的 JobSpec（agent 侧的**唯一**构造入口）。
+//
+// # 为什么不再自己拼（N27）
+//
+// 这里原本是第三份 JobSpec 构造拷贝：NewJobSpec + 「Describe() 覆盖
+// AdapterID/Version + canonicalCaps 整体替换 Capabilities」。它与 controlplane 的
+// 权威实现（worker.ResolveAdapterIdentity）语义并不相同（替换 vs 追加），只因为
+// 本 Runner 传入的 Requirements 恰好没有初始 Capabilities 才看起来等价 ——
+// 那种「恰好等价」是静默分叉的温床。
+//
+// 现在身份解析交给 worker（唯一权威实现），本函数只剩三件事：
+// 把 Runner 的字段接上、用共享的资源需求默认值、不猜轮数。
+//
+// 轮数用 r.bench.Rounds()（nil-safe，缺省 3），不是 r.rounds ——
+// 后者是**优化迭代轮数**，与单次压测的采样轮数是不同的东西（见 SetRounds）。
+func (r *Runner) candidateJobSpec(actx *adapter.Context) worker.JobSpec {
+	return worker.NewJobSpecWithAdapter(
+		actx, r.spec, r.workload, r.bench.Rounds(), worker.DefaultRunRequirements(), r.adapter)
 }
 
 func containsStr(list []string, target string) bool {
