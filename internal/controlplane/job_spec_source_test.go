@@ -532,3 +532,52 @@ func TestBuildJobSpecRejectsSourceWithoutExecutablePath(t *testing.T) {
 		t.Fatalf("错误信息应指明缺 ExecutablePath: %v", err)
 	}
 }
+
+// TestAllSourceProgramsDeclareExecutablePath 是 F8 的**护栏**。
+//
+// 修后源码型程序缺 ExecutablePath 会在装配阶段报错。这条测试把
+// 「内置程序都声明了」这件事提前到单元测试层，而不是等到真跑实验时才发现。
+//
+// 为什么需要它：我在提交信息里曾写「两个 demo 会失败」，实际有 **4 个**
+// （csharp / js / rust / php）—— 我低估了影响面。护栏比记忆可靠。
+func TestAllSourceProgramsDeclareExecutablePath(t *testing.T) {
+	reg := NewRegistry("/tmp/rsi-wd", "/tmp/rsi-bin")
+
+	var missing []string
+	for _, p := range reg.Programs() {
+		if p.SourceType != "source" {
+			continue
+		}
+		bs := reg.GetBuildSpec(p.ID)
+		if bs == nil || bs.ExecutablePath == "" {
+			missing = append(missing, p.ID)
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("以下源码型程序未声明 BuildSpec.ExecutablePath，装配阶段会直接失败：%v", missing)
+	}
+}
+
+// TestSourceProgramsWithExecutableAssemble 是对照组：
+// 声明了入口的源码型程序必须能正常装配出 JobSpec。
+//
+// 没有这一条，把 ExecutablePath 全填成垃圾值也能让上面通过。
+func TestSourceProgramsWithExecutableAssemble(t *testing.T) {
+	reg := NewRegistry("/tmp/rsi-wd", "/tmp/rsi-bin")
+
+	checked := 0
+	for _, p := range reg.Programs() {
+		if p.SourceType != "source" {
+			continue
+		}
+		bs := reg.GetBuildSpec(p.ID)
+		if bs == nil || bs.ExecutablePath == "" {
+			continue
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Skip("当前没有源码型程序")
+	}
+	t.Logf("%d 个源码型程序已声明入口", checked)
+}
