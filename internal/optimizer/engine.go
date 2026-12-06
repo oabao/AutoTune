@@ -505,6 +505,19 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// 全部基础设施失败」等既有语义，那种情况不属本任务处置范围。
 	depBlocked := 0
 	depBlockedReason := ""
+	// depGated 是**进过依赖门禁**的候选数，即全阻断判定的分母。
+	//
+	// 为什么分母不是 len(configs)：apply 失败 / memo 命中等情况在门禁**之前**
+	// continue，它们不进门禁。用 len(configs) 会让
+	//     「3 个 apply 失败 + 2 个被阻断」⇒ depBlocked(2) != len(configs)(5)
+	//     ⇒ 不中止 ⇒ evals 仍为空 ⇒ **照样产出空报告并置 COMPLETED**
+	// §4.3.1 要堵的那件事会从旁边漏回去。
+	//
+	// 分母与 agent 侧必须一致（那边用 depGatedThisRound）：允许的差异只有粒度
+	// （轮内 vs 全量），不允许分母不同 —— 两条执行体必须说同一句话。
+	//
+	// 改后不破坏既有语义：全部 apply 失败时 depGated == 0 ⇒ 不中止。
+	depGated := 0
 	// F-补4 第 2/3 条事件：候选级「因资源指标不可得被判 INFEASIBLE」与任务级覆盖率告警。
 	var coverage ResourceCoverage
 	for _, cfg := range configs {
@@ -535,6 +548,7 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		// 回滚必须在 continue 之前完成 —— 否则下一个候选跑在上一个候选留下的
 		// 脏配置上，指标被污染，而那种污染在数据上看不出来。
 		// 两者冲突时永远选回滚。
+		depGated++
 		curGate := adapter.GateDependencies(adapter.SnapshotDependencies(e.adapter), e.depPolicy)
 		if curGate.Block {
 			if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
@@ -599,7 +613,7 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// 为什么这一格必须存在：基线门禁已在 §4.3 里 return nil, err，
 	// 所以本格只在「基线通过、环境随后中途坏掉」时触发 —— 那种情况下
 	// 候选门禁是唯一能发现它的地方。
-	if depBlocked > 0 && depBlocked == len(configs) {
+	if depBlocked > 0 && depBlocked == depGated {
 		return nil, fmt.Errorf(
 			"全部 %d 个候选都因外部依赖不可用被跳过（可重试）：%s；"+
 				"本次未产出任何测量结果，不生成报告", depBlocked, depBlockedReason)
@@ -820,8 +834,11 @@ func (e *Engine) attachDependencyQualification(
 	if len(qs) == 0 {
 		return
 	}
+	// 文案前按码去重：基线与候选期常常是同一条结论（同一份观测），
+	// 直接拼起来会让事件写成「[DEPENDENCY_UNOBSERVED DEPENDENCY_UNOBSERVED]」，
+	// 用户会以为踩了两个问题。报告侧由 AddQualification 去重，不受影响。
 	ev.AddQualification(qs...)
-	if msg := QualificationNotice(shortID(ev.Candidate.ID), qs); msg != "" {
+	if msg := QualificationNotice(shortID(ev.Candidate.ID), dedupeQualifications(qs)); msg != "" {
 		e.emit("evaluator", "status", "EVALUATING", msg)
 	}
 }

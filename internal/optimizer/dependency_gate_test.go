@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/rustadapter"
@@ -393,6 +394,16 @@ func (a *blockOnFirstSnapshot) Describe() *adapter.Manifest {
 //
 // 这与本仓库既有的做法一致（`TestKnowledgeSinkSkipsUnqualifiedCandidate`
 // 也是读 engine.go 断言调用点在）。
+//
+// ★ 本守卫证明的是**接线存在**，不是**接线生效**。
+// `DependencyQualifications(...)` 被调用而返回值被丢弃，本测试仍然绿。
+// 所以它**不能**替代行为断言：生效性由 optimizer 侧的前沿/资格测试
+// （`TestPartiallyUnprobedKeepsCandidateInFront` / `TestUnobservedKeepsFactsButDropsFromFront`）
+// 与 agent 侧的 `TestUnobservedQualificationReachesAgentReport` 负责。
+//
+// 记这条是因为本守卫的第一版就是假绿：只检查「有没有调用共享函数」时，
+// 把附挂改成自己拼装（变异 M-dup）仍然通过 —— 基线期那一处调用让断言为真。
+// 修法是加禁令（`Qualification{Code:`），不是让读者以为它证明了更多。
 func TestBothExecutionPathsUseSharedMapping(t *testing.T) {
 	sources := map[string]string{
 		"engine": "engine.go",
@@ -495,4 +506,159 @@ func TestAllCandidatesBlockedAbortsRun(t *testing.T) {
 			t.Fatalf("错误文案缺少 %q（用户要知道这是环境问题且没测到东西）: %v", want, err)
 		}
 	}
+}
+
+// applyFailsAdapter 包装真实适配器：配置应用一律失败。
+//
+// 内嵌具体类型 *rustadapter.Adapter 而不是 adapter.Adapter 接口：
+// 后者会把依赖观测能力一起收窄掉，门禁改判 UNOBSERVED —— 那就测不到
+// 「apply 失败与依赖无关」这件事了。
+type applyFailsAdapter struct {
+	*rustadapter.Adapter
+}
+
+// ApplyConfiguration 一律返回 FAILED。
+func (a *applyFailsAdapter) ApplyConfiguration(_ *adapter.Context, _ map[string]interface{}) (*adapter.Result, error) {
+	return &adapter.Result{Status: adapter.StatusFailed, Error: "测试夹具：应用失败"}, nil
+}
+
+// TestAllApplyFailuresDoNotTriggerDependencyAbort 守住「判据必须是全部阻断」。
+//
+// 这是 `depBlocked == len(configs)` 与 `len(evals) == 0` 的**唯一可区分场景**：
+// 全部候选都在 apply 阶段失败 ⇒ `evals` 也为空，但那不是依赖问题。
+//
+// 若判据写成 `len(evals) == 0`，这条用例会看到一条「外部依赖不可用」的错误 ——
+// 而真实原因是配置应用失败。**把既有语义冒充成依赖问题**，比不中止更坏：
+// 用户会去查集群，而该改的是那次配置。
+//
+// 因此本用例断言：报告照出（既有语义不变）、错误里**不得**出现依赖字样。
+func TestAllApplyFailuresDoNotTriggerDependencyAbort(t *testing.T) {
+	dir, _ := newRollbackFixture(t, false)
+	// 每个候选都在应用阶段失败。
+	ad := &applyFailsAdapter{Adapter: rustadapter.New()}
+
+	report, messages, err := runEngineProbing(t, dir, ad,
+		[]map[string]interface{}{{"opt_level": "z"}}, 1)
+	if err != nil {
+		if strings.Contains(err.Error(), "外部依赖不可用") {
+			t.Fatalf("全部 apply 失败被误报成依赖问题（判据写成了 len(evals)==0？）: %v\n事件:\n%s",
+				err, strings.Join(messages, "\n"))
+		}
+		// 既有语义允许这种情况返回错误；但绝不是依赖错误。上面已拦。
+		return
+	}
+	// 既有语义：报告照出，候选为空。
+	if report == nil {
+		t.Fatal("全部 apply 失败时应返回报告（既有语义），实际 nil")
+	}
+	if len(report.Candidates) != 0 {
+		t.Fatalf("全部 apply 失败不该有候选，实际 %d 个", len(report.Candidates))
+	}
+}
+
+// TestMixedApplyFailureAndBlockStillAborts 覆盖 §4.3.1 的**分母漏洞**。
+//
+// # 场景
+//
+// 一部分候选在 apply 阶段失败（**不进门禁**），另一部分被依赖门禁阻断，
+// 结果 evals 仍为空 —— 但 `depBlocked == len(configs)` 不成立，
+// 于是不中止，**照样产出空报告并置 COMPLETED**。
+//
+// 这是 §4.3.1 想堵的那件事**从旁边漏回去**的形态。
+//
+// # 判据
+//
+// 分母必须是「**进过门禁的候选数**」，与 agent 侧的 depGatedThisRound 一致 ——
+// 允许的差异只有粒度（轮内 vs 全量），**不允许分母不同**
+// （N32：两条执行体必须说同一句话）。
+//
+// # 两个方向都要守
+//
+//	全部 apply 失败（depGated==0）     ⇒ **不中止**（既有语义保留）
+//	部分 apply 失败 + 其余全被阻断      ⇒ **必须中止**
+func TestMixedApplyFailureAndBlockStillAborts(t *testing.T) {
+	dir, _ := newRollbackFixture(t, false)
+
+	// apply 交替成功/失败：4 个候选 ⇒ 2 个 apply 失败（不进门禁）、
+	// 2 个进门禁且全被阻断（严格策略 + 不可观测）。
+	ad := &alternatingApplyBlockingAdapter{Adapter: rustadapter.New()}
+	defer func() { ad.calls = 0 }()
+
+	configs := []map[string]interface{}{
+		{"opt_level": "a"}, {"opt_level": "b"}, {"opt_level": "c"}, {"opt_level": "d"},
+	}
+	report, messages, err := runEngineProbing(t, dir, ad, configs, 4)
+	if err == nil {
+		n := -1
+		if report != nil {
+			n = len(report.Candidates)
+		}
+		t.Fatalf("「部分 apply 失败 + 其余全被阻断」必须中止：否则 evals 仍为空，"+
+			"会产出空报告并置 COMPLETED（§4.3.1 的空洞）\n报告候选数=%d\n事件:\n%s",
+			n, strings.Join(messages, ""))
+	}
+	if !strings.Contains(err.Error(), "全部") {
+		t.Fatalf("错误应说明「全部候选都被阻断」，实际: %v", err)
+	}
+}
+
+// alternatingApplyBlockingAdapter 让 apply 交替成功/失败，且进门禁的一律被阻断。
+// alternatingApplyBlockingAdapter 内嵌**具体类型**，不是接口。
+//
+// 这是本仓库第 5 次踩「内嵌 adapter.Adapter 接口」的坑：内嵌 nil 接口时，
+// 任何未覆盖的方法（这里是 Discover）都会在调用时 panic，
+// 而且 panic 发生在测试里、不在编译期 —— 与 §§8 记的那类「静默丢能力」
+// 是同一个动作的两面（接口收窄）。
+type alternatingApplyBlockingAdapter struct {
+	*rustadapter.Adapter
+	calls int
+}
+
+func (a *alternatingApplyBlockingAdapter) Describe() *adapter.Manifest {
+	return &adapter.Manifest{
+		AdapterID: "alternating", Version: "1.0", SDKVersion: "1.0",
+		Type: adapter.AdapterTypeLanguage, Language: "go",
+		Capabilities: []string{adapter.CapBenchmark},
+		Dependencies: []string{"svc-a"},
+	}
+}
+
+// ObserveDependencyStatus 让基线期**健康**、候选期**缺失**。
+//
+// 两个约束缺一不可：
+//
+//	① 不能返回 UNOBSERVED —— 默认策略（宽松）下它**不阻断**、只剥夺资格
+//	   （P1-3 既定语义）。用它构造不出 Block 路径。我第一版就是这么错的。
+//	② 基线期不能阻断 —— 基线门禁在候选循环之前，先阻断就走不到候选门禁。
+//	   本用例要验的是「**基线通过、环境随后中途坏掉**」这条路径
+//	   （§4.3.1 注释里说的正是这一格）。
+func (a *alternatingApplyBlockingAdapter) ObserveDependencyStatus() adapter.DependencyObservation {
+	if a.calls == 0 {
+		// 基线期：svc-a 健康
+		return adapter.DependencyObservation{
+			Observed: true,
+			Facts: []adapter.LiveDependencyFact{
+				adapter.ProbedFact("svc-a", "tcp", "127.0.0.1:1", true, "", time.Now().UnixMilli()),
+			},
+		}
+	}
+	// 候选期：svc-a 消失 ⇒ Missing ⇒ BLOCKED
+	return adapter.DependencyObservation{Observed: true}
+}
+
+func (a *alternatingApplyBlockingAdapter) ApplyConfiguration(
+	_ *adapter.Context, _ map[string]interface{},
+) (*adapter.Result, error) {
+	a.calls++
+	if a.calls%2 == 1 {
+		return &adapter.Result{Status: adapter.StatusFailed, Error: "夹具：apply 失败"}, nil
+	}
+	return &adapter.Result{Status: adapter.StatusSuccess}, nil
+}
+
+func (a *alternatingApplyBlockingAdapter) Benchmark(_ *adapter.Context) (*adapter.Result, error) {
+	return &adapter.Result{
+		Status:  adapter.StatusSuccess,
+		Metrics: map[string]adapter.MetricValue{"throughput": {Value: 100}},
+	}, nil
 }
