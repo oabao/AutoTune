@@ -162,14 +162,12 @@ type Manifest struct {
 	//	地方（N32 §4.2 第 4 条登记的同一类事故），所以看到 "dependencies" 先确认
 	//	是哪一个：源码级依赖由 sourceutil 解析，本字段由 Adapter 手写声明。
 	//
-	// ★ **截至 T02 尚无任何消费者**：T03 起由 adapter.SnapshotDependencies
-	// 把它映射成 DependencySnapshot.Expected，再进 GateDependencies。
-	// 在此之前改本字段**不会有任何行为变化**。
+	// ★ 由 adapter.SnapshotDependencies 映射成 DependencySnapshot.Expected，
+	// 再进 GateDependencies 判定（P1-3 T03 起，两条执行体 engine / agent 都已接线）。
 	//
-	// 为什么必须带这个时间限定：维护者改了声明却看不到任何变化，会得出
-	// 「对账不工作」的结论 —— 那句话此刻恰好是真的，但在 T03 之后会变成错的。
-	// 一个只在某个时间窗口内成立的注释比没有注释更容易骗人，所以写的是
-	// 「截至 T02 / T03 起」，不是笼统的「暂无消费者」。
+	// （T02 及之前本字段没有任何消费者 —— 若回看到那段历史：那时改声明
+	// 不会有任何行为变化。这一步是有意分三段走的：先立载体、再接线、
+	// 最后把标记改成完成态，避免留下一条在某段时间里是谎话的注释。）
 	//
 	// nil / 空 = 「**未声明**」，不等于「没有依赖」：
 	//

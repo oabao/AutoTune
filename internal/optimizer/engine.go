@@ -114,6 +114,13 @@ type Engine struct {
 	// rollback 累计本次运行对用户工程文件的回滚情况（结束时统一告知用户）。
 	rollback adapter.RollbackTracker
 
+	// depPolicy 是依赖门禁的策略位（P1-3 T03）。零值 = 宽松。
+	//
+	// 为什么字段而不是构造参数：零值就是正确缺省（宽松、可运行、如实标注），
+	// 所有构造方式（NewEngine / 结构体字面量 / 回放）都自动落到它上面，
+	// 不会因为少调一个 setter 就静默变成严格模式 —— 严格是调用方显式立场。
+	depPolicy adapter.DependencyPolicy
+
 	// pinnedPracticalEffects 是本次运行**必须沿用**的指标门槛表（回放专用）；
 	// nil/空 = 按当前 Adapter 声明解算（在线路径的行为，与未加此字段前完全一致）。
 	//
@@ -447,6 +454,27 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	decision := e.resolveEvalMode(actx)
 	e.emitEvalMode(decision)
 	mode := decision.Mode
+
+	// 2.0 依赖门禁（P1-3 T03）—— 顺序是「模式 → 依赖 → 基线」。
+	//
+	// 为什么在基线**之前**：
+	//
+	//	① 基线是回归判定与改善率的参照物。依赖状态不对时采到的基线是「在坏条件下
+	//	   正常记录的数」，后面每个候选都拿它比 —— 整份报告的偏差是系统性的，
+	//	   不是噪声。省下这次构建+压测，比采一份不可信的基线更值。
+	//	② 事件流读起来才是「先确认环境，再开始测」。
+	//
+	// 基线期结论（baseQuals）会挂到**每个候选**上：它描述的是整轮运行的环境，
+	// 不是某一个候选的问题。AddQualification 按码去重，不会刷屏。
+	baseGate := adapter.GateDependencies(adapter.SnapshotDependencies(e.adapter), e.depPolicy)
+	e.emit("experiment", "status", "BASELINING", DependencyGateNotice("基线", baseGate))
+	if baseGate.Block {
+		// 文案必须含「可重试」：这是环境问题，用户重跑就可能成功，
+		// 与「候选不可用」「配置错误」的处置完全不同（同 engine 里基线失败的既有文案）。
+		return nil, fmt.Errorf("依赖不可用（可重试），无法采集可信基线：%s", baseGate.Reason)
+	}
+	baseQuals := DependencyQualifications(baseGate)
+
 	e.emit("experiment", "status", "BASELINING", "开始采集基线指标…")
 	baseline, baselineStats, baselineNotes, err := e.runBaseline(actx, mode)
 	if err != nil {
@@ -472,6 +500,11 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// 5. 执行实验 + 评价（D02 §9.2 评价六步前三步）。
 	cm := NewCandidateManager()
 	var evals []*EvaluatedCandidate
+	// depBlocked 统计因依赖不可用被跳过的候选数（P1-3 §4.3.1）。
+	// 单独计数而不是事后看 len(evals)==0：后者还会命中「全部 apply 失败 /
+	// 全部基础设施失败」等既有语义，那种情况不属本任务处置范围。
+	depBlocked := 0
+	depBlockedReason := ""
 	// F-补4 第 2/3 条事件：候选级「因资源指标不可得被判 INFEASIBLE」与任务级覆盖率告警。
 	var coverage ResourceCoverage
 	for _, cfg := range configs {
@@ -496,6 +529,23 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		// 候选先登记再执行：这样跳过/失败的事件里能带上候选 ID，
 		// 用户才能对应上「报告里没有的那一个」到底是哪一组参数。
 		c := cm.Add(cfg, "")
+		// 候选依赖门禁（P1-3 T03）：apply 已成功、测量尚未开始 ⇒ 阻断能省下机器时间。
+		//
+		// 但**正确性**的理由比省时间更要紧：若判定要跳过这个候选，
+		// 回滚必须在 continue 之前完成 —— 否则下一个候选跑在上一个候选留下的
+		// 脏配置上，指标被污染，而那种污染在数据上看不出来。
+		// 两者冲突时永远选回滚。
+		curGate := adapter.GateDependencies(adapter.SnapshotDependencies(e.adapter), e.depPolicy)
+		if curGate.Block {
+			if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
+				return nil, e.abortByRollbackFailure(rerr)
+			}
+			depBlocked++
+			depBlockedReason = curGate.Reason
+			e.emit("experiment", "status", "EVALUATING",
+				CandidateDependencyBlocked(shortID(c.ID), curGate.Reason))
+			continue
+		}
 		// 执行 Benchmark（多轮 + 正确性前后检查）；serve 模式下是平台独立发压。
 		run := e.runCandidate(actx, mode)
 		e.emitNotes("候选 "+shortID(c.ID)+" ", run.notes)
@@ -532,6 +582,27 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			return nil, e.abortByRollbackFailure(rerr)
 		}
 		e.attachRollbackQualification(evals[len(evals)-1])
+		e.attachDependencyQualification(evals[len(evals)-1], baseQuals, curGate)
+	}
+
+	// ★ 全阻断 ⇒ 中止，不许产出「成功状的空报告」（P1-3 §4.3.1）。
+	//
+	// 若不中止：evals 为空 ⇒ 前沿为空 ⇒ Improvement 全 0、ClassificationCount 空，
+	// 上游会把「什么都没测」置成 COMPLETED —— 用户拿到一份**成功形状的报告**。
+	// 这一族我们已经禁了一路（SKIPPED 伪装成无需对账、PASSED 伪装成核对过），
+	// 而这个更重：它不是一份「有保留」的报告，是一份「看起来跑过了」的报告。
+	//
+	// 判据必须是「全部候选都被依赖门禁阻断」，**不能**用 len(evals)==0 ——
+	// 后者会命中「全部 apply 失败」「全部基础设施失败」等既有语义，
+	// 那些的处置是另一套（P1-3 不许动）。
+	//
+	// 为什么这一格必须存在：基线门禁已在 §4.3 里 return nil, err，
+	// 所以本格只在「基线通过、环境随后中途坏掉」时触发 —— 那种情况下
+	// 候选门禁是唯一能发现它的地方。
+	if depBlocked > 0 && depBlocked == len(configs) {
+		return nil, fmt.Errorf(
+			"全部 %d 个候选都因外部依赖不可用被跳过（可重试）：%s；"+
+				"本次未产出任何测量结果，不生成报告", depBlocked, depBlockedReason)
 	}
 
 	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
@@ -724,6 +795,35 @@ func (e *Engine) abortByRollbackFailure(cause error) error {
 	msg := CandidateRollbackFailed(cause)
 	e.emit("experiment", "error", "EVALUATING", msg)
 	return fmt.Errorf("%s", msg)
+}
+
+// attachDependencyQualification 把依赖门禁的结论记到候选上（P1-3 T03）。
+//
+// 两个来源合并后一次挂上：
+//
+//	baseQuals —— 基线期的结论，描述**整轮运行的环境**，适用于每个候选
+//	curGate   —— 该候选测量前的结论（部分未探测 / 漂移等会随候选变化）
+//
+// 合并而不是分两次 AddQualification：`QualificationNotice` 每次调用都会 emit
+// 一条事件，分两次会让用户看到两条内容高度重叠的提示，并以为遇到了两个问题。
+//
+// 幂等由 AddQualification 保证（按码去重）：同一码在基线与候选期都出现时只留一条。
+func (e *Engine) attachDependencyQualification(
+	ev *EvaluatedCandidate, baseQuals []Qualification, gate adapter.DependencyVerdict,
+) {
+	if ev == nil {
+		return
+	}
+	qs := make([]Qualification, 0, len(baseQuals)+len(gate.QualificationCodes))
+	qs = append(qs, baseQuals...)
+	qs = append(qs, DependencyQualifications(gate)...)
+	if len(qs) == 0 {
+		return
+	}
+	ev.AddQualification(qs...)
+	if msg := QualificationNotice(shortID(ev.Candidate.ID), qs); msg != "" {
+		e.emit("evaluator", "status", "EVALUATING", msg)
+	}
 }
 
 // attachRollbackQualification 把最近一次回滚的核验结论记到候选上（N32 P0-2 第 4 步）。

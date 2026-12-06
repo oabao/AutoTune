@@ -54,6 +54,20 @@ type Runner struct {
 	// rollback 累计本次任务对用户工程文件的回滚情况（结束时统一告知用户，见 Run 的 defer）。
 	rollback adapter.RollbackTracker
 
+	// depPolicy 是依赖门禁的策略位（P1-3 T03）。零值 = 宽松。
+	// 与 optimizer.Engine 同口径：零值即正确缺省，严格是调用方显式立场。
+	depPolicy adapter.DependencyPolicy
+
+	// depBaseQuals 是**基线期**依赖门禁产出的资格限定（描述整轮运行的环境）。
+	//
+	// 为什么存字段而不是给 runSourceOptimization 加参数：加参数要改 9 处测试调用点，
+	// 而那些调用点构造的是「源码优化」的局部场景，与基线无关 —— 为一次传递
+	// 让 9 个测试跟着改，会把不相关的耦合带进测试。
+	//
+	// 生命周期：Run 在基线门禁之后写入（每次 Run 都覆盖，含 resume 分支），
+	// 因此不存在跨任务的脏值。Run 之外读它没有意义（零值 = 无结论）。
+	depBaseQuals []optimizer.Qualification
+
 	// ckptStore 是可选检查点存储：非 nil 时每轮结束落库检查点，支持断点续跑；
 	// nil 时行为与未引入检查点前完全一致（不落库、不恢复）。
 	ckptStore CheckpointStore
@@ -372,6 +386,22 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	decision := r.resolveEvalMode(actx)
 	r.emitEvalMode(decision)
 	mode := decision.Mode
+
+	// 依赖门禁（P1-3 T03）—— 顺序与规则引擎一致：模式 → 依赖 → 基线。
+	//
+	// 与 optimizer.Engine 用同一个门禁、同一份文案（DependencyGateNotice），
+	// 两条执行体说同一句话；两处各写一遍的下场是用户以为遇到了两种问题。
+	// 基线期结论 baseQuals 会挂到每个候选（含源码候选）上。
+	baseGate := adapter.GateDependencies(adapter.SnapshotDependencies(r.adapter), r.depPolicy)
+	r.emit("experiment", "status", "BASELINING", 0, optimizer.DependencyGateNotice("基线", baseGate))
+	if baseGate.Block {
+		// 含「可重试」：环境问题，重跑可能成功，与「配置错误」处置不同。
+		return nil, fmt.Errorf("依赖不可用（可重试），无法采集可信基线：%s", baseGate.Reason)
+	}
+	baseQuals := optimizer.DependencyQualifications(baseGate)
+	// 源码候选（L3）也挂同一份基线期结论：它和参数候选用的是同一环境的同一份事实。
+	r.depBaseQuals = baseQuals
+
 	var baseline map[string]float64
 	// baselineStats 是基线的每指标采样分布：统计显著判定（D02 §9.4）是双样本检验，
 	// 只有均值做不了 —— 少了它，所有候选都会因为「基线样本不足」被判 PROMISING。
@@ -492,6 +522,11 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		if remaining <= 0 {
 			break
 		}
+		// 本轮的依赖阻断计数（P1-3 §4.3.1）：**某一轮的非空候选集合被全部阻断
+		// 就立即中止**，不等后续轮次 —— 后续轮次要烧 LLM 调用，而环境不会在
+		// 同一秒自己好。
+		depBlockedThisRound, depGatedThisRound := 0, 0
+		depBlockedReason := ""
 		n := roundSize
 		if round == 1 {
 			n = firstRoundSize
@@ -569,6 +604,32 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 					optimizer.CandidateApplyFailed(resultError(applied, aerr)))
 				continue
 			}
+			// 候选先登记再执行：跳过/失败的事件里能带上候选 ID，
+			// 用户才能对应上「报告里没有的那一个」到底是哪一组参数。
+			// （与本次依赖门禁的位置一致：门禁在**测量前**，需要 ID 才能说清是谁被跳过。）
+			c := cm.Add(cfg, "")
+
+			// 候选依赖门禁（P1-3 T03）：apply 成功、测量未开始 ⇒ 阻断能省机器时间；
+			// 但**正确性**的要求是回滚必须先于 continue，否则下一个候选跑在脏配置上，
+			// 指标被污染且看不出来。两者冲突时永远选回滚（与 optimizer.Engine 同）。
+			curGate := adapter.GateDependencies(adapter.SnapshotDependencies(r.adapter), r.depPolicy)
+			depGatedThisRound++
+			if curGate.Block {
+				if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
+					return nil, r.abortByRollbackFailure(round, rerr)
+				}
+				// 这个配置**从未被测量**：撤掉「已测」标记，续跑时还能再试
+				// （理由同 apply 失败分支）。
+				memo.Untest(cfg)
+				// 没跑成 ⇒ 归还预占额度，不能算作一次实验消耗。
+				gate.cancelAttempt(attemptID)
+				depBlockedThisRound++
+				depBlockedReason = curGate.Reason
+				r.emit("experiment", "status", "EVALUATING", round,
+					optimizer.CandidateDependencyBlocked(shortID(c.ID), curGate.Reason))
+				continue
+			}
+
 			r.emit("experiment", "experiment", "EXPERIMENTING", round, fmt.Sprintf("执行实验：%s", formatConfig(cfg)))
 
 			run := r.evaluateCandidate(actx, key, mode)
@@ -585,7 +646,6 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				}
 				continue
 			}
-			c := cm.Add(cfg, "")
 			// 可信度提示在拿到候选 ID 之后透出，事件里才能对应上「是哪一个候选的数据降级了」。
 			r.emitNotes(round, "候选 "+shortID(c.ID)+" ", run.notes)
 			gate.endAttempt(attemptID, true)
@@ -609,6 +669,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				return nil, r.abortByRollbackFailure(round, rerr)
 			}
 			r.attachRollbackQualification(round, evals[len(evals)-1])
+			r.attachDependencyQualification(round, evals[len(evals)-1], baseQuals, curGate)
 		}
 
 		// 本轮结束：落库检查点（未注入 CheckpointStore 时 no-op，保存失败只记日志）。
@@ -621,6 +682,18 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			testedSnapshot[k] = true
 		}
 		r.saveCheckpoint(goal, round, evals, testedSnapshot, baseline, baselineStats, baselineConfig)
+
+		// ★ 本轮非空候选集合被**全部**阻断 ⇒ 立即中止，不许继续烧后续轮次、
+		// 也不许产出「成功状的空报告」（P1-3 §4.3.1）。
+		//
+		// 判据用「进过门禁的候选数」而不是 len(evals)==0：后者会命中
+		// 「全部 apply 失败 / 全部基础设施失败」等既有语义，处置不同。
+		if depBlockedThisRound > 0 && depBlockedThisRound == depGatedThisRound {
+			return nil, fmt.Errorf(
+				"第 %d 轮的 %d 个候选全部因外部依赖不可用被跳过（可重试）：%s；"+
+					"后续轮次不再执行，本次未产出任何测量结果，不生成报告",
+				round, depBlockedThisRound, depBlockedReason)
+		}
 	}
 
 	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
@@ -1366,6 +1439,19 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 
 	// 源码候选评价与参数候选同口径（serve 模式走 ServeEvaluator），但不走分布式分发：
 	// worktree 只存在于宿主，远端 worker 上没有它，分发过去必然「入口文件不存在」。
+	// 源码候选同样过门禁（P1-3 T03）。漏了这一处，同一份报告里会出现
+	// 「参数候选被剥夺资格、源码候选不被剥夺」两种口径 —— 而它们用的是同一个
+	// 环境的同一份依赖事实，读者无法判断该信哪一个。
+	//
+	// Block ⇒ 直接返回错误：调用方把它转成「源码优化跳过: …」事件，
+	// 参数候选的报告不受影响（源码候选是增量路径，不是主路径）。
+	srcGate := adapter.GateDependencies(adapter.SnapshotDependencies(r.adapter), r.depPolicy)
+	r.emit("experiment", "status", "EXPERIMENTING", 0,
+		optimizer.DependencyGateNotice("源码候选", srcGate))
+	if srcGate.Block {
+		return fmt.Errorf("%s", optimizer.CandidateDependencyBlocked("源码候选", srcGate.Reason))
+	}
+
 	run := r.evaluateSourceCandidate(&wtCtx, "source-"+candidateLabel, mode)
 	if run.result == nil {
 		return fmt.Errorf("源码候选未计入打分：%s", run.skipReason)
@@ -1384,6 +1470,7 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	r.archiveBuildArtifacts(c.ID, br, sourceDiff)
 	evaluation := optimizer.EvaluateWithBaselineStats(run.result, baseline, baselineStats, goal)
 	*evals = append(*evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: evaluation})
+	r.attachDependencyQualification(0, (*evals)[len(*evals)-1], r.depBaseQuals, srcGate)
 	r.emit("evaluator", "evaluation", "EVALUATING", 0,
 		evaluationSummary("源码候选 "+shortID(c.ID), evaluation))
 	return nil
@@ -1692,6 +1779,33 @@ func (r *Runner) abortByRollbackFailure(round int, cause error) error {
 	msg := optimizer.CandidateRollbackFailed(cause)
 	r.emit("experiment", "error", "EXPERIMENTING", round, msg)
 	return fmt.Errorf("%s", msg)
+}
+
+// attachDependencyQualification 把依赖门禁的结论记到候选上（P1-3 T03）。
+//
+// 与 optimizer.Engine 的同名方法同口径：合并「基线期结论」与「该候选测量前的结论」
+// 后一次挂上，并共用 QualificationNotice 文案 —— 两条执行体不会各说各话。
+//
+// 三处调用点（参数候选、源码候选、以及未来任何新的候选来源）必须都有：
+// 漏一处就会出现「一类候选被剥夺资格、另一类不被剥夺」，而它们用的是
+// 同一环境的同一份事实。
+func (r *Runner) attachDependencyQualification(
+	round int, ev *optimizer.EvaluatedCandidate, baseQuals []optimizer.Qualification,
+	gate adapter.DependencyVerdict,
+) {
+	if ev == nil {
+		return
+	}
+	qs := make([]optimizer.Qualification, 0, len(baseQuals)+len(gate.QualificationCodes))
+	qs = append(qs, baseQuals...)
+	qs = append(qs, optimizer.DependencyQualifications(gate)...)
+	if len(qs) == 0 {
+		return
+	}
+	ev.AddQualification(qs...)
+	if msg := optimizer.QualificationNotice(shortID(ev.Candidate.ID), qs); msg != "" {
+		r.emit("evaluator", "status", "EVALUATING", round, msg)
+	}
 }
 
 // attachRollbackQualification 把最近一次回滚的核验结论记到候选上（N32 P0-2）。

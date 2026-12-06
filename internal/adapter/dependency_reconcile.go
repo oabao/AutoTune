@@ -593,6 +593,84 @@ type DependencyVerdict struct {
 	Reason string
 }
 
+// ProbeScopeControlPlane 说明依赖事实是从**控制面进程**的网络视角观测的。
+//
+// 为什么是常量而不是 `DependencySnapshot.ProbeScope` 的入参：
+//
+//	门禁**永远**在控制面进程里跑 —— 即使分布式分发把测量放到 worker 上，
+//	依赖门禁仍在控制面执行。一旦允许调用方传入，调用方就能声称 "worker"，
+//	而那句话**无法被证伪**：没有任何事实能反驳它。
+//
+// 将来真要做 worker 侧探测，必须同时处理「分发请求不携带执行环境」
+// （optimizer/engine.go 的分发分支），届时再加参数；在那之前，这里的取值
+// 是唯一诚实的答案。
+const ProbeScopeControlPlane = "control_plane"
+
+// SnapshotDependencies 构造一次门禁输入：Adapter 的声明（期望侧）+ 执行期观测（事实侧）。
+//
+// # 为什么这个函数在 adapter 而不是 optimizer
+//
+// 与 P0-2 严格同构：`adapter.AssessRollback` 产结论、`optimizer.RollbackQualifications`
+// 只做翻译。P1-3 对称——`SnapshotDependencies` + `GateDependencies` 在 adapter 产结论，
+// `optimizer.DependencyQualifications` 只翻译 + 接线。判定层拆成一半在 adapter、
+// 一半在 optimizer，下一个人问"为什么"时答案会是"当时没想清"。
+//
+// 另外 `Dependencies → Expected` 的映射必须贴着字段定义，否则字段改了映射不知道 ——
+// 与「声明侧与观测侧共用 ID 常量」是同一条理由：让漂移**写不出来**。
+//
+// # 两条边界（各有测试，见 dependency_gate_e2e_test.go / dependency_snapshot_e2e_test.go）
+//
+// ① `Describe()` 可能返回 nil（或 Adapter 本身是 typed nil）⇒ `Expected` 为空，
+// 但**仍然要采集事实**。nil 的含义是「未声明」，不是「没有依赖」，也不是「没法观测」：
+//
+//	不采集 ⇒ 8 个纯计算 Adapter 会从 NO_DEPENDENCIES 变成 UNOBSERVED（凭空多出一堆剥夺）；
+//	当成没有依赖 ⇒ 领域 Adapter 的零事实会被误读成「确认没有外部依赖」。
+//
+// ② `Observed` 只取 `CollectLiveFacts` 的返回值，**不从 manifest 推**。
+// 「有没有声明」与「能不能观测」是两条独立的事实，任何一方都推不出另一方。
+//
+// 若 `Observed` 从「有声明」推出，一个「声明了依赖但不可观测」的 Adapter 会被读成
+// 「观测过、事实为零」⇒ 全部声明依赖判 Missing ⇒ BLOCKED（假环境故障），
+// 而不是正确的 UNOBSERVED（能力缺失）。排障方向会从「这个 Adapter 没实现观测」
+// 偏到「集群挂了」，而且会反复重试。这是 `TestSnapshotDeclaredWithoutObserverIsUnobservedNotBlocked`
+// 的另一面 —— 两条边界其实是同一件事的两个入口。
+//
+// # 关于两次 isNilObserver 的分工（别把它们混成一次）
+//
+//	CollectLiveFacts 内部那次 → 决定 `Observed`（**语义**判断：typed nil 不可观测）
+//	本函数里这次         → 防止 `a.Describe()` 在 nil 接收者上 panic（**内存安全**）
+//
+// 两处目的不同，所以早退时返回的是**已填好 Observed 与 ProbeScope 的 snapshot**，
+// 不是零值结构体：零值会把 ProbeScope 丢掉（Observed 对 typed nil 恰好也是 false，
+// 但那是「碰巧对」，不能依赖）。
+func SnapshotDependencies(a Adapter) DependencySnapshot {
+	// CollectLiveFacts 内部已处理 nil 与 typed nil（isNilObserver）。
+	live, observed := CollectLiveFacts(a)
+	snap := DependencySnapshot{
+		Observed:   observed,
+		Live:       live,
+		ProbeScope: ProbeScopeControlPlane,
+	}
+	if isNilObserver(a) {
+		// typed nil 不能调 Describe()：会 panic，或者更糟——返回零值 manifest
+		// 被当成「声明过、清单为空」。
+		return snap
+	}
+	if m := a.Describe(); m != nil {
+		// 拷贝而不是别名：这是本仓库对「不持有调用方引用」的成文规矩，两侧必须对称 ——
+		// Live 侧已经拷贝过（normalizeLiveFacts）、pinned practical effects 也深拷贝过
+		// （「引擎不该持有调用方的引用」）。Expected 若直接引用 m.Dependencies，
+		// 就是同一条规矩只守了一半。
+		//
+		// 后果是那种「在数据上看不出来」的污染：判定链上任何原地排序/去重都会改到
+		// Adapter 的共享 manifest，而报告完全正常。
+		//
+		// append 到 nil 会把「空切片」归一成 nil，正好与「nil/空 = 未声明」一致。
+		snap.Expected = append([]string(nil), m.Dependencies...)
+	}
+	return snap
+}
+
 // GateDependencies 是判定树的**唯一实现**（P1-3 §2.1）。顺序不可调换。
 //
 //	①  !Observed                        ⇒ UNOBSERVED（剥夺资格）

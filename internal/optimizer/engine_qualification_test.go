@@ -35,6 +35,30 @@ func (w *rollbackWithoutVerify) RollbackConfig(ctx *adapter.Context) (*adapter.R
 	return rb.RollbackConfig(ctx)
 }
 
+// ObserveDependencies / ObserveDependencyStatus 透传被包裹适配器的依赖观测能力。
+//
+// ★ 必须显式转发（P1-3 T03）：本 fixture 的目的是「**只**隐藏 VerifyRolledBack」，
+// 而内嵌 adapter.Adapter 接口会把依赖观测这两个方法一起收窄掉 —— 于是
+// `SnapshotDependencies` 拿到 Observed=false，门禁判 UNOBSERVED 并给候选挂
+// DEPENDENCY_UNOBSERVED，测出来的差异就掺进了「依赖没核对」这个无关因素。
+//
+// 也就是说：转发不是为了让测试变绿，是为了让 fixture 恢复它自己声称的语义
+// （两条用例的唯一差别只能是核验能力）。
+func (w *rollbackWithoutVerify) ObserveDependencies() []adapter.LiveDependencyFact {
+	if o, ok := w.Adapter.(adapter.DependencyObserver); ok {
+		return o.ObserveDependencies()
+	}
+	return adapter.NoExternalDependencyFacts()
+}
+
+// ObserveDependencyStatus 同上（优先用被包裹适配器自报的观测结论）。
+func (w *rollbackWithoutVerify) ObserveDependencyStatus() adapter.DependencyObservation {
+	if o, ok := w.Adapter.(adapter.DependencyObservationReporter); ok {
+		return o.ObserveDependencyStatus()
+	}
+	return adapter.PureComputeObservation("测试夹具：被包裹适配器不支持依赖观测，按纯计算处理")
+}
+
 // runEngineWithAdapter 用给定适配器跑一次 Engine.Run（1 个候选），返回报告与事件。
 func runEngineWithAdapter(t *testing.T, dir string, ad adapter.Adapter) (*Report, []string, error) {
 	t.Helper()
