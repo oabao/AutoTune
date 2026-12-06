@@ -98,7 +98,10 @@ func nodeCollectMetrics(
 			prep := experiment.PrepareSamplesForStats(samples, warmup, deps.Sampling.StatsPolicy)
 			carried.Samples = prep.Samples
 			carried.Selection = &prep.Selection
-			carried.ScopeNote = prep.ScopeNote
+			// ScopeNote 要同时说明「归一的后果」与「判定的依据」（F12）。
+			// 只说「未知」不够：报告要能看出是**上游没给结构化信号**，
+			// 而不是平台随便选了个保守值。
+			carried.ScopeNote = joinScopeNote(warmupScopeNoteOf(carried.Warmup), prep.ScopeNote)
 			samples = prep.Samples
 			sel := prep.Selection
 

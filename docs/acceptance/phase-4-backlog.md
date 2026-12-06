@@ -85,7 +85,7 @@
 
 | # | 项 | 来源 | 目标 | 状态 |
 |---|---|---|---|---|
-| F1 | 部署阶段 `CandidateProblem` 强制降级过宽 | 报告 02 §5.4 | ④-7 | ⏳ |
+| F1 | 部署阶段 `CandidateProblem` 强制降级过宽 | 报告 02 §5.4 | ④-10 | ✅ PR #128；按证据强度分流（CodedError 不降级，弱证据仍保守降级） |
 | F2 | 7 次 `ValidateCorrectness` 成本未评估 | 报告 04 §5.4 | ④-5d | ⏳ 转 ④-7（需引擎返回输出证据才能复用） |
 | F3 | `SamplingDeps` 仍过载 | 报告 04 §5.4 | ④-6 | ✅ PR #96；拆成 Sampling/Reconcile/Verify（15→18 但每组 ≤8） |
 | F4 | `SampleSelection` 尚未落库（codex E2：应作为不可变证据） | 报告 04 §5.4 | ④-6 | ⏳ |
@@ -96,7 +96,7 @@
 | F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-7h | ✅ PR #101（函数）+ #104（`GetResult` 走投影）+ #111（`BeginAttempt` 装推进器） |
 | F10 | 预算、隔离实例、清理失败后的恢复与人工介入 | 报告 02 §5.4 | ④-7 | ⏳ |
 | F11 | 23 节点未实现 | 报告 04 §4.4 | ④-6 / ④-7 | ✅ PR #96–#100；23 节点全部实现（`TestUnimplementedNodesAreBlocked` 双向对账） |
-| F12 | `WarmupScope` 判定靠关键词（与 ④-3 同源问题） | 报告 04 §6.3 | ④-7（随结构化 Code 一起） | ⏳ |
+| F12 | `WarmupScope` 判定靠关键词（与 ④-3 同源问题） | 报告 02 §5.4 | ④-10 | ✅ PR #128；改用结构化 `FailureStage`，`Reason` 不再参与判定 |
 
 ## 三、已解决（保留记录，防止回退）
 
@@ -127,7 +127,7 @@
 | N4 | **Adapter 未实现 `DependencyObserver`** —— 真实带依赖实验会 UNOBSERVED/BLOCKED | codex R5 B1 | ④-10 | ✅ PR #127；接口下沉 `adapter` + **10 个 Adapter 全实现**（starrocks/pulsar 真探测） |
 | N5 | **漂移机器码未投影到最终结论** | codex R5 B2 | — | ✅ PR #95；`TestSuccessCodeRecordedAsQualification` |
 | N6 | **BLOCKED 时 VersionDrift 未持久化** | codex R5 B3 | ④-6（证据落库） | ⏳ |
-| N7 | **`WorkPointEvaluator` 单维限制** | codex R5 C1 | ④-7 | ⏳ |
+| N7 | **`WorkPointEvaluator` 单维限制** | codex R5 | ④-10 | ✅ PR #128；**实测是 nil panic（比单维严重得多）**：生产从未注入 + `carried==nil` 第二条崩路，均已修 + 输入矩阵护栏 |
 | N8 | **`liveFactsHash` 重复 ID 不稳定** | codex R5 B4 | ④-10 | ✅ PR #127；排序改为全字段，指纹只由事实集合决定 |
 | N9 | **补采样 Samples 累积/去重语义缺失** | codex R5 A3 | — | ✅ PR #95；`SampleBatchSet` + 4 个测试 |
 | N10 | **`JumpBudget` 应放进 `AttemptContext`** | codex R5 A4 | ④-7f | ✅ PR #102；`AttemptContext.JumpBudget()` + 管线 nil 时用上下文预算 |
@@ -160,6 +160,8 @@
 | N27 | **`internal/agent/agent.go` 有第三份 JobSpec 构造逻辑** | PR #118 发现 | ④-9 | ✅ PR #122；解析下沉 `internal/worker/adapter_identity.go`，三处共用 |
 | N28 | **controlplane 测试库跨进程竞争** —— 两个 `go test` 进程同时打 `rsi_test_cp`，随机失败（既有缺陷）| PR #118 发现 | ④-9 | ✅ PR #118；`testmain_test.go` 用 PostgreSQL 咨询锁做跨进程互斥 |
 | N29 | **`evolution_events_test.go:313` / `evolution_recovery_test.go:410` 各自 `Open(TestDSNDomain)` 只开不关**（2 个池，连另一个库 `rsi_test_domain`）| PR #118 发现 | 低优先 | ⏳ 影响小；若 `TestEvolutionEvent_PersistedWithSeq` 再 flake，首查此项 + 跨包并行（咨询锁只保护 `rsi_test_cp`） |
+| N31 | **`WarmupOutput.FailureStage` 无生产者** —— `grep "func (.*) Warmup("` 全库非测试零命中，没有任何 Adapter 实现预热 ⇒ 结构化信号永远为空 ⇒ 范围恒 UNKNOWN ⇒ 降级时全部样本被排除（消耗 JumpBudget）| PR #128 发现 | ④-11 | ⏳ **F12 修复的功能性代价，必须由 Adapter 侧上报闭合** |
+| N32 | **整条 ④ 节点流水线未接进任何二进制** —— `NewStageHandler` / `StageDeps` 非测试调用方为 0，`cmd/rsi-web` 走的是 `Runner`/`Registry` 那条路径 | PR #128 发现 | ④-11 | ⏳ 这是「声明工作点就崩」能长期潜伏的根因；比 N7 本身更严重 |
 | N30 | **`CanonicalLanguage` 对未知语言返回小写原值** + **worker 能力标签混入别名/工具名** | PR #122 发现 | ④-9 | ✅ PR #123；`worker.CapabilitiesFromRegistry` 只取 `manifest.Language`（13 标签 → 8） |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是

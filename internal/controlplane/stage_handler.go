@@ -3,7 +3,6 @@ package controlplane
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/experiment"
@@ -459,43 +458,82 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 	}
 }
 
-// warmupScopeOf 把预热的失败信号映射成影响范围。
+// warmupScopeOf 把预热的失败信号映射成降级影响范围。
 //
-// 判定依据是**失败发生在哪个阶段**：
+// 判定**只读结构化字段** `WarmupOutput.FailureStage`，
+// **完全不读** `WarmupOutput.Reason`（F12）。
 //
-//	预热第一轮就失败，后续轮次未受影响 ⇒ FIRST_ROUND
-//	  典型：首轮连接建立慢、首轮 JIT 编译超时
-//	预热失败且原因指向「程序不稳定 / 环境抖动」⇒ ALL
-//	  典型：预热时进程崩溃、依赖间歇不可达
-//	其余（无法判断）⇒ UNKNOWN（按 ALL 处理但标明）
+// 为什么不再读 Reason —— 曾经用中英文关键词匹配 Reason：
 //
-// 保守方向：认不出时按 UNKNOWN（=ALL），因为「把受污染样本
-// 当干净数据」比「少用几个样本」代价大得多。
+//	① 同一个事实、措辞不同 ⇒ 结论不同
+//	   "首轮预热超时"            ⇒ FIRST_ROUND
+//	   "超时发生在预热的第一轮"  ⇒ UNKNOWN
+//	   结论取决于文案，不取决于事实。
+//	② 文案同时命中两组关键词时，结论取决于源码里 for 循环的**先后**
+//	   "首轮崩溃后重连成功" 既像 FIRST_ROUND 又像 ALL，
+//	   谁写在前谁赢。改一次代码顺序就改变语义。
+//
+// 现在只有三个出口，且**互斥**（一个字段只能取一个值）：
+//
+//	FailureStage = FIRST_ROUND   ⇒ FIRST_ROUND
+//	FailureStage = STEADY_STATE  ⇒ ALL
+//	FailureStage = ""（未提供）  ⇒ UNKNOWN（= 按 ALL 保守处理）
+//
+// 保守方向不变：认不出时按 UNKNOWN（等价 ALL）。「把受污染样本当干净数据」
+// 比「少用几个样本」代价大得多。
+//
+// 注意 nil / 非降级：预热正常（或根本没预热）⇒ 没有任何轮次被污染 ⇒ ALL
+// 是「不限制范围」的意思，不是「全部污染」。
 func warmupScopeOf(w *WarmupOutput) experiment.WarmupScope {
 	if w == nil || !w.Degraded {
 		return experiment.WarmupScopeAll
 	}
-	reason := strings.ToLower(w.Reason)
-	// 明确指向「整体不稳定」的
-	for _, k := range []string{
-		"crash", "crashed", "panic", "restart", "flapping",
-		"崩溃", "不稳定", "重连", "抖动",
-	} {
-		if strings.Contains(reason, k) {
-			return experiment.WarmupScopeAll
-		}
+	switch w.FailureStage {
+	case WarmupFailureStageFirstRound:
+		return experiment.WarmupScopeFirstRound
+	case WarmupFailureStageSteadyState:
+		return experiment.WarmupScopeAll
+	default:
+		// 未提供结构化信号（或取值不认识）⇒ 诚实说不知道。
+		// 不 panic、不猜、不从 Reason 反推。
+		return experiment.WarmupScopeUnknown
 	}
-	// 明确指向「只在首轮」的
-	for _, k := range []string{
-		"first round", "first-round", "initial", "cold",
-		"首轮", "第一次", "首次", "冷启动",
-	} {
-		if strings.Contains(reason, k) {
-			return experiment.WarmupScopeFirstRound
-		}
+}
+
+// warmupScopeNoteOf 说明降级范围的**判定依据**（供报告）。
+//
+// 返回空串表示没有额外要说明的（预热正常、或范围有明确结构化依据）。
+// 未提供结构化信号时必须说出来：报告要能回答「这次为什么按全部轮次处理」，
+// 而不是让用户以为是平台随机选的。
+func warmupScopeNoteOf(w *WarmupOutput) string {
+	if w == nil || !w.Degraded {
+		return ""
 	}
-	// 认不出 ⇒ 拿不准影响范围
-	return experiment.WarmupScopeUnknown
+	switch w.FailureStage {
+	case WarmupFailureStageFirstRound, WarmupFailureStageSteadyState:
+		return "预热降级范围来自结构化失败阶段信号（" + string(w.FailureStage) + "）"
+	default:
+		return "预热降级未提供结构化失败阶段信号（" + WarmupFailureStageKey + " 缺失），" +
+			"无法判断影响范围，按全部轮次处理"
+	}
+}
+
+// joinScopeNote 拼接两段范围说明，跳过空串。
+//
+// 用「；」而不是空格：两段说明是**并列依据**，不是一句话的两半。
+func joinScopeNote(parts ...string) string {
+	out := ""
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		if out == "" {
+			out = p
+			continue
+		}
+		out += "；" + p
+	}
+	return out
 }
 
 // configApplyAndRollback 是节点 7 需要的最小能力组合。
