@@ -235,6 +235,10 @@ func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
 		}
 		ev.CorrectnessResult = correctness
 		ev.PerformanceResult = metricsToAny(ec.Evaluation.Metrics)
+		// 资格落库（T05）。**空也写非 nil 空切片**：JSONB 里 `[]` 表示
+		// 「记录过、确实没有资格问题」，而 NULL 表示「这行没记录」（T05 之前的旧行）。
+		// 两者结论相反，所以这里必须显式 make 而不是留 nil。
+		ev.Qualifications = qualificationsToRecords(ec.Qualifications)
 		ev.ParetoStatus = ec.Evaluation.Classification
 		if err := p.repo.Create(ev); err != nil {
 			return fmt.Errorf("评价落库失败: %w", err)
@@ -413,12 +417,26 @@ func (p *Persister) loadCandidates(taskID string) []Candidate {
 			Classification: c.Status,
 			Metrics:        map[string]float64{},
 		}
+		// 没有评价行 = 资格同样「没记录」：不能因为在循环外就落成"无问题"。
+		dto.QualificationsStatus = QualificationsNotPersisted
 		if evs, err := p.repo.ListEvaluations(c.ID); err == nil {
 			for _, ev := range evs {
 				dto.Classification = ev.EvaluationStatus
 				dto.Metrics = metricsFromAny(ev.PerformanceResult)
 				dto.Correctness = boolFromAny(ev.CorrectnessResult["passed"])
 				dto.Reason, _ = ev.CorrectnessResult["reason"].(string)
+				// 资格（T05）：nil 与 [] 结论相反，必须分开表达。
+				//
+				//	nil ⇒ 该行写于 T05 之前 ⇒ "不知道"（not_persisted）
+				//	[]  ⇒ 记录过、确实无问题 ⇒ "recorded"
+				//
+				// 不允许把 nil 当成 [] —— 那是给未记录的事实盖章。
+				if ev.Qualifications == nil {
+					dto.QualificationsStatus = QualificationsNotPersisted
+				} else {
+					dto.QualificationsStatus = QualificationsRecorded
+					dto.Qualifications = qualificationsFromRecords(ev.Qualifications)
+				}
 				break // 取最新一条评价
 			}
 		}

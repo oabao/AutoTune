@@ -337,7 +337,42 @@ type Evaluation struct {
 	StatisticalResult    map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"statistical_result"`
 	ParetoStatus         string                 `gorm:"size:32" json:"pareto_status"`
 	DecisionReason       string                 `gorm:"type:text" json:"decision_reason"`
-	CreatedAt            time.Time              `json:"created_at"`
+	// Qualifications 是这次评价的**资格限定**（T05）。
+	//
+	// # 为什么放 Evaluation 而不是 Candidate
+	//
+	// 资格是**评价期**产物（`EvaluatedCandidate.Qualifications` 与 `Evaluation` 同生）。
+	// 放进 `Candidate`（upsert 的稳定行）时，「同一候选被评价两次」的资格无处安放 ——
+	// 第二次评价会覆盖第一次，而两次的环境结论可能不同。
+	//
+	// # 为什么是可空列（nil 有意义）
+	//
+	//	nil   = 该行写于 T05 之前，**资格未记录** ⇒ 消费方必须表达为「不知道」
+	//	[]    = 记录过，且**确实没有资格问题**
+	//
+	// 这两种情况结论相反，所以列必须可空，且**契约层用它区分时必须以
+	// `controlplane.Candidate.QualificationsStatus` 为准**（多数语言把 JSON
+	// `null` 与 `[]` 都读成空数组）。存两套表示一定会漂移。
+	//
+	// # 为什么不用 JSONB 复用（塞 StatisticalResult 之类）
+	//
+	// 语义重载。资格既不是统计量也不是正确性结论 —— 本轮已经为「一个字段表示两件事」
+	// 付过两次代价（`Healthy=false` 曾同时表示"不健康"与"没探"；`Error` 曾只能表示
+	// "基础设施失败"）。
+	Qualifications []QualificationRecord `gorm:"type:jsonb;serializer:json" json:"qualifications"`
+	CreatedAt      time.Time             `json:"created_at"`
+}
+
+// QualificationRecord 是一条资格限定的**落库形态**。
+//
+// 与 `optimizer.Qualification` 字段一一对应但不直接复用类型：`model` 是被
+// `store`/`controlplane`/`replay` 共用的最底层包，让它依赖 `optimizer` 会把
+// 依赖方向倒过来。转换在 `controlplane` 一侧做（那里两边都能 import）。
+type QualificationRecord struct {
+	// Code 是稳定机器码（如 DEPENDENCY_PARTIALLY_UNPROBED）。
+	Code string `json:"code"`
+	// Reason 是给人看的中文说明。
+	Reason string `json:"reason,omitempty"`
 }
 
 func NewEvaluation(taskID, candidateID string) *Evaluation {
