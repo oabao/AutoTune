@@ -39,6 +39,20 @@ func (m *metaTestAdapter) Describe() *adapter.Manifest {
 	}
 }
 
+// ObserveDependencies 声明「观测过、确认没有外部依赖」（P1-3 T03）。
+//
+// 为什么测试夹具需要它：`adapter.Adapter` 接口不含依赖观测，不实现就会被
+// 门禁判 UNOBSERVED 并给每个候选挂一个**剥夺资格**的码 —— 回放出来的候选
+// 因此进不了 Pareto 前沿，`report.Improvement` 为空，影子评估会得出
+// 「候选成功率为 0」。那是夹具没表达「这是个纯计算适配器」的后果，
+// 不是被测行为。
+//
+// 语义上也必须如此：本夹具冒充 go-adapter（纯计算，无外部依赖），
+// 与真实的 goadapter 同形 —— 真实实现是有的。
+func (m *metaTestAdapter) ObserveDependencies() []adapter.LiveDependencyFact {
+	return adapter.NoExternalDependencyFacts()
+}
+
 func (m *metaTestAdapter) Discover(ctx *adapter.Context) (*adapter.Result, error) {
 	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"language": "go", "module": "test"}}, nil
 }
