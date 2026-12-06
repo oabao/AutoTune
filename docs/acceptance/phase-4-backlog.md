@@ -159,6 +159,7 @@
 | N26 | **`RegistryJobSpecSource` 无生产装配** | codex 第三轮评审 | ④-9 | ✅ PR #118；③ 的 `remoteJobSpec` 已委托 `BuildJobSpecForRun`，JobSpec 构造收敛为一处 |
 | N27 | **`internal/agent/agent.go` 有第三份 JobSpec 构造逻辑** —— 不能反向 import controlplane（会成环），且它语义是**替换** Capabilities 而非 append | PR #118 发现 | 待定 | ⏳ 需把「适配器身份解析」下沉到 `internal/worker` |
 | N28 | **controlplane 测试库跨进程竞争** —— 两个 `go test` 进程同时打 `rsi_test_cp`，随机失败（既有缺陷）| PR #118 发现 | ④-9 | ✅ PR #118；`testmain_test.go` 用 PostgreSQL 咨询锁做跨进程互斥 |
+| N29 | **`evolution_events_test.go:313` / `evolution_recovery_test.go:410` 各自 `Open(TestDSNDomain)` 只开不关**（2 个池，连另一个库 `rsi_test_domain`）| PR #118 发现 | 低优先 | ⏳ 影响小；若 `TestEvolutionEvent_PersistedWithSeq` 再 flake，首查此项 + 跨包并行（咨询锁只保护 `rsi_test_cp`） |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
 `validate_input`(1) / `preflight`(3) / `prepare_inputs`(4) / `generate_conclusion`(17) /
