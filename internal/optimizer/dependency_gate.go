@@ -129,15 +129,24 @@ func DependencyGateNotice(scope string, v adapter.DependencyVerdict) string {
 // CandidateDependencyBlocked 是「候选因依赖不可用被跳过」的文案。
 //
 // 与 CandidateApplyFailed / CandidateRollbackFailed 同一收口原则：
-// 两条执行体说同一句话。文案必须说清两件事 ——
+// 两条执行体说同一句话。文案必须说清三件事 ——
 //
 //	可重试（环境问题，不是候选的问题）
 //	该候选**未被测量**（所以报告里没有它，不是它被淘汰了）
+//	原因码（N45：本类恒为 DEPENDENCY_BLOCKED，写进文案以便与报告对账）
+//
+// 原因码用常量而不是字面量：本类没有第二种可能（判据唯一来源是
+// DependencyVerdict.Block），所以不需要另加一个参数去表达它 ——
+// 加参数会让调用方误以为这里可以传别的码。
+//
+// ★ 若将来真要给它加一个码参数：**码必须单独传，不许拼进 reason**。
+// 注释不写，下一个人合并参数时没有任何阻力 —— 而合并不会编译报错、不会让任何
+// 现有断言变红（文案看起来一样），只会让下游的「按码分类」退化成「从文案猜原因」。
 func CandidateDependencyBlocked(candidateID, reason string) string {
 	return fmt.Sprintf(
-		"候选 %s 因外部依赖不可用被跳过（可重试，环境问题而非候选问题）：%s；"+
+		"候选 %s 因外部依赖不可用被跳过（可重试，环境问题而非候选问题；原因码 %s）：%s；"+
 			"本次未测量该候选，因此它不出现在报告与 Pareto 前沿中",
-		candidateID, reason)
+		candidateID, adapter.SkipCauseDependencyBlocked, reason)
 }
 
 // probeScopeLabel 把观测视角常量翻译成中文短语。

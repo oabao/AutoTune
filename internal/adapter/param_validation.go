@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -201,6 +202,13 @@ func (v *ParamValidator) Schema(name string) (ParameterSchema, bool) {
 }
 
 // Validate 校验单个候选参数：先判「是否声明」，再判类型与取值。
+//
+// # 拒绝一律带结构化原因码（N45）
+//
+// 参数被拒是「测量前跳过」的一大类，而报告只看文案无从判断该找谁修。四条拒绝路径
+// （未声明 / 已声明但取值为 nil / 类型或区间不符 / 适配器自定义检查）都由
+// paramRejected 统一打上 SkipCauseCandidateParamRejected ——
+// **一个事实一个码**，不在调用方各写一套判断。
 func (v *ParamValidator) Validate(name string, value interface{}) error {
 	if v == nil {
 		return nil
@@ -211,17 +219,37 @@ func (v *ParamValidator) Validate(name string, value interface{}) error {
 			return nil
 		}
 		if _, ok := v.declared[name]; ok {
-			return v.validateDeclared(name, value)
+			return paramRejected(v.validateDeclared(name, value))
 		}
-		return v.unknownParamError(name)
+		return paramRejected(v.unknownParamError(name))
 	}
 	if err := v.validateBySchema(schema, name, value); err != nil {
-		return err
+		return paramRejected(err)
 	}
 	if v.extra != nil {
-		return v.extra(name, value)
+		return paramRejected(v.extra(name, value))
 	}
 	return nil
+}
+
+// paramRejected 给「候选参数被拒」的错误标上原因码（文案逐字不变）。
+//
+// 只加码、不改文案：既有的文案断言（N46 那一批）必须原样通过，而排障第一手信息
+// 恰恰在那段文案里。已经带码的错误原样返回 —— 更具体的码不该被这一层覆盖。
+//
+// ★ 已知误判方向（G3）：Adapter 的 ParameterSchemas 声明过窄时，同一个函数会拒绝一个
+// **合法**候选，而本类归因是「怪候选」。能区分两者的信息（当前真实支持的可调参数集）
+// 在仓库里不存在，所以不假装能区分；unknownParamError 已经把「可调参数清单 / 已声明
+// 维度清单」写进文案，人类据此能看出声明太窄。
+func paramRejected(err error) error {
+	if err == nil {
+		return nil
+	}
+	var causer SkipCauser
+	if errors.As(err, &causer) {
+		return err
+	}
+	return NewSkipCauseError(SkipCauseCandidateParamRejected, "%s", err.Error())
 }
 
 // ValidateConfiguration 校验一整份候选配置（按 key 字典序，保证错误可复现）。

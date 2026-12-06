@@ -308,11 +308,14 @@ func (a *Adapter) prepareFESnapshot(feCfg map[string]interface{}) *adapter.Resul
 	console := a.feConsoleOrDefault()
 	snapshot, err := adapter.ReadConfigSnapshot(a.snapshotAttempts, a.snapshotBackoff, console.Snapshot)
 	if err != nil {
-		return adapter.NewFailedResult(
+		// 读不到 ⇒ 可重试（N45 原因码）；文案一字不改，只在结果上多一个码。
+		return adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotUnavailable,
 			adapter.ConfigSnapshotUnavailableReason(feConfigSource, a.snapshotAttempts, err))
 	}
 	if missing := adapter.MissingSnapshotKeys(need, snapshot); len(missing) > 0 {
-		return adapter.NewFailedResult(adapter.ConfigSnapshotMissingReason(feConfigSource, missing))
+		// 读成功但没这个键 ⇒ 重试无用，需要对账声明（与「读不到」处置相反）。
+		return adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotKeyMissing,
+			adapter.ConfigSnapshotMissingReason(feConfigSource, missing))
 	}
 	a.recordSnapshot(need, snapshot)
 	return nil

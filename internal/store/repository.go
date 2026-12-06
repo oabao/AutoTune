@@ -278,6 +278,33 @@ func (r *Repository) SaveTaskResult(taskID string, baseline, improvement map[str
 		}).Error
 }
 
+// SaveTaskSkips 落库任务的「测量前跳过」记录（N45）。
+//
+// # 为什么单独一个方法而不是塞进 SaveTaskResult
+//
+// 语义不同：SaveTaskResult 写的是「结论摘要」（基线/改善率/假设），跳写的是
+// 「哪些候选没进结论」。合成一次更新会让「跳过记录写失败」把结论摘要一起回滚，
+// 而两者对用户的重要性完全不同（结论优先）。
+//
+// # nil 与 [] 的区别必须在 SQL 里保留
+//
+// nil ⇒ 写 SQL NULL（本列引入之前/未记录）；[] ⇒ 写 jsonb `[]`（记录过、没跳过）。
+// 两者结论相反，所以**不能**在校验时把 nil 提升成空切片。
+func (r *Repository) SaveTaskSkips(taskID string, recs []model.SkipRecordRecord) error {
+	// 用**结构体** + Select 而不是 map：只有结构体路径会走字段上的
+	// `serializer:json`（map 路径会把 Go 切片原样丢给数据库，得到
+	// 「column is of type jsonb but expression is of type record」）。
+	//
+	// Select 不能省：不加它，GORM 会跳过零值字段 —— 而 nil（未记录）与
+	// 空切片（记录过、没跳过）**恰恰**是本列唯一有意义的两个「空」值，
+	// 跳过它们等于让「未记录」永远写不进去。
+	row := &model.OptimizationTask{ID: taskID, SkipRecords: recs}
+	return r.db.Model(&model.OptimizationTask{}).
+		Where("id = ?", taskID).
+		Select("skip_records").
+		Updates(row).Error
+}
+
 // ListAllTasks 列出全部任务（按创建时间倒序）。
 func (r *Repository) ListAllTasks() ([]model.OptimizationTask, error) {
 	var list []model.OptimizationTask
@@ -337,6 +364,7 @@ func (r *Repository) SaveTask(t *model.OptimizationTask) error {
 			"status", "execution_mode", "strategy_version_id", "search_strategy", "rounds",
 			"candidates_per_round_min", "candidates_per_round_max", "hypotheses_min", "hypotheses_max",
 			"search_budget", "budget_consumed", "baseline_metrics", "hypothesis", "improvement",
+			"skip_records",
 			"last_error", "started_at", "completed_at", "updated_at", "version",
 		}),
 	}).Create(t).Error

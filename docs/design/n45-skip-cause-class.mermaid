@@ -1,0 +1,210 @@
+classDiagram
+%% N45 跳过原因体系 —— 类图（见 n45-skip-cause-decision.md）
+%%
+%% 三条并列的判定轴（都在报告里，互不替代）：
+%%   Classification            测了，好不好
+%%   Qualification             测了，数据能不能用
+%%   SkipRecord                没测，为什么没测
+%%
+%% 唯一的原因枚举定义在产生方 adapter（与 RollbackVerdict 同位置同形状），
+%% optimizer 直接复用，不做第二套枚举、不做翻译表。
+
+class SkipCause {
+  <<enumeration>>
+  SkipCauseUnclassified           %% 零值 = 不知道（不是"没跳过"，不是"环境问题"）
+  SkipCauseCandidateParamRejected %% CANDIDATE_PARAM_REJECTED
+  SkipCauseCandidateDefect        %% CANDIDATE_DEFECT
+  SkipCauseSnapshotUnavailable    %% SNAPSHOT_UNAVAILABLE
+  SkipCauseSnapshotKeyMissing     %% SNAPSHOT_KEY_MISSING
+  SkipCauseDependencyBlocked      %% DEPENDENCY_BLOCKED
+  SkipCauseEnvironmentNotReady    %% ENVIRONMENT_NOT_READY
+  SkipCauseSampleInsufficient     %% SAMPLE_INSUFFICIENT
+  SkipCausePlatformWiring         %% PLATFORM_WIRING
+  +Retriable() bool
+  +BlamesCandidate() bool
+  +NeedsDeclarationAudit() bool
+  +Known() bool
+  +AllSkipCauses() []SkipCause
+}
+
+class SkipCauser {
+  <<interface>>
+  %% 与 warmup.Coder 同构：码由产生方给，下游不猜
+  +Error() string
+  +SkipCause() SkipCause
+}
+
+class causeError {
+  -SkipCause cause
+  -string msg
+  +Error() string
+  +SkipCause() SkipCause
+}
+
+class Result {
+  +string Status
+  +string Error
+  +map Data
+  +SkipCause Cause   %% 新增（N45）：空 = 产生方未归因
+  +NewFailedResultWithCause(cause, msg) Result
+}
+
+class ParamValidator {
+  +Validate(name, value) error
+  +ValidateConfiguration(cfg) error
+  -unknownParamError(name) error
+  -validateBySchema(schema, name, value) error
+}
+
+class RollbackVerdict {
+  <<enumeration>>
+  RollbackNotAttempted
+  RollbackVerified
+  RollbackVerifiedNoop
+  RollbackUnverified
+  RollbackFailedNoState
+  RollbackFailedUnknown
+  RollbackFailedDirty
+  +Eligible() bool
+  +DesignRow() int
+}
+
+class DependencyVerdict {
+  +GateStatus Status
+  +bool Block
+  +[]string QualificationCodes
+  +string Reason
+}
+
+class ServeOutcome {
+  +*BenchmarkResult Result
+  +int Windows
+  +[]string Notes
+  +error InsufficientErr
+  +error Err
+  +bool Wiring   %% 新增（N45）：5 处接线缺口置位，替代读"接线缺陷"四字
+}
+
+class SkipStage {
+  <<enumeration>>
+  SkipStageApply     %% APPLY    配置未生效
+  SkipStagePrecheck  %% PRECHECK 配置已生效、测量未开始
+  SkipStageMeasure   %% MEASURE  测量已开始、未产出可比数据
+}
+
+class SkipRecord {
+  +string CandidateID   %% 可能为空（源码候选），供与事件流对账
+  +map Config           %% 深拷贝：哪一组参数没测
+  +SkipStage Stage
+  +SkipCause Cause
+  +string Reason        %% 原样保留自由文本（含具体错误）
+}
+
+class SkipClassifier {
+  <<skip_classify.go>>
+  +ClassifyApplySkip(err, res) SkipCause
+  +ClassifyMeasureSkip(err) SkipCause
+  +ClassifyServeSkip(out) (SkipCause, SkipStage)
+}
+
+class Classification {
+  <<enumeration>>
+  ClassInvalid
+  ClassValid
+  ClassRegression
+  ClassParetoOptimal
+  ClassDominated
+  ClassPromising
+}
+
+class Qualification {
+  +string Code
+  +string Reason
+  +IsDisqualifying(code) bool
+}
+
+class Report {
+  +*Goal Goal                       %% 含 MaxExperiments（会计恒等式分母）
+  +[]*EvaluatedCandidate Candidates  %% 测了、有评价
+  +[]*EvaluatedCandidate ParetoFront
+  +map Improvement
+  +map ClassificationCount
+  +map PracticalEffects
+  +int QualificationsDisqualified    %% 测了但数据不可用（T06）
+  +[]SkipRecord Skips               %% 新增：没测，为什么
+  +map SkipCounts                   %% 新增：按码计数
+  +int SkipsTotal                   %% 新增：一个数（给只关心"测了几个"的下游）
+  +AttachSkips(skips)
+  +SkipSummaryLine() string
+}
+
+class Engine {
+  +Run(goal, actx) (*Report, error)
+  -runCandidate(actx, mode) candidateRun
+}
+
+class Runner {
+  +Run(goal, actx) (*Report, error)
+  -evaluateCandidate(actx, jobID, mode) candidateEval
+}
+
+class ReportDTO {
+  <<controlplane.Report>>
+  +[]Candidate Candidates
+  +map PracticalEffects
+  +[]SkipRecordDTO Skips
+  +map SkipCounts
+  +int SkipsTotal
+  +string SkipsStatus   %% recorded | not_persisted（禁止用 len()==0 判断"没跳过"）
+}
+
+class SkipRecordDTO {
+  <<controlplane.SkipRecord>>
+  +string CandidateID
+  +map Config
+  +string Stage
+  +string Cause
+  +string Reason
+  +bool Retriable              %% 服务端派生
+  +bool BlamesCandidate        %% 服务端派生
+  +bool NeedsDeclarationAudit  %% 服务端派生
+}
+
+class OptimizationTask {
+  <<model>>
+  +map BaselineMetrics
+  +map Improvement
+  +[]SkipRecordRecord SkipRecords  %% 新增 jsonb 列（AutoMigrate 补齐）
+}
+
+ParamValidator ..> SkipCauser : 拒绝时返回带码错误
+SkipCauser <|.. causeError
+causeError --> SkipCause : 携带
+Result --> SkipCause : Cause
+ServeOutcome --> SkipCause : Wiring ⇒ PLATFORM_WIRING
+
+SkipClassifier ..> Result : 读 Cause
+SkipClassifier ..> ServeOutcome : 读 Wiring / InsufficientErr
+SkipClassifier ..> SkipCause : 产出
+SkipClassifier ..> SkipStage : 产出
+
+SkipRecord --> SkipCause : Cause
+SkipRecord --> SkipStage : Stage
+Report *-- SkipRecord : Skips
+Report --> Goal : MaxExperiments
+
+Engine ..> SkipClassifier
+Runner ..> SkipClassifier
+Engine ..> Report : AttachSkips
+Runner ..> Report : AttachSkips
+
+ReportDTO *-- SkipRecordDTO
+ReportDTO ..> Report : reportFromOptimizer（逐字段拷贝）
+OptimizationTask ..> ReportDTO : buildReportFromTask（历史重建）
+
+Report --> Classification : ClassificationCount（测了，好不好）
+Report --> Qualification : QualificationsDisqualified（测了，数据不可用）
+Report --> SkipRecord : Skips（没测，为什么）
+
+DependencyVerdict --> SkipCause : Block ⇒ DEPENDENCY_BLOCKED
+RollbackVerdict --> Qualification : 评价后剥夺（与 SkipCause 正交）

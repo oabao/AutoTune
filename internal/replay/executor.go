@@ -230,6 +230,44 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 		}, nil
 	}
 
+	// ★ R2（N45）：全部候选都在**测量前**被跳过 ⇒ 什么都没测成，不是策略退化。
+	//
+	// 这与 T06 修掉的是同一个病，只是走过的是另一条门：T06 堵的是「资格剥夺后前沿为空」，
+	// 这里堵的是「跳过之后前沿为空」。两者都表现为 Improvement 全 0、ParetoFront 为空，
+	// 而回放若照常判定，就会把「**无法评价**」读成「**评价为退化**」并据此降级策略。
+	//
+	// 判据是**三项**，顺序重要（少一项就会抢别人的判定或漏报退化）：
+	//
+	//	① SkipsTotal > 0                   —— 确实有候选是被跳过的
+	//	② len(front) == 0                  —— 而且一个都没进前沿
+	//	③ QualificationsDisqualified == 0  —— 且不是「测了但数据不可用」
+	//
+	// ★ ③ 不可省，理由不是「更精确」而是**不许抢判定**：
+	// 「全跳过」与「全剥夺」同时发生时，必须由下面 T06 那条**既有**的 Skipped 分支
+	// 出面 —— 它已经有更准的文案（点名资格码、指向「Adapter 缺核验/可观测能力」）。
+	// 本项若能同时在那种情形下命中，就会用一句「候选全被跳过」盖掉一条更具体的结论，
+	// 把用户送去查「为什么候选被跳过」，而真因在另一边。
+	// （变异实测：去掉 ③ 后原有全部用例仍绿 —— 所以这个方向有专门用例守着。）
+	if report.SkipsTotal > 0 && len(report.ParetoFront) == 0 && report.QualificationsDisqualified == 0 {
+		msg := allSkippedNotice(art, report)
+		notices = append(notices, msg)
+		e.emitNotice(art.TaskID, msg)
+		return &ReplayResult{
+			TaskID:                 art.TaskID,
+			StrategyID:             strategyID,
+			StrategyVersion:        strat.Version,
+			ExperimentsUsed:        experimentsUsed(report),
+			Baseline:               CloneFloatMap(report.Baseline),
+			PracticalEffects:       CloneFloatMap(report.PracticalEffects),
+			PracticalEffectsOrigin: origin,
+			Notices:                notices,
+			// Error 非空 = Skipped：不进 SuccessRate/Regression 的分母，并计入 SkippedTasks。
+			// **不加第三态**：任何「必须与 Skipped 同样处理」的新取值，都是多一条
+			// 忘改就静默算进 regression 的路。
+			Error: msg,
+		}, nil
+	}
+
 	// ★ T06：把「数据不可用」与「策略退化」区分开。
 	//
 	// 资格被剥夺的候选不进 Pareto 前沿 ⇒ Improvement 为空 ⇒ 若照常判定，
@@ -372,6 +410,55 @@ func restoreComponentConfig(a adapter.Adapter, ctx *adapter.Context) {
 	if p, ok := a.(adapter.PulsarComponentAdapter); ok {
 		_, _ = p.RollbackConfig(ctx)
 	}
+}
+
+// allSkippedNotice 是「全部候选都在测量前被跳过 ⇒ 本次回放什么都没测成」的文案。
+//
+// 文案必须说清三件事，缺一条用户就会去错误的方向排障：
+//
+//	类别 —— 候选**没有被测量**（不是「测了但差」，也不是策略退化）
+//	数字 —— 有几个候选、按什么原因码分布
+//	动作 —— 按码不同：可重试的（环境）重跑；需对账的（声明）改代码/补声明
+//
+// ★ 绝不写「策略退化」「无有效改善」：那会让平台按一条假结论降级策略。
+// ★ 也绝不写「基础设施失败」：跳过里有「候选参数被拒」这类**确定性**原因，
+// 把它读成基础设施会让运维去查沙箱与网络，而真正该做的是换候选或对账声明。
+//
+// 开头不写「回放」二字（与 practicalEffectsFallbackNotice 同一理由）：
+// 这条文案会被 controlplane 原样嵌进「回放任务 <id>：…」里。
+func allSkippedNotice(art *ReplayArtifact, report *optimizer.Report) string {
+	return fmt.Sprintf(
+		"候选全部在测量前被跳过，本次**什么都没测成**（不是策略退化）：%d 个候选未进入测量（%s）；"+
+			"因此本次回放无法评价策略优劣，按 Skipped 计而不是判为退化 —— "+
+			"把它读成「策略退化」会让平台按一条假结论降级策略",
+		report.SkipsTotal, skipCauseCodesOf(report))
+}
+
+// skipCauseCodesOf 汇总跳过记录的原因码（去重、排序，带计数）。
+//
+// 只取码不取理由：文案已经很长，而码是用户唯一能据以行动的机器可读信息
+// （可重试 / 需对账 / 候选问题）。未归因记成 `未归因`，**不省略** ——
+// 省略会让「归因链断了」看起来像「没有问题」。
+func skipCauseCodesOf(report *optimizer.Report) string {
+	if report == nil || report.SkipsTotal == 0 {
+		return "无跳过记录"
+	}
+	counts := report.SkipCounts
+	if len(counts) == 0 {
+		// 有跳过但一个码都没有：说明记录本身不完整（接线缺陷）。
+		// 不静默跳过 —— 那会让文案变成「3 个候选未进入测量（）」，读起来像没问题。
+		return "原因码记录缺失"
+	}
+	codes := make([]string, 0, len(counts))
+	for code, n := range counts {
+		label := code
+		if label == "" {
+			label = "未归因"
+		}
+		codes = append(codes, fmt.Sprintf("%s×%d", label, n))
+	}
+	sort.Strings(codes)
+	return strings.Join(codes, ", ")
 }
 
 // disqualifiedSkippedNotice 是「全部候选都因资格被剥夺而不可用 ⇒ 本次回放无法评价」的文案。
