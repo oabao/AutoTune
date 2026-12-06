@@ -112,12 +112,21 @@ func (g *GoAdapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, e
 }
 
 // ApplyConfiguration 应用候选配置（D03 §3.3 原则二：幂等，覆盖式合并）。
+//
+// 应用前必须**校验**（N46）：未知参数名不会被 envOf 注入，取值越界/类型不符
+// 也只会以错误的形式传给程序。三种情况都必须在这里失败 —— 否则 candidate
+// 被「应用成功」，实际跑的却是默认配置，指标等于基线，优化器会把它当成
+// 「这个方向没用」的证据（有数、有候选、有结论，全是假的）。
 func (g *GoAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
+	normalized, err := paramValidator.NormalizeConfiguration(cfg)
+	if err != nil {
+		return adapter.NewFailedResult(err.Error()), nil
+	}
 	// 合并进**新 map**（不原地改 ctx.Configuration，理由见 adapter.ApplyConfig）。
-	adapter.ApplyConfig(ctx, cfg)
+	adapter.ApplyConfig(ctx, normalized)
 	return adapter.NewSuccessResult(), nil
 }
 
@@ -255,7 +264,7 @@ func (g *GoAdapter) runTarget(ctx *adapter.Context, args ...string) (*demoResult
 // commandOf 决定目标程序二进制路径（ctx.Configuration["command"] > env GODEMO_BIN > 默认 go-demo）。
 func commandOf(ctx *adapter.Context) string {
 	if ctx != nil {
-		if c, ok := ctx.Configuration["command"].(string); ok && strings.TrimSpace(c) != "" {
+		if c, ok := ctx.Configuration[cfgKeyCommand].(string); ok && strings.TrimSpace(c) != "" {
 			return c
 		}
 		if ctx.Environment != nil {
@@ -268,15 +277,18 @@ func commandOf(ctx *adapter.Context) string {
 }
 
 // envOf 将 ctx 中的配置映射为目标程序可识别的环境变量。
+//
+// 映射表只覆盖 paramValidator 白名单内的键：表里没有的键在 ApplyConfiguration
+// 阶段就已经被拒绝，不会走到这里形成「写进配置但什么都不发生」的状态。
 func envOf(ctx *adapter.Context) []string {
 	env := os.Environ()
 	if ctx == nil || ctx.Configuration == nil {
 		return env
 	}
 	mapping := map[string]string{
-		"workers":     "GODEMO_WORKERS",
-		"buffer_size": "GODEMO_BUFFER",
-		"size":        "GODEMO_SIZE",
+		paramWorkers:    "GODEMO_WORKERS",
+		paramBufferSize: "GODEMO_BUFFER",
+		paramSize:       "GODEMO_SIZE",
 	}
 	for key, envKey := range mapping {
 		if v, ok := ctx.Configuration[key]; ok {
@@ -354,17 +366,10 @@ func defaultManifest() *adapter.Manifest {
 			"discover_parameters", "apply_configuration", "start", "stop",
 			"health_check", "collect_metrics", "benchmark", "validate_correctness",
 		},
-		ParameterSchemas: []adapter.ParameterSchema{
-			{Name: "workers", Type: "integer", Description: "worker 线程数", Default: 4, Minimum: 1, Maximum: 64, Scope: "runtime", Mutability: "dynamic", Risk: "low", RestartRequired: false},
-			{Name: "buffer_size", Type: "integer", Description: "channel 缓冲大小", Default: 0, Minimum: 0, Maximum: 1024, Scope: "runtime", Mutability: "dynamic", Risk: "low", RestartRequired: false},
-		},
+		ParameterSchemas: parameterSchemas(),
 		// 负载维度声明（领域无关的参数化容器）：只声明本 Adapter 的 Benchmark
 		// 运行路径上真正读取的配置键，取值均落在 ParameterSchemas 声明的合法区间内。
-		LoadDimensions: []adapter.LoadDimension{
-			{Name: "workers", Label: "并发度", Unit: "线程", Values: []string{"1", "4", "8", "16", "32"}, Default: "4", Full: true, Description: "worker 线程数（注入 GODEMO_WORKERS；合法区间 1-64，默认 4）"},
-			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
-			{Name: "buffer_size", Label: "缓冲大小", Unit: "个", Values: []string{"0", "64", "1024"}, Default: "0", Description: "channel 缓冲大小（注入 GODEMO_BUFFER；合法区间 0-1024，默认 0=无缓冲）"},
-		},
+		LoadDimensions: loadDimensions(),
 		// 指标声明（含「多大变化才算实际有意义」的指标级门槛，DEC-014）。
 		//
 		// PracticalEffectThreshold 的取值依据是**实测轮间噪声带**（只跑程序本体、

@@ -1,7 +1,6 @@
 package rustadapter
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -25,125 +24,59 @@ import (
 // 这些值最终会拼进 `sh -c` 命令行（见 buildEnvPrefix），必须阻止命令注入。
 var safeFlagValueRe = regexp.MustCompile(`^[A-Za-z0-9_+.,-]+$`)
 
-// validateParameter 校验单个参数取值（未知键视为内部运行期配置，透传不校验）。
-func validateParameter(name string, value interface{}) error {
-	schema, ok := parameterIndex[name]
-	if !ok {
+// paramValidator 是 Rust Adapter 的候选参数校验器（通用实现在 internal/adapter）。
+//
+// 白名单来自本 Adapter 的 Manifest 声明：ParameterSchemas（Cargo profile /
+// RUSTFLAGS / 运行时环境变量 / 构建 / 负载）+ LoadDimensions（workers / size /
+// iterations …）。Reserved 是内部运行期配置键：由构建阶段或平台自己写入。
+//
+// 修复的缺陷（N46）：修复前 validateParameter 对**未知键直接 return nil**，
+// 于是 "opt_levl": "3" 被静默接受 —— Cargo.toml 的 [profile.release] 不会被改写，
+// 指标等于基线却报 SUCCESS。内部键的正确处理方式是逐个声明，而不是「凡不认识的
+// 都当成内部键」。
+var paramValidator = adapter.NewParamValidator(parameterSchemas(), adapter.ParamValidatorOptions{
+	Subject: "rust-adapter",
+	Reserved: []string{
+		cfgKeyCommand, cfgKeyBinPath, cfgKeyCargoToml, cfgKeySourceFile, serveTaskIDKey,
+	},
+	Declared: adapter.LoadDimensionNames(loadDimensions()),
+	// RUSTFLAGS 的值会拼进 `sh -c` 命令行，字符集限制是语言特有的安全规则，
+	// 通用实现无从得知 —— 通过 ExtraCheck 挂上来，而不是把规则漏掉。
+	ExtraCheck: validateRustFlagsValue,
+})
+
+// validateRustFlagsValue 校验会进入 RUSTFLAGS 的自由文本取值（防命令注入）。
+func validateRustFlagsValue(name string, value interface{}) error {
+	switch name {
+	case ParamTargetCPU, ParamTargetFeatures:
+	default:
 		return nil
 	}
-	switch schema.Type {
-	case "boolean":
-		if _, ok := asBool(value); !ok {
-			return fmt.Errorf("参数 %s 需要布尔值，实际 %v（%T）", name, value, value)
-		}
-	case "integer":
-		n, ok := asInt(value)
-		if !ok {
-			return fmt.Errorf("参数 %s 需要整数，实际 %v（%T）", name, value, value)
-		}
-		if min, ok := asInt(schema.Minimum); ok && n < min {
-			return fmt.Errorf("参数 %s 取值 %d 小于下界 %d", name, n, min)
-		}
-		if max, ok := asInt(schema.Maximum); ok && n > max {
-			return fmt.Errorf("参数 %s 取值 %d 超过上界 %d", name, n, max)
-		}
-	case "enum":
-		str, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("参数 %s 需要字符串枚举值，实际 %v（%T）", name, value, value)
-		}
-		for _, candidate := range schema.Enum {
-			if str == candidate {
-				return nil
-			}
-		}
-		return fmt.Errorf("参数 %s 取值 %q 不在候选 %v 内", name, str, schema.Enum)
-	case "string":
-		str, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("参数 %s 需要字符串，实际 %v（%T）", name, value, value)
-		}
-		switch name {
-		case ParamTargetCPU, ParamTargetFeatures:
-			if trimmed := strings.TrimSpace(str); trimmed != "" && !safeFlagValueRe.MatchString(trimmed) {
-				return fmt.Errorf("参数 %s 取值 %q 含非法字符（仅允许字母数字与 +-_,. ）", name, str)
-			}
-		}
+	str, ok := value.(string)
+	if !ok {
+		return nil // 类型不符已由通用校验报告，这里不重复报错
+	}
+	if trimmed := strings.TrimSpace(str); trimmed != "" && !safeFlagValueRe.MatchString(trimmed) {
+		return fmt.Errorf("rust-adapter 参数 %s 取值 %q 含非法字符（该值会拼进 RUSTFLAGS 命令行，仅允许字母数字与 +-_,. ）", name, str)
 	}
 	return nil
 }
 
+// validateParameter 校验单个参数取值（内部运行期键跳过校验，见 paramValidator 的 Reserved）。
+func validateParameter(name string, value interface{}) error {
+	return paramValidator.Validate(name, value)
+}
+
 // normalizeValue 把外部传入的宽松取值归一化为 Schema 类型（如 "true"→true、3.0→3）。
 func normalizeValue(name string, value interface{}) interface{} {
-	schema, ok := parameterIndex[name]
-	if !ok {
-		return value
-	}
-	switch schema.Type {
-	case "boolean":
-		if b, ok := asBool(value); ok {
-			return b
-		}
-	case "integer":
-		if n, ok := asInt(value); ok {
-			return n
-		}
-	}
-	return value
+	return paramValidator.Normalize(name, value)
 }
 
-// asBool 把 bool / "true" / "1" / 1 归一化为 bool。
-func asBool(v interface{}) (bool, bool) {
-	switch t := v.(type) {
-	case bool:
-		return t, true
-	case string:
-		switch strings.ToLower(strings.TrimSpace(t)) {
-		case "true", "1", "yes", "on":
-			return true, true
-		case "false", "0", "no", "off":
-			return false, true
-		}
-	case float64:
-		return t != 0, true
-	case float32:
-		return t != 0, true
-	case int:
-		return t != 0, true
-	case int64:
-		return t != 0, true
-	case json.Number:
-		if n, err := t.Int64(); err == nil {
-			return n != 0, true
-		}
-	}
-	return false, false
-}
+// asBool 把 bool / "true" / "1" / 1 归一化为 bool（共享实现，见 adapter.ParameterBool）。
+func asBool(v interface{}) (bool, bool) { return adapter.ParameterBool(v) }
 
-// asInt 把 int / float64 / json.Number / 数字字符串归一化为 int。
-func asInt(v interface{}) (int, bool) {
-	switch t := v.(type) {
-	case int:
-		return t, true
-	case int32:
-		return int(t), true
-	case int64:
-		return int(t), true
-	case float64:
-		return int(t), true
-	case float32:
-		return int(t), true
-	case json.Number:
-		if n, err := t.Int64(); err == nil {
-			return int(n), true
-		}
-	case string:
-		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
-			return n, true
-		}
-	}
-	return 0, false
-}
+// asInt 把 int / float64 / json.Number / 数字字符串归一化为 int（共享实现）。
+func asInt(v interface{}) (int, bool) { return adapter.ParameterInt(v) }
 
 // lookupBool 读取布尔参数，返回 (值, 是否显式配置)。
 func lookupBool(cfg map[string]interface{}, name string) (bool, bool) {

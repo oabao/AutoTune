@@ -171,136 +171,49 @@ func parameterSchemas() []adapter.ParameterSchema {
 	}
 }
 
-// parameterIndex 是参数名到 Schema 的索引（用于校验，避免每次线性查找）。
-var parameterIndex = func() map[string]adapter.ParameterSchema {
-	m := make(map[string]adapter.ParameterSchema, len(parameterSchemas()))
-	for _, s := range parameterSchemas() {
-		m[s.Name] = s
+// loadDimensions 返回 C# 的负载维度声明（Benchmark 运行路径上真正读取的配置键）。
+func loadDimensions() []adapter.LoadDimension {
+	return []adapter.LoadDimension{
+		{Name: ParamWorkers, Label: "并发度", Unit: "线程", Values: []string{"1", "4", "8", "16", "32"}, Default: "4", Full: true, Description: "工作负载并发度（以 --workers=N 传给被测程序；合法区间 1-256，默认 4）"},
+		{Name: ParamSize, Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
+		{Name: ParamIterations, Label: "迭代轮数", Unit: "轮", Values: []string{"1", "5", "10"}, Default: "5", Description: "工作负载迭代轮数（以 --iterations=N 传给被测程序；合法区间 1-1000，默认 5）"},
 	}
-	return m
-}()
-
-// defaultParameterValues 返回全部参数的默认值（用于 discover_parameters 的 current 展示）。
-func defaultParameterValues() map[string]interface{} {
-	out := make(map[string]interface{}, len(parameterIndex))
-	for name, s := range parameterIndex {
-		out[name] = s.Default
-	}
-	return out
 }
 
-// validateParameter 校验单个参数取值（未知键视为内部运行期配置，透传不校验）。
+// paramValidator 是 C#/.NET Adapter 的候选参数校验器（唯一实现在 internal/adapter）。
+//
+// 白名单来自本人的 Manifest 声明：ParameterSchemas（GC/JIT/线程池/构建/负载）
+// + LoadDimensions（workers / size / iterations）。Reserved 是内部运行期配置键：
+// 由构建阶段或平台自己写入，不属于可调参数，跳过取值校验。
+//
+// 修复的缺陷（N46）：修复前 validateParameter 对**未知键直接 return nil**
+// （注释写的是「未知键视为内部运行期配置，透传不校验」）—— 于是 "gc_servr"
+// 这类拼写错误被静默接受，DOTNET_gcServer 不会被设置，指标等于基线却报 SUCCESS。
+// 内部键的正确处理方式是**逐个声明**，而不是「凡不认识的都当成内部键」。
+var paramValidator = adapter.NewParamValidator(parameterSchemas(), adapter.ParamValidatorOptions{
+	Subject: "csharp-adapter",
+	Reserved: []string{
+		cfgKeyCommand, cfgKeyOutputDir, cfgKeyAppDLL, cfgKeyProjectFile, cfgKeySourceFile,
+		serveTaskIDKey,
+	},
+	Declared: adapter.LoadDimensionNames(loadDimensions()),
+})
+
+// validateParameter 校验单个参数取值（内部运行期键跳过校验）。
 func validateParameter(name string, value interface{}) error {
-	schema, ok := parameterIndex[name]
-	if !ok {
-		return nil
-	}
-	switch schema.Type {
-	case "boolean":
-		if _, ok := asBool(value); !ok {
-			return fmt.Errorf("参数 %s 需要布尔值，实际 %v（%T）", name, value, value)
-		}
-	case "integer":
-		n, ok := asInt(value)
-		if !ok {
-			return fmt.Errorf("参数 %s 需要整数，实际 %v（%T）", name, value, value)
-		}
-		if min, ok := asInt(schema.Minimum); ok && n < min {
-			return fmt.Errorf("参数 %s 取值 %d 小于下界 %d", name, n, min)
-		}
-		if max, ok := asInt(schema.Maximum); ok && n > max {
-			return fmt.Errorf("参数 %s 取值 %d 超过上界 %d", name, n, max)
-		}
-	case "enum":
-		str, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("参数 %s 需要字符串枚举值，实际 %v（%T）", name, value, value)
-		}
-		for _, candidate := range schema.Enum {
-			if str == candidate {
-				return nil
-			}
-		}
-		return fmt.Errorf("参数 %s 取值 %q 不在候选 %v 内", name, str, schema.Enum)
-	case "string":
-		if _, ok := value.(string); !ok {
-			return fmt.Errorf("参数 %s 需要字符串，实际 %v（%T）", name, value, value)
-		}
-	}
-	return nil
+	return paramValidator.Validate(name, value)
 }
 
 // normalizeValue 把外部传入的宽松取值归一化为 Schema 类型（如 "true"→true、3.0→3）。
 func normalizeValue(name string, value interface{}) interface{} {
-	schema, ok := parameterIndex[name]
-	if !ok {
-		return value
-	}
-	switch schema.Type {
-	case "boolean":
-		if b, ok := asBool(value); ok {
-			return b
-		}
-	case "integer":
-		if n, ok := asInt(value); ok {
-			return n
-		}
-	}
-	return value
+	return paramValidator.Normalize(name, value)
 }
 
-// asBool 把 bool / "true" / "1" / 1 归一化为 bool。
-func asBool(v interface{}) (bool, bool) {
-	switch t := v.(type) {
-	case bool:
-		return t, true
-	case string:
-		switch strings.ToLower(strings.TrimSpace(t)) {
-		case "true", "1", "yes", "on":
-			return true, true
-		case "false", "0", "no", "off":
-			return false, true
-		}
-	case float64:
-		return t != 0, true
-	case float32:
-		return t != 0, true
-	case int:
-		return t != 0, true
-	case int64:
-		return t != 0, true
-	case json.Number:
-		if n, err := t.Int64(); err == nil {
-			return n != 0, true
-		}
-	}
-	return false, false
-}
+// asBool 把 bool / "true" / "1" / 1 归一化为 bool（共享实现，见 adapter.ParameterBool）。
+func asBool(v interface{}) (bool, bool) { return adapter.ParameterBool(v) }
 
-// asInt 把 int / float64 / json.Number / 数字字符串归一化为 int。
-func asInt(v interface{}) (int, bool) {
-	switch t := v.(type) {
-	case int:
-		return t, true
-	case int32:
-		return int(t), true
-	case int64:
-		return int(t), true
-	case float64:
-		return int(t), true
-	case float32:
-		return int(t), true
-	case json.Number:
-		if n, err := t.Int64(); err == nil {
-			return int(n), true
-		}
-	case string:
-		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
-			return n, true
-		}
-	}
-	return 0, false
-}
+// asInt 把 int / float64 / json.Number / 数字字符串归一化为 int（共享实现）。
+func asInt(v interface{}) (int, bool) { return adapter.ParameterInt(v) }
 
 // lookupBool 读取布尔参数，返回 (值, 是否显式配置)。
 func lookupBool(cfg map[string]interface{}, name string) (bool, bool) {

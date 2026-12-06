@@ -181,10 +181,15 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	unlock := adapter.LockAdapter(a)
 	defer unlock()
 
-	if _, err := a.ApplyConfiguration(actx, spec.Configuration); err != nil {
+	// 应用失败必须**同时**看 error 与 Result.Status：适配器把「候选配置不合法」
+	// 表达成 (StatusFailed, nil) —— 这是 SDK 约定的形态（adapter.NewFailedResult），
+	// 只判 err 会把「参数被拒绝」当成「应用成功」，于是接着在默认配置上跑一次
+	// Benchmark，指标等于基线却记在这个候选名下（N46：有数、有候选、有结论，全是假的）。
+	if applied, err := a.ApplyConfiguration(actx, spec.Configuration); err != nil ||
+		(applied != nil && applied.Status != adapter.StatusSuccess) {
 		// 应用失败：仍需尝试回滚（可能已部分写入，否则工程文件一半新一半旧）
 		out.Rollback = e.rollback(a, actx, spec.ExperimentID)
-		out.err = fmt.Errorf("应用配置失败: %w", err)
+		out.err = fmt.Errorf("应用配置失败: %s", applyFailureReason(applied, err))
 		return out
 	}
 
@@ -240,4 +245,22 @@ func (e *Executor) rollback(a adapter.Adapter, actx *adapter.Context, experiment
 			experimentID, as.Verdict, as.Reason)
 	}
 	return st
+}
+
+// applyFailureReason 汇总「应用配置失败」的原因。
+//
+// 优先用结构化 Result.Error：适配器把「候选参数不合法」写成 (StatusFailed, nil)，
+// 此时 err 是 nil，只有 Result.Error 里才有「是哪个参数、为什么被拒」——
+// 丢掉它，日志里就只剩一句「应用配置失败」，排障只能靠猜。
+func applyFailureReason(res *adapter.Result, err error) string {
+	switch {
+	case res != nil && res.Error != "":
+		return res.Error
+	case err != nil:
+		return err.Error()
+	case res != nil:
+		return fmt.Sprintf("状态 %s（未携带原因）", res.Status)
+	default:
+		return "未知原因"
+	}
 }

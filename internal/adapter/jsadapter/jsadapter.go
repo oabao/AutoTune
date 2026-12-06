@@ -161,9 +161,16 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
+	// 应用前必须校验（N46）：未知参数名不会被 newRunSpec 翻译成 --flag / 环境变量，
+	// 静默接受它等于让候选「报成功但没生效」—— 程序跑默认值，指标等于基线，
+	// 优化器据此得出「这个方向没用」的假结论。
+	normalized, err := paramValidator.NormalizeConfiguration(cfg)
+	if err != nil {
+		return adapter.NewFailedResult(err.Error()), nil
+	}
 	// 合并进**新 map**（不原地改 ctx.Configuration）：配置在整轮任务里被多个环节共享，
 	// 原地改会让后面的候选 / 源码优化继承前面的值。理由详见 adapter.ApplyConfig。
-	adapter.ApplyConfig(ctx, cfg)
+	adapter.ApplyConfig(ctx, normalized)
 	return adapter.NewSuccessResult(), nil
 }
 

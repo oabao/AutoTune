@@ -225,7 +225,7 @@ func (g *GoAdapter) Build(ctx *adapter.Context) (*adapter.Result, error) {
 	if ctx.Configuration == nil {
 		ctx.Configuration = make(map[string]interface{})
 	}
-	ctx.Configuration["command"] = bin
+	ctx.Configuration[cfgKeyCommand] = bin
 	// 静态检查（go vet，D03 §6.2 Step 5；用户声明命令优先）。
 	scCmd := "go vet ./examples/go-demo"
 	if ctx.Build != nil && strings.TrimSpace(ctx.Build.StaticCheckCmd) != "" {

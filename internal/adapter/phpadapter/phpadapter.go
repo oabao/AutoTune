@@ -191,13 +191,20 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// 应用前必须校验（N46）：未知键不会被 iniOverrides / runArgs 读取，
+	// 静默接受它等于让候选「报成功但没生效」—— ini 停留默认值，指标等于基线。
+	// 校验放在拍快照之前：被拒绝的配置不应产生任何状态（含快照）。
+	normalized, verr := paramValidator.NormalizeConfiguration(cfg)
+	if verr != nil {
+		return adapter.NewFailedResult(verr.Error()), nil
+	}
 	// 只在首次应用时记录快照，保证多轮应用后仍能回滚到「本轮变更前」。
 	if !a.hasSnapshot {
 		a.snapshot = copyConfig(ctx.Configuration)
 		a.hasSnapshot = true
 	}
 	// 合并进**新 map**（不原地改 ctx.Configuration，理由见 adapter.ApplyConfig）。
-	adapter.ApplyConfig(ctx, cfg)
+	adapter.ApplyConfig(ctx, normalized)
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
 		Data: map[string]interface{}{
