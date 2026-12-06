@@ -26,6 +26,12 @@ type Adapter struct {
 	// mu 保护领域能力的状态（配置回滚快照）。
 	mu          sync.Mutex
 	lastApplied map[string]string // ApplyBrokerConfig/ApplyConfiguration 记录的旧值
+	// rollbackExpect 是回滚时交接的**核验基准**（实验前从 Broker 读到的值）。
+	//
+	// 为什么不复用 lastApplied：lastApplied 的语义是「还有待恢复的快照」，
+	// 回滚时必须清空 —— 否则核验无法区分「回滚没执行」与「回滚已执行」。
+	// 而核验需要的正是「实验前是什么」这个事实，所以由 RollbackConfig 交接过来。
+	rollbackExpect map[string]string
 }
 
 // New 创建 Pulsar Adapter。

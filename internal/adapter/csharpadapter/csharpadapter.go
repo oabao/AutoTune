@@ -80,6 +80,18 @@ type Adapter struct {
 	// snapshotValid 区分「从未快照」与「快照本身是空配置」两种情形（否则无法正确回滚到初始空配置）。
 	snapshot      map[string]interface{}
 	snapshotValid bool
+
+	// runtimeBase 是「实验开始前」产物 runtimeconfig.json 的基线（含原始字节）。
+	//
+	// 非 nil = 本轮实验改过产物文件且尚未成功回滚 —— 这正是 VerifyRolledBack
+	// 判定「还有没回滚完的东西」的判据（与 rustadapter 的 tomlBackups 同一个角色）。
+	runtimeBase *runtimeConfigBaseline
+	// runtimeExpect 是回滚成功之后交接的核验基准（实验前是什么）。
+	//
+	// 单独留一份而不是复用 runtimeBase：runtimeBase 的语义是「待恢复的快照」，
+	// 回滚成功后必须清空；核验却需要「实验前的样子」这个事实继续存在。
+	// 两者混用会导致「回滚后无法核验」或「核验把已回滚误判成未回滚」。
+	runtimeExpect *runtimeConfigBaseline
 }
 
 // New 创建 C#/.NET Adapter。
@@ -209,11 +221,19 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	if !a.snapshotValid {
 		a.snapshot = cloneConfig(ctx.Configuration)
 		a.snapshotValid = true
+		// 同时捕获产物 runtimeconfig.json 的实验前基线：必须发生在**任何写入之前**，
+		// 且路径推导与 writeRuntimeConfig 完全一致（outputDirOf + findRuntimeConfig）。
+		// 这份基线承担两件事：回滚时精确写回原字节、核验时提供期望值。
+		a.runtimeBase = captureRuntimeConfigBaseline(outputDirOf(ctx))
+		a.runtimeExpect = nil
 	}
 	a.mu.Unlock()
 
 	// 合并进**新 map**（不原地改 ctx.Configuration，理由见 adapter.ApplyConfig）。
 	adapter.ApplyConfig(ctx, normalized)
+	// 记录本轮的写入面（configProperties 键并集）：核验据此判断「候选新增的键有没有残留」。
+	// 放在 actual 写入之前记录，宁可多记（保守）也不能漏记。
+	a.noteWrittenRuntimeProps(runtimeConfigProperties(ctx.Configuration))
 	if target, err := writeRuntimeConfig(outputDirOf(ctx), ctx.Configuration); err != nil {
 		return adapter.NewFailedResult("固化 runtimeconfig.json 失败: " + err.Error()), nil
 	} else if target != "" {
@@ -237,26 +257,49 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 //
 // 说明：RollbackConfig 不是 adapter.Adapter 的必需方法，属于本适配器提供的可选能力，
 // 供调优实验在候选配置被证伪时快速恢复（D03 §3.3 原则二的安全阀）。
+//
+// N41 起「恢复产物文件」不再走 writeRuntimeConfig 的合并写回，而是写回实验前捕获的
+// 原始字节：merge 只覆盖属性、**从不删键**，候选新增的 System.GC.HeapHardLimit 之类
+// 会留在产物里 —— 那就是「回滚报成功但环境没恢复到实验前」。
+// 无基线（实验前没有该文件 / 基线不可信）时仍走原路径，保证无基线场景零回归。
 func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) {
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
 	a.mu.Lock()
-	snapshot := a.snapshot
-	hasSnapshot := a.snapshotValid
-	a.snapshot = nil
-	a.snapshotValid = false
-	a.mu.Unlock()
-	if !hasSnapshot {
+	if !a.snapshotValid {
+		a.mu.Unlock()
 		return adapter.NewSuccessResult(), nil
 	}
+	snapshot := a.snapshot
+	base := a.runtimeBase
+	a.mu.Unlock()
+
 	ctx.Configuration = cloneConfig(snapshot)
-	if _, err := writeRuntimeConfig(outputDirOf(ctx), ctx.Configuration); err != nil {
+	restored, err := restoreRuntimeConfig(base, outputDirOf(ctx), ctx.Configuration)
+	if err != nil {
+		// 恢复失败：**保留**快照与基线（不在这里清），让 VerifyRolledBack 报「仍未回滚」，
+		// 由 adapter.AssessRollback 判 FAILED_ENV_DIRTY 并要求隔离；重复调用也能重试。
 		return adapter.NewFailedResult("回滚 runtimeconfig.json 失败: " + err.Error()), nil
+	}
+
+	a.mu.Lock()
+	a.snapshot = nil
+	a.snapshotValid = false
+	a.runtimeBase = nil
+	// 基线交接给核验：回滚成功 ≠ 核验通过，事实由 VerifyRolledBack 独立读回确认。
+	a.runtimeExpect = base
+	a.mu.Unlock()
+
+	data := map[string]interface{}{"configuration": ctx.Configuration}
+	if restored != "" {
+		// restored_ 前缀是 adapter.restoredFilesOf 的约定：回滚结果里的「被恢复的文件」
+		// 会作为 RollbackOutcome.RestoredFiles 上报给用户。
+		data["restored_runtime_config"] = []string{restored}
 	}
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
-		Data:   map[string]interface{}{"configuration": ctx.Configuration},
+		Data:   data,
 	}, nil
 }
 

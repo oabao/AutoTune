@@ -136,7 +136,18 @@ func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]i
 }
 
 // RollbackConfig 回滚配置到 ApplyBEConfig/ApplyConfiguration 前的值（按 FE/BE 作用域路由）。
+//
+// N41 起多了一件事：在清空 lastApplied **之前**，把「实验前是什么」交接给核验基准
+// （a.rollbackExpect + a.rollbackBEURL）。理由：
+//
+//	lastApplied 的语义是「还有待恢复的快照」，回滚完成后必须清空；
+//	而 VerifyRolledBack 需要「期望值」才能按事实比对。
+//	两者混用一个字段会二选一地丢掉一种能力 —— 要么无法判断「回滚没执行」，
+//	要么只能拿「刚写进去的值」当期望（那是自证）。
 func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) {
+	// BE 基地址在回滚这一刻固定下来，核验时沿用它（同一条路径推导）。
+	beURL := beBaseURL(ctx)
+
 	a.mu.Lock()
 	if len(a.lastApplied) == 0 {
 		a.mu.Unlock()
@@ -149,14 +160,24 @@ func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) 
 	a.lastApplied = nil
 	a.mu.Unlock()
 
+	// 交接核验基准：作用域在回滚时定好，核验不再重新查 paramScope（避免两个真相来源）。
+	expect := make(map[string]rollbackExpectation, len(rollback))
+	for key, old := range rollback {
+		expect[key] = rollbackExpectation{old: old, scope: a.paramScope(key)}
+	}
+	a.mu.Lock()
+	a.rollbackExpect = expect
+	a.rollbackBEURL = beURL
+	a.mu.Unlock()
+
 	// 按作用域分离 FE/BE，分别恢复。
 	feCfg := make(map[string]string)
 	beCfg := make(map[string]string)
-	for key, old := range rollback {
-		if a.paramScope(key) == "be" {
-			beCfg[key] = old
+	for key, e := range expect {
+		if e.scope == "be" {
+			beCfg[key] = e.old
 		} else {
-			feCfg[key] = old
+			feCfg[key] = e.old
 		}
 	}
 
@@ -216,7 +237,19 @@ func (a *Adapter) setBEConfig(ctx *adapter.Context, key, value string) error {
 
 // fetchBEConfigs 从 BE /varz 提取 Configurations 区块的 key=value。
 func (a *Adapter) fetchBEConfigs(ctx *adapter.Context) (map[string]string, error) {
-	raw, err := httpGet(beBaseURL(ctx) + "/varz")
+	return fetchBEConfigsFrom(beBaseURL(ctx))
+}
+
+// fetchBEConfigsFrom 按给定基地址读回 BE 配置。
+//
+// 抽出来的理由：核验（VerifyRolledBack）拿不到 *adapter.Context（接口签名是标准库
+// context），只能使用回滚时记录的基地址；而「怎么读 /varz」必须与读写路径完全同一份实现，
+// 否则核验对的是另一条链路。
+func fetchBEConfigsFrom(base string) (map[string]string, error) {
+	if strings.TrimSpace(base) == "" {
+		return nil, fmt.Errorf("BE 基地址为空，无法读取配置")
+	}
+	raw, err := httpGet(strings.TrimRight(base, "/") + "/varz")
 	if err != nil {
 		return nil, err
 	}
