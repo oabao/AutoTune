@@ -32,11 +32,34 @@ type Adapter struct {
 	// 回滚时必须清空 —— 否则核验无法区分「回滚没执行」与「回滚已执行」。
 	// 而核验需要的正是「实验前是什么」这个事实，所以由 RollbackConfig 交接过来。
 	rollbackExpect map[string]string
+
+	// snapshotAttempts / snapshotBackoff 控制「应用前读原值快照」的重试
+	// （默认 3 次 / 100ms 递增，见 defaultSnapshotAttempts）。
+	//
+	// 存在的理由：读配置失败常常只是瞬时抖动，一次失败就判「无法建立回滚目标」
+	// 会把本来能跑的实验判死在门口；但重试必须有限，抖动与真故障要收敛到同一结论。
+	snapshotAttempts int
+	snapshotBackoff  time.Duration
 }
+
+// defaultSnapshotAttempts / defaultSnapshotBackoff 是原值快照读的默认重试策略。
+//
+// 3 次、100ms 递增（最长额外等待 300ms）：足以跨过一次连接抖动，
+// 又不会让「Admin API 真的不可达」的场景在门口多等太久。
+const (
+	defaultSnapshotAttempts = 3
+	defaultSnapshotBackoff  = 100 * time.Millisecond
+)
 
 // New 创建 Pulsar Adapter。
 func New(adminURL, serviceURL string) *Adapter {
-	return &Adapter{manifest: defaultManifest(), adminURL: adminURL, serviceURL: serviceURL}
+	return &Adapter{
+		manifest:         defaultManifest(),
+		adminURL:         adminURL,
+		serviceURL:       serviceURL,
+		snapshotAttempts: defaultSnapshotAttempts,
+		snapshotBackoff:  defaultSnapshotBackoff,
+	}
 }
 
 // Describe 返回 Pulsar Adapter 的能力声明。
@@ -95,7 +118,7 @@ func (a *Adapter) Inspect(ctx *adapter.Context) (*adapter.Result, error) {
 // 可动态调整的参数（当前 10 项），用于参数搜索空间建模。
 func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, error) {
 	var cfg map[string]string
-	if err := a.getJSON("/admin/v2/brokers/configuration/values", &cfg); err != nil {
+	if err := a.getJSON(brokerConfigValuesPath, &cfg); err != nil {
 		return adapter.NewFailedResult("获取配置失败: " + err.Error()), nil
 	}
 	var params []adapter.ParameterSchema
