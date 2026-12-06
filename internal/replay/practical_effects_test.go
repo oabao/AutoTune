@@ -27,6 +27,14 @@ type thresholdAdapter struct {
 	thresholds map[string]float64
 }
 
+// ObserveDependencies 转发给被包裹的 Adapter（理由见 schemasAdapter 的同名方法）。
+func (a thresholdAdapter) ObserveDependencies() []adapter.LiveDependencyFact {
+	if o, ok := a.Adapter.(adapter.DependencyObserver); ok {
+		return o.ObserveDependencies()
+	}
+	return adapter.NoExternalDependencyFacts()
+}
+
 // Describe 在原始 Manifest 上叠加指标阈值声明（深拷 MetricSchemas，避免污染单例）。
 func (a thresholdAdapter) Describe() *adapter.Manifest {
 	base := a.Adapter.Describe()
@@ -55,6 +63,20 @@ func costThresholdAdapter(threshold float64) adapter.Adapter {
 		}},
 		thresholds: map[string]float64{},
 	}
+}
+
+// ObserveDependencies 转发给被包裹的 Adapter（P1-3 T06 需要）。
+//
+// ★ 本文件的两个包装都用「内嵌 adapter.Adapter 接口」收窄方法集，而
+// `DependencyObserver` 是**可选接口** —— 内嵌接口会把它静默吃掉，
+// 于是回放的门禁判 UNOBSERVED ⇒ 候选全被剥夺 ⇒ 本次回放变成 Skipped，
+// 而失败信息完全不指向真因（看起来像「阈值对账坏了」）。
+// 这是本仓库同一形态的第六处，规则见 N32 §8：内嵌接口前先清点可选接口。
+func (a schemasAdapter) ObserveDependencies() []adapter.LiveDependencyFact {
+	if o, ok := a.Adapter.(adapter.DependencyObserver); ok {
+		return o.ObserveDependencies()
+	}
+	return adapter.NoExternalDependencyFacts()
 }
 
 // schemasAdapter 在 Describe() 上追加指标声明（fakeAdapter 本身不带 MetricSchemas）。
