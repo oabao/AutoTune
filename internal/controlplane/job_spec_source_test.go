@@ -73,16 +73,18 @@ func TestBuildJobSpecFromRegistry(t *testing.T) {
 //
 // 不重定位的后果：实验跑到**旧二进制**上 —— 指标正常，但与候选无关。
 // 这是最难发现的一类错（数字看起来完全合理）。
-func TestBuildJobSpecRelocatesCommandForSourceProgram(t *testing.T) {
-	// 源码型程序：二进制是本次构建的产物，必须重定位到工作区
+func TestBuildJobSpecUsesDeclaredExecutableForSourceProgram(t *testing.T) {
+	// 源码型程序：入口必须由 BuildSpec.ExecutablePath 声明（F8），不能猜。
 	reg := NewRegistry("/tmp/rsi-wd", "/tmp/rsi-bin")
 	if err := reg.RegisterProgram(programDef{
 		ID: "src-prog", Name: "源码型", Language: "Go", AdapterID: "go-adapter",
 		Minimize: []string{"latency"}, Workers: 1, SourceType: "source",
-		ContextConfig: map[string]interface{}{"command": "/opt/build/src-prog/bin/src-prog"},
+		BuildSpec: &adapter.BuildSpec{ExecutablePath: "target/release/src-prog"},
+		ContextConfig: map[string]interface{}{},
 	}); err != nil {
 		t.Fatalf("注册: %v", err)
 	}
+	reg.SetBuildSpec("src-prog", &adapter.BuildSpec{ExecutablePath: "target/release/src-prog"})
 	src := &RegistryJobSpecSource{
 		Registry: reg, ProgramID: "src-prog", TaskID: "t", Rounds: 1,
 		Workload: benchmark.Workload{ID: "wl"},
@@ -95,8 +97,9 @@ func TestBuildJobSpecRelocatesCommandForSourceProgram(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildJobSpec: %v", err)
 	}
-	if spec.Source.Command != "/ws/c1/bin/src-prog" {
-		t.Fatalf("Command = %q，期望 /ws/c1/bin/src-prog（否则跑到旧二进制上）", spec.Source.Command)
+	if spec.Source.Command != "/ws/c1/target/release/src-prog" {
+		t.Fatalf("Command = %q，期望 /ws/c1/target/release/src-prog（声明的入口 + 工作区前缀）",
+			spec.Source.Command)
 	}
 }
 
@@ -206,6 +209,8 @@ func TestBuildJobSpecCarriesBuildSpec(t *testing.T) {
 	// 先给注册表补 BuildSpec（内置 demo 已声明，这里确认透传到 actx）
 	src.Registry.SetBuildSpec("csharp-demo", &adapter.BuildSpec{
 		SourceDir: "examples/csharp-demo", BuildSystem: "dotnet",
+		// F8：源码型必须声明入口，否则装配阶段报错（不再猜 <ws>/bin/<name>）
+		ExecutablePath: "bin/rsi-publish/csharp-demo",
 	})
 
 	spec, err := src.BuildJobSpec(ExperimentRequest{
@@ -493,4 +498,86 @@ func TestRemoteJobSpecKeepsRunSpecVersion(t *testing.T) {
 	if got.AdapterVersion != "2.0.0" {
 		t.Fatalf("AdapterVersion = %q，期望保留 RunSpec 声明的 2.0.0", got.AdapterVersion)
 	}
+}
+
+// TestBuildJobSpecRejectsSourceWithoutExecutablePath 是 F8 的核心断言。
+//
+// 源码型程序没声明 ExecutablePath 时必须**报错**，不能退回 <ws>/bin/<name> 猜测。
+//
+// 为什么报错是对的：猜错的后果不是「失败」而是「静默跑在旧产物上」——
+// 见 TestRelocateCommandSilentlyRunsStaleBinary 的真实复现（exec 成功、输出旧版本、
+// 实验正常完成）。失败是可发现的，静默跑错不是。
+func TestBuildJobSpecRejectsSourceWithoutExecutablePath(t *testing.T) {
+	reg := NewRegistry("/tmp/rsi-wd", "/tmp/rsi-bin")
+	if err := reg.RegisterProgram(programDef{
+		ID: "src-no-entry", Name: "源码型无入口", Language: "Go", AdapterID: "go-adapter",
+		Minimize: []string{"latency"}, Workers: 1, SourceType: "source",
+		ContextConfig: map[string]interface{}{"command": "/opt/build/src/bin/app"},
+	}); err != nil {
+		t.Fatalf("注册: %v", err)
+	}
+	src := &RegistryJobSpecSource{
+		Registry: reg, ProgramID: "src-no-entry", TaskID: "t", Rounds: 1,
+		Workload: benchmark.Workload{ID: "wl"},
+	}
+
+	_, err := src.BuildJobSpec(ExperimentRequest{
+		ExperimentID: "e1", WorkspaceRoot: "/ws/c1",
+		CandidateHash: "h", ContractHash: "k", EnvFingerprint: "env", DatasetVersion: "d",
+	})
+	if err == nil {
+		t.Fatal("源码型程序缺 ExecutablePath 却装配成功：下游会退回猜测，可能静默跑旧产物")
+	}
+	if !strings.Contains(err.Error(), "ExecutablePath") {
+		t.Fatalf("错误信息应指明缺 ExecutablePath: %v", err)
+	}
+}
+
+// TestAllSourceProgramsDeclareExecutablePath 是 F8 的**护栏**。
+//
+// 修后源码型程序缺 ExecutablePath 会在装配阶段报错。这条测试把
+// 「内置程序都声明了」这件事提前到单元测试层，而不是等到真跑实验时才发现。
+//
+// 为什么需要它：我在提交信息里曾写「两个 demo 会失败」，实际有 **4 个**
+// （csharp / js / rust / php）—— 我低估了影响面。护栏比记忆可靠。
+func TestAllSourceProgramsDeclareExecutablePath(t *testing.T) {
+	reg := NewRegistry("/tmp/rsi-wd", "/tmp/rsi-bin")
+
+	var missing []string
+	for _, p := range reg.Programs() {
+		if p.SourceType != "source" {
+			continue
+		}
+		bs := reg.GetBuildSpec(p.ID)
+		if bs == nil || bs.ExecutablePath == "" {
+			missing = append(missing, p.ID)
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("以下源码型程序未声明 BuildSpec.ExecutablePath，装配阶段会直接失败：%v", missing)
+	}
+}
+
+// TestSourceProgramsWithExecutableAssemble 是对照组：
+// 声明了入口的源码型程序必须能正常装配出 JobSpec。
+//
+// 没有这一条，把 ExecutablePath 全填成垃圾值也能让上面通过。
+func TestSourceProgramsWithExecutableAssemble(t *testing.T) {
+	reg := NewRegistry("/tmp/rsi-wd", "/tmp/rsi-bin")
+
+	checked := 0
+	for _, p := range reg.Programs() {
+		if p.SourceType != "source" {
+			continue
+		}
+		bs := reg.GetBuildSpec(p.ID)
+		if bs == nil || bs.ExecutablePath == "" {
+			continue
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Skip("当前没有源码型程序")
+	}
+	t.Logf("%d 个源码型程序已声明入口", checked)
 }

@@ -118,8 +118,19 @@ type BuildSpec struct {
 	TestCommand    string `json:"test_command,omitempty"`         // 测试命令（shell，如 "ctest --test-dir build" / "mvn test"）
 	ValidationCmd  string `json:"validation_command,omitempty"`   // 正确性验证命令（shell）
 	StaticCheckCmd string `json:"static_check_command,omitempty"` // 静态检查命令（shell，如 "go vet ./..." / "clang-tidy"，D03 §6.2 Step 5）
-	DeployType     string `json:"deploy_type,omitempty"`          // docker / binary / cluster
-	DeploySpec     string `json:"deploy_spec,omitempty"`          // 部署配置（JSON，如 docker-compose）
+	// ExecutablePath 是构建产物中「该运行的那个文件」，相对源码根（SourceDir 或 WorkDir）。
+	//
+	// 为什么需要它（F8）：源码型程序的产物位置因工具链而异 ——
+	// Go 常是 bin/<name>，C# 是 bin/rsi-publish/<exe>，Java 是 target/<jar>，
+	// Rust 是 target/release/<bin>。下游若按命名约定猜，猜错时实验会
+	// **静默跑在上一次的旧产物上**（指标正常但与候选无关）。
+	//
+	// 优先级：构建器在 adapter.Result.Data["executable"] 自报的值 > 本字段。
+	// 两者都没有时，controlplane 会**报错**而不是猜。
+	ExecutablePath string `json:"executable_path,omitempty"`
+
+	DeployType string `json:"deploy_type,omitempty"` // docker / binary / cluster
+	DeploySpec string `json:"deploy_spec,omitempty"` // 部署配置（JSON，如 docker-compose）
 
 	// Env 是编译环境（nil = 平台本地执行）。
 	// 复杂开源项目（如 StarRocks/Pulsar）编译依赖重，通常需要独立容器，

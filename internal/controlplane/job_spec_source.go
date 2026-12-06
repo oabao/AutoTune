@@ -98,22 +98,40 @@ func (s *RegistryJobSpecSource) BuildJobSpec(req ExperimentRequest) (worker.JobS
 	// 不覆盖会让实验读错目录 —— 读到的是「上一次实验的源码」。
 	actx.WorkDir = req.WorkspaceRoot
 
-	// 可执行入口的处理**分两种情况**，不能一律重定位：
+	// 可执行入口：**只能来自声明，不能猜**（F8）。
 	//
-	//	SourceType = "binary"  程序是预装好的二进制（command 来自 $demoBin），
-	//	  路径与工作区无关 —— 原样保留。重定位会让它指向一个不存在的文件。
+	// 修前的做法是按 <ws>/bin/<name> 重定位 —— 复现证明这条规则只对 Go 布局成立：
 	//
-	//	SourceType = "source"  程序从源码构建，产物落在本次工作区
-	//	  （<ws>/bin/<name>），必须重定位 —— 否则跑到上一次实验
-	//	  或安装目录里的旧二进制上，指标正常但与候选无关。
+	//	Go      bin/<name>                  ✅
+	//	C#      bin/rsi-publish/<exe>        ❌
+	//	Java    target/<jar>                 ❌
+	//	Rust    target/release/<bin>         ❌
 	//
-	// 这是被我自己的测试逼出来的区分：初版一律重定位，
-	// go-demo 的 command 变成了 /ws/c1/bin/<demoBin文件名>，
-	// 那个路径根本不存在。
+	// 而猜错的后果不是「失败」，是**静默跑在旧产物上**
+	// （见 TestRelocateCommandSilentlyRunsStaleBinary）。
+	//
+	// 所以这里分两类：
+	//
+	//	SourceType = "binary"  预装二进制（command 来自 $demoBin），与工作区无关，原样保留
+	//	SourceType = "source"  必须由 ExecutablePath 明确给出；缺则报错
+	//
+	// 注意：真正的入口确定发生在**构建阶段之后**（构建器可能上报更准确的
+	// 位置）。这里做的是「装配 JobSpec 时的前置校验」—— 缺声明就直接失败，
+	// 不把一个靠猜的路径交给下游。
 	if info.SourceType == "source" {
-		if cmd, ok := actx.Configuration["command"].(string); ok && cmd != "" {
-			actx.Configuration["command"] = relocateCommand(cmd, req.WorkspaceRoot)
+		declared := ""
+		if bs := s.Registry.GetBuildSpec(s.ProgramID); bs != nil {
+			declared = bs.ExecutablePath
 		}
+		if declared == "" {
+			return worker.JobSpec{}, fmt.Errorf(
+				"程序 %s 是源码型（SourceType=source），但未声明 BuildSpec.ExecutablePath："+
+					"无法确定该运行哪个产物。拒绝按 <workspace>/bin/<name> 猜测 —— "+
+					"猜错会让实验静默跑在上一次的旧产物上（指标正常但与候选无关）",
+				s.ProgramID)
+		}
+		abs := ExecutableAbs(req.WorkspaceRoot, ExecutableRef{RelPath: declared})
+		actx.Configuration["command"] = abs
 	}
 
 	rs := benchmark.RunSpec{
