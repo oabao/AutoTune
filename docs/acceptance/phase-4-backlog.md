@@ -160,7 +160,7 @@
 | N27 | **`internal/agent/agent.go` 有第三份 JobSpec 构造逻辑** | PR #118 发现 | ④-9 | ✅ PR #122；解析下沉 `internal/worker/adapter_identity.go`，三处共用 |
 | N28 | **controlplane 测试库跨进程竞争** —— 两个 `go test` 进程同时打 `rsi_test_cp`，随机失败（既有缺陷）| PR #118 发现 | ④-9 | ✅ PR #118；`testmain_test.go` 用 PostgreSQL 咨询锁做跨进程互斥 |
 | N29 | **`evolution_events_test.go:313` / `evolution_recovery_test.go:410` 各自 `Open(TestDSNDomain)` 只开不关**（2 个池，连另一个库 `rsi_test_domain`）| PR #118 发现 | 低优先 | ⏳ 影响小；若 `TestEvolutionEvent_PersistedWithSeq` 再 flake，首查此项 + 跨包并行（咨询锁只保护 `rsi_test_cp`） |
-| N30 | **`CanonicalLanguage` 对未知语言返回小写原值而非空串** —— manifest 里写了 Worker 未 advertise 的语言时，该语言成硬性能力要求 ⇒ `CanDispatch` 恒 false ⇒ **永远静默回退进程内**（既有行为，PR #122 发现）| PR #122 发现 | 待定 | ⏳ 修它是行为变更，需单独评估 |
+| N30 | **`CanonicalLanguage` 对未知语言返回小写原值** + **worker 能力标签混入别名/工具名** | PR #122 发现 | ④-9 | ✅ PR #123；`worker.CapabilitiesFromRegistry` 只取 `manifest.Language`（13 标签 → 8） |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
 `validate_input`(1) / `preflight`(3) / `prepare_inputs`(4) / `generate_conclusion`(17) /

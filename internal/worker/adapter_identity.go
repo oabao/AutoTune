@@ -169,3 +169,47 @@ func NewJobSpecWithAdapter(
 func DefaultRunRequirements() Requirements {
 	return Requirements{CPU: 1, MemoryMB: 512}
 }
+
+// CapabilitiesFromRegistry 从适配器注册表推导 worker 的语言能力标签。
+//
+// # 为什么用 manifest.Language 而不是 SupportedLanguages（N30）
+//
+// `SupportedLanguages` 是**给人输入用的别名列表**，里面混着同义变体与工具名：
+//
+//	jsadapter:   ["javascript", "typescript", "js", "ts"]
+//	rustadapter: ["rust", "rs", "cargo"]
+//
+// 用它推导会得到 13 个标签，其中 5 个（js/ts/rs/cargo/typescript）
+// 不对应任何适配器的 `manifest.Language`。而这些别名**对语言解析毫无作用** ——
+// `Registry.ResolveLanguage` 匹配的是 `manifest.Language`（adapter/registry.go:262）。
+//
+// 把它们当能力标签的后果：
+//
+//   - 「这台 worker 支持 cargo」是伪命题（cargo 是包管理器不是语言），
+//     未来按能力做路由或界面展示会被误导；
+//   - 运维用 --capabilities 手工指定时必须知道该写哪个别名，
+//     而它无法从「我装了 rust 适配器」推出来。
+//
+// # 为什么放在 worker 而不是 main
+//
+// 放 main 里（原 cmd/rsi-worker/main.go 的 defaultCapabilities）无法被测试直接调用，
+// 于是测试只能**复刻一份推导逻辑**去断言 —— 那样生产改了而测试没改时，
+// 测试仍会绿（断言的是副本，不是生产）。下沉后可被直接断言。
+func CapabilitiesFromRegistry(areg *adapter.Registry) []string {
+	if areg == nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	out := make([]string, 0)
+	for _, m := range areg.List() {
+		if m == nil || m.Type != adapter.AdapterTypeLanguage {
+			continue
+		}
+		c := adapter.CanonicalLanguage(m.Language)
+		if c != "" && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/adapter/bootstrap"
 	"rsi-platform/internal/benchmark"
 )
 
@@ -256,5 +257,96 @@ func TestDefaultRunRequirementsHasNoCapabilities(t *testing.T) {
 		t.Fatalf("默认资源需求带了初始能力 %v：追加与替换语义从此不再等价，"+
 			"必须回去检查 controlplane.BuildJobSpecForRun 与 agent.candidateJobSpec 是否分叉",
 			req.Capabilities)
+	}
+}
+
+// TestCapabilitiesFromRegistryUsesManifestLanguage 锁定 N30 的修复。
+//
+// 断言两件事：
+//  1. 每个标签都对应某个适配器的 manifest.Language（不是 SupportedLanguages 别名）
+//  2. 标签数与语言适配器数一致（不重复、不多出别名）
+func TestCapabilitiesFromRegistryUsesManifestLanguage(t *testing.T) {
+	areg := bootstrap.Builtins()
+
+	got := CapabilitiesFromRegistry(areg)
+
+	// ① 权威集合
+	authoritative := map[string]bool{}
+	langAdapters := 0
+	for _, m := range areg.List() {
+		if m == nil || m.Type != adapter.AdapterTypeLanguage {
+			continue
+		}
+		langAdapters++
+		if c := adapter.CanonicalLanguage(m.Language); c != "" {
+			authoritative[c] = true
+		}
+	}
+
+	for _, c := range got {
+		if !authoritative[c] {
+			t.Fatalf("能力标签 %q 不是任何适配器的 manifest.Language（是别名或工具名）", c)
+		}
+	}
+
+	// ② 数量：每个语言适配器恰好贡献一个标签（manifest.Language 唯一）
+	if len(got) != langAdapters {
+		t.Fatalf("标签数 = %d，语言适配器数 = %d（多出的是别名）\ngot=%v",
+			len(got), langAdapters, got)
+	}
+
+	// 对照组：确认 SupportedLanguages 里**确实存在**别名，否则这条测试没意义
+	hasAlias := false
+	for _, m := range areg.List() {
+		if m == nil || m.Type != adapter.AdapterTypeLanguage {
+			continue
+		}
+		for _, l := range m.SupportedLanguages {
+			if c := adapter.CanonicalLanguage(l); c != "" && !authoritative[c] {
+				hasAlias = true
+			}
+		}
+	}
+	if !hasAlias {
+		t.Skip("当前适配器声明里没有别名，这条测试暂时不构成约束")
+	}
+}
+
+// TestCapabilitiesFromRegistrySkipsNonLanguageAdapters 覆盖 X2 缺口。
+//
+// 内置 8 个适配器**当前都是 language 类型**，所以「过滤 AdapterTypeLanguage」
+// 这道检查在真实数据上无法被验证 —— 变异 X2（去掉过滤）首轮未检出。
+//
+// 这条测试用**构造的注册表**（一个 domain 适配器 + 一个 language 适配器）
+// 来覆盖它：domain 适配器的 Language 字段不该变成 worker 的语言能力，
+// 否则「这台 worker 支持 StarRocks 的领域能力」会被误当成「支持某种语言」。
+func TestCapabilitiesFromRegistrySkipsNonLanguageAdapters(t *testing.T) {
+	areg := adapter.NewRegistry()
+
+	// 一个 language 适配器（真实存在的能力源）
+	if err := areg.Register(&fakeAdapter{manifest: &adapter.Manifest{
+		AdapterID: "go-adapter", Version: "1.0", SDKVersion: "1.0",
+		Type: adapter.AdapterTypeLanguage, Language: "go",
+		Capabilities:       []string{adapter.CapBenchmark},
+		SupportedLanguages: []string{"golang", "go"},
+	}}); err != nil {
+		t.Fatalf("注册 language 适配器: %v", err)
+	}
+	// 一个 domain 适配器，Language 字段填了一个「不属于任何语言」的值
+	if err := areg.Register(&fakeAdapter{manifest: &adapter.Manifest{
+		AdapterID: "starrocks-adapter", Version: "1.0", SDKVersion: "1.0",
+		Type: adapter.AdapterTypeDomain, Language: "starrocks",
+		Capabilities:       []string{adapter.CapBenchmark},
+		SupportedLanguages: []string{"starrocks"},
+	}}); err != nil {
+		t.Fatalf("注册 domain 适配器: %v", err)
+	}
+
+	got := CapabilitiesFromRegistry(areg)
+
+	if len(got) != 1 || got[0] != "go" {
+		t.Fatalf("能力标签 = %v，期望只有 [go]。\n"+
+			"domain 适配器的 Language 不是 worker 语言能力 —— "+
+			"把它算进去会让「支持 StarRocks 领域能力」被误当成「支持 starrocks 语言」", got)
 	}
 }
