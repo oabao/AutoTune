@@ -64,7 +64,7 @@ func (a *Adapter) VerifyRolledBack(_ context.Context) error {
 	}
 
 	var current map[string]string
-	if err := a.getJSON("/admin/v2/brokers/configuration/values", &current); err != nil {
+	if err := a.getJSON(brokerConfigValuesPath, &current); err != nil {
 		// 读不回 = 无法核验。绝不能因为读不到就判通过。
 		return fmt.Errorf("无法读回 Broker 配置核对回滚结果: %v", err)
 	}

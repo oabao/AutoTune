@@ -96,32 +96,44 @@ func (a *Adapter) CollectQueryProfile(ctx *adapter.Context) (*adapter.Result, er
 }
 
 // ApplyBEConfig 变更 BE 配置（安全：记录旧值，供 RollbackConfig 回滚）。
+//
+// # N42：没有可信的回滚目标就不开始实验
+//
+// 读失败在历史实现里已经会报错，但「读成功、却读不到这个键」同样会把原值记成空串
+// （`old := current[key]` 没有 comma-ok），回滚时等于把参数设成空串。现在两种
+// 「拿不到可信原值」都在下发前拦住，且都不改动集群。
 func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]interface{}) (*adapter.Result, error) {
 	if len(configuration) == 0 {
 		return adapter.NewFailedResult("无配置变更"), nil
 	}
-	current, err := a.fetchBEConfigs(ctx)
-	if err != nil {
-		return adapter.NewFailedResult("读取当前配置失败: " + err.Error()), nil
-	}
-	a.mu.Lock()
-	if a.lastApplied == nil {
-		a.lastApplied = make(map[string]string)
-	}
-	applied := make(map[string]string, len(configuration))
-	for key := range configuration {
-		old := current[key]
-		// 只在第一次记录旧值，保留「初始状态」，多次变更后仍能回滚到起点。
-		if _, exists := a.lastApplied[key]; !exists {
-			a.lastApplied[key] = old
+	keys := adapter.SortedConfigKeys(configuration)
+	need, known := a.keysNeedingSnapshot(keys)
+
+	current := known
+	if len(need) > 0 {
+		snapshot, err := adapter.ReadConfigSnapshot(a.snapshotAttempts, a.snapshotBackoff,
+			func() (map[string]string, error) { return a.fetchBEConfigs(ctx) })
+		if err != nil {
+			return adapter.NewFailedResult(
+				adapter.ConfigSnapshotUnavailableReason(beConfigSource, a.snapshotAttempts, err)), nil
 		}
-		applied[key] = old
+		if missing := adapter.MissingSnapshotKeys(need, snapshot); len(missing) > 0 {
+			return adapter.NewFailedResult(adapter.ConfigSnapshotMissingReason(beConfigSource, missing)), nil
+		}
+		a.recordSnapshot(need, snapshot)
+		for _, key := range need {
+			current[key] = snapshot[key]
+		}
 	}
-	a.mu.Unlock()
+
+	applied := make(map[string]string, len(keys))
+	for _, key := range keys {
+		applied[key] = current[key]
+	}
 
 	var failed []string
-	for key, val := range configuration {
-		if err := a.setBEConfig(ctx, key, fmt.Sprintf("%v", val)); err != nil {
+	for _, key := range keys {
+		if err := a.setBEConfig(ctx, key, fmt.Sprintf("%v", configuration[key])); err != nil {
 			failed = append(failed, fmt.Sprintf("%s: %v", key, err))
 			// 变更失败：该参数未变，从回滚快照移除，避免恢复时误改。
 			a.mu.Lock()
@@ -188,17 +200,15 @@ func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) 
 			failed = append(failed, fmt.Sprintf("BE %s: %v", key, err))
 		}
 	}
-	// FE 参数：admin set frontend config 恢复。
+	// FE 参数：`admin set frontend config` 恢复。
+	//
+	// 走与「读原值」同一条通道（feConsole）而不是另开一个 connect+Exec：
+	// 回滚目标与回滚通道必须是同一条路径，否则核验对的不是实际用过的那条链路。
 	if len(feCfg) > 0 {
-		db, err := a.connect()
-		if err != nil {
-			failed = append(failed, "连接失败: "+err.Error())
-		} else {
-			for key, old := range feCfg {
-				sql := fmt.Sprintf("admin set frontend config (\"%s\" = \"%v\")", key, old)
-				if _, err := db.Exec(sql); err != nil {
-					failed = append(failed, fmt.Sprintf("FE %s: %v", key, err))
-				}
+		console := a.feConsoleOrDefault()
+		for _, key := range sortedStringKeys(feCfg) {
+			if err := console.Set(key, feCfg[key]); err != nil {
+				failed = append(failed, fmt.Sprintf("FE %s: %v", key, err))
 			}
 		}
 	}
@@ -264,7 +274,17 @@ var (
 	// htmlTagRe 匹配 HTML 标签，用于把 /varz HTML 还原为纯文本。
 	htmlTagRe = regexp.MustCompile(`<[^>]*>`)
 	// kvLineRe 匹配 Configurations 区块中的 key=value 行。
-	kvLineRe = regexp.MustCompile(`^([a-z_][a-z0-9_]*)=(\S+)$`)
+	//
+	// ★ 值部分必须是 `(\S*)` 而不是 `(\S+)`：真实 BE 的 /varz 里有大量**空值**参数
+	// （实测本机集群有 15 个：default_query_options= / jaeger_endpoint= /
+	// object_storage_access_key_id= 等）。用 `\S+` 会把它们整行丢掉，
+	// 后果是这些参数**永远读不到原值**：
+	//
+	//	N42 之前  快照记空串，回滚"空串→空串"恰好无害（纯属运气）
+	//	N42 之后  候选想调它们 ⇒ apply 直接失败「快照缺少该参数」⇒ 再也调不动
+	//
+	// 「原值是空串」与「没有原值」是两件事（同 MissingSnapshotKeys 用 comma-ok 的理由）。
+	kvLineRe = regexp.MustCompile(`^([a-z_][a-z0-9_]*)=(\S*)$`)
 	// promMetricRe 匹配 Prometheus 文本指标：name{labels} value。
 	promMetricRe = regexp.MustCompile(`(?m)^([a-z_][a-z0-9_]*)(\{[^}]*\})?\s+([0-9.eE+-]+)$`)
 )

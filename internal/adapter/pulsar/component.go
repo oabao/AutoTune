@@ -19,7 +19,7 @@ import (
 // GetBrokerConfig 读取可动态变更的 Broker 运行时配置（`/configuration/values`）。
 func (a *Adapter) GetBrokerConfig(ctx *adapter.Context) (*adapter.Result, error) {
 	var cfg map[string]string
-	if err := a.getJSON("/admin/v2/brokers/configuration/values", &cfg); err != nil {
+	if err := a.getJSON(brokerConfigValuesPath, &cfg); err != nil {
 		return adapter.NewFailedResult("获取配置失败: " + err.Error()), nil
 	}
 	data := make(map[string]interface{}, len(cfg))
@@ -282,31 +282,44 @@ func (a *Adapter) mergeBrokerMetrics(ctx *adapter.Context, dst map[string]adapte
 	dst["consume_rate_total"] = adapter.MetricValue{Value: s.consumeRate, Unit: "msg_per_sec"}
 }
 
+// brokerConfigValuesPath 是 Broker 动态配置的读数路径。
+//
+// 它是**唯一**的原值来源：应用前记的回滚目标、回滚后核验的比对值都从这里读。
+// 不换用 /configuration/runtime 之类的其它读数来兜底 —— 回滚目标与核验读回
+// 必须是同一条通道的同一个读数，否则核验就是对着另一个目标核对（自证）。
+const brokerConfigValuesPath = "/admin/v2/brokers/configuration/values"
+
+// brokerConfigSource 是失败文案里对这份读数的称呼（两个适配器共用同一套措辞）。
+const brokerConfigSource = "Broker 的 " + brokerConfigValuesPath
+
 // ApplyBrokerConfig 变更 Broker 运行时配置（记录旧值，供 RollbackConfig 回滚）。
+//
+// # N42：没有可信的回滚目标就不开始实验
+//
+// 历史实现在这里 `_ = a.getJSON(brokerConfigValuesPath, &current)`：读失败被丢弃，
+// current 为 nil，于是回滚快照把「实验前原值」记成空串。回滚时 POST
+// `/configuration/{key}/`（空值）—— 那不是恢复，是把参数改成空串。
+// 现在：**读不到原值 ⇒ 一个键都不改**，且如实报失败（集群未改动）。
 func (a *Adapter) ApplyBrokerConfig(ctx *adapter.Context, configuration map[string]interface{}) (*adapter.Result, error) {
 	if len(configuration) == 0 {
 		return adapter.NewFailedResult("无配置变更"), nil
 	}
-	// 读当前配置，记录旧值（第一次，保留初始状态）。
-	var current map[string]string
-	_ = a.getJSON("/admin/v2/brokers/configuration/values", &current)
-	a.mu.Lock()
-	if a.lastApplied == nil {
-		a.lastApplied = make(map[string]string)
+	// 第一步：为本次要改的每个键取得可信的「实验前原值」，拿不到就不改。
+	originals, failedRes := a.prepareBrokerSnapshot(configuration)
+	if failedRes != nil {
+		return failedRes, nil
 	}
-	applied := make(map[string]string, len(configuration))
-	for key := range configuration {
-		old := current[key]
-		if _, exists := a.lastApplied[key]; !exists {
-			a.lastApplied[key] = old
-		}
-		applied[key] = old
-	}
-	a.mu.Unlock()
 
+	keys := adapter.SortedConfigKeys(configuration)
+	applied := make(map[string]string, len(keys))
+	for _, key := range keys {
+		applied[key] = originals[key]
+	}
+
+	// 第二步：逐项下发。键的遍历顺序固定，失败文案才能被日志比对。
 	var failed []string
-	for key, val := range configuration {
-		path := fmt.Sprintf("/admin/v2/brokers/configuration/%s/%v", key, val)
+	for _, key := range keys {
+		path := fmt.Sprintf("/admin/v2/brokers/configuration/%s/%v", key, configuration[key])
 		if err := a.post(path); err != nil {
 			failed = append(failed, fmt.Sprintf("%s: %v", key, err))
 			// 变更失败：该参数未变，从回滚快照移除，避免恢复时误改。
@@ -319,6 +332,73 @@ func (a *Adapter) ApplyBrokerConfig(ctx *adapter.Context, configuration map[stri
 		return adapter.NewFailedResult("部分配置变更失败: " + strings.Join(failed, "; ")), nil
 	}
 	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"applied": applied}}, nil
+}
+
+// prepareBrokerSnapshot 为本次要改的每个键取得「实验前原值」并写进回滚快照。
+//
+// 返回非 nil 的 Result 表示「不具备开始实验的条件」：此时**没有下发任何变更**，
+// 也没有写进快照 —— 不留半截状态。
+//
+// 粒度精确到键：只为「快照里还没有原值」的键去读 Broker。已经记过的键直接复用
+// 快照里的值 —— 那才是「本次任务开始前」的值；此刻重新读，读到的可能是上一个
+// 候选写进去的值（拿它当回滚目标是错的）。这条粒度也顺带解决了「后续候选被门口
+// 拦下」的问题：原值已知时不再需要读，也就不会因为读失败而中断整轮候选。
+func (a *Adapter) prepareBrokerSnapshot(configuration map[string]interface{}) (map[string]string, *adapter.Result) {
+	keys := adapter.SortedConfigKeys(configuration)
+	originals := make(map[string]string, len(keys))
+
+	a.mu.Lock()
+	need := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if old, ok := a.lastApplied[key]; ok {
+			originals[key] = old
+			continue
+		}
+		need = append(need, key)
+	}
+	a.mu.Unlock()
+
+	if len(need) == 0 {
+		// 全部键的原值都已知 ⇒ 连读都不用读，少一条可以失败的路径。
+		return originals, nil
+	}
+
+	snapshot, err := adapter.ReadConfigSnapshot(a.snapshotAttempts, a.snapshotBackoff, a.readBrokerConfigValues)
+	if err != nil {
+		return nil, adapter.NewFailedResult(
+			adapter.ConfigSnapshotUnavailableReason(brokerConfigSource, a.snapshotAttempts, err))
+	}
+	if missing := adapter.MissingSnapshotKeys(need, snapshot); len(missing) > 0 {
+		return nil, adapter.NewFailedResult(adapter.ConfigSnapshotMissingReason(brokerConfigSource, missing))
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastApplied == nil {
+		a.lastApplied = make(map[string]string)
+	}
+	for _, key := range need {
+		originals[key] = snapshot[key]
+		// 双检：读快照发生在锁外，期间可能已有另一次 apply 记过这个键。
+		if _, exists := a.lastApplied[key]; !exists {
+			a.lastApplied[key] = snapshot[key]
+		}
+	}
+	return originals, nil
+}
+
+// readBrokerConfigValues 读一次 Broker 动态配置读数（原值快照的唯一来源）。
+func (a *Adapter) readBrokerConfigValues() (map[string]string, error) {
+	var cfg map[string]string
+	if err := a.getJSON(brokerConfigValuesPath, &cfg); err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		// JSON null 不是「可信的原值表」：按读失败处理，而不是让它退化成
+		// 「所有键都缺原值」（那是另一种原因的文案，会指错方向）。
+		return nil, fmt.Errorf("%s 读回 null", brokerConfigValuesPath)
+	}
+	return cfg, nil
 }
 
 // RollbackConfig 回滚 Broker 运行时配置到 ApplyBrokerConfig/ApplyConfiguration 前。

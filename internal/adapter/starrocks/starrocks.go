@@ -45,11 +45,39 @@ type Adapter struct {
 	// 存在的理由：核验接口只给标准库 context，而 FE 读回需要 MySQL。
 	// 单测没有 FE 集群，用它替换「读回」这一个动作，比对逻辑本身仍是被测对象。
 	verifyFEValues func() (map[string]string, error)
+
+	// feAPI 是 FE 参数读写通道的注入缝（nil = 生产实现 mysqlFEConsole，见 fe_console.go）。
+	//
+	// 存在的理由：N42 的判据「拿不到可信原值就不改」发生在**写之前**，
+	// 若读原值这一步不可替换，这条语义就只能靠读代码相信。
+	feAPI feConsole
+
+	// snapshotAttempts / snapshotBackoff 控制「应用前读原值快照」的重试
+	// （默认 3 次 / 100ms 递增，见 defaultSnapshotAttempts）。
+	//
+	// 存在的理由：读配置失败常常只是瞬时抖动，一次失败就判「无法建立回滚目标」
+	// 会把本来能跑的实验判死在门口；但重试必须有限，抖动与真故障要收敛到同一结论。
+	snapshotAttempts int
+	snapshotBackoff  time.Duration
 }
+
+// defaultSnapshotAttempts / defaultSnapshotBackoff 是原值快照读的默认重试策略。
+//
+// 3 次、100ms 递增（最长额外等待 300ms）：足以跨过一次连接抖动，
+// 又不会让「集群真的不可达」的场景在门口多等太久（那种情况后面每一步都会超时）。
+const (
+	defaultSnapshotAttempts = 3
+	defaultSnapshotBackoff  = 100 * time.Millisecond
+)
 
 // New 创建 StarRocks Adapter。dsn 形如 "root@tcp(127.0.0.1:9030)/"。
 func New(dsn string) *Adapter {
-	return &Adapter{manifest: defaultManifest(), dsn: dsn}
+	return &Adapter{
+		manifest:         defaultManifest(),
+		dsn:              dsn,
+		snapshotAttempts: defaultSnapshotAttempts,
+		snapshotBackoff:  defaultSnapshotBackoff,
+	}
 }
 
 // Describe 返回 StarRocks Adapter 的能力声明。
@@ -208,35 +236,86 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	}
 	// FE 参数：走 admin set frontend config（记录旧值快照供任务结束后回滚）。
 	if len(feCfg) > 0 {
-		db, err := a.connect()
-		if err != nil {
-			return adapter.NewFailedResult("连接失败: " + err.Error()), nil
+		// N42：先拿到可信的「实验前原值」，拿不到就一个键都不改（见 prepareFESnapshot）。
+		if failedRes := a.prepareFESnapshot(feCfg); failedRes != nil {
+			return failedRes, nil
 		}
-		// 读 FE 当前配置，记录旧值（第一次）。
-		feCurrent := map[string]string{}
-		if fps, ferr := queryFrontendConfig(db); ferr == nil {
-			for _, p := range fps {
-				feCurrent[p.Key] = p.Value
-			}
-		}
-		a.mu.Lock()
-		if a.lastApplied == nil {
-			a.lastApplied = make(map[string]string)
-		}
-		for key := range feCfg {
-			if _, exists := a.lastApplied[key]; !exists {
-				a.lastApplied[key] = feCurrent[key]
-			}
-		}
-		a.mu.Unlock()
-		for key, val := range feCfg {
-			sql := fmt.Sprintf("admin set frontend config (\"%s\" = \"%v\")", key, val)
-			if _, err := db.Exec(sql); err != nil {
-				return adapter.NewFailedResult(fmt.Sprintf("设置 %s 失败: %v", key, err)), nil
+		console := a.feConsoleOrDefault()
+		for _, key := range adapter.SortedConfigKeys(feCfg) {
+			if err := console.Set(key, fmt.Sprintf("%v", feCfg[key])); err != nil {
+				// 快照里保留该键：回滚会把它写回原值（幂等、无害）。
+				// 删掉反而会漏掉「写其实成功了但报错」的情形 —— 那种情况必须能回滚。
+				return adapter.NewFailedResult(err.Error()), nil
 			}
 		}
 	}
 	return adapter.NewSuccessResult(), nil
+}
+
+// feConfigSource / beConfigSource 是失败文案里对两个读数的称呼。
+//
+// 与 pulsar 共用 adapter.ConfigSnapshot*Reason 的措辞：同一类问题在两个适配器
+// 里必须听起来是同一类问题，否则看起来像两个不同的缺陷。
+const (
+	feConfigSource = "FE 的 admin show frontend config"
+	beConfigSource = "BE 的 /varz Configurations 区块"
+)
+
+// keysNeedingSnapshot 把 keys 分成「快照里已有原值」与「需要去读」两组。
+//
+// 返回的 known 是已记录过的原值（**任务开始前**的值），need 是需要新读的键。
+// 已有原值时不再读：此刻读到的可能已经是上一个候选写进去的值（拿它当回滚目标是错的），
+// 而且少读一次就少一条可以失败的路径 —— 后续候选不该被读快照的抖动拦在门口。
+func (a *Adapter) keysNeedingSnapshot(keys []string) (need []string, known map[string]string) {
+	known = make(map[string]string, len(keys))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	need = make([]string, 0, len(keys))
+	for _, key := range keys {
+		if old, ok := a.lastApplied[key]; ok {
+			known[key] = old
+			continue
+		}
+		need = append(need, key)
+	}
+	return need, known
+}
+
+// recordSnapshot 把新读到的原值写进回滚快照（只写第一次，保留初始状态）。
+//
+// 双检 exists：读快照发生在锁外，期间可能已有另一次 apply 记过同一个键。
+func (a *Adapter) recordSnapshot(need []string, snapshot map[string]string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastApplied == nil {
+		a.lastApplied = make(map[string]string)
+	}
+	for _, key := range need {
+		if _, exists := a.lastApplied[key]; !exists {
+			a.lastApplied[key] = snapshot[key]
+		}
+	}
+}
+
+// prepareFESnapshot 为 FE 侧要改的每个键取得可信原值；拿不到就返回失败结果。
+//
+// 返回非 nil ⇒ **一项都没改**、快照也没动（不留半截状态）。
+func (a *Adapter) prepareFESnapshot(feCfg map[string]interface{}) *adapter.Result {
+	need, _ := a.keysNeedingSnapshot(adapter.SortedConfigKeys(feCfg))
+	if len(need) == 0 {
+		return nil
+	}
+	console := a.feConsoleOrDefault()
+	snapshot, err := adapter.ReadConfigSnapshot(a.snapshotAttempts, a.snapshotBackoff, console.Snapshot)
+	if err != nil {
+		return adapter.NewFailedResult(
+			adapter.ConfigSnapshotUnavailableReason(feConfigSource, a.snapshotAttempts, err))
+	}
+	if missing := adapter.MissingSnapshotKeys(need, snapshot); len(missing) > 0 {
+		return adapter.NewFailedResult(adapter.ConfigSnapshotMissingReason(feConfigSource, missing))
+	}
+	a.recordSnapshot(need, snapshot)
+	return nil
 }
 
 // Start / Stop：StarRocks 由外部（集群/容器）管理，MVP 返回结构化「外部管理」结果。
