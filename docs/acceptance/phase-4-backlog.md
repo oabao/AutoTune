@@ -124,11 +124,11 @@
 | N1 | **`NewStageHandler` 未接入 `TransitionHandler`** | codex R5 G2 | ④-6 | ✅ PR #96；`TestStageTransitionHandlerDrivesJump` |
 | N2 | **回跳产物复用策略缺失** | codex R5 A2 | ④-7g | ✅ PR #103；**核实为不成立** — 唯一回跳 16→11，可复用节点(2/4/5/6/7/8)序号均 < 11，resetFrom 本就不重置它们。改为锁定语义的测试 `TestJumpToWorkloadRerunsOnlySamplingNodes` |
 | N3 | **`asRetryRequired` 不支持错误链** | codex R5 A5 | — | ✅ PR #95；`TestAsRetryRequiredFollowsErrorChain` |
-| N4 | **Adapter 未实现 `DependencyObserver`** —— 真实带依赖实验会 UNOBSERVED/BLOCKED | codex R5 B1 | 需改 Adapter | ⏳ |
+| N4 | **Adapter 未实现 `DependencyObserver`** —— 真实带依赖实验会 UNOBSERVED/BLOCKED | codex R5 B1 | ④-10 | ✅ PR #127；接口下沉 `adapter` + **10 个 Adapter 全实现**（starrocks/pulsar 真探测） |
 | N5 | **漂移机器码未投影到最终结论** | codex R5 B2 | — | ✅ PR #95；`TestSuccessCodeRecordedAsQualification` |
 | N6 | **BLOCKED 时 VersionDrift 未持久化** | codex R5 B3 | ④-6（证据落库） | ⏳ |
 | N7 | **`WorkPointEvaluator` 单维限制** | codex R5 C1 | ④-7 | ⏳ |
-| N8 | **`liveFactsHash` 重复 ID 不稳定** | codex R5 B4 | ④-6 | ⏳ |
+| N8 | **`liveFactsHash` 重复 ID 不稳定** | codex R5 B4 | ④-10 | ✅ PR #127；排序改为全字段，指纹只由事实集合决定 |
 | N9 | **补采样 Samples 累积/去重语义缺失** | codex R5 A3 | — | ✅ PR #95；`SampleBatchSet` + 4 个测试 |
 | N10 | **`JumpBudget` 应放进 `AttemptContext`** | codex R5 A4 | ④-7f | ✅ PR #102；`AttemptContext.JumpBudget()` + 管线 nil 时用上下文预算 |
 
