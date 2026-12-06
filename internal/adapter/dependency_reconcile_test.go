@@ -586,6 +586,22 @@ func TestGateStatusNeverMoreOptimisticThanCodes(t *testing.T) {
 //
 // 派发顺序（① 必须在 ②③④ 之前）是 GateDependencies 里最容易改坏、又最难在
 // review 里看出来的地方 —— 把它做成断言，比在注释里提醒有效。
+//
+// # 这个文件里最重要的一条
+//
+// `①未观测+严格 ⇒ 只有 BLOCKED`（下面第 2 个用例）。
+//
+// 它是把 **P1-3 的立项缺陷原样装回去**的变异体：下沉前
+// `controlplane/reconcile_stage.go:155-159` 的早返回
+//
+//	if len(in.Expected) == 0 { out.Status = SKIPPED; return }   // ← Observed 根本没被看
+//
+// 就是「无声明分支排在 ① 之前」。那次早返回把「没法核对」报成了「无需核对」，
+// 于是没配集群地址的实验在报告上显示为「无外部依赖，无需对账」—— 这正是
+// P1-3 要修的东西本身。
+//
+// 所以：动这条用例之前先读这段。改坏它 = 把立项缺陷装回去，而它不会以
+// 编译错误或别的测试失败的形式出现（变异测试跑一次就没了，注释留给下一个人）。
 func TestGateDispatchBoundaries(t *testing.T) {
 	stub := noDecl(true) // ②：观测过、无声明、零事实
 
@@ -601,6 +617,9 @@ func TestGateDispatchBoundaries(t *testing.T) {
 			allowed: []GateStatus{GateUnobserved},
 		},
 		{
+			// ★ 最重要的一条：本用例 = 把 P1-3 立项缺陷
+			// （`Expected` 为空时早返回 SKIPPED、`Observed` 未被检查）装回去，
+			// 必须红。它守的不是一个边界，是这个模块存在的理由。
 			name:    "①未观测+严格 ⇒ 只有 BLOCKED",
 			snap:    noDecl(false),
 			policy:  DependencyPolicy{RequireObservable: true},
