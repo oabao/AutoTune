@@ -96,8 +96,10 @@ func TestCandidateWithoutQualificationsOmitsField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("序列化失败: %v", err)
 	}
-	if strings.Contains(string(raw), "qualifications") {
-		t.Fatalf("无资格时不该出现 qualifications 字段: %s", raw)
+	// 断言要**精确到带引号+冒号的键名**：T05 新增了兄弟字段 qualifications_status，
+	// 用裸 "qualifications" 匹配会误命中它（本断言的本意是"数组字段不出现"）。
+	if strings.Contains(string(raw), `"qualifications":`) {
+		t.Fatalf("无资格时不该出现 qualifications 数组字段: %s", raw)
 	}
 }
 

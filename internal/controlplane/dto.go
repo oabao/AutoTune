@@ -5,8 +5,11 @@
 package controlplane
 
 import (
+	"strings"
+
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/model"
 	"rsi-platform/internal/optimizer"
 )
 
@@ -112,8 +115,26 @@ type DiscoveryReport struct {
 
 // Candidate 是优化候选（D02 §8.3 + 评价）。
 type Candidate struct {
-	CandidateID    string                 `json:"candidate_id"`
-	ParentID       string                 `json:"parent_id"`
+	CandidateID string `json:"candidate_id"`
+	ParentID    string `json:"parent_id"`
+	// Config 是候选的参数取值表。
+	//
+	// ★ **数值类型在两条路径不同（T05 实测）**：
+	//
+	//	live 路径   int / int64（来自引擎内存）
+	//	历史路径    float64（JSONB 往返后，JSON 只有一种数字类型）
+	//
+	// 两者序列化成 JSON **完全相同**，所以前端/CLI 看不出差别 —— 测试里也不该
+	// 用 reflect.DeepEqual 比（那会逼出一种「为了绿把 int 转 float64」的假一致，
+	// 一致性测试用的是 JSON 比较）。
+	//
+	// 但**消费侧有真实风险**：`cfg["workers"].(int)` 这类裸断言会在 live 路径成立、
+	// 在历史路径 panic。而 T05 存在的全部意义就是消除两条路径的行为差 ——
+	// 留一个「只在历史路径 panic」的类型差，等于把同一类缺陷换了个位置。
+	//
+	// 禁令：**读数值必须走统一归一化（json.Number 或显式 float64 转换），
+	// 不许裸断言**。当前全库对 Config 的断言只有字符串（往返不变），所以今天安全；
+	// 这条是给将来那个想写 `. (int)` 的人看的。
 	Config         map[string]interface{} `json:"config"`
 	Classification string                 `json:"classification"`
 	Metrics        map[string]float64     `json:"metrics"`
@@ -135,6 +156,63 @@ type Candidate struct {
 	// 与 Classification 正交：分类回答「候选本身好不好」，这里回答
 	// 「这份数据能不能用来下结论」。分类不改，资格照样记录。
 	Qualifications []CandidateQualification `json:"qualifications,omitempty"`
+
+	// QualificationsStatus 是**契约层的唯一真源**：这份响应的资格数据是"记录过"
+	// 还是"没记录"。
+	//
+	//	recorded       —— 资格来自引擎（实时路径）或来自落库的资格列（历史路径）
+	//	not_persisted  —— 该评价写于 T05 之前，资格**未记录**（已知限制）
+	//
+	// ★ **任何消费方都不许用 `len(Qualifications)==0` 判断"没有资格"**，必须读本字段。
+	//
+	// 理由：多数客户端语言把 JSON `null` 与 `[]` 都读成"空数组"，而这两种情况的
+	// 结论相反 —— `not_persisted` 是「不知道」，`recorded` + 空数组是「核对过、
+	// 无问题」。同时依赖「nil vs []」和「status 位」两套表示，它们一定会漂移
+	// （status 说 not_persisted 而数组非空时，谁是对的？）。
+	// DB 层列可空只是存储细节，契约层的真源只有这一个字段。
+	//
+	// 同一条教训的第二次出现：第一次是「`Healthy=false` 需要 `NotProbed` 来补
+	// 『没探』」——被折叠掉的区分等于没有区分。
+	QualificationsStatus string `json:"qualifications_status"`
+}
+
+// 资格记录状态（见 Candidate.QualificationsStatus）。
+const (
+	// QualificationsRecorded 表示资格数据是**记录过的**（可能为空 = 确实无问题）。
+	QualificationsRecorded = "recorded"
+	// QualificationsNotPersisted 表示该评价没有记录资格（T05 之前的旧数据）。
+	// 消费方必须把它显示为「不知道 / 未记录」，**不得**显示为「无资格问题」。
+	QualificationsNotPersisted = "not_persisted"
+)
+
+// qualificationsToRecords 把引擎侧资格转成落库形态（空也返回非 nil 空切片）。
+//
+// 为什么空也要非 nil：JSONB 里 `[]` 与 NULL 在语义上相反，见 Candidate.QualificationsStatus。
+func qualificationsToRecords(qs []optimizer.Qualification) []model.QualificationRecord {
+	out := make([]model.QualificationRecord, 0, len(qs))
+	for _, q := range qs {
+		if q.Code == "" {
+			continue
+		}
+		out = append(out, model.QualificationRecord{Code: q.Code, Reason: q.Reason})
+	}
+	return out
+}
+
+// qualificationsFromRecords 把落库形态转回 DTO。
+func qualificationsFromRecords(rs []model.QualificationRecord) []CandidateQualification {
+	if len(rs) == 0 {
+		return nil
+	}
+	out := make([]CandidateQualification, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, CandidateQualification{
+			Code:          r.Code,
+			Reason:        r.Reason,
+			Disqualifying: optimizer.IsDisqualifying(r.Code),
+		})
+	}
+	return out
 }
 
 // CandidateQualification 是资格限定的对外形状。
@@ -287,6 +365,14 @@ func candidateFromOptimizer(ec *optimizer.EvaluatedCandidate) Candidate {
 		Classification: ec.Evaluation.Classification,
 		Metrics:        ec.Evaluation.Metrics,
 		Correctness:    ec.Evaluation.Correctness,
+		// Reason 必须与历史路径**逐字一致**（T05）。
+		//
+		// 历史路径读的是 SaveOutcome 写进 CorrectnessResult["reason"] 的值，而那边
+		// 写之前做了 strings.TrimSpace。这里若直接拷原值，一条带前后空格的 reason
+		// 就会让两条路径不等 —— 这正是"字段逐个相等"断言唯一会踩的坑。
+		Reason: strings.TrimSpace(ec.Evaluation.Reason),
+		// 实时响应的资格来自引擎，一定是"记录过"的。
+		QualificationsStatus: QualificationsRecorded,
 	}
 	if c.Config == nil {
 		c.Config = map[string]interface{}{}
