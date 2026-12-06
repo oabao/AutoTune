@@ -100,6 +100,17 @@ type ReplayResult struct {
 	// `Notices`，**完全不读 `Error`**。只写 `Error` 而不写这里，用户看到的是一片空白
 	// —— 直觉上会以为"写了 Error 用户就看到了"，那是错的。
 	//
+	// 【本段的角色：**指令**，写给「写这个调用」的人】你必须同时写 Notices。
+	//
+	// 实现侧（`controlplane/meta.go` 的 `replayNoticesOf`）另有一段**约束**，
+	// 写给「改那个实现」的人（不许读 Error）。**两段不是同一事实的两份，不要合并。**
+	//
+	//	删掉本段 ⇒ 写调用的人继续只写 Error（用户看到空白）
+	//	删掉那段 ⇒ 改实现的人开始读 Error（内部细节漏给前端）
+	//
+	// 两个方向各有人看守，合并任何一个方向都会变成无人看守。
+	// 契约本身有测试：`controlplane/replay_notice_contract_test.go`。
+	//
 	// 非空即代表本次结论有保留，上层可以据此决定「这份结论能不能当历史复现用」。
 	Notices []string `json:"notices,omitempty"`
 }

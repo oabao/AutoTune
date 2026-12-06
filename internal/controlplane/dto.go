@@ -369,7 +369,12 @@ func candidateFromOptimizer(ec *optimizer.EvaluatedCandidate) Candidate {
 		//
 		// 历史路径读的是 SaveOutcome 写进 CorrectnessResult["reason"] 的值，而那边
 		// 写之前做了 strings.TrimSpace。这里若直接拷原值，一条带前后空格的 reason
-		// 就会让两条路径不等 —— 这正是"字段逐个相等"断言唯一会踩的坑。
+		// 就会让两条路径不等。
+		//
+		// 注意这里刻意**不写**「这是唯一的坑」：写这句话时我以为只有 TrimSpace，
+		// 后来实测又发现 Config 的数值类型在两条路径不同（见 Config 字段注释）。
+		// 「写的时候是对的」不构成辩护 —— 排他性措辞（唯一/只/仅）一经写出，
+		// 实现一扩展就会变成主动误导，而读者会先信注释、不去查实现。
 		Reason: strings.TrimSpace(ec.Evaluation.Reason),
 		// 实时响应的资格来自引擎，一定是"记录过"的。
 		QualificationsStatus: QualificationsRecorded,
