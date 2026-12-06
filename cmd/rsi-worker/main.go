@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/bootstrap"
 	"rsi-platform/internal/worker"
 )
@@ -45,7 +44,7 @@ func main() {
 	}
 
 	areg := bootstrap.Builtins()
-	capabilities := defaultCapabilities(areg)
+	capabilities := worker.CapabilitiesFromRegistry(areg)
 	if strings.TrimSpace(*caps) != "" {
 		capabilities = splitCSV(*caps)
 	}
@@ -83,21 +82,6 @@ func main() {
 }
 
 // defaultCapabilities 从内置 adapter manifest 收集支持语言（去重），作为默认能力。
-func defaultCapabilities(areg *adapter.Registry) []string {
-	seen := make(map[string]bool)
-	out := make([]string, 0)
-	for _, m := range areg.List() {
-		for _, l := range m.SupportedLanguages {
-			c := adapter.CanonicalLanguage(l)
-			if c != "" && !seen[c] {
-				seen[c] = true
-				out = append(out, c)
-			}
-		}
-	}
-	return out
-}
-
 func splitCSV(s string) []string {
 	parts := strings.Split(s, ",")
 	out := make([]string, 0, len(parts))
