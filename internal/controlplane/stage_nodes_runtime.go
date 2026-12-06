@@ -56,7 +56,16 @@ func nodeApplyRuntimeChange(
 		return carried, experiment.NodePassed, "", ""
 
 	case ApplyOwnerNode:
-		if _, err := applier.ApplyConfiguration(&adapter.Context{Configuration: deps.Runtime.Config}, deps.Runtime.Config); err != nil {
+		// 必须**同时**看 error 与 Result.Status：适配器把「候选配置不合法」表达成
+		// (StatusFailed, nil)（SDK 约定，见 adapter.NewFailedResult）。只判 err 会把
+		// 「参数被拒绝」当成「应用成功」，节点继续按默认配置往下跑 —— 指标等于基线，
+		// 却被记成这个候选的结果（N46 的假结论链）。
+		applied, applyErr := applier.ApplyConfiguration(&adapter.Context{Configuration: deps.Runtime.Config}, deps.Runtime.Config)
+		if applyErr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
+			err := applyErr
+			if err == nil {
+				err = fmt.Errorf("%s", applied.Error)
+			}
 			f := ClassifyFailure(err)
 			code := "APPLY_FAILED"
 			if f.CandidateProblem {
@@ -89,29 +98,29 @@ func nodeDeployComponents(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
 ) (any, experiment.NodeStatus, string, string) {
-			if deps.Runtime.DeployRequest.Lifecycle == adapter.LifecycleModeNone {
-				// 无长驻组件：如实跳过，不算失败
-				out := DeployOutput{Skipped: true, SkippedReadiness: true}
-				carried.Deploy = &out
-				return carried, experiment.NodeSkipped, "", "生命周期模式 NONE，无需部署"
-			}
-			out, run, err := DeployAndWait(gctx, deps.Runtime.Deployer, deps.Runtime.DeployRequest)
-			carried.Deploy = &out
-			// 关键：成功还是失败都要把句柄注册进上下文。
-			// 只在成功时注册的话，失败路径里「启动中途留下的进程」
-			// 就没人停了 —— 而失败路径恰恰最可能留下残留。
-			if run != nil {
-				r := run
-				reg(func(any) error {
-					ctx2, cancel := cleanupCtx()
-					defer cancel()
-					return r.Cleanup(ctx2)
-				})
-			}
-			if err != nil {
-				return carried, experiment.NodeFailed, codeOfDeployErr(err), err.Error()
-			}
-			return carried, experiment.NodePassed, "", ""
+	if deps.Runtime.DeployRequest.Lifecycle == adapter.LifecycleModeNone {
+		// 无长驻组件：如实跳过，不算失败
+		out := DeployOutput{Skipped: true, SkippedReadiness: true}
+		carried.Deploy = &out
+		return carried, experiment.NodeSkipped, "", "生命周期模式 NONE，无需部署"
+	}
+	out, run, err := DeployAndWait(gctx, deps.Runtime.Deployer, deps.Runtime.DeployRequest)
+	carried.Deploy = &out
+	// 关键：成功还是失败都要把句柄注册进上下文。
+	// 只在成功时注册的话，失败路径里「启动中途留下的进程」
+	// 就没人停了 —— 而失败路径恰恰最可能留下残留。
+	if run != nil {
+		r := run
+		reg(func(any) error {
+			ctx2, cancel := cleanupCtx()
+			defer cancel()
+			return r.Cleanup(ctx2)
+		})
+	}
+	if err != nil {
+		return carried, experiment.NodeFailed, codeOfDeployErr(err), err.Error()
+	}
+	return carried, experiment.NodePassed, "", ""
 }
 
 // nodeCheckReady 处理节点 experiment.NodeCheckReady。
@@ -119,19 +128,18 @@ func nodeCheckReady(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
 ) (any, experiment.NodeStatus, string, string) {
-			// 就绪检查已在 DeployAndWait 内完成（LONG_RUNNING 轮询）。
-			// 这里如实反映结果：跳过就 SKIPPED，就绪就 PASSED。
-			if carried.Deploy == nil {
-				return carried, experiment.NodeBlocked, "DEPLOY_MISSING",
-					"缺部署结果，无法判断就绪"
-			}
-			if carried.Deploy.Skipped || carried.Deploy.SkippedReadiness {
-				return carried, experiment.NodeSkipped, "",
-					"未做就绪检查（ONE_SHOT 或 NONE）"
-			}
-			if !carried.Deploy.Ready {
-				return carried, experiment.NodeFailed, "NOT_READY", "部署未就绪"
-			}
-			return carried, experiment.NodePassed, "", ""
+	// 就绪检查已在 DeployAndWait 内完成（LONG_RUNNING 轮询）。
+	// 这里如实反映结果：跳过就 SKIPPED，就绪就 PASSED。
+	if carried.Deploy == nil {
+		return carried, experiment.NodeBlocked, "DEPLOY_MISSING",
+			"缺部署结果，无法判断就绪"
+	}
+	if carried.Deploy.Skipped || carried.Deploy.SkippedReadiness {
+		return carried, experiment.NodeSkipped, "",
+			"未做就绪检查（ONE_SHOT 或 NONE）"
+	}
+	if !carried.Deploy.Ready {
+		return carried, experiment.NodeFailed, "NOT_READY", "部署未就绪"
+	}
+	return carried, experiment.NodePassed, "", ""
 }
-

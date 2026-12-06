@@ -129,11 +129,7 @@ func defaultManifest() *adapter.Manifest {
 		ParameterSchemas: parameterSchemas(),
 		// 负载维度声明（领域无关的参数化容器）：只声明本 Adapter 的 Benchmark
 		// 运行路径上真正读取的配置键，取值均落在 ParameterSchemas 声明的合法区间内。
-		LoadDimensions: []adapter.LoadDimension{
-			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
-			{Name: "rounds", Label: "负载轮数", Unit: "轮", Values: []string{"1", "5", "10"}, Default: "5", Description: "负载轮数（以 --rounds=N 传给被测程序；合法区间 1-1000，默认 5）"},
-			{Name: "cli_server_workers", Label: "服务器 worker", Unit: "进程", Values: []string{"1", "4", "8"}, Default: "4", Description: "内置服务器 worker 进程数（注入 PHP_CLI_SERVER_WORKERS，仅 serve_mode=builtin 生效；合法区间 1-128，默认 4）"},
-		},
+		LoadDimensions: loadDimensions(),
 		MetricSchemas: []adapter.MetricSchema{
 			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
 			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "单次延迟", LowerIsBetter: true},

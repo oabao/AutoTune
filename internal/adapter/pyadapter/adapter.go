@@ -44,15 +44,10 @@ func (a *Adapter) Describe() *adapter.Manifest {
 			"describe", "discover", "validate_environment", "inspect",
 			"discover_parameters", "apply_configuration", "benchmark", "validate_correctness",
 		},
-		ParameterSchemas: []adapter.ParameterSchema{
-			{Name: "workers", Type: "integer", Description: "分块求和线程数", Default: 4, Minimum: 1, Maximum: 32, Scope: "runtime", Mutability: "dynamic", Risk: "low", RestartRequired: false},
-		},
+		ParameterSchemas: parameterSchemas(),
 		// 负载维度声明（领域无关的参数化容器）：只声明本 Adapter 的 Benchmark
 		// 运行路径上真正读取的配置键，取值均落在 ParameterSchemas 声明的合法区间内。
-		LoadDimensions: []adapter.LoadDimension{
-			{Name: "workers", Label: "并发度", Unit: "线程", Values: []string{"1", "4", "8", "16"}, Default: "4", Full: true, Description: "分块求和线程数（以 --workers=N 传给被测程序；合法区间 1-32，默认 4）"},
-			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
-		},
+		LoadDimensions: loadDimensions(),
 		MetricSchemas: []adapter.MetricSchema{
 			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
 			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "延迟", LowerIsBetter: true},
@@ -105,13 +100,21 @@ func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, err
 }
 
 // ApplyConfiguration 应用配置（幂等，覆盖式合并）。
+//
+// 应用前必须校验（N46）：未知参数名不会被 runPyDemo 注入，静默接受它等于让
+// 候选「报成功但没生效」—— 程序跑默认值，指标等于基线，优化器据此得出
+// 「这个方向没用」的假结论。
 func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
+	normalized, err := paramValidator.NormalizeConfiguration(cfg)
+	if err != nil {
+		return adapter.NewFailedResult(err.Error()), nil
+	}
 	// 合并进**新 map**（不原地改 ctx.Configuration）：配置在整轮任务里被多个环节共享，
 	// 原地改会让后面的候选 / 源码优化继承前面的值。理由详见 adapter.ApplyConfig。
-	adapter.ApplyConfig(ctx, cfg)
+	adapter.ApplyConfig(ctx, normalized)
 	return adapter.NewSuccessResult(), nil
 }
 
@@ -187,10 +190,10 @@ func runPyDemo(ctx *adapter.Context, args ...string) (*pyResult, error) {
 	}
 	cmdArgs := append([]string{path}, args...)
 	if ctx != nil && ctx.Configuration != nil {
-		if v, ok := ctx.Configuration["workers"]; ok {
+		if v, ok := ctx.Configuration[paramWorkers]; ok {
 			cmdArgs = append(cmdArgs, "--workers", fmt.Sprint(v))
 		}
-		if v, ok := ctx.Configuration["size"]; ok {
+		if v, ok := ctx.Configuration[paramSize]; ok {
 			cmdArgs = append(cmdArgs, "--size", fmt.Sprint(v))
 		}
 	}

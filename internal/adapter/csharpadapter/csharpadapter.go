@@ -182,13 +182,9 @@ func (a *Adapter) Inspect(ctx *adapter.Context) (*adapter.Result, error) {
 
 // DiscoverParameters 发现可调参数（GC / JIT / 线程池 / 构建 / 工作负载）。
 func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, error) {
-	current := defaultParameterValues()
+	current := paramValidator.CurrentValues(nil)
 	if ctx != nil {
-		for name := range parameterIndex {
-			if raw, ok := ctx.Configuration[name]; ok {
-				current[name] = normalizeValue(name, raw)
-			}
-		}
+		current = paramValidator.CurrentValues(ctx.Configuration)
 	}
 	return &adapter.Result{
 		Status:     adapter.StatusSuccess,
@@ -209,12 +205,9 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
-	normalized := make(map[string]interface{}, len(cfg))
-	for name, value := range cfg {
-		if err := validateParameter(name, value); err != nil {
-			return adapter.NewFailedResult(err.Error()), nil
-		}
-		normalized[name] = normalizeValue(name, value)
+	normalized, verr := paramValidator.NormalizeConfiguration(cfg)
+	if verr != nil {
+		return adapter.NewFailedResult(verr.Error()), nil
 	}
 	a.mu.Lock()
 	// 只在「本轮第一次应用」时拍快照：连续应用多个候选时回滚目标是进入调优前的原始配置。
@@ -848,11 +841,7 @@ func defaultManifest() *adapter.Manifest {
 		ParameterSchemas: parameterSchemas(),
 		// 负载维度声明（领域无关的参数化容器）：只声明本 Adapter 的 Benchmark
 		// 运行路径上真正读取的配置键，取值均落在 ParameterSchemas 声明的合法区间内。
-		LoadDimensions: []adapter.LoadDimension{
-			{Name: "workers", Label: "并发度", Unit: "线程", Values: []string{"1", "4", "8", "16", "32"}, Default: "4", Full: true, Description: "工作负载并发度（以 --workers=N 传给被测程序；合法区间 1-256，默认 4）"},
-			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
-			{Name: "iterations", Label: "迭代轮数", Unit: "轮", Values: []string{"1", "5", "10"}, Default: "5", Description: "工作负载迭代轮数（以 --iterations=N 传给被测程序；合法区间 1-1000，默认 5）"},
-		},
+		LoadDimensions: loadDimensions(),
 		MetricSchemas: []adapter.MetricSchema{
 			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
 			{Name: "latency_ms", Type: "gauge", Unit: "ms", Description: "延迟", LowerIsBetter: true},

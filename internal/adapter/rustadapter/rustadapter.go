@@ -176,13 +176,9 @@ func (a *Adapter) Inspect(ctx *adapter.Context) (*adapter.Result, error) {
 
 // DiscoverParameters 发现可调参数（Cargo profile / RUSTFLAGS / 运行时 / 工作负载）。
 func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, error) {
-	current := defaultParameterValues()
+	current := paramValidator.CurrentValues(nil)
 	if ctx != nil {
-		for name := range parameterIndex {
-			if raw, ok := ctx.Configuration[name]; ok {
-				current[name] = normalizeValue(name, raw)
-			}
-		}
+		current = paramValidator.CurrentValues(ctx.Configuration)
 	}
 	_, cargoVersion, cargoOK := cargoInfo()
 	return &adapter.Result{
@@ -217,12 +213,9 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
-	normalized := make(map[string]interface{}, len(cfg))
-	for name, value := range cfg {
-		if err := validateParameter(name, value); err != nil {
-			return adapter.NewFailedResult(err.Error()), nil
-		}
-		normalized[name] = normalizeValue(name, value)
+	normalized, verr := paramValidator.NormalizeConfiguration(cfg)
+	if verr != nil {
+		return adapter.NewFailedResult(verr.Error()), nil
 	}
 	a.mu.Lock()
 	// 只在「本轮第一次应用」时拍快照：连续应用多个候选时回滚目标是进入调优前的原始配置。

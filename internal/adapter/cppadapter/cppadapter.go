@@ -50,9 +50,7 @@ func (a *Adapter) Describe() *adapter.Manifest {
 		SupportedLanguages:    []string{"cpp"},
 		// 负载维度声明（领域无关的参数化容器）：只声明本 Adapter 的 Benchmark
 		// 运行路径上真正读取的配置键，取值均落在 ParameterSchemas 声明的合法区间内。
-		LoadDimensions: []adapter.LoadDimension{
-			{Name: "size", Label: "负载规模", Unit: "元素", Values: []string{"100000", "1000000", "10000000"}, Default: "1000000", Full: true, Description: "工作负载规模（以 --size=N 传给被测程序；合法区间 1000-100000000，默认 1000000）"},
-		},
+		LoadDimensions: loadDimensions(),
 		MetricSchemas: []adapter.MetricSchema{
 			{Name: "throughput", Type: "gauge", Unit: "ops_per_sec", Description: "吞吐量", LowerIsBetter: false},
 			{Name: "cpu_seconds", Type: "gauge", Unit: "s", Description: "CPU 时间", LowerIsBetter: true},
@@ -331,9 +329,15 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	if ctx == nil {
 		return adapter.NewFailedResult("ctx 不能为空"), nil
 	}
+	// 应用前必须校验（N46）：本 Adapter 只读取 LoadDimensions 声明的键（size），
+	// 其余键写进配置也不会有任何消费者 —— 静默接受它们等于让候选「报成功但没生效」。
+	normalized, err := paramValidator.NormalizeConfiguration(cfg)
+	if err != nil {
+		return adapter.NewFailedResult(err.Error()), nil
+	}
 	// 合并进**新 map**（不原地改 ctx.Configuration）：配置在整轮任务里被多个环节共享，
 	// 原地改会让后面的候选 / 源码优化继承前面的值。理由详见 adapter.ApplyConfig。
-	adapter.ApplyConfig(ctx, cfg)
+	adapter.ApplyConfig(ctx, normalized)
 	return adapter.NewSuccessResult(), nil
 }
 
@@ -406,7 +410,7 @@ func runCppDemo(ctx *adapter.Context) (*cppResult, error) {
 	}
 	args := []string{"--rounds=5"}
 	if ctx != nil && ctx.Configuration != nil {
-		if v, ok := ctx.Configuration["size"]; ok {
+		if v, ok := ctx.Configuration[paramSize]; ok {
 			args = append(args, fmt.Sprintf("--size=%v", v))
 		}
 	}
