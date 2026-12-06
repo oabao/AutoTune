@@ -31,6 +31,20 @@ func (f *fakeAdapter) Describe() *adapter.Manifest {
 	}
 }
 
+// ObserveDependencies 声明「观测过、确认没有外部依赖」（P1-3 T03）。
+//
+// 为什么回放夹具必须实现它：回放走的是同一个 `optimizer.Engine.Run`，
+// 因此**同样跑依赖门禁**（决策记录 §4.5）。不实现 ⇒ 门禁判 `UNOBSERVED`
+// ⇒ 每个候选被剥夺资格 ⇒ 不进 Pareto ⇒ `report.Improvement` 为空
+// ⇒ 回放结果 `Improved=false / Regression=true`，测试会以「grid 搜索没改善」
+// 的形式失败 —— 失败信息完全不指向真实原因（依赖观测能力缺失）。
+//
+// 语义上也必须如此：本夹具是纯计算的假适配器（cost = 8 - workers），
+// 与 8 个内置 demo 同形。
+func (f *fakeAdapter) ObserveDependencies() []adapter.LiveDependencyFact {
+	return adapter.NoExternalDependencyFacts()
+}
+
 func (f *fakeAdapter) Discover(ctx *adapter.Context) (*adapter.Result, error) {
 	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"language": "go", "module": "test"}}, nil
 }

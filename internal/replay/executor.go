@@ -154,6 +154,31 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 	engine := optimizer.NewEngine(a, be, searcher, art.Workload, spec)
 	// 空 map = 不钉住（行为回到按当前 Adapter 声明解算），与注入前完全一致。
 	engine.SetPracticalEffectsPinned(pinned)
+
+	// ★ 回放**不是**重放历史数字，是**今天重新测一遍**（P1-3 决策记录 §4.5）。
+	//
+	// 三件必须一起理解的事，否则会得出「回放不碰当前环境」这个错误前提：
+	//
+	//	① 下面这行 engine.Run 内部真的跑 runBaseline + runCandidate，
+	//	   也就是真实的 RunBenchmark —— 数字是今天测的，不是从工件里读的。
+	//	② 工件只钉**规则**（PracticalEffects / Workload / Goal / Rounds），
+	//	   不钉**事实**。art.Baseline 也**没有**被注入引擎（下面带出去的是
+	//	   新报告的 Baseline，方向相反），所以基线同样是今天重测的。
+	//	③ 回放甚至会改真实集群配置：函数末尾 defer restoreComponentConfig
+	//	   会对 StarRocks/Pulsar 调用 RollbackConfig —— 需要回滚，说明前面确实改过。
+	//
+	// 因此回放**同样跑依赖门禁**，而且这是对的：
+	//
+	//	PracticalEffects 是规则 ⇒ 可钉住（钉住它才可复现判定口径）；
+	//	依赖健康是事实 ⇒ 不可钉住（钉进工件等于断言「今天的环境与那天一样」，
+	//	而没有人观测过今天）。跳过门禁更糟：那等于用今天的测量数字，
+	//	配一个未观测的环境结论。
+	//
+	// 由此，「同一工件在不同时刻回放可能得出不同结论」是回放的**固有性质**
+	// （数字本身也会变），不是依赖门禁引入的缺陷。别把它写成「门禁破坏复现性」。
+	//
+	// 这行注释贴在调用点而不是文件头：读到 engine.Run 的人才会产生上述误解，
+	// 而他们不会回头去翻文件头。
 	report, err := engine.Run(goal, ctx)
 	if err != nil {
 		return &ReplayResult{
