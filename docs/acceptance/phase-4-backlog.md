@@ -92,7 +92,7 @@
 | F5 | 节点 9 `check_ready` 契约应改名为「readiness result projection」 | 报告 03 §5.4 | ④-6（需与设计文档同步） | ⏳ |
 | F6 | 阶段 adapter switch 拆分 | 报告 03 §5.4 | ④-6 | ✅ PR #96；557 行拆成 4 个文件（78~188 行） |
 | F7 | 统一 artifact manifest（快照/产物/部署/清理共用） | 报告 02 §5.4 | ④-7 | ⏳ |
-| F8 | `ExecuteBuild` 的制品来源与可执行入口 | 报告 02 §5.4 | ④-7 | ⏳ |
+| F8 | `ExecuteBuild` 的制品来源与可执行入口 | 报告 02 §5.4 | ④-10 | ✅ PR #125；`BuildSpec.ExecutablePath` + `Result.Data["executable"]` + `ResolveExecutable`（禁猜，必有来源）；最小复现证明旧规则会静默跑旧产物 |
 | F9 | 三套状态投影真正接线 | 报告 02 §5.4 | ④-7h | ✅ PR #101（函数）+ #104（`GetResult` 走投影）+ #111（`BeginAttempt` 装推进器） |
 | F10 | 预算、隔离实例、清理失败后的恢复与人工介入 | 报告 02 §5.4 | ④-7 | ⏳ |
 | F11 | 23 节点未实现 | 报告 04 §4.4 | ④-6 / ④-7 | ✅ PR #96–#100；23 节点全部实现（`TestUnimplementedNodesAreBlocked` 双向对账） |

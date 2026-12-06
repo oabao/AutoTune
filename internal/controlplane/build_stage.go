@@ -56,6 +56,17 @@ type BuildRequest struct {
 	BuildMode adapter.BuildMode
 	// Configuration 是当前生效配置（部分构建需要）。
 	Configuration map[string]interface{}
+	// DeclaredExecutable 是 BuildSpec.ExecutablePath 的声明值（相对源码根）。
+	//
+	// 构建器在 Result.Data["executable"] 自报时以自报为准；都没有时
+	// 由 SourceType 决定是报错还是放行（F8）。
+	DeclaredExecutable string
+	// SourceType 是程序声明（binary / source / docker）。
+	//
+	// 用于决定「缺可执行入口」是否致命：source 型程序缺入口 ⇒ 报错
+	// （它必然要跑构建产物）；binary 型是预装二进制，入口来自 ContextConfig，
+	// 不经过这里。
+	SourceType string
 }
 
 // ArtifactRecord 是一个构建产物的登记记录。
@@ -81,6 +92,16 @@ type BuildOutput struct {
 	Skipped bool `json:"skipped"`
 	// SkipReason 说明为什么跳过。
 	SkipReason string `json:"skip_reason,omitempty"`
+
+	// Executable 是**本次构建确定的**可执行入口（F8）。
+	//
+	// 修前这里没有这个字段，下游只能靠 <ws>/bin/<name> 猜 ——
+	// 而 C#/Java/Rust 的产物位置都不是那样。猜错且工作区残留旧产物时，
+	// 实验会静默跑在旧二进制上。
+	//
+	// 空值表示「本次不需要可执行入口」（BuildModeNone 的纯参数化程序），
+	// 或「构建器与声明都没给出」—— 后者由 SourceType 决定是报错还是放行。
+	Executable *ExecutableRef `json:"executable,omitempty"`
 }
 
 // Builder 是构建器端口。
@@ -207,8 +228,65 @@ func ExecuteBuild(ctx context.Context, req BuildRequest, b Builder) (BuildOutput
 	}
 	out.Artifacts = artifacts
 	out.BuildHash = hash
+
+	// ⑥ 确定可执行入口（F8）
+	//
+	// 修前这里什么都不做，下游只能按 <ws>/bin/<name> 猜 ——
+	// 而 C#/Java/Rust 的产物位置都不是那样，猜错且工作区残留旧产物时
+	// 实验会静默跑在旧二进制上。
+	ref, xerr := resolveBuildExecutable(req, res)
+	if xerr != nil {
+		return out, &BuildError{
+			Failure: DispatchFailure{
+				Status: experiment.ExperimentInfrastructureInvalid,
+				Reason: "可执行入口未确定：" + xerr.Error(),
+			},
+			Log: out.Log,
+			Err: xerr,
+		}
+	}
+	out.Executable = ref
 	return out, nil
 }
+
+// resolveBuildExecutable 从构建器自报 / 声明 / SourceType 决定入口。
+//
+// 三类程序的处置不同：
+//
+//	source  必须有入口（它跑的就是本次构建的产物）⇒ 缺则报错
+//	binary  入口来自 ContextConfig["command"]，不归构建管 ⇒ 不要求
+//	其他    （docker 等）同样不要求
+func resolveBuildExecutable(req BuildRequest, res *adapter.Result) (*ExecutableRef, error) {
+	reported := ""
+	if res != nil && res.Data != nil {
+		if s, ok := res.Data[buildExecutableKey].(string); ok {
+			reported = s
+		}
+	}
+
+	if reported == "" && req.DeclaredExecutable == "" {
+		if req.SourceType == "source" {
+			// 源码型程序没有入口就无法执行；而猜是**不能接受**的
+			// （猜错会静默跑旧产物 —— 见 f8_executable_entry_repro_test.go）
+			return nil, fmt.Errorf(
+				"源码型程序（SourceType=source）必须给出可执行入口：" +
+					"构建器需在 Result.Data[\"executable\"] 上报，或 BuildSpec 声明 ExecutablePath")
+		}
+		return nil, nil
+	}
+
+	ref, err := ResolveExecutable(req.OutputDir, req.DeclaredExecutable, reported)
+	if err != nil {
+		return nil, err
+	}
+	return &ref, nil
+}
+
+// buildExecutableKey 是 adapter.Result.Data 里可执行入口的键。
+//
+// 用独立 key 而不是从 artifacts 里挑：哪个文件是入口是**构建知识**，
+// 只有构建器知道（Java 的 .jar、C# 的 .dll + 启动器都长得不像可执行文件）。
+const buildExecutableKey = "executable"
 
 // buildArtifactKey 是 adapter.Result.Data 里产物列表的键。
 const buildArtifactKey = "artifacts"
