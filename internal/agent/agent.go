@@ -1802,8 +1802,9 @@ func (r *Runner) attachDependencyQualification(
 	if len(qs) == 0 {
 		return
 	}
+	// 与规则引擎同口径：文案前按码去重（避免同一个码出现两次的误读）。
 	ev.AddQualification(qs...)
-	if msg := optimizer.QualificationNotice(shortID(ev.Candidate.ID), qs); msg != "" {
+	if msg := optimizer.QualificationNotice(shortID(ev.Candidate.ID), optimizer.DedupeQualifications(qs)); msg != "" {
 		r.emit("evaluator", "status", "EVALUATING", round, msg)
 	}
 }

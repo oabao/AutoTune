@@ -65,12 +65,24 @@ func (declaredNoObserverAdapter) Describe() *adapter.Manifest {
 	return &adapter.Manifest{AdapterID: "declared-no-observer", Dependencies: []string{"dep-a"}}
 }
 
-// TestSnapshotNilManifestStillCollectsFacts 是边界 ① 的正面断言。
+// TestSnapshotNilManifestStillCollectsFacts 是边界 ① 的正面断言，**并且钉住顺序**。
 //
 // Describe() 为 nil（= 未声明）且观测返回零事实 ⇒ **NO_DEPENDENCIES**。
 //
 // 若实现写成「nil ⇒ 直接返回空 snapshot」，结果会变成 UNOBSERVED ——
 // 8 个纯计算 Adapter 会凭空多出一条剥夺资格。
+//
+// # 这条断言是**顺序敏感**的（不是值敏感）
+//
+// 同一个「Describe() 为 nil」的输入，在 `CollectLiveFacts` 之后早退与之前早退，
+// 当前实现下对 **typed nil** 恰好等价（两条路都得到 Observed=false），
+// 所以那种等价变异体杀不掉。本夹具刻意选了「**能观测、但 Describe() 返回 nil**」
+// 的形态：一旦 nil 检查被挪到采集之前，`snap.Observed` 就会从 true 变成 false，
+// 这条立刻红。
+//
+// 为什么值得单独钉顺序：将来 `CollectLiveFacts` 对 nil 的处理一变，两个顺序就会分叉，
+// 而分叉的后果是纯计算 Adapter 从 NO_DEPENDENCIES 变成 UNOBSERVED（凭空剥夺资格），
+// **且没有任何报错**。
 func TestSnapshotNilManifestStillCollectsFacts(t *testing.T) {
 	snap := adapter.SnapshotDependencies(nilManifestAdapter{})
 	if len(snap.Expected) != 0 {
