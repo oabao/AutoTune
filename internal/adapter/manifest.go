@@ -153,6 +153,24 @@ type Manifest struct {
 	// 后果是两个假结论：声明了没人报 ⇒ 永久「缺失」；报了没人声明 ⇒ 永久
 	// 「未声明的依赖」⇒ DRIFTED。两处都由测试守着。
 	//
+	// ★ 易与 sourceutil.ProgramModel.Dependencies **同名不同物**：
+	//
+	//	本字段      = Adapter **执行期**自己连的外部依赖（集群/服务/端点）
+	//	ProgramModel.Dependencies = 源码级的**包/模块**依赖（import 关系）
+	//
+	//	两者语义、来源、比对对象全不同，且分属不同层。同名是最容易再次误读的
+	//	地方（N32 §4.2 第 4 条登记的同一类事故），所以看到 "dependencies" 先确认
+	//	是哪一个：源码级依赖由 sourceutil 解析，本字段由 Adapter 手写声明。
+	//
+	// ★ **截至 T02 尚无任何消费者**：T03 起由 adapter.SnapshotDependencies
+	// 把它映射成 DependencySnapshot.Expected，再进 GateDependencies。
+	// 在此之前改本字段**不会有任何行为变化**。
+	//
+	// 为什么必须带这个时间限定：维护者改了声明却看不到任何变化，会得出
+	// 「对账不工作」的结论 —— 那句话此刻恰好是真的，但在 T03 之后会变成错的。
+	// 一个只在某个时间窗口内成立的注释比没有注释更容易骗人，所以写的是
+	// 「截至 T02 / T03 起」，不是笼统的「暂无消费者」。
+	//
 	// nil / 空 = 「**未声明**」，不等于「没有依赖」：
 	//
 	//	未声明时门禁只做 LIVE_* 判定（见 dependency_reconcile.go 的 ② ③ 格），
