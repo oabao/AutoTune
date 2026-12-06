@@ -124,6 +124,34 @@ type Candidate struct {
 	// 非 VALID 时是失败原因；VALID 时若非空，则是统计判定的补充说明
 	// （仓库侧 correctness_result.reason_kind=statistical_note，见 DEC-013）。
 	Reason string `json:"reason,omitempty"`
+
+	// Qualifications 是这份候选数据**不具备/受限评价资格**的记录（P1-3 T02）。
+	//
+	// 为什么必须有：`optimizer.EvaluatedCandidate.Qualifications` 早就存在，
+	// 但它只出现在原始 optimizer.Report 里，控制面逐字段拷贝时漏了这一项 ——
+	// 于是 API/前端看不到任何一个资格限定（P0-2 只修了「产生与消费」，
+	// 没修「可见性」）。用户会看到「候选被排除在前沿外」却没有任何理由。
+	//
+	// 与 Classification 正交：分类回答「候选本身好不好」，这里回答
+	// 「这份数据能不能用来下结论」。分类不改，资格照样记录。
+	Qualifications []CandidateQualification `json:"qualifications,omitempty"`
+}
+
+// CandidateQualification 是资格限定的对外形状。
+//
+// 为什么不直接暴露 optimizer.Qualification：DTO 是对外契约（API/前端），
+// 让它指向内部类型意味着 optimizer 里加一个字段就静默改了 API 形状。
+type CandidateQualification struct {
+	// Code 是稳定机器码（如 DEPENDENCY_PARTIALLY_UNPROBED）。
+	Code string `json:"code"`
+	// Reason 是给人看的中文说明。
+	Reason string `json:"reason,omitempty"`
+	// Disqualifying 说明这条限定是否**剥夺**评价资格。
+	//
+	// 必须由服务端算好：前端若自己维护码表，新增码时会漂移成
+	// 「提示」与「排除」不分 —— 而这两者的用户可见后果完全不同
+	// （一个仍进 Pareto，一个不进）。
+	Disqualifying bool `json:"disqualifying"`
 }
 
 // MetricStats 是单指标统计量。
@@ -262,6 +290,21 @@ func candidateFromOptimizer(ec *optimizer.EvaluatedCandidate) Candidate {
 	}
 	if c.Config == nil {
 		c.Config = map[string]interface{}{}
+	}
+	// 资格逐条拷贝（含「是否剥夺」的服务端判定）。
+	//
+	// 这里漏拷贝过一次（P0-2 的残留缺口）：用户能看到候选被挡在前沿外，
+	// 却看不到理由。逐字段拷贝的转换函数每加一个字段都要问一遍
+	// 「不拷会不会让人看不懂报告」。
+	if len(ec.Qualifications) > 0 {
+		c.Qualifications = make([]CandidateQualification, 0, len(ec.Qualifications))
+		for _, q := range ec.Qualifications {
+			c.Qualifications = append(c.Qualifications, CandidateQualification{
+				Code:          q.Code,
+				Reason:        q.Reason,
+				Disqualifying: optimizer.IsDisqualifying(q.Code),
+			})
+		}
 	}
 	return c
 }

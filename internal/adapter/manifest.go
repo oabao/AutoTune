@@ -145,6 +145,39 @@ type Manifest struct {
 	// 因此 RSI Core 不需要认识任何具体程序的参数名。
 	LoadDimensions []LoadDimension `json:"load_dimensions,omitempty"`
 
+	// Dependencies 声明本 Adapter 在**执行期**自身连接的外部依赖 ID
+	// （P1-3 依赖对账的「期望侧」）。
+	//
+	// ★ 与 DependencyObserver 产出的 LiveDependencyFact.ID 是**同一个命名空间**，
+	// 必须逐字一致 —— 两侧比对的就是这个字符串。声明侧与观测侧对不上时，
+	// 后果是两个假结论：声明了没人报 ⇒ 永久「缺失」；报了没人声明 ⇒ 永久
+	// 「未声明的依赖」⇒ DRIFTED。两处都由测试守着。
+	//
+	// nil / 空 = 「**未声明**」，不等于「没有依赖」：
+	//
+	//	未声明时门禁只做 LIVE_* 判定（见 dependency_reconcile.go 的 ② ③ 格），
+	//	不得推断出「一致」，也不得凭空补默认清单。
+	//
+	// 为什么声明即必需（没有 Required 字段）：五态里没有「可选依赖」这一格。
+	// 不 required 的东西不要声明 —— 这样判定表不用扩展，也不会出现
+	// 「声明了但缺了却不算问题」的自相矛盾。
+	//
+	// 为什么不参与任何哈希：Manifest 不进 ComputeContractHash（v1/v2）与
+	// freeze_hash，新增字段对缓存/回放零波及（见 p13 决策文档 §3.3）。
+	// ★ 元素是**裸 ID**，禁止编码任何附加信息（`"svc-fe@3.1"`、
+	// `"svc-fe?required"`、`"svc-fe:http"` 一律不许）：ID 是两侧的**比对键**，
+	// 必须与观测侧字面值完全相等。一旦把版本/必要性/观测方式混进字符串，
+	// 声明侧与观测侧永远对不上，症状是**每一个实验都判 DRIFTED** ——
+	// 而且看起来像环境问题，不像拼写问题。
+	// 需要这些信息就加字段（并同步判定的每一格），不要往 ID 里塞。
+	//
+	// 为什么是 []string 而不是 []DependencyDeclaration（p13 决策文档 §3.1 已改）：
+	// 结构上写不出来的东西不需要靠注释禁止。带 `Version` 的结构体只能写
+	// 「★ 生产 Adapter 不得填」，而能力级 Adapter 根本无从知道用户集群版本 ——
+	// 那个字段永远不会有生产来源，留着只会被误填成假报警源。
+	// 代价：ExpectedVersions 在生产恒为空，VersionDrift 只能由测试构造覆盖。
+	Dependencies []string `json:"dependencies,omitempty"`
+
 	// PermissionManifest 是外部插件权限清单（P2 权限强制，§13.4）。
 	// 内置插件恒为 nil；非 nil 即「外部」判别位，走远程加载路径。
 	PermissionManifest *PermissionManifest `json:"permission_manifest,omitempty"`

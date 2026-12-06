@@ -533,6 +533,15 @@ func defaultManifest() *adapter.Manifest {
 		Type:            adapter.AdapterTypeDomain,
 		Language:        "cpp",
 		CapabilityLevel: adapter.CapabilityBenchmark, // L2
+		// Dependencies 声明本 Adapter 执行期自身连接的外部依赖（P1-3 期望侧）。
+		//
+		// ★ 两条**都必须声明**，不能只声明 FE：
+		// 未声明但观测到 ⇒ 进 Unexpected ⇒ DRIFTED（剥夺资格）。
+		// 「BE 配了且探成功」这种**正确配置**会因此被判漂移，
+		// 比不判更糟 —— 它惩罚做对了的人。
+		//
+		// 与观测侧的 ID 共用常量（见 dependency.go 的 dependencyIDFE/BE）。
+		Dependencies: []string{dependencyIDFE, dependencyIDBE},
 		Capabilities: []string{
 			adapter.CapProgramDiscovery,
 			adapter.CapParameterDiscovery,

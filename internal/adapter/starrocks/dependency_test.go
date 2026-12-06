@@ -172,6 +172,59 @@ func TestFEEndpointFromDSN(t *testing.T) {
 	}
 }
 
+// TestBEBaseURLFromEnvReportsConfigured 验证「配置了没有」能被调用方知道。
+//
+// 这个 bool 是 T01 修假事实的关键：调用方必须能区分「用户配的端点」
+// 与「平台猜的端点」。猜的端点不能用来判健康 —— 控制面与集群不同机时
+// 它必然连不上，于是「没配环境变量」会被报成「BE 挂了」。
+func TestBEBaseURLFromEnvReportsConfigured(t *testing.T) {
+	t.Setenv("STARROCKS_BE_HTTP", "")
+	if u, ok := beBaseURLFromEnv(); ok || u != "" {
+		t.Fatalf("未配置时应返回 ok=false 且空端点，实际 %q/%v", u, ok)
+	}
+
+	t.Setenv("STARROCKS_BE_HTTP", "http://10.0.0.9:8040/")
+	u, ok := beBaseURLFromEnv()
+	if !ok {
+		t.Fatal("配置了应返回 ok=true")
+	}
+	if u != "http://10.0.0.9:8040" {
+		t.Fatalf("应去掉尾斜杠，实际 %q", u)
+	}
+}
+
+// TestObserveUnconfiguredBENotProbed 验证 BE 端点未配置时记「没探」。
+//
+// T01 之前这里用缺省 http://127.0.0.1:8040 去探，控制面与集群不同机时
+// 必然连不上 ⇒ Healthy=false ⇒ 所有没设 STARROCKS_BE_HTTP 的实验被判不健康。
+func TestObserveUnconfiguredBENotProbed(t *testing.T) {
+	t.Setenv("STARROCKS_BE_HTTP", "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("监听失败: %v", err)
+	}
+	defer ln.Close()
+
+	a := New("root@tcp(" + ln.Addr().String() + ")/")
+	obs := a.ObserveDependencyStatus()
+	if !obs.Observed {
+		t.Fatal("DSN 配了就是观测过")
+	}
+	be := factByID(t, obs.Facts, "starrocks-be")
+	if be.Probed() {
+		t.Fatalf("STARROCKS_BE_HTTP 未配置，BE 这条不该是探测结果: %+v", be)
+	}
+	if be.UnhealthyNow() {
+		t.Fatal("「没探」不能表达成「不健康」")
+	}
+	if be.Endpoint != "" {
+		t.Fatalf("未配置时不能使用猜测端点（127.0.0.1:8040）: %q", be.Endpoint)
+	}
+	if !strings.Contains(be.NotProbed, "STARROCKS_BE_HTTP") {
+		t.Fatalf("未探测原因应点名缺哪个配置: %q", be.NotProbed)
+	}
+}
+
 // TestObserveDependenciesMatchesStatus 验证两个接口口径一致。
 func TestObserveDependenciesMatchesStatus(t *testing.T) {
 	a := New("")

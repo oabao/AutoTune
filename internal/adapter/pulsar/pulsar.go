@@ -285,6 +285,13 @@ func defaultManifest() *adapter.Manifest {
 		Type:            adapter.AdapterTypeDomain,
 		Language:        "java",
 		CapabilityLevel: adapter.CapabilityBenchmark, // L2
+		// Dependencies 声明本 Adapter 执行期自身连接的外部依赖（P1-3 期望侧）。
+		//
+		// ★ 两条**都必须声明**：未声明但观测到 ⇒ Unexpected ⇒ DRIFTED（剥夺）。
+		// 只声明 broker 会让「service 也配好了」这种正确配置被判漂移。
+		//
+		// 与观测侧的 ID 共用常量（见 dependency.go 的 dependencyIDBroker/Service）。
+		Dependencies: []string{dependencyIDBroker, dependencyIDService},
 		Capabilities: []string{
 			adapter.CapProgramDiscovery,
 			adapter.CapParameterDiscovery,

@@ -35,23 +35,92 @@ import (
 // LiveDependencyFact 是执行期采集到的一条依赖事实。
 //
 // JSON tag 与下沉前逐字段一致：这些事实会落库（ReconcileOutput.FactHash
-// 与对账输出），改 tag 等于悄悄改变已存数据的格式。
+// 与对账输出），改 tag 等于悄悄改变已存数据的格式。新增的 NotProbed
+// 带 omitempty，未探测的事实**不会**多出字段 —— 旧数据读出来仍是原样。
 type LiveDependencyFact struct {
 	// ID 是组件标识。
 	ID string `json:"id"`
 	// Kind 是观测方式（tcp / process / http / ...）。
 	Kind string `json:"kind"`
 	// Endpoint 是观测端点（地址、端口、PID）。
+	//
+	// 未探测时留空：**不要**把「未配置」之类的说明文字塞进本字段 ——
+	// 端点字段一旦混入文字，下游就无法把它与真实端点区分（按端点聚合、
+	// 按端点查历史都失效）。说明文字走 NotProbed。
 	Endpoint string `json:"endpoint"`
 	// Healthy 表示观测时是否健康。
 	//
 	// 与「存在」分开：进程在但无响应、端口开着但拒绝服务
 	// 都是「存在但不健康」，判成健康会让实验在不稳定依赖上跑。
+	//
+	// ★ 唯一含义：false = **探了，且探到不健康**；true = 探了，没探出不健康。
+	// 它**不携带**「有没有探过」的语义 —— 那件事由 NotProbed 表达。
+	//
+	// 为什么 NotProbed 非空时这里取 true 而不是 false：
+	// 取 false 会让「没配端点」和「服务挂了」在下游长得一模一样，
+	// 而这两者的排障方向完全相反（一个是接线问题，一个是环境故障）。
+	// 这正是 P0-2 修掉的错误形态（「没核验就宣称通过」的反向版本）。
+	// 因此本字段在 NotProbed 非空时是**占位值**，消费方必须先看 Probed()
+	// 或用 UnhealthyNow()，不得直接读本字段。
 	Healthy bool `json:"healthy"`
 	// Version 是观测到的版本（可选，用于判断「换版了」）。
 	Version string `json:"version,omitempty"`
 	// ObservedAtMs 是观测时刻。
 	ObservedAtMs int64 `json:"observed_at_ms"`
+	// NotProbed 非空表示**这条事实不是探测结果**：端点未配置/无法确定，
+	// 平台压根没去看。字段里放的是「为什么没探」的说明。
+	//
+	// 存在的理由：把「没法核对」报成「不健康」与把「没法核对」报成
+	// 「无需核对」是同一种病（P0-2 的两个方向）。没有结论必须能被表达成
+	// 没有结论，而不是被迫二选一。
+	//
+	// 空串 = 这条事实来自一次真实探测（可能是健康也可能是不健康）。
+	NotProbed string `json:"not_probed,omitempty"`
+}
+
+// Probed 表示这条事实来自一次**真实探测**。
+//
+// 所有消费方在判断健康之前都必须先问它：NotProbed 非空的事实里
+// Healthy 是占位值，读它没有意义。
+func (f LiveDependencyFact) Probed() bool { return f.NotProbed == "" }
+
+// UnhealthyNow 表示「探了，且此刻不健康」。
+//
+// 这是判断健康的**唯一正确入口**：`!f.Healthy` 会把未探测的事实也算进
+// 不健康（正是 T01 要修的假事实）。NotProbed 非空时恒为 false ——
+// 「没探」既不是健康也不是不健康。
+func (f LiveDependencyFact) UnhealthyNow() bool { return f.Probed() && !f.Healthy }
+
+// ProbedFact 构造一条**探测过**的事实。
+//
+// 用构造函数而不是字面量：领域 Adapter 里「这条事实是探过的还是没探的」
+// 必须是一次显式选择，而不是漏填字段的后果。
+func ProbedFact(id, kind, endpoint string, healthy bool, version string, observedAtMs int64) LiveDependencyFact {
+	return LiveDependencyFact{
+		ID:           id,
+		Kind:         kind,
+		Endpoint:     endpoint,
+		Healthy:      healthy,
+		Version:      version,
+		ObservedAtMs: observedAtMs,
+	}
+}
+
+// NotProbedFact 构造一条**没探过**的事实（端点未配置/无法确定）。
+//
+// notProbed 参数是「为什么没探」，会原样进报告；endpoint 传空串，
+// 不要传猜测值 —— 猜测值会被下游当成真端点去建连、去聚合。
+//
+// Healthy 恒为 true：见 LiveDependencyFact.Healthy 的说明。
+func NotProbedFact(id, kind, endpoint, notProbed string, observedAtMs int64) LiveDependencyFact {
+	return LiveDependencyFact{
+		ID:           id,
+		Kind:         kind,
+		Endpoint:     endpoint,
+		Healthy:      true,
+		ObservedAtMs: observedAtMs,
+		NotProbed:    notProbed,
+	}
 }
 
 // DependencyObserver 是执行期依赖采集能力（最小接口）。
@@ -78,6 +147,10 @@ type DependencyObserver interface {
 //	                              （依赖真的都没了 —— 那是环境问题，可重试）
 //	Observed=false, Facts 任意 ⇒ 「没法观测，不知道有没有依赖」
 //	                             期望非空时判 UNOBSERVED（严格模式 BLOCKED）
+//
+//	第三种状态由事实上的 NotProbed 表达：整体观测做了一部分（例如某个端点
+//	配了、另一个没配），没配的那条**也要**出现在 Facts 里，但 NotProbed 非空。
+//	它既不进「不健康」，也不进「确认没有」—— 它进报告的「未探测」一栏。
 //
 // 把前者写成后者（或反过来）就是在报告上撒谎：前者说「依赖全下线」，
 // 后者说「没人核对过」。排障方向完全不同。
