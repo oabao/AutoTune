@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -40,23 +41,14 @@ import (
 // 与 Discovery 的 DependencyFact 分开命名：两者来源不同、
 // 时序不同，混用会让「这条是接入时采的还是执行时采的」无从分辨，
 // 而它们的可信度完全不同。
-type LiveDependencyFact struct {
-	// ID 是组件标识。
-	ID string `json:"id"`
-	// Kind 是观测方式（tcp / process / http / ...）。
-	Kind string `json:"kind"`
-	// Endpoint 是观测端点（地址、端口、PID）。
-	Endpoint string `json:"endpoint"`
-	// Healthy 表示观测时是否健康。
-	//
-	// 与「存在」分开：进程在但无响应、端口开着但拒绝服务
-	// 都是「存在但不健康」，判成健康会让实验在不稳定依赖上跑。
-	Healthy bool `json:"healthy"`
-	// Version 是观测到的版本（可选，用于判断「换版了」）。
-	Version string `json:"version,omitempty"`
-	// ObservedAtMs 是观测时刻。
-	ObservedAtMs int64 `json:"observed_at_ms"`
-}
+//
+// 结构本身定义在 internal/adapter（实现方所在包），这里是**类型别名**：
+//
+//	接口与事实结构都由 Adapter 实现/产生，若定义在控制面，Adapter 就要
+//	import controlplane 才能声明实现 —— 而 controlplane 已 import adapter，
+//	那是循环依赖，只能退化成鸭子类型断言（漏实现到运行期才知道）。
+//	别名保证控制面现有调用点（字面量构造、字段访问）逐字节不变。
+type LiveDependencyFact = adapter.LiveDependencyFact
 
 // ReconcileStatus 是对账结论。
 type ReconcileStatus string
@@ -285,7 +277,34 @@ func liveFactsHash(facts []LiveDependencyFact) string {
 	for _, f := range facts {
 		list = append(list, entry{ID: f.ID, Kind: f.Kind, Ep: f.Endpoint, OK: f.Healthy, Ver: f.Version})
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	// 排序必须**覆盖全部字段**，不能只按 ID。
+	//
+	// N8（codex R5 B4）：同一个依赖 ID 可能被观测多次（多实例、多端点，
+	// 如 db 的读写两个地址）。只按 ID 排序时，相同 ID 之间的相对顺序
+	// 取决于 sort.Slice 的实现细节与输入顺序 —— 同样的两组事实换个
+	// 采集顺序就会算出**两个不同的 FactHash**。
+	//
+	// 后果不是「算错」而是「不稳定」：FactHash 是「这次实验时依赖长什么样」
+	// 的唯一证据，同一种状态却有两个指纹，等于让它无法被比对。
+	//
+	// 按 (ID, Kind, Endpoint, Healthy, Version) 全字段排序后，
+	// 指纹只由**事实集合**决定，与采集顺序无关。
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].ID != list[j].ID {
+			return list[i].ID < list[j].ID
+		}
+		if list[i].Kind != list[j].Kind {
+			return list[i].Kind < list[j].Kind
+		}
+		if list[i].Ep != list[j].Ep {
+			return list[i].Ep < list[j].Ep
+		}
+		if list[i].OK != list[j].OK {
+			// false 在前：给一个确定的全序，不依赖字段的语义优先级
+			return !list[i].OK
+		}
+		return list[i].Ver < list[j].Ver
+	})
 	raw, err := json.Marshal(struct {
 		Version string  `json:"version"`
 		Facts   []entry `json:"facts"`
@@ -310,35 +329,68 @@ func sortedCopy(in []string) []string {
 
 // CollectLiveFacts 通过适配器采集执行期依赖事实。
 //
-// 适配器可选实现 DependencyObserver；不支持时返回空 ——
-// 此时对账会判「缺失」（若期望非空），而不是假定「一切正常」。
+// 适配器可选实现 adapter.DependencyObserver；不支持时返回 observed=false ——
+// 此时对账会判 UNOBSERVED（或严格模式 BLOCKED），而不是假定「一切正常」。
 //
 // 为什么不能假定正常：假定正常等于把对账变成摆设，
 // 而它的用途正是「发现环境在接入后发生了变化」。
+//
+// observed 的两个来源，优先级从高到低：
+//
+//  1. 实现了 adapter.DependencyObservationReporter ⇒ 用它自报的 Observed。
+//     这是唯一能表达「连不上所以不知道」的通道（例如 StarRocks 没配 DSN）。
+//  2. 只实现了 adapter.DependencyObserver ⇒ observed=true。
+//     「实现了接口」就是「观测过了」，零事实的含义是「确实没有依赖」。
+//     注意这一条**不能**反向理解：纯计算 Adapter 返回空事实是「查过了没有」，
+//     不是「没法查」。
 func CollectLiveFacts(observer any) ([]LiveDependencyFact, bool) {
-	o, ok := observer.(DependencyObserver)
-	if !ok || o == nil {
+	if isNilObserver(observer) {
 		return nil, false
 	}
-	raw := o.ObserveDependencies()
-	facts := make([]LiveDependencyFact, 0, len(raw))
-	for _, f := range raw {
-		facts = append(facts, LiveDependencyFact{
-			ID:           f.ID,
-			Kind:         f.Kind,
-			Endpoint:     f.Endpoint,
-			Healthy:      f.Healthy,
-			Version:      f.Version,
-			ObservedAtMs: f.ObservedAtMs,
-		})
+	// 先问增强接口：它能把「观测过但没有依赖」与「无法观测」区分开。
+	if reporter, ok := observer.(adapter.DependencyObservationReporter); ok {
+		obs := reporter.ObserveDependencyStatus()
+		return normalizeLiveFacts(obs.Facts), obs.Observed
 	}
-	return facts, true
+	o, ok := observer.(DependencyObserver)
+	if !ok {
+		return nil, false
+	}
+	return normalizeLiveFacts(o.ObserveDependencies()), true
+}
+
+// normalizeLiveFacts 把采集结果统一成**非 nil** 切片。
+//
+// 非 nil 是刻意的：调用方拿到的 slice 若为 nil，len 判断一样是 0，但
+// 「采集过、结果为空」与「没采集」在阅读代码时容易混同；统一成空切片
+// 让 observed 标志成为唯一的语义来源。
+func normalizeLiveFacts(raw []LiveDependencyFact) []LiveDependencyFact {
+	facts := make([]LiveDependencyFact, len(raw))
+	copy(facts, raw)
+	return facts
+}
+
+// isNilObserver 判断观察者是否「真的没有」。
+//
+// 为什么需要它：observer 以 any 传入，一个类型化的 nil 指针（例如
+// (*starrocks.Adapter)(nil)）在 interface 里**不等于 nil** —— 类型断言会成功，
+// 随后调用方法可能 panic，或者更糟：返回空事实被当成「观测过、确认无依赖」。
+// 把这种输入判成 observed=false（不知道），是唯一诚实的处理。
+func isNilObserver(observer any) bool {
+	if observer == nil {
+		return true
+	}
+	v := reflect.ValueOf(observer)
+	switch v.Kind() {
+	case reflect.Ptr, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // DependencyObserver 是执行期依赖采集能力（最小接口）。
-type DependencyObserver interface {
-	ObserveDependencies() []LiveDependencyFact
-}
-
-// 让编译器确认 adapter 包被引用（Context 用于将来的采集上下文）。
-var _ = adapter.LifecycleModeNone
+//
+// 定义在 internal/adapter（实现方所在包），这里只是别名 —— 详见
+// adapter/dependency.go 里「为什么接口定义在实现方」的说明。
+type DependencyObserver = adapter.DependencyObserver
