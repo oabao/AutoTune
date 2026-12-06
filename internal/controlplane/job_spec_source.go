@@ -3,6 +3,7 @@ package controlplane
 import (
 	"fmt"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/worker"
 )
@@ -123,17 +124,137 @@ func (s *RegistryJobSpecSource) BuildJobSpec(req ExperimentRequest) (worker.JobS
 		AdapterID:    info.AdapterID,
 	}
 
-	spec := worker.NewJobSpec(actx, rs, s.Workload, s.Rounds, s.Requirements)
-
-	// 注意：spec 的 ExperimentID/CandidateID/WorkDir 由 NewJobSpec
-	// 从 rs 与 actx 填好，这里**不再重复赋值**。
+	// 装配委托给 BuildJobSpecForRun（N26）：JobSpec 的构造规则只有一处实现。
 	//
-	// 重复赋值看起来是「保险」，实际是「两条赋值路径」：
-	// 变异测试 U5/U6 显示删掉这两行测试仍全绿 —— 说明它们是冗余的。
-	// 冗余代码留着，下次有人改 NewJobSpec 的行为时，
-	// 这里的旧赋值会静默把结果覆盖回去。
+	// 这条路径没有适配器实例（只有注册表声明），因此：
+	//   - AdapterID 来自 rs.AdapterID（即注册表声明，上面已校验非空）；
+	//   - Capabilities 保持 s.Requirements 原样 —— 刻意**不**在这里追加
+	//     「适配器支持的语言」：④ 的 requirements 是程序声明，顺手补语言能力会
+	//     改变 dispatcher.CanDispatch 的结果（程序没声明过语言的部署可能从
+	//     「能派发」变成「没有匹配 worker」），那不属于本函数该改的事。
+	//
+	// 注意：spec 的 ExperimentID/CandidateID/WorkDir 由 NewJobSpec 从 rs 与 actx
+	// 填好，任何一层都**不再重复赋值** —— 重复赋值是两条赋值路径，
+	// 下次有人改 NewJobSpec 时旧赋值会静默把结果覆盖回去。
+	return s.BuildJobSpecForRun(actx, rs, s.Workload, s.Rounds, s.Requirements, nil)
+}
 
+// BuildJobSpecForRun 组装一次**远程分发候选评价**的 JobSpec（③ Runner 场景）。
+//
+// 与 BuildJobSpec 的差别只在**输入从哪来**，转换规则完全一致：
+//
+//	BuildJobSpec       输入是 ExperimentRequest —— ④ 的 Dispatcher 只有四元组
+//	                   与工作区，适配器/轮数/负载/需求都来自注册表声明；
+//	BuildJobSpecForRun 输入是执行侧已就绪的 actx、RunSpec、适配器实例和资源需求
+//	                   —— ③ 的 Runner 手里已经有适配器，WorkDir 已是本次候选的
+//	                   工作区，不需要（也不应该）重新从注册表推一遍。
+//
+// # 为什么必须只有一份实现（N26）
+//
+// 历史上 ③ 的 Runner 自己拼了一份（runner.go 的 remoteJobSpec）：
+// NewJobSpec + 「Describe() 覆盖 AdapterID/Version + 语言归一化进 Capabilities」。
+// 两份口径的漂移是静默的 —— 例如一份做了 adapter.CanonicalLanguage 归一化、
+// 另一份没做，结果是同一种语言在一条路径上能派发成功、在另一条路径上
+// 「没有匹配的 worker」，而症状只是「分布式没生效」，不报错。
+//
+// # 为什么 a 可以为 nil
+//
+// BuildJobSpec 那条路径没有适配器实例（只有声明）。此时 AdapterID/Version
+// 回落到 rs（RunSpec）里的声明值，languages 为空 → 不碰 Requirements.Capabilities。
+func (s *RegistryJobSpecSource) BuildJobSpecForRun(
+	actx *adapter.Context, rs benchmark.RunSpec, wl benchmark.Workload,
+	rounds int, req worker.Requirements, a adapter.Adapter,
+) (worker.JobSpec, error) {
+	if rounds <= 0 {
+		// 与 BuildJobSpec 同一判定：0 轮跑不出任何样本，下游会把「没样本」
+		// 判成「候选不达标」—— 那是把配置错误记在候选头上。
+		// Runner 侧（be.Rounds()）当前恒 ≥ 3，这里仍保留判定：
+		// 口径的一致性不该依赖某个调用方当前恰好不会传 0。
+		return worker.JobSpec{}, fmt.Errorf("轮数必须 > 0，实际 %d", rounds)
+	}
+
+	id, version, langs := adapterIdentityOf(a, rs.AdapterID, rs.AdapterVersion)
+	if id == "" {
+		// 回退注册表声明：③ 的 RunSpec 由 optimizer 组装，不保证带 AdapterID。
+		id = s.declaredAdapterID(rs.ProgramID)
+	}
+	if id == "" {
+		// 空 AdapterID 在 Worker 侧必然解析失败（worker.Executor 按 ID 解析）。
+		// 在装配阶段报错，由调用方回退进程内执行 —— 比在远端变成一句
+		// 「adapter "" 未找到」更容易定位。
+		return worker.JobSpec{}, fmt.Errorf(
+			"程序 %s 缺 AdapterID：Worker 侧按 ID 解析适配器，不能留空", rs.ProgramID)
+	}
+
+	spec := worker.NewJobSpec(actx, rs, wl, rounds, req)
+	spec.AdapterID = id
+	// 这里**无条件**赋值，不再加 `if version != ""` 的守卫：
+	// 「manifest 没给版本时保留 RunSpec 声明」这件事已经由 adapterIdentityOf
+	// 的回落处理掉了，再加一道守卫就是两处冗余 —— 变异验证 M3 显示删掉守卫
+	// 测试仍全绿，说明它是死代码；而死代码会让「真正的防线（回落）」被误以为不重要。
+	spec.AdapterVersion = version
+	// Capabilities 必须保留 adapter.CanonicalLanguage 归一化：
+	// Worker 侧 bootstrap.Builtins() 暴露的是 "go"/"cpp" 这类小写能力标签，
+	// 直接透传 "Go" 会让 dispatcher.CanDispatch 恒为 false（永远回退进程内）。
+	if len(langs) > 0 {
+		spec.Requirements.Capabilities = append(spec.Requirements.Capabilities, langs...)
+	}
 	return spec, nil
+}
+
+// adapterIdentityOf 解析 JobSpec 中由「适配器本体」决定的三个字段。
+//
+// 优先级：真实适配器实例的 Describe() > 调用方给的兜底值（RunSpec / 注册表声明）。
+// Describe() 优先的理由：调用方手里的是**这一轮真正要执行的**适配器实例，
+// 而 RunSpec / 注册表里的是声明值。两者不一致时（例如程序改绑适配器后
+// 旧声明还没同步），按实例走才是「真的会跑的那个」。
+//
+// languages 已归一化并剔除空值（CanonicalLanguage 对未知语言返回 ""）。
+func adapterIdentityOf(a adapter.Adapter, fallbackID, fallbackVersion string) (id, version string, languages []string) {
+	var m *adapter.Manifest
+	if a != nil {
+		m = a.Describe()
+	}
+	if m != nil {
+		id, version = m.AdapterID, m.Version
+		for _, l := range m.SupportedLanguages {
+			if c := adapter.CanonicalLanguage(l); c != "" {
+				languages = append(languages, c)
+			}
+		}
+	}
+	if id == "" {
+		id = fallbackID
+	}
+	if version == "" {
+		version = fallbackVersion
+	}
+	return id, version, languages
+}
+
+// declaredAdapterID 返回注册表为该程序声明的 AdapterID（无声明返回空串）。
+//
+// 对 nil receiver / nil Registry 返回空串而不是 panic：RegistryJobSpecSource
+// 是「注册表 + 程序/任务/轮数/负载/需求」的装配体，允许只填 Registry
+// 的临时构造（runner.go 的 remoteJobSpec 就是这么用的），
+// 此时 s.ProgramID 等字段本就为空，不该因为「没填全」而崩。
+func (s *RegistryJobSpecSource) declaredAdapterID(programID string) string {
+	if s == nil || s.Registry == nil || programID == "" {
+		return ""
+	}
+	info, ok := s.Registry.ProgramInfo(programID)
+	if !ok {
+		return ""
+	}
+	return info.AdapterID
+}
+
+// defaultRunRequirements 是 ③ Runner 侧远程分发候选评价的默认资源需求。
+//
+// 单点定义的理由：这个字面量原本在 runner.go 与 agent.go 各写了一遍，
+// 改一处忘另一处会让两条路径对「一个候选评价要多少资源」有不同答案。
+func defaultRunRequirements() worker.Requirements {
+	return worker.Requirements{CPU: 1, MemoryMB: 512}
 }
 
 // relocateCommand 把**源码型程序**的可执行入口重定位到本次工作区。
