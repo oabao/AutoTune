@@ -35,6 +35,45 @@ func nodeCheckWorkPoint(
 			if deps.Verify.TargetWorkPoint <= 0 {
 				return carried, experiment.NodeSkipped, "", "未声明目标工作点，跳过"
 			}
+			// 判定器必须存在（N7）。
+			//
+			// 这里曾经直接调用：`ok, actual := deps.Verify.WorkPointEvaluator(...)`
+			// 而生产代码**从未注入**它 ⇒ 只要契约声明了目标工作点就
+			// nil 指针 panic。也就是说：不是「判定不准」，是「声明了就崩」。
+			//
+			// 处置必须是 **BLOCKED**，不能是：
+			//   · panic        —— 崩溃不是结论
+			//   · FAILED       —— 会把这个候选判成「未达工作点」，
+			//                     而真相是平台没能力判 ⇒ 好候选被淘汰
+			//   · PASSED/SKIP  —— 「声明了目标却跳过判定」等于静默放行，
+			//                     报告会显示一切正常
+			//
+			// 缺能力是**平台侧**的问题，因此用它自己的原因码
+			// WORKPOINT_EVALUATOR_MISSING，让 ③ 能区分
+			// 「候选没达标」与「平台没判定能力」。
+			if deps.Verify.WorkPointEvaluator == nil {
+				return carried, experiment.NodeBlocked, "WORKPOINT_EVALUATOR_MISSING",
+					fmt.Sprintf("契约声明了目标工作点 %.2f，但未注入工作点判定器"+
+						"（VerifyDeps.WorkPointEvaluator 为 nil）；"+
+						"缺少判定器时无法判断是否达标，平台不应给出结论。"+
+						"生产组装请使用 DefaultVerifyDeps()", deps.Verify.TargetWorkPoint)
+			}
+			// 输入必须存在（N7 同族缺陷）。
+			//
+			// 实测过：`nodeCheckWorkPoint(nil, deps, ...)` 且 evaluator 非 nil 时，
+			// 下一行 `carried.Samples` 会 nil 指针 panic —— 与缺判定器是**两条
+			// 独立的 panic 路径**，修好一条不等于修好另一条。
+			//
+			// 生产路径目前不会触发它（NewStageHandler 会把 nil input 归一成
+			// 空 StageOutput），但节点的签名允许传 nil，而 N7 的教训正是
+			// 「靠调用方记得先归一」不是保证。缺输入是**调用方 bug**，
+			// 用独立原因码说清楚，不要用 panic 表达，也不要替它伪造一个空产物
+			// （伪造会把调用方 bug 变成静默的「没有样本 ⇒ 未达工作点」）。
+			if carried == nil {
+				return carried, experiment.NodeBlocked, "WORKPOINT_INPUT_MISSING",
+					"工作点判定缺少阶段产物（carried 为 nil）；" +
+						"无法读取样本，平台不应给出结论"
+			}
 			ok, actual := deps.Verify.WorkPointEvaluator(deps.Verify.TargetWorkPoint, carried.Samples)
 			if !ok {
 				return carried, experiment.NodeFailed, "WORKPOINT_NOT_REACHED",

@@ -338,20 +338,53 @@ func DeployAndWait(ctx context.Context, a any, req DeployRequest) (DeployOutput,
 // 方向与 ④-3 一致：**认不出的判基础设施故障**。
 // 部署失败（端口占用、权限不足、依赖未起）都不是候选的问题 ——
 // 判成候选问题会让 ③ 换掉一个完全正常的候选。
+//
+// 但「部署阶段一出现候选字样就改判 infra」是**过宽**的（F1）：
+//
+//	候选代码真的写错了（编译不过、非法参数被程序自己拒绝），
+//	会被当成环境故障 ⇒ ③ 按「可重试」处理 ⇒ **反复重试同一个坏候选**，
+//	永远换不掉。优化会被永久钉死在一个错误候选上。
+//
+// 正解不是删掉降级，而是**区分证据强度**：
+//
+//	① 结构化 Code（CodedError，如 COMPILE_ERROR / BUILD_FAILED）
+//	   ⇒ 强证据：错误码是稳定契约，不随文案漂移。
+//	      执行面明确说「这是候选内容的问题」⇒ **保持** CandidateProblem。
+//	      部署阶段出现的这类错误是**真实的**（例如容器启动命令本身
+//	      调了构建，或启动前做了参数校验并明确报编译/语法错）。
+//
+//	② 只有关键词命中（关键词表）
+//	   ⇒ 弱证据：部署阶段出现的 "build failed" 多半是启动脚本
+//	      打印的历史日志，不是候选把代码写错了。「多半」不够格改变
+//	      归因方向 ⇒ 保守降级为基础设施（可重试方向）。
+//
+// 换句话说：原注释的理由仍然成立，但它只对**弱证据**成立。
+// 原来的实现把这个理由套到了全部证据上，这才是缺陷。
 func classifyDeployError(err error, phase string) DispatchFailure {
 	if err == nil {
 		return DispatchFailure{Reason: "无错误"}
 	}
-	// 复用 ④-3 的分类器处理依赖类/超时类关键词
-	// 用结构化入口：上游返回 CodedError 时按 Code 判定
-	f := ClassifyFailure(err)
-	// 但「构建失败」类的判定在部署阶段不适用：
-	// 部署阶段出现的 "build failed" 多半是启动脚本打印的历史日志，
-	// 不是候选把代码写错了。
-	if f.CandidateProblem {
-		f = DispatchFailure{
-			Status: experiment.ExperimentInfrastructureInvalid,
-			Reason: phase + " 阶段失败（部署问题，非候选内容问题）：" + err.Error(),
+
+	// 先看有没有结构化错误码。`ClassifyDispatchFailureCoded` 的第二个
+	// 返回值就是「证据强度」：true 表示按 Code 判定（完全不读文案）。
+	//
+	// 之所以要在这里显式拿这个布尔：`ClassifyFailure` 把它丢掉了，
+	// 于是调用方无法区分「Code 说的」与「关键词猜的」——
+	// 而这两者的可信度差一个量级。
+	var f DispatchFailure
+	if coded, ok := ClassifyDispatchFailureCoded(err); ok {
+		f = coded
+	} else {
+		// 弱证据路径：复用 ④-3 的分类器处理依赖类/超时类关键词。
+		f = ClassifyDispatchFailure(err)
+		// 但「构建失败」类的判定在部署阶段不适用：
+		// 部署阶段出现的 "build failed" 多半是启动脚本打印的历史日志，
+		// 不是候选把代码写错了。弱证据不足以改归因方向 ⇒ 保守降级。
+		if f.CandidateProblem {
+			f = DispatchFailure{
+				Status: experiment.ExperimentInfrastructureInvalid,
+				Reason: phase + " 阶段失败（部署问题，非候选内容问题）：" + err.Error(),
+			}
 		}
 	}
 	if !strings.Contains(f.Reason, phase) {
