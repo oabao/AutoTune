@@ -68,6 +68,31 @@ func DependencyQualifications(v adapter.DependencyVerdict) []Qualification {
 	return qs
 }
 
+// dedupeQualifications 按码去重（保持首次出现的顺序）。
+//
+// 为什么需要：基线期结论与该候选测量前的结论常常是同一条（例如同一份观测下
+// 两侧都是 UNOBSERVED）。直接拼起来交给 QualificationNotice 会让事件里写成
+// 「[DEPENDENCY_UNOBSERVED DEPENDENCY_UNOBSERVED]」—— 用户会以为踩了两个问题。
+// AddQualification 本身按码去重（报告里只有一条），所以这里只需处理**文案**。
+// DedupeQualifications 是 dedupeQualifications 的导出别名（供 agent 包复用同一口径）。
+func DedupeQualifications(qs []Qualification) []Qualification { return dedupeQualifications(qs) }
+
+func dedupeQualifications(qs []Qualification) []Qualification {
+	if len(qs) <= 1 {
+		return qs
+	}
+	seen := make(map[string]bool, len(qs))
+	out := make([]Qualification, 0, len(qs))
+	for _, q := range qs {
+		if q.Code == "" || seen[q.Code] {
+			continue
+		}
+		seen[q.Code] = true
+		out = append(out, q)
+	}
+	return out
+}
+
 // DependencyGateNotice 是「依赖现状」事件文案（基线期与候选期共用）。
 //
 // scope 是给读者的位置标记（"基线" / "候选 abc123"），不是机器字段。
