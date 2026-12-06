@@ -151,18 +151,20 @@
 | N18 | **`ProjectExperimentStatus`/`ProjectWithFacts` 无任何生产调用** —— F9 只是孤立函数，未接线 | ④-7g 评审 | ④-7h | ✅ PR #104；`ExperimentResult.Stage/Facts` + `ExperimentService.GetResult` 走投影 |
 | N19 | **回传前失效的回滚事实未落库**（Agent 崩溃/lease 过期发生在 Complete 之前）| codex 评审 | ④-7j | ✅ PR #106；`persistUnknownOutcomeLocked` 记 UNKNOWN_OUTCOME + 要求隔离 |
 | N20 | **隔离清单不改变调度**（`ListJobsRequiringIsolation` 无生产消费方）| codex 评审 | ④-7j | ✅ PR #106；`Claim` 增加 `isQuarantined` 门禁 |
-| N21 | **④ 的生产 `ExperimentDispatcher` 实现缺失** | codex 评审 | ④-7k | ✅ PR #109/#111；`WorkerExperimentDispatcher` + `ConnectProduction` 装配入口 + `JobSpecSource` 由调用方注入 |
-| N22 | **`experiment.CanTransition` 未接入生产状态推进** | codex 评审 | ④-7k | ✅ PR #110/#111；`StatusAdvancer` + 管线两处 + `BeginAttempt` 负责装齐 |
+| N21 | **④ 的生产 `ExperimentDispatcher` 实现缺失** | codex 评审 | ④-7k | ✅ 代码存在 / ⚠️ 装配入口零调用（N32）；PR #109/#111；`WorkerExperimentDispatcher` + `ConnectProduction` 装配入口 + `JobSpecSource` 由调用方注入 | |
+| N22 | **`experiment.CanTransition` 未接入生产状态推进** | codex 评审 | ④-7k | ✅ 代码存在 / ⚠️ 装配入口零调用（N32）；PR #110/#111；`StatusAdvancer` + 管线两处 + `BeginAttempt` 负责装齐 | |
 | N23 | **`WorkerExperimentDispatcher` 丢弃 `BenchmarkResult`** | codex 评审 | ④-7l | ✅ PR #111；`recordSuccess` 自动回灌（含正确性事实） |
-| N24 | **`JobSpecSource` 生产实现缺失** | ④-7k 反思 | ④-8 | ✅ PR #113；`RegistryJobSpecSource` 从程序注册表构造 JobSpec |
+| N24 | **`JobSpecSource` 生产实现缺失** | ④-7k 反思 | ④-8 | ✅ 代码存在 / ⚠️ 装配入口零调用（N32）；PR #113；`RegistryJobSpecSource` 从程序注册表构造 JobSpec | |
 | N25 | **无回滚能力被当成回滚失败** —— `FactsFromExecution` 从 `Attempted=false` 推断，导致所有纯参数化程序被判 FAILED/ROLLBACK_FAILED（真机端到端发现）| ④-8 实测 | ④-8 | ✅ PR #114；改 `FactsFromExecutionWithCapability` 显式声明能力 + 保守版不宣称已恢复 |
 | N26 | **`RegistryJobSpecSource` 无生产装配** | codex 第三轮评审 | ④-9 | ✅ PR #118；③ 的 `remoteJobSpec` 已委托 `BuildJobSpecForRun`，JobSpec 构造收敛为一处 |
 | N27 | **`internal/agent/agent.go` 有第三份 JobSpec 构造逻辑** | PR #118 发现 | ④-9 | ✅ PR #122；解析下沉 `internal/worker/adapter_identity.go`，三处共用 |
 | N28 | **controlplane 测试库跨进程竞争** —— 两个 `go test` 进程同时打 `rsi_test_cp`，随机失败（既有缺陷）| PR #118 发现 | ④-9 | ✅ PR #118；`testmain_test.go` 用 PostgreSQL 咨询锁做跨进程互斥 |
 | N29 | **`evolution_events_test.go:313` / `evolution_recovery_test.go:410` 各自 `Open(TestDSNDomain)` 只开不关**（2 个池，连另一个库 `rsi_test_domain`）| PR #118 发现 | 低优先 | ⏳ 影响小；若 `TestEvolutionEvent_PersistedWithSeq` 再 flake，首查此项 + 跨包并行（咨询锁只保护 `rsi_test_cp`） |
 | N31 | **`WarmupOutput.FailureStage` 无生产者** —— `grep "func (.*) Warmup("` 全库非测试零命中，没有任何 Adapter 实现预热 ⇒ 结构化信号永远为空 ⇒ 范围恒 UNKNOWN ⇒ 降级时全部样本被排除（消耗 JumpBudget）| PR #128 发现 | ④-11 | ⏳ **F12 修复的功能性代价，必须由 Adapter 侧上报闭合** |
-| N32 | **整条 ④ 节点流水线未接进任何二进制** —— `NewStageHandler` / `StageDeps` 非测试调用方为 0，`cmd/rsi-web` 走的是 `Runner`/`Registry` 那条路径 | PR #128 发现 | ④-11 | ⏳ 这是「声明工作点就崩」能长期潜伏的根因；比 N7 本身更严重 |
+| N32 | **④ 的 23 节点流水线不是「第二执行路径」，而是没有驱动器的判定规格** —— 节点 11 `run_workload` 只校验轮数/指纹就 PASSED（不跑负载）；节点 12 的样本依赖「执行层填入」（`stage_handler.go:253` 注释明示），而那个执行层（`WorkerExperimentDispatcher` / `ConnectProduction` / `BeginAttempt`）非测试调用方为 0；节点 21 读的 `LastRollback` 唯一赋值点是一个测试。**在当前 Adapter 上必经节点 21 失败** | PR #128 发现，PR #129 架构决策 | ④-11 | **❌ BLOCKED（不是「未接线」，是在当前 Adapter 上不可完成）**；决策见 `docs/design/n32-dual-execution-layer-decision.md`：选 c（废弃作为执行路径，判定规则下沉 Runner），先做 S1 物理隔离 + S4 记录更正，下沉按 P0→P3 分 6 个 PR |
 | N30 | **`CanonicalLanguage` 对未知语言返回小写原值** + **worker 能力标签混入别名/工具名** | PR #122 发现 | ④-9 | ✅ PR #123；`worker.CapabilitiesFromRegistry` 只取 `manifest.Language`（13 标签 → 8） |
+| N33 | **①-A 同一个病**：`accessRun.Step`（`access_orchestration.go:425`）非测试零调用，只有 `BuildAccessPlanResponse` 暴露 ⇒ 24 节点「全实现、无一执行」 | N32 决策时发现 | ④-11 | ⏳ 与 N32 同源，需一并处理 |
+| N34 | **`WorkerExperimentDispatcher`（④，死）与 `worker.Dispatcher`（`runner.go:129`，活）同名不同物** | N32 决策时发现 | ④-11 | ⏳ 全项目最易再次误读处，建议加显式区分声明 |
 
 **F11 计数修正**：`NewStageHandler` 实际只覆盖 13 个节点，未覆盖的 10 个是
 `validate_input`(1) / `preflight`(3) / `prepare_inputs`(4) / `generate_conclusion`(17) /
