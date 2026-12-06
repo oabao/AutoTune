@@ -2,6 +2,8 @@ package replay
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
@@ -62,7 +64,22 @@ type ReplayResult struct {
 	ExperimentsUsed int                `json:"experiments_used"` // 首个改善候选的 1-based 序号；无改善 = 候选总数
 	Regression      bool               `json:"regression"`       // Improvement <= 0（本次回放相对基线无有效改善）
 	Baseline        map[string]float64 `json:"baseline"`
-	Error           string             `json:"error,omitempty"` // 基础设施失败（重建/编译/沙箱）；非空 = Skipped
+
+	// Error 非空 = **Skipped**（本次回放无法给出结论）。
+	//
+	// 两类原因共用这一个字段，**故意不区分第三种状态**：
+	//
+	//	① 基础设施失败：重建上下文 / 编译 / 沙箱 / 领域配置副作用失败
+	//	② 资格被剥夺导致数据不可用：候选全部未进入 Pareto 前沿（T06）
+	//
+	// 两类在影子评估里**处置完全相同**（见 evaluator.go 的 validResults /
+	// skippedTaskCount）：不进 SuccessRate 与 Regression 的分母、计入 SkippedTasks。
+	// 任何"必须与 Skipped 同样处理"的新取值都不该加成新状态 —— 那只是多一条
+	// 忘改就静默算进 regression 的路。
+	//
+	// ★ 判读这条字段时别只看"基础设施"三个字：② 的真因是 Adapter 提供不了
+	// 可核验/可观测的数据，不是沙箱或编译问题。用户可见的解释在 Notices 里。
+	Error string `json:"error,omitempty"`
 
 	// PracticalEffects 是本次回放判定**实际生效**的指标门槛表（含平台缺省），
 	// 取自引擎报告（optimizer.Report.PracticalEffects）。
@@ -72,15 +89,30 @@ type ReplayResult struct {
 	PracticalEffects map[string]float64 `json:"practical_effects,omitempty"`
 	// PracticalEffectsOrigin 是上面那份门槛表的来源：artifact / manifest。
 	PracticalEffectsOrigin string `json:"practical_effects_origin,omitempty"`
-	// Notices 是本次回放中必须让用户知道的说明（目前是门槛回落）。
-	// 非空即代表发生过降级，上层可以据此决定「这份结论能不能当历史复现用」。
+	// Notices 是本次回放中必须让用户知道的说明，目前有两类来源：
+	//
+	//	门槛回落      —— 工件没记录 practical_effects，回落当前 Adapter 声明
+	//	                ⇒「可复现」降级为「可重跑」（见 PracticalEffectsOrigin）
+	//	资格剥夺说明  —— 有候选因资格被剥夺而未进前沿（T06）：全剥夺时同时置 Error，
+	//	                部分剥夺时照常判定、仅在此说明「结论只基于可用候选」
+	//
+	// ★ 这是用户可见原因的**唯一**出口：`controlplane.replayNoticesOf` 只读
+	// `Notices`，**完全不读 `Error`**。只写 `Error` 而不写这里，用户看到的是一片空白
+	// —— 直觉上会以为"写了 Error 用户就看到了"，那是错的。
+	//
+	// 非空即代表本次结论有保留，上层可以据此决定「这份结论能不能当历史复现用」。
 	Notices []string `json:"notices,omitempty"`
 }
 
 // Execute 重建上下文 → 读取作用域内 ACTIVE 的 search_algorithm 构造 searcher → 跑引擎 → 归一化结果。
 //
-// 基础设施失败（重建上下文 / 引擎执行 / 领域配置副作用）会作为 ReplayResult.Error 返回（err 为 nil），
-// 供上层剔除该任务（Skipped）；只有编程性错误（nil 工件 / nil Adapter）才返回 error。
+// 两类「无法评价」都会作为 ReplayResult.Error 返回（err 为 nil），供上层剔除该任务（Skipped）：
+//
+//	① 基础设施失败：重建上下文 / 引擎执行 / 领域配置副作用
+//	② 资格被剥夺导致数据不可用：候选全部未进 Pareto 前沿（T06，见文件末尾的 notice 函数）
+//
+// 只有编程性错误（nil 工件 / nil Adapter）才返回 error —— 那是调用方用错了，
+// 与「这次回放环境不可用」不是一回事。
 func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a adapter.Adapter) (*ReplayResult, error) {
 	if art == nil {
 		return nil, fmt.Errorf("回放工件为空")
@@ -187,6 +219,44 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 		}, nil
 	}
 
+	// ★ T06：把「数据不可用」与「策略退化」区分开。
+	//
+	// 资格被剥夺的候选不进 Pareto 前沿 ⇒ Improvement 为空 ⇒ 若照常判定，
+	// 回放会把「**无法评价**」读成「**评价为退化**」，平台据此降级策略 ——
+	// 那是按一条假结论做决策。这里按**两档**处置（只有全剥夺才剔除）：
+	//
+	//	front 空 且 有剥夺 ⇒ Skipped（Error 非空；Error 的效果正好是
+	//	                     「不计入 SuccessRate/Regression + 计入 SkippedTasks」）
+	//	部分剥夺（front 非空）⇒ 照常判定 + 一条说明（仍有可比对象，剔除是过度丢弃）
+	//
+	// 注意 `depGated`（测量前全阻断中止）与这里（评价后资格剥夺）是**并列**的
+	// 两个阶段，不可合并：前者是「什么都没测」，后者是「测了但数据不可用」。
+	if report.QualificationsDisqualified > 0 {
+		if len(report.ParetoFront) == 0 {
+			msg := disqualifiedSkippedNotice(art, report)
+			notices = append(notices, msg)
+			e.emitNotice(art.TaskID, msg)
+			return &ReplayResult{
+				TaskID:                 art.TaskID,
+				StrategyID:             strategyID,
+				StrategyVersion:        strat.Version,
+				ExperimentsUsed:        experimentsUsed(report),
+				Baseline:               CloneFloatMap(report.Baseline),
+				PracticalEffects:       CloneFloatMap(report.PracticalEffects),
+				PracticalEffectsOrigin: origin,
+				Notices:                notices,
+				// Error 非空 = Skipped：不进 SuccessRate/Regression 的分母，
+				// 并计入 SkippedTasks。**不加第三态**：任何「必须与 Skipped 同样处理」
+				// 的新取值，都是多一条忘改就静默算进 regression 的路。
+				Error: msg,
+			}, nil
+		}
+		// 部分剥夺：照常判定，但必须说明「结论只基于能用的那部分候选」。
+		msg := disqualifiedPartialNotice(art, report)
+		notices = append(notices, msg)
+		e.emitNotice(art.TaskID, msg)
+	}
+
 	improvement := maxImprovement(report.Improvement)
 	return &ReplayResult{
 		TaskID:                 art.TaskID,
@@ -291,4 +361,66 @@ func restoreComponentConfig(a adapter.Adapter, ctx *adapter.Context) {
 	if p, ok := a.(adapter.PulsarComponentAdapter); ok {
 		_, _ = p.RollbackConfig(ctx)
 	}
+}
+
+// disqualifiedSkippedNotice 是「全部候选都因资格被剥夺而不可用 ⇒ 本次回放无法评价」的文案。
+//
+// 文案必须说清**三类**信息，缺一条用户就会去错误的方向排障：
+//
+//	类别   —— 资格被剥夺，**平台/环境侧**，不是策略问题
+//	数字   —— 有多少个候选因此不可用
+//	码     —— 具体哪些码（用户据此知道该修什么：补核验接口 / 配环境变量 / 跑一次观测）
+//
+// ★ 绝不写「基础设施失败」：那会让运维去查沙箱、编译与网络，而真正该做的是
+// 让这个 Adapter 具备「可核验」或「可观测」的能力，或在报告侧接受数据不可用。
+//
+// 开头不写「回放」二字（与 practicalEffectsFallbackNotice 同一理由）：
+// 这条文案会被 controlplane 原样嵌进「回放任务 <id>：…」里。
+func disqualifiedSkippedNotice(art *ReplayArtifact, report *optimizer.Report) string {
+	return fmt.Sprintf(
+		"候选数据因资格被剥夺而不可用（平台/环境侧，非策略问题）：%d 个候选全部未进入 Pareto 前沿（%s）；"+
+			"因此本次回放无法评价策略优劣，按 Skipped 计而不是判为退化 —— "+
+			"把它读成「策略退化」会让平台按一条假结论降级策略",
+		report.QualificationsDisqualified, disqualifiedCodesOf(report))
+}
+
+// disqualifiedPartialNotice 是「部分候选因资格被剥夺而不可用」的文案。
+//
+// 这一档**照常判定**（仍有可比候选，全剔是过度丢弃），但必须说清
+// 「结论只基于能用的那部分」，否则读者会把改善率当成全体候选的结论。
+func disqualifiedPartialNotice(art *ReplayArtifact, report *optimizer.Report) string {
+	return fmt.Sprintf(
+		"部分候选数据因资格被剥夺而不可用（平台/环境侧，非策略问题）：%d 个候选未进入 Pareto 前沿（%s）；"+
+			"本次结论只基于其余可用候选，覆盖度低于候选总数",
+		report.QualificationsDisqualified, disqualifiedCodesOf(report))
+}
+
+// disqualifiedCodesOf 汇总被排除候选的资格码（去重、排序）。
+//
+// 只取码不取理由：文案已经很长，而码是用户唯一能据以行动的机器可读信息。
+func disqualifiedCodesOf(report *optimizer.Report) string {
+	if report == nil {
+		return "无候选"
+	}
+	seen := make(map[string]bool, 4)
+	codes := make([]string, 0, 4)
+	for _, ev := range report.Candidates {
+		if ev == nil || ev.Qualified() {
+			continue
+		}
+		for _, q := range ev.Qualifications {
+			if q.Code == "" || seen[q.Code] {
+				continue
+			}
+			seen[q.Code] = true
+			codes = append(codes, q.Code)
+		}
+	}
+	if len(codes) == 0 {
+		// 有剥夺但一个码都没有：说明资格记录缺失（接线缺陷）。
+		// 不静默跳过 —— 那会让文案变成「0 个候选（无）」，读起来像没问题。
+		return "资格记录缺失"
+	}
+	sort.Strings(codes)
+	return strings.Join(codes, ",")
 }

@@ -34,6 +34,27 @@ type Report struct {
 	// 字段名与 Goal.PracticalEffects、回放工件的 practical_effects 保持一致，
 	// 三者是同一件事的三个视角：输入契约 / 生效快照 / 历史快照。
 	PracticalEffects map[string]float64 `json:"practical_effects,omitempty"`
+
+	// QualificationsDisqualified 是**因资格被剥夺而没有进入 Pareto 前沿**的候选数。
+	//
+	// 语义：`Qualified()==false` 的候选数，**任一来源**（依赖门禁的
+	// DEPENDENCY_*、回滚核验的 ROLLBACK_*）。不按码逐个统计 —— 对下游
+	// （报告读者 / 回放评估）而言「这份数据不可用」是同一件事，
+	// 而按码统计会诱使下游只处理它认识的那几个码。
+	//
+	// # 为什么报告里必须有它（T06）
+	//
+	// 被剥夺的候选不进前沿 ⇒ `Improvement` 为空 ⇒ 下游（回放）会把
+	// 「**无法评价**」读成「**评价为退化**」，进而按一条假结论降级策略。
+	// 报告必须能自己回答「前沿为什么是空的」：是候选都退化，还是数据不可用。
+	//
+	// 与 §4.3.1 的全阻断中止是**并列**关系，不是替代：
+	//
+	//	全阻断          ⇒ **测量前**跳过 ⇒ 没有数据 ⇒ 中止任务、不产出报告
+	//	资格剥夺（本字段）⇒ **评价后**过滤 ⇒ 有数据但不可用 ⇒ 报告照出、计数记录
+	//
+	// 混在一起会让「什么都没测」与「测了但数据不可用」再次不可区分。
+	QualificationsDisqualified int `json:"qualifications_disqualified,omitempty"`
 }
 
 // BenchRunner 是「候选评价执行」的 seam：由 controlplane 注入分布式分发实现，
@@ -757,7 +778,15 @@ func BuildReport(goal *Goal, baseline map[string]float64, evals, front []*Evalua
 		ClassificationCount: make(map[string]int),
 	}
 	for _, ev := range evals {
+		if ev == nil || ev.Evaluation == nil {
+			continue
+		}
 		report.ClassificationCount[ev.Evaluation.Classification]++
+		// 资格剥夺计数：回答「前沿为什么可能是空的」（T06）。
+		// 与「候选被证伪」（INVALID）分开：那是候选质量问题，这是数据可用性问题。
+		if !ev.Qualified() {
+			report.QualificationsDisqualified++
+		}
 	}
 	// 改善率：对每个 minimize 目标，取 Pareto Front 中该目标的最优值。
 	for _, m := range goal.Minimize {
