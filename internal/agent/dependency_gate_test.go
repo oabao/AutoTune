@@ -267,3 +267,80 @@ func TestAllCandidatesBlockedInRoundAborts(t *testing.T) {
 		t.Fatal("跳过候选前必须回滚（即使马上要中止：脏配置会留在工程里）")
 	}
 }
+
+// hasQualificationCode 判断候选是否带某个资格码。
+func hasQualificationCode(ev *optimizer.EvaluatedCandidate, code string) bool {
+	for _, q := range ev.Qualifications {
+		if q.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+// declaredButUnobservable 声明一条依赖，但**观测不了**（Observed=false）。
+//
+// 这正是架构师 §4.1.2 边界 2 的 agent 侧形态：能力缺失，不是环境故障。
+type declaredButUnobservable struct {
+	*flakyAdapter
+}
+
+// Describe 声明 dep-a。
+func (a *declaredButUnobservable) Describe() *adapter.Manifest {
+	return &adapter.Manifest{Dependencies: []string{"dep-a"}}
+}
+
+// ObserveDependencyStatus 自报「没法观测」。
+//
+// 用增强接口（优先级高于 ObserveDependencies）覆盖掉 flakyAdapter 的零事实实现，
+// 否则「声明 + 零事实」会被读成「依赖确实缺失」⇒ BLOCKED（假环境故障）。
+func (a *declaredButUnobservable) ObserveDependencyStatus() adapter.DependencyObservation {
+	return adapter.DependencyObservation{Observed: false, Reason: "测试夹具：不支持依赖观测"}
+}
+
+// TestUnobservedQualificationReachesAgentReport 是 agent 侧的**行为**断言。
+//
+// 补的是双路径结构守卫证明不了的那一半：资格真的挂到候选上、真的影响前沿。
+//
+// 三件事同时成立才算对：
+//
+//	① UNOBSERVED 默认**不阻断** ⇒ Run 成功、候选与指标都在（保留事实）
+//	② 候选带 DEPENDENCY_UNOBSERVED 且 Qualified()=false（剥夺资格）
+//	③ 前沿为空（剥夺的候选不进 Pareto）
+//
+// ①与③的区分很重要：「被阻断」与「被剥夺资格」是两件事 ——
+// 前者没有数据，后者有数据但不可用。混同会让这份报告变成空报告。
+func TestUnobservedQualificationReachesAgentReport(t *testing.T) {
+	ad := &declaredButUnobservable{flakyAdapter: &flakyAdapter{}}
+
+	report, err, events := runAgentProbing(t, ad, 1, 2)
+	if err != nil {
+		t.Fatalf("UNOBSERVED 默认不阻断，不该让 Run 失败（否则所有无观测能力的 Adapter 都被拒）: %v\n事件:\n%s",
+			err, strings.Join(*events, "\n"))
+	}
+	if report == nil || len(report.Candidates) == 0 {
+		t.Fatalf("候选与指标必须保留（保留事实）\n事件:\n%s", strings.Join(*events, "\n"))
+	}
+	bars := 0
+	for _, ev := range report.Candidates {
+		if len(ev.Evaluation.Metrics) == 0 {
+			t.Fatalf("候选 %s 的指标不应被丢弃", ev.Candidate.ID)
+		}
+		// 按码查找而不是取 [0]：这个夹具同时缺回滚核验能力，候选会同时带
+		// ROLLBACK_UNVERIFIED 与 DEPENDENCY_UNOBSERVED —— 两条事实都该保留。
+		if !hasQualificationCode(ev, optimizer.QualDependencyUnobserved) {
+			t.Fatalf("候选 %s 应带 %s，实际 %+v",
+				ev.Candidate.ID, optimizer.QualDependencyUnobserved, ev.Qualifications)
+		}
+		if ev.Qualified() {
+			t.Fatalf("候选 %s 未核对依赖却具备评价资格（会污染前沿与知识库）", ev.Candidate.ID)
+		}
+		bars++
+	}
+	if bars == 0 {
+		t.Fatal("没有一条候选带上剥夺资格，断言等于空转")
+	}
+	if len(report.ParetoFront) != 0 {
+		t.Fatalf("资格剥夺的候选不得进入 Pareto 前沿，实际 %d 个", len(report.ParetoFront))
+	}
+}
