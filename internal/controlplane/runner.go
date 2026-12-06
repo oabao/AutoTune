@@ -774,7 +774,15 @@ func (r *Runner) distributedBenchRunner(taskID string, a adapter.Adapter, be *be
 		if r.dispatcher == nil {
 			return be.RunBenchmark(a, actx, wl, spec)
 		}
-		js := remoteJobSpec(actx, spec, wl, be.Rounds(), a)
+		js, jerr := remoteJobSpec(r.reg, actx, spec, wl, be.Rounds(), a)
+		if jerr != nil {
+			// 组装不出合法的 JobSpec 意味着远端必然失败（例如适配器没有 AdapterID、
+			// 轮数非法）。与「分发失败」同一处置：回退进程内执行，
+			// 保证任务不因分发链路的装配缺陷而失败（6 程序回归不变）。
+			r.emit(taskID, AgentEvent{Role: "experiment", Type: "status", Stage: "EXPERIMENTING",
+				Message: "分布式任务组装失败，回退进程内: " + jerr.Error()})
+			return be.RunBenchmark(a, actx, wl, spec)
+		}
 		// 只有存在「能力 + 资源都匹配」的在线远端 worker 才走分布式（P1-1）。
 		if !r.dispatcher.CanDispatch(js.Requirements) {
 			return be.RunBenchmark(a, actx, wl, spec)
@@ -789,21 +797,20 @@ func (r *Runner) distributedBenchRunner(taskID string, a adapter.Adapter, be *be
 	})
 }
 
-// remoteJobSpec 组装远程分发的 JobSpec：adapter_id 用真实 manifest id，requirements
-// capabilities 用 adapter 支持语言（归一化），保证 worker 侧 bootstrap.Builtins() 可解析。
-func remoteJobSpec(actx *adapter.Context, spec benchmark.RunSpec, wl benchmark.Workload, rounds int, a adapter.Adapter) worker.JobSpec {
-	req := worker.Requirements{CPU: 1, MemoryMB: 512}
-	js := worker.NewJobSpec(actx, spec, wl, rounds, req)
-	if m := a.Describe(); m != nil {
-		js.AdapterID = m.AdapterID
-		js.AdapterVersion = m.Version
-		for _, l := range m.SupportedLanguages {
-			if c := adapter.CanonicalLanguage(l); c != "" {
-				js.Requirements.Capabilities = append(js.Requirements.Capabilities, c)
-			}
-		}
-	}
-	return js
+// remoteJobSpec 组装远程分发的 JobSpec（③ Runner 场景）。
+//
+// 本函数**只做委托**：JobSpec 的构造规则唯一实现在
+// RegistryJobSpecSource.BuildJobSpecForRun（与 ④ 的 BuildJobSpec 共用同一套
+// 「AdapterID / AdapterVersion / Capabilities」口径，见 N26）。
+//
+// 保留这一层而不是在调用点直接构造 source，是为了把两件 Runner 特有的事固定在
+// 一处：资源需求用 defaultRunRequirements()，AdapterID 的兜底来自本 Runner 的注册表。
+//
+// 注意 AdapterID 的取值顺序：真实适配器 Describe() 优先（调用方手里的实例比
+// 注册表声明更权威），取不到才回落到 RunSpec / 注册表声明。
+func remoteJobSpec(reg *Registry, actx *adapter.Context, spec benchmark.RunSpec, wl benchmark.Workload, rounds int, a adapter.Adapter) (worker.JobSpec, error) {
+	src := &RegistryJobSpecSource{Registry: reg}
+	return src.BuildJobSpecForRun(actx, spec, wl, rounds, defaultRunRequirements(), a)
 }
 
 // persistKnowledgeAndArtifacts 在任务完成后沉淀知识并落盘候选 metrics 产物（可选，不阻断主流程）。
