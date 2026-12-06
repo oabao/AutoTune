@@ -512,6 +512,7 @@ func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, er
 			"passed":            true,
 			"structured_output": outcome.Structured,
 			"checksum":          checksumOf(outcome),
+			"output_hash":       checksumOf(outcome),
 			"command":           outcome.Command,
 		},
 	}, nil

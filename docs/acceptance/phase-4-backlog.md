@@ -76,8 +76,8 @@
 |---|---|---|---|---|
 | B1 | **编排器不支持节点回跳**（节点 16 补采样 → 节点 11） | 报告 03 §6.3 | ④-5d | ✅ ④-5d（PR #95）`Transition` + `JumpBudget` |
 | B2 | **apply/rollback 双层所有权**（节点 7 与 `worker.Execute` 都会 apply+rollback） | 报告 03 §6.3 | ④-7 | ✅ ④-7（PR #97）`ApplyOwner` 显式声明，零值判 BLOCKED |
-| B3 | **`output_hash` 至今无任何 Adapter 使用**（四级证据最高级是空的） | 报告 04 §6.3 | 需改 Adapter（跨模块） | ⏳ |
-| B4 | **`checksum` 是否真能反映业务输出一致，未经证实** | 报告 04 §6.3 | ④-7（需真实程序验证） | ⏳ |
+| B3 | **`output_hash` 至今无任何 Adapter 使用**（四级证据最高级是空的） | 报告 04 §6.3 | ④-10 | ✅ PR #126；15 个 Adapter 全部产出 `output_hash`（string），`TestEveryAdapterEmitsOutputHash` 护栏 |
+| B4 | **`checksum` 是否真能反映业务输出一致，未经证实** | 报告 04 §6.3 | ④-10 | ✅ PR #126；四维对照实验（基线/无关改动/配置变化/业务改动）用真实 go-demo 编译验证 |
 | B5 | **`Run` 仍可被评价链路误用** | 报告 02 §6.3 | ④-7 | ✅ ④-7（PR #97）`ResultReport.Rollback` + agent 改 `Execute` + 回滚失败改判 FAILED |
 | B6 | **节点 13/15 的资源事实来源未定**（codex E1：应执行期采集，非 Discovery） | 报告 04 §5.4 | ④-5d | ✅ ④-5d（PR #95）`DependencyObserver` + 执行期对账 |
 

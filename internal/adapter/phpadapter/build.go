@@ -292,6 +292,7 @@ func (a *Adapter) RunTests(ctx *adapter.Context) (*adapter.Result, error) {
 			"passed":            true,
 			"structured_output": outcome.Structured,
 			"checksum":          checksumOf(outcome),
+			"output_hash":       checksumOf(outcome),
 		},
 	}, nil
 }

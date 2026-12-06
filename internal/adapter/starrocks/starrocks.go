@@ -341,10 +341,14 @@ func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, er
 	expected := expectedBenchSum(expectedRows)
 	if sum == expected && cnt == expectedRows {
 		return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{
-			"passed":     true,
-			"checksum":   sum,
-			"rows":       cnt,
-			"bench_mode": cfg.Mode,
+			"passed":   true,
+			"checksum": sum,
+			// output_hash 必须是**字符串**（correctness_stage 的类型断言只认 string）。
+			// 注意 checksum 在这里是数值 —— 若有人把 output_hash 也写成数值，
+			// 控制面会取不到它并静默降级到 checksum 那一级。
+			"output_hash": fmt.Sprintf("sum:%d:rows:%d", sum, cnt),
+			"rows":        cnt,
+			"bench_mode":  cfg.Mode,
 		}}, nil
 	}
 	return adapter.NewFailedResult(fmt.Sprintf("正确性失败: sum=%d expected=%d cnt=%d expected_cnt=%d mode=%s",

@@ -380,7 +380,7 @@ func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, er
 	if !r.Correctness {
 		return adapter.NewFailedResult("正确性校验失败"), nil
 	}
-	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"passed": true, "checksum": r.Checksum}}, nil
+	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"passed": true, "checksum": r.Checksum, "output_hash": r.Checksum}}, nil
 }
 
 // ---- 内部助手 ----

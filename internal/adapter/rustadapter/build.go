@@ -140,7 +140,7 @@ func (a *Adapter) RunTests(ctx *adapter.Context) (*adapter.Result, error) {
 	}
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
-		Data:   map[string]interface{}{"passed": true, "checksum": r.Checksum},
+		Data:   map[string]interface{}{"passed": true, "checksum": r.Checksum, "output_hash": r.Checksum},
 	}, nil
 }
 

@@ -495,6 +495,7 @@ func outcomeData(o *execOutcome) map[string]interface{} {
 		data["correctness"] = o.Result.passed()
 		if o.Result.Checksum != "" {
 			data["checksum"] = o.Result.Checksum
+			data["output_hash"] = o.Result.Checksum
 		}
 	}
 	return data
