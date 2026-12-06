@@ -404,6 +404,18 @@ func (a *blockOnFirstSnapshot) Describe() *adapter.Manifest {
 // 记这条是因为本守卫的第一版就是假绿：只检查「有没有调用共享函数」时，
 // 把附挂改成自己拼装（变异 M-dup）仍然通过 —— 基线期那一处调用让断言为真。
 // 修法是加禁令（`Qualification{Code:`），不是让读者以为它证明了更多。
+//
+// ★ **不要以「行为测试已覆盖」为由删除本守卫。** 它是唯一能覆盖全场景的那道：
+//
+//	两处映射的来源不同 —— baseQuals 来自**基线期** verdict，
+//	候选期映射来自**候选期** verdict。行为测试的夹具恰好让基线期也带码
+//	（同为 UNOBSERVED），所以把候选期那处换掉仍然绿 —— 那是「不可区分」，
+//	不是「已覆盖」。
+//	若基线期 PASSED（无码）而候选期 DRIFTED，候选期映射就是唯一来源，
+//	行为测试能抓到；但当前夹具没覆盖那个组合。
+//
+// 也就是说：结构守卫覆盖全部场景，行为测试覆盖部分场景。
+// 「行为测试绿了所以结构守卫多余」是反的结论 —— 那正是本守卫存在的理由。
 func TestBothExecutionPathsUseSharedMapping(t *testing.T) {
 	sources := map[string]string{
 		"engine": "engine.go",
