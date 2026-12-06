@@ -181,7 +181,7 @@
 |-----|--------|------|--------------|--------------------------------|
 | **P0-1** | 预热失败的样本资格 | `benchmark.go:146-148` + `optimizer/engine.go` | `PrepareSamplesForStats` + `warmupScopeOf` 的三出口判定（`stage_handler.go:487-501`） | 注入一个必失败的 warmup 的 Adapter；断言首轮样本被排除或标记，`Selection.Verdict` 不因污染样本而误判 USABLE |
 | **P0-2** | 回滚核验与隔离 | `adapter/rollback.go:148` + `engine.go:528` | `RollbackReport{Verified,VerifiedNoop,RequiresIsolation}` 与 `ApplyRunRollback` 的判定表（`rollback_stage.go:186-218`、`stage_nodes_finalize.go:108-128`） | 实现一个 `VerifyRolledBack` 的测试 Adapter：①核验通过 → 正常；②核验失败 → 候选资格受限且**中止**；③无核验能力 → 输出 `qualification`，**不得**默认 PASSED |
-| **P1-3** | 依赖对账（资格） | `agent.go`/`engine.go` 候选循环 | `ReconcileDependencies` 五态（`reconcile_stage.go:148`） | 用一个有真实外部依赖的 Adapter（pulsar/starrocks）跑一次，故意改版本，断言输出 `DEPENDENCY_DRIFTED` qualification 且候选仍可评价 |
+| **P1-3** | 依赖对账（资格）— **已完成（T01–T03，PR #135/#136/#137）** | `adapter/dependency_reconcile.go`（判定）+ `optimizer/dependency_gate.go`（翻译与文案）+ `engine.go`/`agent.go` 各若干接线点 | `ReconcileDependencies` 五态 + 门禁判定树（`adapter.GateDependencies`）：① 未观测 ② 无声明零事实 ③ 无声明有事实（建议性）④ 有声明（委托五态） | **验收标准已改写（原「故意改版本 ⇒ `DEPENDENCY_DRIFTED`」不可执行：`VersionDrift` 生产不可达，见 p13 决策文档 §5）**：①`starrocks` 不配 DSN ⇒ `UNOBSERVED` + 剥夺资格，候选**不进** Pareto 与知识库；②不设 `STARROCKS_BE_HTTP` ⇒ `PARTIALLY_UNPROBED`（**不剥夺**），候选**仍在** Pareto 前沿内；③临时删掉一条已声明依赖（`starrocks-be`）⇒ `Unexpected` ⇒ `DRIFTED`，候选**仍可评价**（指标齐全、分类非空）但被剥夺资格；④声明一条不存在的依赖 ID ⇒ `BLOCKED`，候选被**跳过**（测量前，不是剥夺资格）且**全阻断时中止任务**（不许产出空报告）；⑤纯计算 Adapter（go-demo）跑完整 `Engine.Run` ⇒ `NO_DEPENDENCIES` ⇒ 前沿非空（**正常程序不被误伤**，见 `optimizer/dependency_gate_real_e2e_test.go`）；⑥版本漂移仅由**测试 Adapter 构造 snapshot** 覆盖 |
 | P2-4 | 正确性多次一致性 | `benchmark.go` | `ValidateCorrectnessRuns`（5 次同输入） | 用一个非确定性 Adapter，断言判 `CORRECTNESS_FAILED` 而非 PASSED |
 | P2-5 | 候选耗尽语义 | `agent/budget_gate.go` | `nodeAbandonCandidate` 的两组事实（`stage_nodes_persist.go:60-77`） | 预算耗尽 + 不可重试 → 放弃；预算耗尽 + 可重试 → 保留重试 |
 | P3-6 | K0 RAW_EVIDENCE | `Runner.persistKnowledgeAndArtifacts` | `nodePersistEvidence`（`stage_nodes_persist.go:88-120`） | 断言落库条目的 Type/Confidence 是 `TypeRawEvidence`/`K0Raw`，且 validate 不要求它带已验证结论 |
@@ -210,7 +210,7 @@
 |---|------|------|------|
 | R1 | build tag 隔离会让 99 个测试默认不跑，CI 若忘了加 `-tags` 就是"静默丢弃测试覆盖" | 中 | CI 必须有独立 job；在 `Makefile` 里固定 `test-all` 目标包含两个 tag 组合 |
 | R2 | P0-1（样本排除）会让现有指标分布变化 | 高（数据可比性） | §3.3.3 的 `eval_semantics_version`；先在非生产程序上跑 |
-| R3 | P0-2 落地后，**所有** Adapter 都无 `VerifyRolledBack` ⇒ 每个候选都会带"未核验"qualification | 中（可能淹没有效信息） | 按 `rollback_stage.go:186-208` 的三分支：无能力 → qualification 而非失败；并推动 Adapter 侧实现核验（另立 backlog） |
+| R3 | 有能力回滚但**无** `VerifyRolledBack` 的 Adapter ⇒ 每个候选都带"未核验"qualification ⇒ 该 Adapter 的**所有**候选被剥夺资格（`SelectFrontInputs` 过滤） | **高（已证实，非隐患）**：P1-3 T04 清点为 4 个 Adapter（`csharp` / `php` / `pulsar` / `starrocks`），`RollbackIsVerifiableNoop` 全库零实现。后果：这 4 个程序的实时报告前沿恒为空、改善率恒为空且**不说原因**；其回放结论恒判「策略退化」（`Improvement` 由 `front` 派生 ⇒ `Regression=true`） | 已升级为独立缺陷 **T06**（见 §7.2.1 / §7.2.2）：报告侧自述被排除的候选数；回放侧「`front` 空 且存在剥夺」⇒ 判 `Skipped`（不是"退化"）。**并列待办**：给这 4 个 Adapter 补 `VerifyRolledBack`，或可静态证明时实现 `RollbackNoopDeclarer` —— T06 只让结论诚实，不解决根因 |
 | R4 | 删除/隔离执行体后，若日后确需节点级审计（`experiment_node_runs`），要重建 | 低（当前无消费者，且 model 层根本没有该表） | 词表与 `StatusForNode` 保留，重建成本可控 |
 | R5 | 下沉是 6 个 PR 的长尾，期间状态文档已改（S4）但能力未下沉 → "已声明废弃但缺口还在" | 中 | S4 的措辞必须同时写"缺口在哪一项下沉里闭合"，不要只写废弃 |
 

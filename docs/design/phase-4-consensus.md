@@ -383,6 +383,47 @@ Worker/Sandbox 路径未绕过            预热失败正确分流
 | 6 | 依赖不可达时跑出「异常快」结果 | Benchmark 正常结束，只是工作量变少 | 对账测试：`accepted ≥ produced×(1-容忍率)` 且 queued 不持续增长 |
 | 7 | 多次查看仍用固定 α=0.05 | 单次统计全部通过 | 固定 K 的 alpha spending 属性测试，断言第 k 次用**增量** α |
 
+### 8.1 依赖对账（节点 13 的语义）**已在生产路径生效**（P1-3 T01–T03）
+
+> 本节只记**现状与边界**。判定规则与理由见 `docs/design/p13-dependency-reconcile-decision.md`。
+
+| 项 | 现状 |
+|---|---|
+| 判定位置 | `internal/adapter/dependency_reconcile.go`：`SnapshotDependencies`（声明+观测→快照）、`GateDependencies`（判定树）、`ReconcileDependencies`（两侧齐全时的严格五态，语义未改） |
+| 翻译与文案 | `internal/optimizer/dependency_gate.go`：`DependencyQualifications` / `DependencyGateNotice` / `CandidateDependencyBlocked`（两条执行体共用同一份） |
+| 接线点 | `optimizer/engine.go`：基线门禁（`runBaseline` 前）+ 候选门禁（`cm.Add` 后、`runCandidate` 前）；`agent/agent.go`：基线 + 参数候选 + **源码候选**（三处缺一不可） |
+| 期望侧来源 | `adapter.Manifest.Dependencies`（能力级、裸 ID），由 `SnapshotDependencies` 映射成 `DependencySnapshot.Expected` |
+| 资格去重 | `AddQualification` 按码去重；`disqualifyingCodes` 中 `DEPENDENCY_UNOBSERVED`/`DEPENDENCY_DRIFTED` 剥夺，`DEPENDENCY_PARTIALLY_UNPROBED`/`DEPENDENCY_UNHEALTHY` **不剥夺** |
+
+**判定树（无声明与有声明分两条）**：
+
+```
+① !Observed                      ⇒ UNOBSERVED（剥夺，不阻断；严格模式 RequireObservable ⇒ BLOCKED）
+② Observed && 无声明 && 零事实    ⇒ NO_DEPENDENCIES（不写 PASSED：没有声明就没有「一致」）
+③ Observed && 无声明 && 有事实    ⇒ LIVE_HEALTHY / LIVE_UNHEALTHY（建议性，不剥夺）
+④ Observed && 有声明              ⇒ 委托五态；声明项部分未探测 ⇒ PARTIALLY_UNPROBED（不剥夺）
+                                                  一条都没核对 ⇒ UNOBSERVED（剥夺）
+```
+
+**全阻断 ⇒ 中止**：某一非空候选批被**全部**阻断时返回可重试错误，不产出报告
+（否则 `evals` 空 ⇒ 前沿空 ⇒ `Improvement` 全 0 ⇒ 上游置 COMPLETED，等于把「什么都没测」报成「测了没改善」）。
+判据的分母是**进过门禁的候选数**（不是全部配置数，否则「部分 apply 失败 + 其余全阻断」会漏）。
+
+**必须一并知道的三条限制（不要写成"已完成一切"）**：
+
+1. **`VersionDrift` 生产不可达**：声明侧不携带版本（`Manifest.Dependencies` 是 `[]string`），
+   `ExpectedVersions` 生产恒为空。版本对账要等**程序级**声明（β）。该分支只由测试构造 snapshot 覆盖。
+2. **资格在任务重启后不可见**（T05）：实时响应里 `Candidate.Qualifications` 可见，
+   但资格未持久化，跨重启读历史任务时看不到。**不得**表述为「资格全程可追溯」。
+3. **回放（shadow replay）同样跑依赖门禁**：回放不是重放历史数字而是今天重测
+   （`engine.Run` 内部真跑 benchmark），工件只钉规则（`PracticalEffects`）不钉事实（依赖健康）。
+   因此同一工件在不同时刻回放**可能**得出不同结论 —— 这是回放的固有性质，不是门禁引入的缺陷。
+   也**不得**表述为「回放结论不受依赖门禁影响」。
+
+**已知未覆盖（T06）**：资格剥夺的候选不进 Pareto 前沿 ⇒ 改善率为空 ⇒ 影子评估判 `Regression`。
+对「报回滚能力但无核验」的 Adapter，这条链会让每个候选都失去资格。报告侧目前**不自述**
+「有几个候选被排除、为什么」，这是 T06 的范围。
+
 ---
 
 ## 9. 会要求修改已完成代码的清单
