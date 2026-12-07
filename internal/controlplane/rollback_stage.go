@@ -89,7 +89,7 @@ type RollbackReport struct {
 // （含测试夹具）无需任何改动即可继续工作。
 type RollbackVerifier = adapter.RollbackVerifier
 
-// RollbackNoopDeclarer 是「回滚无状态变更」的能力契约。
+// RollbackConfigNoopDeclarer 是「回滚无状态变更」的能力契约。
 //
 // 用途：某些适配器根本没有可恢复的状态（纯内存配置、纯环境变量），
 // 它们的回滚天然是空操作。对这类适配器强制要求核验接口是过严的 ——
@@ -99,7 +99,7 @@ type RollbackVerifier = adapter.RollbackVerifier
 // 不能由 `any` 的多重类型断言隐式推断。
 //
 // N32 P0-2：定义已下沉到 internal/adapter，此处保留别名（理由同上）。
-type RollbackNoopDeclarer = adapter.RollbackNoopDeclarer
+type RollbackConfigNoopDeclarer = adapter.RollbackConfigNoopDeclarer
 
 // ConfigApplier 是配置回滚的适配器能力。
 //
@@ -198,7 +198,7 @@ func ApplyRunRollback(ctx context.Context, applier ConfigApplier, _ map[string]i
 		// 无核验能力：只有适配器**显式声明**「本次回滚幂等且可证明
 		// 无状态变更」时才允许走免核验路径。声明是能力契约，
 		// 不能由控制面猜测或由 any 类型隐式推断。
-		if noop, ok := applier.(RollbackNoopDeclarer); ok && noop.RollbackIsVerifiableNoop(ctx) {
+		if noop, ok := applier.(RollbackConfigNoopDeclarer); ok && noop.RollbackConfigIsVerifiableNoop(ctx) {
 			rep.VerifiedNoop = true
 			rep.Reason = "回滚已执行（适配器显式声明无状态变更，免核验）"
 			return rep

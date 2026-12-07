@@ -1,7 +1,7 @@
 package phpadapter
 
-// 本文件实现 `RollbackIsVerifiableNoop` 的**能力声明**（N41，契约见
-// internal/adapter/rollback_verify.go 的 RollbackNoopDeclarer）。
+// 本文件实现 `RollbackConfigIsVerifiableNoop` 的**能力声明**（N41，契约见
+// internal/adapter/rollback_verify.go 的 RollbackConfigNoopDeclarer）。
 //
 // # 为什么 PHP 可以诚实地说「本次配置回滚无外部状态变更」
 //
@@ -44,7 +44,7 @@ package phpadapter
 //
 // RollbackConfig 的注释写着「由于适配器从不改写 php.ini / pool 配置，回滚只需恢复
 // 内存快照」。本声明是那句话在**能力契约**层面的表达：RollbackConfig 说「我做了什么」，
-// RollbackIsVerifiableNoop 说「我说的这件事可以被静态证明，因此免核验」。
+// RollbackConfigIsVerifiableNoop 说「我说的这件事可以被静态证明，因此免核验」。
 // 两者必须一致 —— 若哪天 PHP 适配器开始落盘写配置（例如真的改写 php.ini），
 // 这个声明必须同时被删除，并改实现 VerifyRolledBack。为保证这一点，
 // 本文件用编译期断言钉住接口，用测试钉住「声明为真且不伪造核验实现」。
@@ -56,9 +56,9 @@ import (
 )
 
 // 编译期断言：PHP 适配器声明「回滚无状态变更」的能力契约。
-var _ adapter.RollbackNoopDeclarer = (*Adapter)(nil)
+var _ adapter.RollbackConfigNoopDeclarer = (*Adapter)(nil)
 
-// RollbackIsVerifiableNoop 返回 true：本次**配置**回滚无外部状态变更。
+// RollbackConfigIsVerifiableNoop 返回 true：本次**配置**回滚无外部状态变更。
 //
 // 恒为 true 是有依据的常量表达式，不是「永远返回 true 图省事」：
 // 它成立的前提是 ApplyConfiguration / RollbackConfig 只操作内存
@@ -68,4 +68,4 @@ var _ adapter.RollbackNoopDeclarer = (*Adapter)(nil)
 // 参数 context 目前不参与判断：本适配器的配置回滚路径没有任何需要等待/取消的
 // 外部动作，也没有「部分回滚」的状态。签名保留是为了与其他适配器的核验能力
 // 共用同一个契约形状（将来若引入超时/取消语义，无需改接口）。
-func (a *Adapter) RollbackIsVerifiableNoop(_ context.Context) bool { return true }
+func (a *Adapter) RollbackConfigIsVerifiableNoop(_ context.Context) bool { return true }

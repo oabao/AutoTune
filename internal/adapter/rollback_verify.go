@@ -41,7 +41,7 @@ import (
 //	核验是**可选能力**。塞进主接口会迫使所有既有适配器实现它，
 //	而其中大部分根本没有可核验的状态（纯运行时参数变更、纯环境变量注入）。
 //	可选接口让「有核验能力的适配器」与「没有的」自然区分，
-//	后者由 RollbackNoopDeclarer 或 RollbackUnverified 如实表达。
+//	后者由 RollbackConfigNoopDeclarer 或 RollbackUnverified 如实表达。
 type RollbackVerifier interface {
 	// VerifyRolledBack 核验配置是否已恢复到实验前状态。
 	//
@@ -58,21 +58,44 @@ type RollbackVerifier interface {
 	VerifyRolledBack(ctx context.Context) error
 }
 
-// RollbackNoopDeclarer 是「回滚无状态变更」的能力契约。
+// RollbackConfigNoopDeclarer 是「**本次配置回滚**无外部状态变更」的能力契约。
 //
-// 用途：某些适配器根本没有可恢复的状态（纯内存配置、纯环境变量注入），
-// 它们的回滚天然是空操作。对这类适配器强制要求核验接口是过严的 ——
+// 用途：某些适配器的配置只在内存里（纯运行时参数、纯环境变量注入），
+// 配置回滚天然是空操作。对这类适配器强制要求核验接口是过严的 ——
 // 但**放宽必须由适配器自己声明**，不能由控制面猜。
 //
 // 这是 codex 评审的结论：可评价资格要基于能力契约，
 // 不能由 `any` 的多重类型断言隐式推断。
-type RollbackNoopDeclarer interface {
-	// RollbackIsVerifiableNoop 返回 true 表示本次回滚无状态变更，
+//
+// # 为什么名字从 RollbackNoopDeclarer 改成 RollbackConfigNoopDeclarer（N38）
+//
+// 旧名说的是「**回滚**无状态变更」，而任何真实适配器都做不到这个声明 ——
+// 它总还有别的执行路径会落盘：
+//
+//	php  : serve 进程写 <work_dir>/.rsi/（php-fpm pool）；L3 源码补丁写回 .php 源码
+//	csharp/starrocks/pulsar : 真实落盘/远端配置，因此实现 VerifyRolledBack 而非声明
+//
+// 旧名下 php 的实现只能靠注释自行窄化（见 phpadapter/verify.go 的「声明范围必须窄化」），
+// 于是**契约说的是一件事、实现说的是另一件事**，而接口本身看不出来。
+// 这正是 N38 记录的问题：声明范围没有落在契约层，换个适配器就会盖过头。
+//
+// 新名把范围写进类型名与文档：**只覆盖配置回滚这一步**。以下两类副作用明确
+// 不在本声明范围内，需要各自的清理/核验机制，本契约**不为其背书**：
+//
+//	① 启动 serve 进程产生的临时文件（例：php 的 .rsi/）—— 归 serve 句柄的 Stop
+//	② L3 源码补丁对用户源文件的改写 —— 归源码补丁自己的回滚
+//
+// 换句话说：这个契约证明的是「配置这一格干净」，不是「整个实验环境干净」。
+// 报告里的结论文案也随之明确写「配置回滚」，不再笼统地说「回滚无状态变更」。
+type RollbackConfigNoopDeclarer interface {
+	// RollbackConfigIsVerifiableNoop 返回 true 表示**本次配置回滚**无外部状态变更，
 	// 且该事实可被静态证明（不是「大概没事」）。
 	//
-	// 「可静态证明」的判定标准：该适配器的 ApplyConfiguration 代码路径里
-	// **不存在任何**写用户工程文件 / 改系统配置的调用。评审时看代码，不看运气。
-	RollbackIsVerifiableNoop(ctx context.Context) bool
+	// 「可静态证明」的判定标准：该适配器的 ApplyConfiguration / RollbackConfig
+	// 代码路径里**不存在任何**写用户工程文件 / 改系统配置的调用。
+	// 评审时看代码，不看运气 —— 只看这两条路径，不看别的执行路径
+	// （serve 启动、源码补丁等），因为那些不由本契约背书。
+	RollbackConfigIsVerifiableNoop(ctx context.Context) bool
 }
 
 // RollbackVerdict 是一次回滚的**结论**（不是「回滚函数说了什么」）。
@@ -303,9 +326,14 @@ func AssessRollback(a any, ctx *Context) (RollbackOutcome, RollbackAssessment, e
 
 	default:
 		// 没有核验能力：只有适配器**显式声明**才允许免核验。
-		if noop, ok := a.(RollbackNoopDeclarer); ok && noop.RollbackIsVerifiableNoop(verifyContext()) {
+		//
+		// ★ 声明的**范围**必须写进结论文案（N38）：它只覆盖配置回滚这一步，
+		// 不覆盖 serve 临时文件与源码补丁。笼统写「无状态变更」会让读者以为
+		// 整个环境都干净 —— 而那正是本契约**不**背书的范围。
+		if noop, ok := a.(RollbackConfigNoopDeclarer); ok && noop.RollbackConfigIsVerifiableNoop(verifyContext()) {
 			as.Verdict = RollbackVerifiedNoop
-			as.Reason = "回滚已执行（适配器显式声明无状态变更，免核验）"
+			as.Reason = "配置回滚已执行（适配器显式声明：本次配置回滚无外部状态变更，免核验；" +
+				"不含 serve 临时文件与源码补丁的清理）"
 			break
 		}
 		as.Verdict = RollbackUnverified

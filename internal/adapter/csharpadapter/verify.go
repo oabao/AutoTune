@@ -7,7 +7,7 @@ package csharpadapter
 // ApplyConfiguration 会把运行期调优项**固化进产物里的 runtimeconfig.json**
 // （writeRuntimeConfig → os.WriteFile）。这是磁盘上的外部状态：
 // 读回来一比对就知道回滚到底生效了没有。因此本适配器不能声明
-// RollbackIsVerifiableNoop（那会对一份真正被改过的文件说「没变」），
+// RollbackConfigIsVerifiableNoop（那会对一份真正被改过的文件说「没变」），
 // 必须实现 VerifyRolledBack。
 //
 // # 核验回答的问题
