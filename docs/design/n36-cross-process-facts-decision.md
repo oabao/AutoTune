@@ -11,7 +11,7 @@
 
 | 问题 | 唯一结论 |
 |---|---|
-| **Q1 传哪些** | **四项**：`Stage`（失败发生在 apply 还是 measure）、`Cause`（适配器给的 `adapter.SkipCause`）、`WarmupKind`（`warmup.Kind`）、`Warnings`（N45-d 的静态参数告警，`starrocks.go:322` 有生产者、`engine.go:749`/`agent.go:651` 有消费者）。**不传** `ParamFindings`（结论已压成单一 `Cause` + 文案，`config_snapshot.go:126-133`）、**不传** `RollbackStatus`（已有）、**不传** `benchmark.BenchmarkResult` 等内容（已有）。依赖方向无阻碍：`worker` **已经** import `adapter`（`job.go:8`、`executor.go:12`），`warmup` 只 import `adapter` |
+| **Q1 传哪些** | **三项**：`Stage`（失败发生在 apply 还是 measure）、`Cause`（适配器给的 `adapter.SkipCause`）、`WarmupKind`（`warmup.Kind`）、`InsufficientWindows`（哨兵位的跨进程等价物，**必须配 `Is` 才有消费者**，见 §6.5）。★ 初稿写的是「四项」，其中 `Warnings` **放错了类别**（告警属于**成功**的结果，不属于失败事实）⇒ 本轮删除。★ **但「删除等于远端告警丢失」这个推论是错的** —— 控制面在分发前已经本地 apply 过，告警在本地就 emit 了（§2.4）。所以**不补通道**。**不传** `ParamFindings`（结论已压成单一 `Cause` + 文案，`config_snapshot.go:126-133`）、**不传** `RollbackStatus`（已有）、**不传** `benchmark.BenchmarkResult` 等内容（已有）。依赖方向无阻碍：`worker` **已经** import `adapter`（`job.go:8`、`executor.go:12`），`warmup` 只 import `adapter` |
 | **Q2 兼容** | **加可选字段，不做版本协商。** 三组合全部安全：旧 worker→新控制面 = `Facts` 零值 ⇒ **不产生任何码**（等价今天）；新 worker→旧控制面 = 多余字段被 gin 忽略（`worker_handler.go:70-82` 未用 `DisallowUnknownFields`，全库只有 `adapter/remote/artifact.go:90` 用了）；`/api/v1` 路径版本不变（`protocol.go:1`）。**唯一必须守的规则：`Facts` 零值必须与「旧 worker」完全等价** |
 | **Q3 `Error string`** | **保留原样**，新增 `Facts` 并行。它是人读原文，N45 §1.3 已确立「`Cause` 与 `Reason` 不是替代关系」。**不删、不替换、不改语义** |
 | **Q4 与 SkipCause 对接** | 传输类型 `*worker.RemoteFailure` **直接实现现有两个契约**（`adapter.SkipCauser` + `warmup.Coder`），于是 `ClassifyApplySkip` / `ClassifyMeasureSkip` / `skipCauseOfWarmup` **一行都不用改**。★ 但必须绕开一个陷阱：**「无码」不许伪装成「有码但未知」**，否则会把 `CANDIDATE_DEFECT` 吞掉（见 §6.2） |
@@ -60,14 +60,56 @@
 ⇒ **不需要协议层镜像类型**。`adapter.SkipCause` 与 `warmup.Kind` 都是 `string` 底类型，JSON 原生友好；
 `ResultReport` 本来就携带 `benchmark.BenchmarkResult`（`job.go:78`），携带领域枚举是既有风格，不是新破例。
 
-### 2.2 必传四项
+### 2.2 必传三项（另有第 4 项被判**放错类别**，见 §2.4）
 
 | 字段 | 来源（worker 侧） | 为什么必需 |
 |---|---|---|
 | `Stage` | `Execute` 的两个失败出口（apply / measure） | **控制面今天不知道远端失败发生在哪一阶段。** 旧代码在 agent 路径上把所有远端失败都当 measure 处理（`serve_eval.go:118-123`），于是一次「远端 apply 失败」会被 `ClassifyMeasureSkip` 分类，落进错误的处置分支。没有 `Stage` 就无法选对分类器 |
 | `Cause` | `adapter.CauseOf(err, applied)`（**已有函数**，`skip_cause.go:300-308`） | 这是 N46/N45-d/N45-g 全部码的唯一出口。不传它，远端永远「未归因」 |
 | `WarmupKind` | `warmup.KindOfError(err)`（`warmup/warmup.go:190-199`） | `*warmup.BlockedError` 是**结构体**，过不了 JSON。而 `KindCandidateDefect`（候选在预热期崩溃）是 G1 的原句「远端 panic 归因丢失」——它必须能过 |
-| `Warnings` | `applied.Warnings` | 它有**活生产者**（`starrocks.go:322`，N45-d 的静态参数告警）和**活消费者**（`engine.go:749-750`、`agent.go:651-652` 的 `emitNotes`）。不传 = 远端任务的「这次成功可能不算数」永远看不见 |
+| ~~`Warnings`~~ | ~~`applied.Warnings`~~ | **删除**。它的生产者只出现在**成功**路径（`starrocks.go:321-322` 的 `NewSuccessResult()` 上挂告警），把病放进 `FailureFacts` 就注定取不到值 —— 完整论证见 §2.4 |
+
+### 2.4 ★ 自查：`Warnings` 放错了类别（本轮删除，登记 N36-c）
+
+初稿把 `Warnings` 列进 `FailureFacts`。实施后发现它在**两端都是死的**：
+
+| 端 | 事实 | 证据 |
+|---|---|---|
+| 生产端 | 告警只挂在**成功**的 `Result` 上 | `starrocks.go:321-322`：`res := adapter.NewSuccessResult(); res.Warnings = feWarnings` |
+| 生产端 | 填 `Facts` 的唯一入口在**失败**分支，那里 `applied` 是 FAILED 的结果、`Warnings` 必然为空 | `executor.go:338-347`（`factsFromApplyFailure`）、调用点 `executor.go:239` |
+| 消费端 | `FailureWarnings()` **零调用方** | `grep -rn FailureWarnings internal/` 只命中定义本身 |
+| 消费端 | **成功路径根本不填 `Facts`** ⇒ 没有对象可读 | `agent.go:138-146`：只有 `err != nil` 时才 `rep.Facts = result.Failure` |
+
+⇒ 结论：**告警不是「失败事实」，它是「这次测量可能不算数」的属性，属于结果侧。**
+把它塞进 `FailureFacts` 是分类错误，而不是接线遗漏 —— 接线再补也补不出来，因为成功路径上没有 `Facts` 这个对象。
+
+**本轮处置：从 `FailureFacts` 删除 `Warnings` 与 `FailureWarnings()`**（禁止留死字段）。
+
+#### 那么「远端告警丢失」怎么办？—— ★ 不成立，通道不需要
+
+team-lead 质疑过这一点：本地有活消费（`engine.go:749-750`、`agent.go:651-652`），远端没有
+⇒ 删了是不是让「远端告警消失」这件事变得不可见？**这个推论必须否掉，因为它基于一个错误前提。**
+
+**两条执行体都是「先在控制面本地 apply，再分发测量」**：
+
+| 执行体 | 本地 apply 点 | 之后才分发 |
+|---|---|---|
+| `agent.Runner` | `applyCandidateConfig`（`agent.go:592`），**无条件** | `runCandidate`（`:846`）才走 dispatcher |
+| `optimizer.Engine` | `e.adapter.ApplyConfiguration`（`engine.go:618`），**无条件** | `e.benchRunner` 才走远端 |
+
+而告警的 `emitNotes` 就在本地 apply 之后、分发之前（`engine.go:749`、`agent.go:651`）。
+
+⇒ **远端任务的告警今天就已经进事件流了**，来源是控制面那次 apply。
+worker 侧那次 apply（`executor.go:186`）是执行面的复制（让测量在自己的执行环境里成立），
+其告警是**同一份信息的副本**，不是新信息。而且当前唯一的告警生产者（StarRocks 静态参数）
+读的是**集群目录**，两次 apply 得到的是同一份结论，不存在「只有 worker 才知道」的告警。
+
+**若照「加通道」做，反而引入真缺陷：同一处 `emitNotes` 会 emit 两次**
+（本地 apply 的告警 + worker 副本回传的告警），用户看到重复条目而不知道为什么。
+
+⇒ **N36-c 结案为「不需要」**，不是「待做」。**复活条件**（写死，避免以后凭感觉重开）：
+出现**只有 worker 侧 apply 才产出、控制面拿不到**的告警时（即告警依赖 worker 本地环境差异），
+才需要成功路径的通道；届时必须同时解决「本地与远端两份来源去重」。
 
 ### 2.3 不传的三项（附理由）
 
@@ -139,8 +181,7 @@ type FailureFacts struct {
 	// 为什么必须单列一个 bool：哨兵是 errors.Is 的目标，**过不了 JSON**。
 	// 而它的处置（SAMPLE_INSUFFICIENT，可重试）与其它失败不同（skip_classify.go:67-70）。
 	InsufficientWindows bool `json:"insufficient_windows,omitempty"`
-	// Warnings 是「成功但可能不算数」的人读限定（N45-d §1.3）。
-	Warnings []string `json:"warnings,omitempty"`
+	// ★ 没有 Warnings：告警属于**成功**的结果，不属于失败事实（§2.4，登记 N36-c）。
 }
 
 // ResultReport 增加一个字段（其余一个字不改）。
@@ -175,6 +216,15 @@ func (e *RemoteFailure) FailureStage() FailureStage { ... }
 // remoteFailureWithCause 只在「确实有码」时使用（见 §6.2 的遮蔽陷阱）。
 type remoteFailureWithCause struct{ *RemoteFailure }
 func (e *remoteFailureWithCause) SkipCause() adapter.SkipCause { ... }
+
+// Is 让「窗口不足」哨兵在跨进程之后仍能被 errors.Is 命中。
+// ★ 这是 Facts.InsufficientWindows 的**唯一消费者** —— 没有它，那个字段就是死的（§6.5）。
+func (e *RemoteFailure) Is(target error) bool {
+	if e == nil || !e.Facts.InsufficientWindows {
+		return false // 多认一个哨兵 ⇒ 把基础设施失败判成「样本不足（可重试）」，处置方向相反
+	}
+	return errors.Is(target, benchmark.ErrInsufficientWindows)
+}
 
 // NewRemoteFailure 按 Facts 选择具体类型：有码 ⇒ 带 SkipCauser；
 // 无码 ⇒ 不带。调用方只看见 error。
@@ -302,6 +352,31 @@ control plane: NewRemoteFailure → WarmupFailureKind() = CANDIDATE_DEFECT
 `warmup.KindCandidateDefect` 映射成 `adapter.SkipCauseCandidateDefect`（`"CANDIDATE_DEFECT"`），
 而本项不改变这个映射——远端与进程内因此**终于一致**。在此之前，进程内是 `CANDIDATE_DEFECT`、
 远端是 `Unclassified`：同一个 panic，两条路径两个结论，这是 N36 要消灭的不对称本身。
+
+### 6.4a ★ 每个跨进程 bool 都必须当场上写出消费者（`InsufficientWindows` 的教训）
+
+初稿写了 `InsufficientWindows bool` 并说明「哨兵过不了 JSON」，但**没有写谁来读它**。
+实施方顺着「`Unwrap` 恒 nil」推下去，发现后果是：
+
+```
+ClassifyMeasureSkip 第 ① 步：errors.Is(err, benchmark.ErrInsufficientWindows)
+RemoteFailure.Unwrap() 恒 nil ⇒ ① 对远端错误**永远 false**
+⇒ 远端「窗口不足」→ Unclassified（未归因、不可重试）
+⇒ 进程内「窗口不足」→ SAMPLE_INSUFFICIENT（可重试）
+```
+
+**同一个失败两个结论** —— 比字段缺失更难发现：协议上字段在、也有写入点，扫一遍会以为接好了。
+
+**契约（必须实现）**：
+
+| 方法 | 契约 | 为什么 |
+|---|---|---|
+| `Unwrap() error` | **恒 nil** | 跨进程没有可保留的链。**不许**返回包装 error：那会把 `errors.Is/As` 的匹配面扩大到整条不存在的链，任意目标都可能被命中 |
+| `Is(target error) bool` | 只在 `Facts.InsufficientWindows` 为真时承认 `benchmark.ErrInsufficientWindows`，其余一律 false | 这是该 bool 的**唯一消费者**，也是「一个事实一个判定」的最小实现 |
+
+由此提炼一条**设计规矩**（本项起适用）：**协议里每加一个字段，同一段文字里必须写出它的消费点；
+写不出消费点的字段不许加。** 本次两处违背（`InsufficientWindows` 无消费者、`Warnings` 放错类别）
+都是这条规矩能直接拦住的。
 
 ### 6.4 `Stage` 怎么用（新增的唯一一处消费侧改动）
 
@@ -465,6 +540,8 @@ MN11 给它塞 `Stage=apply` ⇒ 红）、`TestRemoteFailureDoesNotShadowWarmupK
 | v2 | 拍平点 P1 在 `executor.go:211` | 实际 **192**；且 `Execute` 共 **5 个**失败出口（134/139/143/192/207） | 实施方复核 |
 | v2 | 遮蔽陷阱只影响 `ClassifyMeasureSkip` | **两个**分类器都受影响（`ClassifyApplySkip` 同样是「码 → 预热 → 未知」） | 实施方复核 |
 | v2 | `RollbackStatus.Err` 上协议只是「字段失真」 | **整份 ResultReport 被 400 拒收**（回滚真失败时），见 §8.3 | 实施方实跑 |
+| v4 | 只写「`InsufficientWindows` 必须单列 bool」，未指定消费者 | `Unwrap` 恒 nil ⇒ `errors.Is` 永远 false ⇒ 远端窗口不足落 Unclassified、进程内落 SAMPLE_INSUFFICIENT。修法是实现**枚举式** `Is`（§6.4a） | 实施方复核 |
+| v5 | `Warnings` 列进 `FailureFacts` | **两端都是死的**：生产端只存在于成功结果上、消费端 `FailureWarnings()` 零调用、且成功路径不填 `Facts`。删除。★ 进一步复核发现**通道也不需要**（控制面在分发前已本地 apply 并 emit，§2.4）⇒ N36-c 结案为「不需要」，并写死复活条件 | 架构师自查 + team-lead 质疑 |
 | v3 | 定义了 `FailureStageDispatch` 并给它一条 case | 与 §7-9 矛盾 ⇒ 无生产者的常量 + 不可达 case；且 `SkipStage` 无该取值 ⇒ **删除**（§3 注释、§6.4） | 实施方复核 |
 
 **当前状态**：`FailureStage` 只有 `""` / `apply` / `measure` 三格；`Execute` 的

@@ -22,7 +22,6 @@ classDiagram
         +Cause string
         +WarmupKind string
         +InsufficientWindows bool
-        +Warnings []string
         +HasCause() bool
     }
 
@@ -63,6 +62,7 @@ classDiagram
         +Unwrap() error
         +WarmupFailureKind() warmup.Kind
         +FailureStage() FailureStage
+        +Is(target error) bool
     }
 
     class remoteFailureWithCause {
@@ -137,7 +137,7 @@ classDiagram
     Dispatcher ..> Classifier : 消费侧只在 Stage 路由处调用
 
     note for remoteFailureWithCause "★ 条件实现：只有 Facts.Cause 非空时才返回这个类型。<br/>否则 SkipCause() 会返回 UNCLASSIFIED 且 ok=true，<br/>把后面的 warmup 码遮蔽掉 —— CANDIDATE_DEFECT 又变回未归因（§6.2）"
-    note for FailureFacts "零值 == 旧 worker：<br/>Stage=&quot;&quot; / Cause=&quot;&quot; / WarmupKind=&quot;&quot;<br/>⇒ **不产生任何判定**，只退回看 Error 原文（§4.1）"
+    note for FailureFacts "零值 == 旧 worker：<br/>Stage=&quot;&quot; / Cause=&quot;&quot; / WarmupKind=&quot;&quot; / InsufficientWindows=false<br/>⇒ **不产生任何判定**，只退回看 Error 原文（§4.1）<br/>★ 没有 Warnings：告警属于成功结果，不属于失败事实（§2.4 / N36-c）"
     note for RollbackStatus "反例（不要照抄）：字段无 json tag ⇒ 协议依赖 Go 标识符；<br/>Err error 上协议会编成 {}（§8.3）"
     note for Classifier "本项对分类器**零改动**：<br/>传输类型实现既有契约即可"
     note for FailureStage "★ 故意只有三格，**没有 dispatch**：<br/>SkipStage 无该取值（skip_report.go:32-37），<br/>硬加会让报告把装配期失败记成 apply（§3、§7-9）。<br/>未知一律按 measure 处理 = 今天的行为，不猜（§6.4）"
