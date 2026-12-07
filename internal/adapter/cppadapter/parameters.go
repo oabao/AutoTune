@@ -1,6 +1,8 @@
 package cppadapter
 
 import (
+	"sort"
+
 	"rsi-platform/internal/adapter"
 )
 
@@ -49,3 +51,36 @@ var paramValidator = adapter.NewParamValidator(parameterSchemas(), adapter.Param
 	Reserved: []string{cfgKeyCommand},
 	Declared: adapter.LoadDimensionNames(loadDimensions()),
 })
+
+// injectedConfigKeys 是本适配器在运行路径上**真正会消费**的配置键（N45-j）。
+//
+// # 为什么 cpp 需要这份自报（它没有任何可调参数）
+//
+// `parameterSchemas()` 返回 nil —— C++ 的调优手段是源码补丁，不是参数。但运行路径仍然
+// 读两个键：`size`（拼 `--size=N`）与 `command`（解析可执行入口）。
+//
+// ★ 这条正是本包的价值：**`parameterSchemas` 为空 ≠ `injectedKeys` 为空**。
+// 若把两者混为一谈（「没有可调参数 ⇒ 自报空清单」），平台会把用户手写 ContextConfig 里的
+// 每一个键都判成 `PARAM_ACCEPTED_BUT_IGNORED` —— 那是**误杀**，比不报更糟。
+//
+// # 与读取处同源（这条守卫第一次运行就抓到了一处「多报」）
+//
+// 初版这里写了 `paramSize` + `cfgKeyCommand` —— 照 goadapter 的样板抄的，而那是**错的**：
+// cpp 的 `sourcePath` 硬编码 `examples/cpp-demo/main.cpp`，**运行路径根本不读 `command`**。
+// `cfgKeyCommand` 只在 `paramValidator` 的 `Reserved` 里（意思是「平台会写它、它不是可调参数」），
+// 与「本适配器会消费它」是两件事。
+//
+// 若照抄成两个键，平台会据此认为 `command` 已被消费 —— 那是**多报**（假确认）。
+// ⇒ 只有 `paramSize` 一个键。
+//
+// `cpp_injection_test.go` 的源码守卫断言「本文件列出的键 == 包内所有 `Configuration[...]`
+// 读取的键」，两个方向都强制。
+var injectedConfigKeys = []string{paramSize}
+
+// injectedKeys 返回自报清单（排序后返回，输出稳定）。
+func (a *Adapter) injectedKeys() []string {
+	out := make([]string, len(injectedConfigKeys))
+	copy(out, injectedConfigKeys)
+	sort.Strings(out)
+	return out
+}
