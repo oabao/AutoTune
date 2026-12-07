@@ -6,12 +6,14 @@
 package worker
 
 import (
+	"errors"
 	"fmt"
 	"log"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/sandbox"
+	"rsi-platform/internal/warmup"
 )
 
 // sandboxLimitSetter 是可选接口：支持注入 sandbox 限制的 adapter（如 goadapter）。
@@ -31,9 +33,9 @@ func NewExecutor(resolve func(adapterID string) (adapter.Adapter, error)) *Execu
 }
 
 // RollbackStatus 是一次回滚的结果摘要。
-// # ★ 协议字段纪律（N36-a / 原 N48，独立回归修复）
+// # ★ 协议字段纪律（N36 §8.3，实测过的缺陷）
 //
-// 本结构**上协议**（`ResultReport.Rollback`），所以两件事必须显式：
+// 本结构**上协议**（`ResultReport.Rollback`，`job.go`），所以两件事必须显式：
 //
 //  1. **每个字段都要 json tag**。原实现五个字段全无 tag ⇒ wire key 是 Go 字段名
 //     （`Attempted`…），**重命名字段就是破坏协议**，而它看起来只是一次重构。
@@ -45,13 +47,12 @@ func NewExecutor(resolve func(adapterID string) (adapter.Adapter, error)) *Execu
 //		      ⇒ worker_handler.bindJSON 失败 ⇒ **HTTP 400，整份 ResultReport 被丢掉**
 //
 //     触发链是「回滚函数报错 ⇒ Err 非 nil」，也就是**在最需要这份事实的那一秒，
-//     报告送不进来**（控制面会继续用脏环境跑后续实验 —— N32/N41 的静默污染正中心）。
+//     报告送不进来**（N41/N32 关心的正是这个场景）。
 //
 // 两个 wire key 的处置刻意不同：
 //
 //	Attempted / Succeeded / Verified / Verdict —— **一个字不改**（显式写成同名 tag）。
-//	  改成小写会让旧控制面读不到 Attempted ⇒ 判成「没尝试回滚」
-//	  ⇒ dispatcher 的 `Attempted && !Succeeded` 不成立 ⇒ **隔离门禁静默失效**。
+//	  改成小写会让旧控制面读不到 Attempted ⇒ 判成「没尝试回滚」⇒ 隔离门禁静默失效。
 //	Err → ErrText —— 必须改名：原来的 "Err":{} 本来就解不开，旧控制面在 Err 为 nil 时
 //	  看到的是 null（能解），改成一个它不认识的键同样被忽略 ⇒ 双向兼容。
 type RollbackStatus struct {
@@ -79,8 +80,8 @@ type RollbackStatus struct {
 	// 注意它只表示「回滚函数报错」，不代表环境状态；
 	// 环境是否干净看 Verified 与 Verdict。
 	//
-	// ★ 它是 string 不是 error：`error` 上协议会在回滚真失败时把整份
-	// ResultReport 变成无法解码的 JSON（见本结构上方那段实测）。
+	// ★ 它是 string 不是 error（N36 §8.3）：`error` 上协议会在回滚真失败时把整份
+	// ResultReport 变成无法解码的 JSON（见本条注释上方那段实测）。
 	ErrText string `json:"ErrText,omitempty"`
 }
 
@@ -107,6 +108,13 @@ type ExecuteResult struct {
 	Benchmark *benchmark.BenchmarkResult
 	// Rollback 是回滚事实，**任何路径都填充**。
 	Rollback RollbackStatus
+
+	// Failure 是本次失败的**结构化事实**（N36）；成功路径为零值。
+	//
+	// 它是 `err` 的结构化对应物，专门用于**跨进程传输**：`err` 里的结构化载体
+	// （adapter.SkipCauser / warmup.Coder）过不了 JSON，而这一步必须能过去，
+	// 否则控制面只能拿到一句人读文案（N36 §1 的三个拍平点）。
+	Failure FailureFacts
 
 	// err 是非导出字段：执行错误只通过 Err() 暴露，
 	// 避免调用方直接读字段而绕过未来可能的分类逻辑。
@@ -157,6 +165,16 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	out := ExecuteResult{}
 
 	if e.resolve == nil {
+		// ★ N36 §7-9：这三个基础设施出口**不填 Facts**。
+		//
+		// 它们的语义既不是 apply 也不是 measure：
+		//   ① `Stage=dispatch` 走 ClassifyApplySkip 会让 `SkipRecord.Stage` 记成 apply，
+		//      而 `SkipStage` 只有 Apply / Precheck / Measure 三个取值，**没有 dispatch**
+		//      ⇒ 报告上会写一个错的阶段；
+		//   ② 在传输层判 `ENVIRONMENT_NOT_READY` 要改 ClassifyMeasureSkip 的映射，
+		//      与 §7-3「不改分类器映射」冲突。
+		// 所以留零值 —— 零值 = 按 measure 分类 = **今天的行为**，不猜。
+		// `TestInfraFailureExitsCarryNoFacts` 钉住这一点，防止后来者「顺手补全」。
 		out.err = fmt.Errorf("executor 未配置 adapter 解析器")
 		return out
 	}
@@ -215,7 +233,14 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 		(applied != nil && applied.Status != adapter.StatusSuccess) {
 		// 应用失败：仍需尝试回滚（可能已部分写入，否则工程文件一半新一半旧）
 		out.Rollback = e.rollback(a, actx, spec.ExperimentID)
-		out.err = fmt.Errorf("应用配置失败: %s", applyFailureReason(applied, err))
+		// ★ N36 P1：**先取事实，再拼文案**。旧写法 `fmt.Errorf("…: %s", reason)` 把
+		// `applied.Cause`（N45/N45-d/N45-g 的全部码）在 worker 进程内就直接丢掉了 ——
+		// 那是三个拍平点里最上游、也最要命的一个。
+		facts := factsFromApplyFailure(applied, err)
+		facts.Stage = FailureStageApply
+		out.Failure = facts
+		// 人读文案一个字不改（既有断言与日志检索都依赖它）。
+		out.err = codedApplyError(facts.Cause, applyFailureReason(applied, err))
 		return out
 	}
 
@@ -231,6 +256,12 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	res, runErr := engine.RunBenchmark(a, actx, spec.Workload, runSpec)
 	out.Benchmark = res
 	out.err = runErr
+	// ★ N36：测量阶段的结构化事实。`out.err` 保持原样（进程内消费者仍可用 errors.As
+	// 拿到 `*warmup.BlockedError` 等载体），Facts 是它的**跨进程**对应物。
+	if runErr != nil {
+		out.Failure = factsFromError(runErr)
+		out.Failure.Stage = FailureStageMeasure
+	}
 
 	// 回滚 + 如实带出结果
 	out.Rollback = e.rollback(a, actx, spec.ExperimentID)
@@ -258,7 +289,7 @@ func (e *Executor) rollback(a adapter.Adapter, actx *adapter.Context, experiment
 	case adapter.RollbackVerified, adapter.RollbackVerifiedNoop, adapter.RollbackFailedNoState:
 		st.Verified = true
 	}
-	// 只搬人读文本：协议层不出现 error（N36-a）。
+	// 只搬人读文本：协议层不出现 error（N36 §8.3）。
 	if rerr != nil {
 		st.ErrText = rerr.Error()
 	}
@@ -292,4 +323,59 @@ func applyFailureReason(res *adapter.Result, err error) string {
 	default:
 		return "未知原因"
 	}
+}
+
+// factsFromApplyFailure 把「应用失败」的现场转成结构化事实（N36 P1）。
+//
+// 三个来源都要看，缺一个就丢掉一类失败：
+//
+//	applied.Cause     —— 适配器给的原因码（N45-d 的对账码、N45-g 下游的 TARGET_REJECTED_VALUE…）
+//	applied.Warnings  —— 「成功但可能不算数」的告警（N45-d 静态参数）
+//	err               —— 错误链上的载体（adapter.SkipCauser / warmup.Coder / 窗口哨兵）
+//
+// `adapter.CauseOf(err, applied)` 是**已有**的唯一提取入口（同时看两个载体），
+// 这里不另写判断，避免两处一漂移。
+func factsFromApplyFailure(applied *adapter.Result, err error) FailureFacts {
+	facts := factsFromError(err)
+	if cause, ok := adapter.CauseOf(err, applied); ok {
+		facts.Cause = string(cause)
+	}
+	if applied != nil && len(applied.Warnings) > 0 {
+		facts.Warnings = applied.Warnings
+	}
+	return facts
+}
+
+// factsFromError 从错误链提取**与阶段无关**的那部分结构化事实。
+//
+// 它只搬运，不判定：认不出就留空（零值 = 今天的行为）。
+func factsFromError(err error) FailureFacts {
+	var facts FailureFacts
+	if err == nil {
+		return facts
+	}
+	if cause, ok := adapter.CauseOfError(err); ok {
+		facts.Cause = string(cause)
+	}
+	if kind, ok := warmup.KindOfError(err); ok {
+		facts.WarmupKind = string(kind)
+	}
+	// 哨兵过不了 JSON，只能变成一个 bool（N36 §2.2）。
+	facts.InsufficientWindows = errors.Is(err, benchmark.ErrInsufficientWindows)
+	return facts
+}
+
+// codedApplyError 保留原文案，同时让码在**进程内**也活着。
+//
+// 为什么不是 `fmt.Errorf("应用配置失败: %s", text)`：那样 `applied.Cause` 在这里就没了
+// （N36 P1 的原形态）。用 adapter.NewSkipCauseError 包一层，文案逐字不变
+// （它的格式串就是旧文案的格式串），而 errors.As(SkipCauser) 能取回码。
+//
+// 没有码时**不包装**：编一个码比留空更不诚实（skip_cause.go 的既有立场）。
+func codedApplyError(cause string, text string) error {
+	msg := "应用配置失败: " + text
+	if cause == "" {
+		return errors.New(msg)
+	}
+	return adapter.NewSkipCauseError(adapter.SkipCause(cause), "%s", msg)
 }

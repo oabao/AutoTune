@@ -136,7 +136,11 @@ func buildResultReport(workerID string, spec *JobSpec, lease *Lease, result Exec
 		rep.LeaseID = lease.LeaseID
 	}
 	if err := result.Err(); err != nil {
+		// ★ N36 P2：人读原文与结构化事实**并行**回传。
+		// 只填 Error 等于让错误链上的 adapter.SkipCauser / warmup.Coder 在进程边界上
+		// 蒸发（那正是「远端 panic 判成未归因」的根因）。
 		rep.Error = err.Error()
+		rep.Facts = result.Failure
 	} else {
 		rep.Result = result.Benchmark
 	}

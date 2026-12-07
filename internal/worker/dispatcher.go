@@ -189,11 +189,13 @@ func (d *Dispatcher) Complete(rep ResultReport) (ResultAck, error) {
 	case rep.Error != "":
 		job.Status = JobFailed
 		job.Err = rep.Error
+		job.Facts = rep.Facts
 	case rep.Result == nil:
 		// 异常 worker 既未回传 error 也未回传 result：判失败，避免 nil 结果流向下游
 		// optimizer.Evaluate 触发空指针（P1-2）。
 		job.Status = JobFailed
 		job.Err = "worker 未回传结果（result 为空）"
+		job.Facts = rep.Facts
 	default:
 		job.Status = JobSucceeded
 		job.Result = rep.Result
@@ -412,10 +414,14 @@ func (d *Dispatcher) DispatchAndWait(ctx context.Context, spec JobSpec) (*benchm
 	case JobSucceeded:
 		return job.Result, nil
 	case JobFailed:
-		if job.Err != "" {
-			return nil, fmt.Errorf("远端执行失败: %s", job.Err)
-		}
-		return nil, fmt.Errorf("远端执行失败")
+		// ★ N36 P3：返回**结构化**错误，不再 `fmt.Errorf` 拍平。
+		//
+		// 文案保持原样（`RemoteFailure.Error()` 就是 "远端执行失败: " + 原文），
+		// 但类型变成了能实现 adapter.SkipCauser / warmup.Coder 的载体 ——
+		// 于是 optimizer.Classify*Skip 一行不改就能在跨进程场景下拿到码。
+		//
+		// 只加字段不修这一处，协议上的 Facts 永远用不上：控制面在这里就把它丢了。
+		return nil, NewRemoteFailure(job.Spec.JobID, job.Err, job.Facts)
 	default:
 		return nil, fmt.Errorf("远端执行未完成（状态 %s）", job.Status)
 	}
