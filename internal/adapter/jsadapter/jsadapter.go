@@ -171,7 +171,9 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	// 合并进**新 map**（不原地改 ctx.Configuration）：配置在整轮任务里被多个环节共享，
 	// 原地改会让后面的候选 / 源码优化继承前面的值。理由详见 adapter.ApplyConfig。
 	adapter.ApplyConfig(ctx, normalized)
-	return adapter.NewSuccessResult(), nil
+	// ★ N45-j：成功时自报「本适配器会消费哪些键」。清单由**哨兵探测**从真实构建器推导
+	// （`injection.go`），不是手写的第二份清单 —— js 的注入由值驱动条件化，手写必然漂移。
+	return adapter.NewSuccessResultWithInjection(a.injectedKeys()...), nil
 }
 
 // Start 启动常驻目标程序（HTTP 服务 / cluster 主进程）。
