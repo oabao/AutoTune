@@ -17,7 +17,7 @@ func TestStatusForNodeCoversAllNodes(t *testing.T) {
 		NodeBuildOrFetchArtifact:   ExperimentBuilding,
 		NodeApplyRuntimeChange:     ExperimentTesting,
 		NodeDeployComponents:       ExperimentTesting,
-		NodeCheckReady:             ExperimentTesting,
+		NodeProjectReadiness:             ExperimentTesting,
 		NodeWarmup:                 ExperimentWarmingUp,
 		NodeRunWorkload:            ExperimentBenchmarking,
 		NodeCollectMetrics:         ExperimentCollecting,
