@@ -105,24 +105,57 @@ func TestRealApplyResultFeedsPlatformCheck(t *testing.T) {
 	}
 }
 
-// TestUnprobeableKeysAreDocumented 钉住「例外必须写理由」。
+// TestUnprobeableKeysAreInReportOrExplicitlyNot 钉住例外清单的**两个方向 + 理由**。
 //
-// 探测覆盖不到的键必须显式列出并说明原因 —— 否则「探测覆盖面」这件事会随着代码演化
-// 悄悄缩小，而没有任何断言会红。
-func TestUnprobeableKeysAreDocumented(t *testing.T) {
+// # 为什么这条必须存在（团队负责人的变异抓到的缺口）
+//
+// 他把 `injectedKeysFrom` 里「把例外键补进自报」那段删掉，**三条探测用例全绿** ——
+// 因为 `TestProbeTableCoversEverySchemaKey` 覆盖的是「**能被探测的**键全覆盖」，
+// 而例外键恰恰不在探测表里，天然管不到它们。
+//
+// 于是 7 个 `inReport:true` 的键会从自报里消失 ⇒ 平台以为它们没被注入 ⇒ 用户手写
+// ContextConfig 里设了 `entry` / `ts_target` 会被误判成 `PARAM_ACCEPTED_BUT_IGNORED`
+// —— **好配置被跳过**（少报方向，也是本项最疼的方向）。
+//
+// 探测侧与例外侧必须各有一条反向断言，否则一侧失效时另一侧兜不住：
+//
+//	探测侧：诱饵键 ⇒ 必须**不**在自报里（TestProbeDistinguishesInjection）
+//	例外侧：例外键 ⇒ 必须**在**自报里（本用例）
+func TestUnprobeableKeysAreInReportOrExplicitlyNot(t *testing.T) {
+	a := New()
+	keys := a.injectedKeys()
+	in := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		in[k] = true
+	}
+
 	if len(unprobeableKeys) == 0 {
 		t.Fatal("例外清单被清空了？若探测真的覆盖了它们，请删掉本测试并说明")
 	}
+	var reportTrue, reportFalse int
 	for _, e := range unprobeableKeys {
+		// ③ 理由必须非空：这份清单的全部价值就是「为什么它例外」。
 		if strings.TrimSpace(e.reason) == "" {
-			t.Fatalf("例外 %q 没写理由（例外清单的价值全在理由上）", e.key)
+			t.Fatalf("例外 %q 没写理由（空理由等于「我不知道为什么，但它例外」）", e.key)
+		}
+		switch {
+		case e.inReport:
+			reportTrue++
+			// ① inReport:true ⇒ 必须在自报里（少报方向的守卫）。
+			if !in[e.key] {
+				t.Fatalf("例外 %q 标记为 inReport:true，但不在自报里（少报 ⇒ 用户手写该键会被误判成未注入而跳过）\n自报：%v", e.key, keys)
+			}
+		default:
+			reportFalse++
+			// ② inReport:false ⇒ 必须不在（多报方向的守卫；同时防「忽略 inReport 字段」的实现）。
+			if in[e.key] {
+				t.Fatalf("例外 %q 标记为 inReport:false，却出现在自报里（多报 ⇒ 假确认）\n自报：%v", e.key, keys)
+			}
 		}
 	}
-	// 例外里明确「不进自报」的键，必须真的不在自报里。
-	a := New()
-	keys := strings.Join(a.injectedKeys(), ",")
-	if strings.Contains(keys, "command") {
-		t.Fatalf("command 不该进自报（js 不读它），实际 %v", a.injectedKeys())
+	// 两个方向都必须有样本，否则这个用例可能只是空转。
+	if reportTrue == 0 || reportFalse == 0 {
+		t.Fatalf("例外清单必须同时含 inReport:true 与 false 的样本，实际 %d/%d", reportTrue, reportFalse)
 	}
 }
 
