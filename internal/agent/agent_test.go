@@ -45,8 +45,8 @@ func TestOptimizerPrompt_IgnoresCandidate(t *testing.T) {
 
 func TestNormalizeConfig_ClampsAndDefaults(t *testing.T) {
 	space := &optimizer.SearchSpace{Parameters: []optimizer.Parameter{
-		{Name: "workers", Type: "integer", Min: 1, Max: 64, Default: 4},
-		{Name: "ratio", Type: "float", Min: 0.0, Max: 1.0, Default: 0.5},
+		{Name: "workers", Type: "integer", Min: 1, Max: 64, Default: 4, DomainKnown: true},
+		{Name: "ratio", Type: "float", Min: 0.0, Max: 1.0, Default: 0.5, DomainKnown: true},
 		{Name: "verbose", Type: "boolean", Default: false},
 		{Name: "mode", Type: "enum", Enum: []string{"fast", "safe"}, Default: "fast"},
 	}}
@@ -80,8 +80,8 @@ func TestNormalizeConfig_ClampsAndDefaults(t *testing.T) {
 func TestNormalizeConfig_MissingKeepsUnset(t *testing.T) {
 	// 只保留候选明确要改的参数，未提到的参数不补默认值（保持系统当前值）。
 	space := &optimizer.SearchSpace{Parameters: []optimizer.Parameter{
-		{Name: "workers", Type: "integer", Min: 1, Max: 64, Default: 8},
-		{Name: "buffer", Type: "integer", Min: 0, Max: 1024, Default: 0},
+		{Name: "workers", Type: "integer", Min: 1, Max: 64, Default: 8, DomainKnown: true},
+		{Name: "buffer", Type: "integer", Min: 0, Max: 1024, Default: 0, DomainKnown: true},
 	}}
 	got := normalizeConfig(map[string]interface{}{"workers": 16.0}, space)
 	if len(got) != 1 {
@@ -117,7 +117,7 @@ func TestToBool(t *testing.T) {
 }
 
 func TestCoerceIntegerClamps(t *testing.T) {
-	p := optimizer.Parameter{Name: "n", Type: "integer", Min: 1, Max: 10, Default: 5}
+	p := optimizer.Parameter{Name: "n", Type: "integer", Min: 1, Max: 10, Default: 5, DomainKnown: true}
 	if got := coerceParam(100.0, p); got != 10 {
 		t.Fatalf("coerce 应钳到 10，got %v", got)
 	}
@@ -186,7 +186,7 @@ func TestRankingMetric_ActiveStrategy(t *testing.T) {
 
 func TestRuleFallback_RespectsSearchAlgorithm(t *testing.T) {
 	space := &optimizer.SearchSpace{Parameters: []optimizer.Parameter{
-		{Name: "workers", Type: "integer", Min: 1, Max: 8, Default: 4},
+		{Name: "workers", Type: "integer", Min: 1, Max: 8, Default: 4, DomainKnown: true},
 	}}
 
 	// 默认网格采样应产生确定性的网格点（首点 = 下界）。

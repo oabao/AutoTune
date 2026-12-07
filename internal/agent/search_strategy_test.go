@@ -110,7 +110,7 @@ func TestSearchStrategySourceTellsWhoDecided(t *testing.T) {
 // RandomSearch 取到这些精确浮点值的概率可忽略，因此「至少一个点不是网格点」是稳定的判据。
 func TestRuleFallbackUsesUserStrategy(t *testing.T) {
 	space := &optimizer.SearchSpace{Parameters: []optimizer.Parameter{
-		{Name: "ratio", Type: "float", Min: 0, Max: 1, Default: 0.5},
+		{Name: "ratio", Type: "float", Min: 0, Max: 1, Default: 0.5, DomainKnown: true},
 	}}
 	const n = 5
 	gridPoints := make([]float64, n)

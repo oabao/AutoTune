@@ -1827,13 +1827,32 @@ func normalizeConfig(raw map[string]interface{}, space *optimizer.SearchSpace) m
 	return out
 }
 
+// coerceParam 把模型给的取值归一化到搜索空间声明的形态。
+//
+// # 「取值范围钳制」只在取值域**已知**时做（N45-g）
+//
+// 取值域未知的参数（配置中心式目标：只有参数名 → 当前值）的 Min/Max 是零值兜底，
+// 不是真实边界。拿它去钳制等于用「假边界」改写模型判断出的幅度：
+//
+//	取值域未知 + Min=Max=0 ⇒ clamp(16, 0, 0) 曾经返回 16，靠的是 clamp 里
+//	`hi > lo` 这个巧合（见 clamp 的注释）。一旦那个巧合不成立，整条主路径会变成全 0。
+//
+// 现在把意图写死：取值域未知 ⇒ **只做类型归一化**（整数截断 / 布尔解析 / 枚举对齐），
+// 范围判断交给模型（它有当前值可参照）。
 func coerceParam(v interface{}, p optimizer.Parameter) interface{} {
 	switch p.Type {
 	case "integer":
 		n := toFloat(v)
+		if !p.DomainKnown {
+			return int(n)
+		}
 		return int(clamp(n, p.Min, p.Max))
 	case "float":
-		return clamp(toFloat(v), p.Min, p.Max)
+		f := toFloat(v)
+		if !p.DomainKnown {
+			return f
+		}
+		return clamp(f, p.Min, p.Max)
 	case "boolean":
 		return toBool(v)
 	case "enum":
@@ -2029,6 +2048,21 @@ func formatParameterLine(p optimizer.Parameter) string {
 	case "enum":
 		head += fmt.Sprintf("(enum: %s)", strings.Join(formatEnumValues(p.Enum), "/"))
 	case "integer", "float":
+		// ★ 取值域未知时**不许**打印 Min~Max（N45-g）。
+		//
+		// 无边界参数的 Min/Max 是 0（零值兜底，不是真实边界），直接打印会得到：
+		//
+		//	compaction_threads(integer: 0~0, 默认=8, risk=medium, scope=be)
+		//
+		// 「合法区间 0~0、默认 8」是自相矛盾的谎话。模型只有两种反应：照 0~0 输出 0
+		// （于是集群被写成一个具体错值），或者无视这段值域自己猜幅度（于是「值域」这一行
+		// 变成纯噪声）。而这是**主路径**（模型）的输入被系统性污染 —— 比规则采样写 0
+		// 更普遍。所以要如实说「未知」，并把幅度判断明确交给模型（那是它的职责，
+		// 平台不替它定梯度）。
+		if !p.DomainKnown {
+			head += fmt.Sprintf("(%s: 取值域未知，请按当前值量级自行判断幅度)", p.Type)
+			break
+		}
 		head += fmt.Sprintf("(%s: %s~%s)", p.Type, formatParamNumber(p.Min), formatParamNumber(p.Max))
 	default:
 		head += "(" + p.Type + ")"
@@ -2147,11 +2181,27 @@ func toBool(v interface{}) bool {
 	}
 }
 
+// clamp 把 v 钳制到 [lo, hi]。
+//
+// # 为什么上界分支必须是 `hi >= lo`（N45-g）
+//
+// 旧写法是 `if hi > lo && v > hi`。它的**初衷**是「不要用假的零值边界去钳制」：
+// 调用方曾经把取值域未知的参数的 lo/hi 都传成 0，于是 hi==lo==0 时该分支被跳过，
+// 模型给的值原样透传 —— 恰好是对的。
+//
+// 但「恰好对」不等于「对」：它把「取值域未知」这件事编码进了 `hi > lo` 这个算术巧合。
+// 任何人把 `hi > lo` 改成看起来更正确的 `hi >= lo`，`clamp(8, 0, 0)` 就会返回 0，
+// 整条主路径立刻变成「全部候选参数=0」—— 而那正是 N45-g 要杀的形态，且这种改动
+// 看起来完全无害（「上界判断当然是 >=」）。
+//
+// 现在「取值域未知」由 coerceParam 用 DomainKnown 显式短路，clamp 只在**真的知道
+// 边界**时被调用。于是这里可以表达真正的意图：hi==lo 是合法的零宽取值域
+// （Minimum=Maximum），必须钳到那个唯一允许的值。
 func clamp(v, lo, hi float64) float64 {
 	if v < lo {
 		return lo
 	}
-	if hi > lo && v > hi {
+	if hi >= lo && v > hi {
 		return hi
 	}
 	return v
