@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -209,14 +210,35 @@ func (a *Adapter) Benchmark(ctx *adapter.Context) (*adapter.Result, error) {
 func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, error) {
 	const topic = "persistent://public/default/rsi-correctness"
 	const n = 1000
-	// 唯一订阅名，避免旧订阅累积。
+	// 唯一订阅名。
+	//
+	// ★ 注意：唯一名**只解决「读到旧消息」**，不解决「订阅累积」——
+	// 第一版注释写着「避免旧订阅累积」，而代码只创建、从不删除：
+	// 每次调用都在 broker 上永久留下一个订阅（实测本机跑了几十次后攒到 86 个），
+	// 元数据扫描变慢 ⇒ 消费端 5 分钟超时 ⇒ 正确性检查假失败。
+	//
+	// 所以下面用 defer 清理。删不掉不能静默：
+	// `unsubscribe` 在有活跃消费者时返回 412，那是**正常**的竞态
+	// （本函数的 consume 已退出，但 broker 可能还没回收）—— 记一行日志即可，
+	// 不能因此把一次**已经成功**的正确性检查判失败。
 	sub := fmt.Sprintf("rsi-sub-%d", time.Now().UnixNano())
+	// 先注册 defer，覆盖「consume 之前就出错」的路径。
+	//
+	// ★ 但 defer **不覆盖消费超时**：`runPulsarClientOut` 超时返回时
+	// 子进程已被杀，随后这里确实会走到 defer —— 可若整个进程被测试框架
+	// 超时杀掉（`go test -timeout`），defer 就不会执行。
+	// 所以消费**成功之后**再显式清一次（见下方），让「正常路径」不依赖 defer。
+	defer a.dropSubscription(topic, sub)
+
 	// 生产 n 条。
 	if err := a.runPulsarClient("produce", "-m", "msg", "-n", strconv.Itoa(n), topic); err != nil {
 		return adapter.NewFailedResult("生产失败: " + err.Error()), nil
 	}
 	// 消费 n 条，统计收到条数。
 	out, err := a.runPulsarClientOut("consume", "-n", strconv.Itoa(n), "-s", sub, "-p", "Earliest", topic)
+	// 无论成败，消费结束就立刻清订阅 —— 这是**唯一保证不泄漏**的位置：
+	// 消费端已经退出，broker 立刻可以回收游标。
+	a.dropSubscription(topic, sub)
 	if err != nil {
 		return adapter.NewFailedResult("消费失败: " + err.Error()), nil
 	}
@@ -225,6 +247,36 @@ func (a *Adapter) ValidateCorrectness(ctx *adapter.Context) (*adapter.Result, er
 		return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"passed": true, "received": received}}, nil
 	}
 	return adapter.NewFailedResult(fmt.Sprintf("消息丢失: 发送 %d 收到 %d", n, received)), nil
+}
+
+// dropSubscription 尽力删除本次使用的订阅（N6 之外的独立缺陷，随 Pulsar 用例暴露）。
+//
+// # 为什么必须删
+//
+// 每次 `ValidateCorrectness` 都建一个唯一订阅名，而 Pulsar 的订阅是**持久**的：
+// 不删就永久留在 broker 上。积累到几十个之后，broker 的元数据扫描显著变慢，
+// 消费端从秒级退化到分钟级 ⇒ 触发 5 分钟超时 ⇒ 正确性检查判「消费失败」。
+// 这个失败形态最坑的地方是：**它看起来像环境问题**（超时），
+// 而根因是本函数自己的资源泄漏。
+//
+// # 为什么失败只记日志
+//
+// `unsubscribe` 在有活跃消费者时返回 412。本函数调用它时 consume 子进程已退出，
+// 但 broker 侧的连接回收有延迟 —— 那是正常竞态，不是缺陷。
+// 把它判成错误会让一次**已经成功**的正确性检查变成假失败。
+func (a *Adapter) dropSubscription(topic, sub string) {
+	err := a.runAdmin("unsubscribe", strings.TrimPrefix(topic, "persistent://public/default/"),
+		"-s", sub)
+	if err != nil && !strings.Contains(err.Error(), "active connected consumers") {
+		log.Printf("警告：删除 Pulsar 测试订阅 %s 失败（不影响本次结果）：%v", sub, err)
+	}
+}
+
+// runAdmin 执行一次 pulsar-admin 子命令（容器内）。
+func (a *Adapter) runAdmin(args ...string) error {
+	full := append([]string{"exec", "pulsar", "bin/pulsar-admin", "topics"}, args...)
+	_, err := runTool("", nil, "docker", full...)
+	return err
 }
 
 // ---- 内部辅助 ----
