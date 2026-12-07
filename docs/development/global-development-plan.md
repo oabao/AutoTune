@@ -30,13 +30,13 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-08（P7a 完成）
+> 最后更新时间：2026-12-08（P7a、P1-pre 完成）
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
 | P | **P7a** Core 产品名守卫（warning） | ✅ 完成 | PR #191；503 扫描 / 58 文件 / 473 条 / 24 依赖边 |
-| P | **P1-pre** P1 批次归属清单与口径整理 | ⬜ **下一项** | 依赖 P7a；产出 P1a–P1f 的范围依据 |
-| P | **P1-env** Pulsar E2E 环境硬化 | ⬜ 未开始 | 依赖 P1-pre；8080 有「半通」Pulsar |
+| P | **P1-pre** P1 批次归属清单与口径整理 | ✅ 完成 | `docs/governance/p1-pre-batch-inventory.md` |
+| P | **P1-env** Pulsar E2E 环境硬化 | ⬜ **下一项** | 依赖 P1-pre（已完成）；8080 有「半通」Pulsar |
 | P | P1a adapter 顶层去产品化 | ⬜ 未开始 | 依赖 P1-pre、P1-env |
 | P | P1b controlplane 去产品化 | ⬜ 未开始 | 依赖 P1a |
 | P | P1c optimizer 去产品化 | ⬜ 未开始 | 依赖 P1b |
@@ -132,7 +132,7 @@
 
 **P 阶段内部执行顺序**：
 
-P7a **〔已完成 2026-12-08〕** → P1-pre → P1-env → P1a → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
+P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env → P1a → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
 
 **P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务 + P1-pre/P1-env 两个前置任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
 
@@ -164,14 +164,14 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 | # | 任务 | 依据 | 关键交付 | 状态 / 现状 |
 |---|---|---|---|---|
 | **P7a** | **产品名静态检查守卫（warning 模式）** | positioning §10.2 | 11 个 Core 目录的 AST 扫描（标识符 / 字符串 / 注释，含测试）及禁止依赖边检查；逐项身份多重集基线与只减不增更新；仓库级测试与 CLI/API 共用判定；`/governance/core-hygiene` 六态面板 | ✅ **已完成**（PR #191，2026-12-08）。扫描 503 文件 / 58 文件含 473 条违规 / 24 条测试依赖边 / 基线合计 497 条。**存量尚未清零** |
-| **P1-pre** | **P1 批次归属清单与口径整理** | 本表 P7a；定位 §10.1 | 按守卫输出建立「目录 → 文件 → 违规身份 → 依赖边」的**批次归属清单**，作为 P1a–P1f 的范围依据；确定测试与夹具迁移路径（产品接线测试 → `tests/`，产品夹具 → `tests/testdata/`）；统一 P7 编号引用口径 | ⬜ 未开始（依赖 P7a） |
+| **P1-pre** | **P1 批次归属清单与口径整理** | 本表 P7a；定位 §10.1 | `docs/governance/p1-pre-batch-inventory.md`：逐文件批次归属、依赖边迁移路径、迁移分类判据、P7 编号消歧；**并列出守卫抓不到的 5 项语义耦合（S1–S5）** | ✅ **已完成**（2026-12-08，经 codex 复核并补入 5 项遗漏）。六批：P1a 154 / P1b 199 / P1c 22 / **P1d 0** / P1e 8 / P1f 90；依赖边 4/11/4/1/2/2。**真实范围 = 82 个文件**（58 有违规 ∪ 35 制造边），不是 58 |
 | **P1-env** | **Pulsar E2E 环境硬化** | 本表 P7a 遗留；AGENTS.md 规则 5 | 建立可重复的 Pulsar 测试环境 + 完整就绪检查 + 有界执行；取得 `TestP6PulsarEndToEnd` / `TestPulsarValidateCorrectness` 的**真实通过证据** | ⬜ 未开始（依赖 P1-pre）。**现状**：8080 有「半通」Pulsar（health 200 但正确性校验不过），用例必然超时红；守卫是「不可达才 skip」，挡不住「可达但降级」。**不得靠扩大 skip 掩盖** |
-| **P1a** | **Core 去产品化：`internal/adapter/` 顶层文件** | positioning §10.1 | 以守卫输出覆盖该目录**顶层全部命中文件及测试依赖边**；产品差异下沉领域 Adapter，通用协议保留。**原列的 8 个文件不再是范围上限** | ⬜ 未开始（依赖 P1-pre、P1-env） |
-| **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | 覆盖该目录**递归批次**；清除产品接口、分支、字符串、注释和测试耦合，改用通用 Manifest / Domain Operation | ⬜ 未开始（依赖 P1a）。现状 18 文件 / 199 条 |
-| **P1c** | **Core 去产品化：`internal/optimizer/`** | positioning §10.1 | 覆盖该目录递归批次；候选生成、预筛、策略及测试只依赖通用能力 | ⬜ 未开始（依赖 P1b）。现状 6 文件 / 22 条 |
-| **P1d** | **Core 去产品化：`internal/benchmark/`** | positioning §10.1 | 覆盖该目录递归批次；编排、指标、回滚及测试去产品化，由 Adapter / Manifest 提供事实 | ⬜ 未开始（依赖 P1c）。现状 0 条（已干净） |
+| **P1a** | **Core 去产品化：`internal/adapter/` 顶层文件** | positioning §10.1 | 以守卫输出覆盖该目录**顶层全部命中文件及测试依赖边**（22 文件 / 154 处）；**S1：`component.go` 的接口方法集本身是产品结构**（`GetBEConfigs`/`CollectCompactionMetrics`/`CollectBacklogMetrics`），**只改名不改方法集 = 没做**，须改成通用领域能力声明。**原列的 8 个文件不再是范围上限** | ⬜ 未开始（依赖 P1-pre、P1-env） |
+| **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | 覆盖该目录**递归批次**（18 文件 / 199 处）；清除产品接口、分支、字符串、注释和测试耦合。**S2：`component.go:45+` 的 BE/Broker 操作白名单与分发 case 须与 P1a 同步改为消费通用能力**；**S3：`programs.go:167,239,246` 的示例注册、构建命令、特征参数、默认镜像须外置声明并注入** | ⬜ 未开始（依赖 P1a）。现状 18 文件 / 199 条 |
+| **P1c** | **Core 去产品化：`internal/optimizer/`** | positioning §10.1 | 覆盖该目录递归批次（6 文件 / 22 处）；候选生成、预筛、策略及测试只依赖通用能力。**S5：迁移前必须先把 `fixedSearcher`（被 15 个测试文件消费）拆成通用辅助**，否则一带十四编译失败 | ⬜ 未开始（依赖 P1b）。现状 6 文件 / 22 条 |
+| **P1d** | **Core 去产品化：`internal/benchmark/`** | positioning §10.1 | **文本违规 0 条，但仍有 1 条依赖边 + 产品载体**：`serve_benchmark_real_test.go` 固定 Node 镜像 / `js-serve-demo` / `index.js` / `uv_threadpool_size`；迁出后私有常量 `serveMaxConsecutiveWindowFailures`、`metricNames` 不可访问，须一并处理。**生产逻辑不用改** | ⬜ 未开始（依赖 P1c）。**不是「搬一个文件」** |
 | **P1e** | **Core 去产品化：`internal/model/` + `internal/agent/` + `internal/codingagent/`** | positioning §10.1 | **`codingagent` 已被守卫扫描，必须纳入**；清理 Schema、提示、候选协议及测试中的产品耦合 | ⬜ 未开始（依赖 P1d）。现状 model 2 条 / agent 6 条 / codingagent 0 条 |
-| **P1f** | **Core 去产品化：`internal/worker/` + `internal/knowledge/`（含 `domain/`）+ `internal/meta/` + `internal/global/`** | positioning §10.1 | 执行、知识、平台自身策略、全局配额去产品化；**显式覆盖 `knowledge/domain/` 子包当前 25 条违规**；完成 11 目录清零核验 | ⬜ 未开始（依赖 P1e）。现状 worker 6 / knowledge/domain 25 / global 59 / meta 0 条 |
+| **P1f** | **Core 去产品化：`internal/worker/` + `internal/knowledge/`（含 `domain/`）+ `internal/meta/` + `internal/global/`** | positioning §10.1 | 执行、知识、平台自身策略、全局配额去产品化；**显式覆盖 `knowledge/domain/` 子包（25 条）**；**S4：`domain.go:20+` 的 `sr-*` 知识条目与 BE Compaction 假设是产品知识，不能改名后留在 Core**；完成 11 目录清零核验 | ⬜ 未开始（依赖 P1e）。现状 worker 6 / knowledge/domain 25 / global 59 / meta 0 条 |
 | **P7b** | **产品名静态检查守卫（fail 模式）** | positioning §10.2 | 将 P7a warning 切为 fail；**同时删除基线文件**，要求违规与依赖边均为 0 | ⬜ 未开始（依赖 P1a–P1f）。**不得只删基线**（当前实现缺基线报 ERROR） |
 | **P2** | **Manifest 声明层级天花板** | positioning §5、§10.6 | 声明：最高层/作用域/允许变更类型/禁止边界/验证契约/先验与审批等级。**三处门禁**：候选生成拒绝、预筛校验、执行前复校；**UI/API 必须展示拒绝原因**；天花板变更走契约+审批 | ⬜ 未开始 |
 | **P3** | **候选协议骨架**（**只做骨架，不做具体变更类型**） | positioning §9、§10.5 | 定义 `CandidateChange` **外层协议**：绑定冻结契约版本+Hash+Evaluator ID+回滚协议版本+层级+作用域+目标 Object 集合+依赖前置。**具体变更类型的 DSL 归 C0** | ⬜ 未开始。`agent.go:961-967` 只有 `Config map[string]interface{}` |
