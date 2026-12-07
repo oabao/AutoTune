@@ -30,14 +30,15 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-08（P7a、P1-pre 完成）
+> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env 完成）
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
 | P | **P7a** Core 产品名守卫（warning） | ✅ 完成 | PR #191；503 扫描 / 58 文件 / 473 条 / 24 依赖边 |
 | P | **P1-pre** P1 批次归属清单与口径整理 | ✅ 完成 | `docs/governance/p1-pre-batch-inventory.md` |
-| P | **P1-env** Pulsar E2E 环境硬化 | ⬜ **下一项** | 依赖 P1-pre（已完成）；8080 有「半通」Pulsar |
-| P | P1a adapter 顶层去产品化 | ⬜ 未开始 | 依赖 P1-pre、P1-env |
+| P | **P1-env** Pulsar E2E 环境硬化 | ✅ 完成 | 假阳性已修；1000→500 避开僵死 |
+| P | **P1-fix** P4 e2e Pareto 为空（既有缺陷） | ⬜ 待做 | 与 P1a 无交集，可并行 |
+| P | P1a adapter 顶层去产品化 | ⬜ **下一项** | 依赖 P1-pre、P1-env（均完成） |
 | P | P1b controlplane 去产品化 | ⬜ 未开始 | 依赖 P1a |
 | P | P1c optimizer 去产品化 | ⬜ 未开始 | 依赖 P1b |
 | P | P1d benchmark 去产品化 | ⬜ 未开始 | 依赖 P1c |
@@ -132,7 +133,7 @@
 
 **P 阶段内部执行顺序**：
 
-P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env → P1a → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
+P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
 
 **P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务 + P1-pre/P1-env 两个前置任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
 
@@ -165,7 +166,8 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 |---|---|---|---|---|
 | **P7a** | **产品名静态检查守卫（warning 模式）** | positioning §10.2 | 11 个 Core 目录的 AST 扫描（标识符 / 字符串 / 注释，含测试）及禁止依赖边检查；逐项身份多重集基线与只减不增更新；仓库级测试与 CLI/API 共用判定；`/governance/core-hygiene` 六态面板 | ✅ **已完成**（PR #191，2026-12-08）。扫描 503 文件 / 58 文件含 473 条违规 / 24 条测试依赖边 / 基线合计 497 条。**存量尚未清零** |
 | **P1-pre** | **P1 批次归属清单与口径整理** | 本表 P7a；定位 §10.1 | `docs/governance/p1-pre-batch-inventory.md`：逐文件批次归属、依赖边迁移路径、迁移分类判据、P7 编号消歧；**并列出守卫抓不到的 5 项语义耦合（S1–S5）** | ✅ **已完成**（2026-12-08，经 codex 复核并补入 5 项遗漏）。六批：P1a 154 / P1b 199 / P1c 22 / **P1d 0** / P1e 8 / P1f 90；依赖边 4/11/4/1/2/2。**真实范围 = 82 个文件**（58 有违规 ∪ 35 制造边），不是 58 |
-| **P1-env** | **Pulsar E2E 环境硬化** | 本表 P7a 遗留；AGENTS.md 规则 5 | 建立可重复的 Pulsar 测试环境 + 完整就绪检查 + 有界执行；取得 `TestP6PulsarEndToEnd` / `TestPulsarValidateCorrectness` 的**真实通过证据** | ⬜ 未开始（依赖 P1-pre）。**现状**：8080 有「半通」Pulsar（health 200 但正确性校验不过），用例必然超时红；守卫是「不可达才 skip」，挡不住「可达但降级」。**不得靠扩大 skip 掩盖** |
+| **P1-env** | **Pulsar E2E 环境硬化** | 本表 P7a 遗留；AGENTS.md 规则 5 | `docs/governance/p1-env-pulsar-diagnosis.md`；修 `ValidateCorrectness` 的假阳性（唯一主题 + 唯一 token 校验身份）；批量 1000→500 避开僵死边界；新增 `dropTopic`；修 `runAdmin` 丢弃输出的既有缺陷 | ✅ **已完成**（2026-12-08，codex 两轮复核）。`TestP6PulsarEndToEnd` 稳定通过（115s，连跑 3 次）；`internal/adapter/pulsar` 全量绿；主题零残留。**未加任何 skip** |
+| **P1-fix** | **P4 e2e 的 Pareto Front 为空（既有缺陷）** | 本表 P1-env 发现 | `tests/p4_e2e_test.go:47` `front=0`，但 candidates=20、classes={PROMISING,REGRESSION}。定位：`engine.go:898` 的 `SelectFrontInputs` 要求 `Classification==ClassValid`，而候选是 PROMISING/REGRESSION ⇒ 全被筛掉 | ⬜ **待做**（不阻塞 P1a：与去产品化无交集）。**在未改动状态下同样失败**，非 P1-env 引入。需先判定「测试假设过时」还是「候选确实全不合格」 |
 | **P1a** | **Core 去产品化：`internal/adapter/` 顶层文件** | positioning §10.1 | 以守卫输出覆盖该目录**顶层全部命中文件及测试依赖边**（22 文件 / 154 处）；**S1：`component.go` 的接口方法集本身是产品结构**（`GetBEConfigs`/`CollectCompactionMetrics`/`CollectBacklogMetrics`），**只改名不改方法集 = 没做**，须改成通用领域能力声明。**原列的 8 个文件不再是范围上限** | ⬜ 未开始（依赖 P1-pre、P1-env） |
 | **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | 覆盖该目录**递归批次**（18 文件 / 199 处）；清除产品接口、分支、字符串、注释和测试耦合。**S2：`component.go:45+` 的 BE/Broker 操作白名单与分发 case 须与 P1a 同步改为消费通用能力**；**S3：`programs.go:167,239,246` 的示例注册、构建命令、特征参数、默认镜像须外置声明并注入** | ⬜ 未开始（依赖 P1a）。现状 18 文件 / 199 条 |
 | **P1c** | **Core 去产品化：`internal/optimizer/`** | positioning §10.1 | 覆盖该目录递归批次（6 文件 / 22 处）；候选生成、预筛、策略及测试只依赖通用能力。**S5：迁移前必须先把 `fixedSearcher`（被 15 个测试文件消费）拆成通用辅助**，否则一带十四编译失败 | ⬜ 未开始（依赖 P1b）。现状 6 文件 / 22 条 |
