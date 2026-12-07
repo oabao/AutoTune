@@ -17,7 +17,7 @@
 
 | 维度 | 事实 |
 |---|---|
-| 代码规模 | 788 个 Go 文件 / 20.7 万行 / 26 个包 |
+| 代码规模 | 797 个 Go 文件 / 20.7 万行 / 26 个包（P7a 期间实测更正，原写 788） |
 | 适配器 | 8 个语言（go/java/py/js/rust/cpp/php/csharp）+ 2 个领域（starrocks/pulsar） |
 | 真实执行链 | `Runner → Engine → Worker` 活着（`worker_handler.go:151` 是真实 HTTP handler） |
 | 需求 §12 页面 | 要求 10 个，**做了 4 个** |
@@ -25,6 +25,40 @@
 | 隔离机制 | 生效后**永久无法解除**（`isQuarantined` 无时间下界） |
 | ②③ 层 | 34 节点里 **23 个无调用者** |
 | 前端 | 27 个页面，但 326 次提交里 web 仅 18 次 |
+
+### 0.1 进度看板（**每完成一项必须同步更新本表**，见 AGENTS.md 开发约束）
+
+> 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
+> 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
+> 最后更新时间：2026-12-08（P7a 完成）
+
+| 阶段 | 任务 | 状态 | 备注 |
+|---|---|---|---|
+| P | **P7a** Core 产品名守卫（warning） | ✅ 完成 | PR #191；503 扫描 / 58 文件 / 473 条 / 24 依赖边 |
+| P | **P1-pre** P1 批次归属清单与口径整理 | ⬜ **下一项** | 依赖 P7a；产出 P1a–P1f 的范围依据 |
+| P | **P1-env** Pulsar E2E 环境硬化 | ⬜ 未开始 | 依赖 P1-pre；8080 有「半通」Pulsar |
+| P | P1a adapter 顶层去产品化 | ⬜ 未开始 | 依赖 P1-pre、P1-env |
+| P | P1b controlplane 去产品化 | ⬜ 未开始 | 依赖 P1a |
+| P | P1c optimizer 去产品化 | ⬜ 未开始 | 依赖 P1b |
+| P | P1d benchmark 去产品化 | ⬜ 未开始 | 依赖 P1c |
+| P | P1e model + agent + codingagent | ⬜ 未开始 | 依赖 P1d |
+| P | P1f worker + knowledge(含 domain) + meta + global | ⬜ 未开始 | 依赖 P1e |
+| P | P7b Core 产品名守卫（fail 模式） | ⬜ 未开始 | 依赖 P1a–P1f；删基线 |
+| P | P2 Manifest 层级天花板 + 三处门禁 | ⬜ 未开始 | — |
+| P | P3 候选协议骨架 | ⬜ 未开始 | — |
+| P | P4 优化对象抽象（全链路 6 类型） | ⬜ 未开始 | — |
+| P | P5 知识库扩展 + 真实消费点 | ⬜ 未开始 | — |
+| P | P6 层级契约冻结机制 | ⬜ 未开始 | — |
+| FE0 | **FE0-T** 前端测试入口（六态自动回归） | ⬜ 未开始 | 依赖阶段 P；**先于组件库** |
+| FE0 | 组件库 GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer | ⬜ 未开始 | 依赖 FE0-T |
+| A | A1 契约全生命周期 → A8 隔离解除 | ⬜ 未开始 | 8 项，依赖 FE0 |
+| G | G1/G2 登记后端 → G3-G7 | ⬜ 未开始 | 7 项 |
+| B | B1 Runner 吃契约 → B7 AgentPlan | ⬜ 未开始 | 7 项，依赖 A |
+| C | C0 候选 DSL → C1-C8（含 5 Adapter） | ⬜ 未开始 | 8 项 |
+| D | D1 多组件拓扑 → D4 StarRocks 基准 | ⬜ 未开始 | 4 项 |
+| H | H1 优化对象 → H5 可视化 | ⬜ 未开始 | 5 项 |
+| E | E0/E1/E2/E4 剩余页面 | ⬜ 未开始 | 4 项 |
+| F | ②③ 节点决策与收口 | ⬜ 未开始 | 3 项 |
 
 ---
 
@@ -98,40 +132,70 @@
 
 **P 阶段内部执行顺序**：
 
-P7a → P1a → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
+P7a **〔已完成 2026-12-08〕** → P1-pre → P1-env → P1a → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
 
-**P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
+**P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务 + P1-pre/P1-env 两个前置任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
 
-这里有一个必须显式解决的两难：**P7a 先做，但只 warning 不 fail**。P7a 产出三个东西：
+> ⚠️ **编号消歧**：本计划的 **P7a / P7b** 是「Core 产品名静态守卫」的两个子任务。
+> `TASKS.md` 里另有旧编号 **P7 = Production Optimization Plane**，两者**同名不同物**。
+> 后续引用一律写全称（「P7a（Core 卫生守卫）」/「P7（生产优化面，旧编号）」）。
 
-1. 测试 `TestNoProductNamesInCore`：扫描 11 个 Core 目录，输出违规清单和违规总数；
-2. 基线文件 `internal/adapter/testdata/core-product-names-baseline.txt`：保存当前违规数；
-3. 判定逻辑：当前违规数 ≤ 基线数则 PASS，当前违规数 > 基线数则 FAIL。这样 P1a–P1f 清零过程中不会误红，但违规也不能增加。
+这里有一个必须显式解决的**两难**：**P7a 先做，但只 warning 不 fail** —— 基线里本来就有 473 条违规，直接 fail 等于守卫从第一天就红，所有人学会忽略它。
 
-基线清零后执行 **P7b**：删除该基线文件，判定改为「违规数必须 = 0」。**P1a 的第一个 commit 必须包含 P7a 的测试文件**；P1a 验收必须证明该测试文件存在且能运行。
+**P7a 已完成基线守卫（PR #191）。** warning 模式允许基线内存量存在，但**新增违规**和**未同步扣账**都会阻断验收。交付如下：
 
-**这是唯一能同时解决「先守后改不知道范围」「先改后守不知道干净没」两难的办法。** P1 按目录而不是按产品名拆批：每批能独立跑测试、独立 PR、互不冲突；按产品名拆会导致同一文件被多个 PR 同时修改。
+1. **扫描与入口**：`tests/core_hygiene_test.go` 中的 `TestNoProductNamesInCoreHygiene`，与 CLI/API 共用 `internal/governance/corehygiene.Check`。扫描 11 个 Core 目录：`internal/adapter` 仅顶层、其余递归子包，**全部包含 `_test.go`**；检查产品名（C1 标识符 / C2 字符串 / C3 注释逐行）及 **Core → 具体 Adapter / bootstrap 的禁止依赖边**。
+2. **基线**：`docs/governance/core-hygiene-baseline.json`，保存违规身份、重数、依赖边及扫描口径（`core_dir_digest`）。初始 **473 条产品名违规 + 24 条测试依赖边 = 497 条**；扫描 503 文件、58 文件含违规。
+3. **判定与扣账**：分别比较违规与依赖边的**身份多重集**，**不比较总数**。
+   新增身份或重数增加 ⇒ FAIL；**只有 `removed` 也 ⇒ FAIL（表示待扣账，必须先更新基线）**。
+   修复后用 shrink-only 更新基线，**与修复代码同一 commit**；扫描有效、无错误且两类 `added`/`removed` 全空才 PASS。
+   > 准确说法：不是「多重集 ⊆ 基线」，而是**扣账后必须完全对齐**。减了但不扣账同样红 —— 否则基线会残留一个可以复用的「额度」。
+4. **可视化**：`/governance/core-hygiene` 区分**零违规（绿）/ 基线覆盖（青）/ 新增违规（红）/ 待扣账（橙）/ 无效 / 未知**六态。**「基线覆盖」不代表 Core 已清零**。
+
+**P1a 开始前必须具备已提交的 P7a 产物**，验收须实际运行仓库级守卫，**不再要求 P1a 首个 commit 重复包含测试文件**（它已在 PR #191 中）。
+
+P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**，要求产品名违规与禁止依赖边均为零。
+**不得只删基线** —— 当前实现在基线缺失时报 ERROR，只删基线不会变成「零违规」，只会变成「无法判定」。
+
+**这是唯一能同时解决「先守后改不知道范围」「先改后守不知道干净没」两难的办法。** P1 按**目录**而不是按产品名拆批：按产品名拆会导致同一文件被多个 PR 同时修改。
 
 > 依据：`docs/architecture/platform-positioning.md`。这阶段不做，后面所有任务都会在错的地基上叠加。
 
-| # | 任务 | 依据 | 关键交付 | 现状 |
+| # | 任务 | 依据 | 关键交付 | 状态 / 现状 |
 |---|---|---|---|---|
-| **P7a** | **产品名静态检查守卫（warning 模式）** | positioning §10.2 | AST/符号级扫描 Core 目录，输出守卫代码与当前违规基线清单；违规只 warning | 现有 51 个文件必然违规 |
-| **P1a** | **Core 去产品化：`internal/adapter/` 顶层文件** | positioning §10.1 | 改 `component.go`、`manifest.go`、`config_snapshot.go`、`param_reconcile.go`、`dependency_reconcile.go`、`result.go`、`context.go`、`target_rejection.go`；产品差异移入领域 Adapter，通用协议保留 | 依赖 P7a；该目录批次测试独立通过 |
-| **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | 清除产品接口、分支、字符串与枚举耦合，改为通用 Manifest/Domain Operation | 依赖 P1a；controlplane 测试与守卫违规数下降 |
-| **P1c** | **Core 去产品化：`internal/optimizer/`** | positioning §10.1 | 候选生成、预筛、策略只消费通用能力，不识别具体产品 | 依赖 P1b；optimizer 测试与守卫违规数下降 |
-| **P1d** | **Core 去产品化：`internal/benchmark/`** | positioning §10.1 | 基准编排、指标聚合、回滚判断移除产品分支，改由 Adapter/Manifest 提供事实 | 依赖 P1c；benchmark 测试与守卫违规数下降 |
-| **P1e** | **Core 去产品化：`internal/model/` + `internal/agent/`** | positioning §10.1 | Schema、AgentPlan、提示与候选协议不出现产品字段/类型；具体知识下沉 Adapter | 依赖 P1d；model/agent 测试与守卫违规数下降 |
-| **P1f** | **Core 去产品化：`internal/worker/` + `internal/knowledge/` + `internal/meta/` + `internal/global/`** | positioning §10.1 | 执行、知识、平台自身策略、全局配额只使用通用协议；补齐每个新增字段的生产者→消费者注释与测试 | 依赖 P1e；11 个 Core 目录违规数为 0 |
-| **P7b** | **产品名静态检查守卫（fail 模式）** | positioning §10.2 | 将 P7a warning 切为 fail；AST/符号级检查覆盖接口名、类型名、常量、枚举、字段、错误码、注册表和产品字符串 | 依赖 P1a–P1f；守卫 PASS |
-| **P2** | **Manifest 声明层级天花板** | positioning §5、§10.6 | 声明：最高层/作用域/允许变更类型/禁止边界/验证契约/先验与审批等级。**三处门禁**：候选生成拒绝、预筛校验、执行前复校；**UI/API 必须展示拒绝原因**；天花板变更走契约+审批 | 无 |
-| **P3** | **候选协议骨架**（**只做骨架，不做具体变更类型**） | positioning §9、§10.5 | 定义 `CandidateChange` **外层协议**：绑定冻结契约版本+Hash+Evaluator ID+回滚协议版本+层级+作用域+目标 Object 集合+依赖前置。**具体变更类型的 DSL 归 C0** | `agent.go:961-967` 只有 `Config map[string]interface{}` |
-| **P4** | **优化对象抽象（全链路）** | positioning §7.5、§10.7 | `Program` 上提为 Object；**同时改** `Workload`/`Goal`/`Task`/`RunSpec`/`BenchmarkResult`/指标聚合 全部改为引用 Object（`model.go:109-118,148-157`、`benchmark.go:61-85`）。**只改引用关系，不实现系统级能力** | 全部硬绑单 `ProgramID` |
-| **P5** | **知识库扩展（先验六字段 + 真实消费点）** | positioning §3.2、§10.3 | 六字段 + 来源可信度 + 已验证/未验证隔离；**验收必须证明「一条已验证知识被候选生成或预筛实际读取，并限制适用版本/条件/失效状态」** | `internal/knowledge` 仅 8 个文件；无消费点 |
-| **P6** | **层级契约冻结机制** | positioning §4.1 | L1–L5 各自预绑定验证契约；候选不能改验证标准；需新验证方式时必须新建契约+人工审批 | 无 |
+| **P7a** | **产品名静态检查守卫（warning 模式）** | positioning §10.2 | 11 个 Core 目录的 AST 扫描（标识符 / 字符串 / 注释，含测试）及禁止依赖边检查；逐项身份多重集基线与只减不增更新；仓库级测试与 CLI/API 共用判定；`/governance/core-hygiene` 六态面板 | ✅ **已完成**（PR #191，2026-12-08）。扫描 503 文件 / 58 文件含 473 条违规 / 24 条测试依赖边 / 基线合计 497 条。**存量尚未清零** |
+| **P1-pre** | **P1 批次归属清单与口径整理** | 本表 P7a；定位 §10.1 | 按守卫输出建立「目录 → 文件 → 违规身份 → 依赖边」的**批次归属清单**，作为 P1a–P1f 的范围依据；确定测试与夹具迁移路径（产品接线测试 → `tests/`，产品夹具 → `tests/testdata/`）；统一 P7 编号引用口径 | ⬜ 未开始（依赖 P7a） |
+| **P1-env** | **Pulsar E2E 环境硬化** | 本表 P7a 遗留；AGENTS.md 规则 5 | 建立可重复的 Pulsar 测试环境 + 完整就绪检查 + 有界执行；取得 `TestP6PulsarEndToEnd` / `TestPulsarValidateCorrectness` 的**真实通过证据** | ⬜ 未开始（依赖 P1-pre）。**现状**：8080 有「半通」Pulsar（health 200 但正确性校验不过），用例必然超时红；守卫是「不可达才 skip」，挡不住「可达但降级」。**不得靠扩大 skip 掩盖** |
+| **P1a** | **Core 去产品化：`internal/adapter/` 顶层文件** | positioning §10.1 | 以守卫输出覆盖该目录**顶层全部命中文件及测试依赖边**；产品差异下沉领域 Adapter，通用协议保留。**原列的 8 个文件不再是范围上限** | ⬜ 未开始（依赖 P1-pre、P1-env） |
+| **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | 覆盖该目录**递归批次**；清除产品接口、分支、字符串、注释和测试耦合，改用通用 Manifest / Domain Operation | ⬜ 未开始（依赖 P1a）。现状 18 文件 / 199 条 |
+| **P1c** | **Core 去产品化：`internal/optimizer/`** | positioning §10.1 | 覆盖该目录递归批次；候选生成、预筛、策略及测试只依赖通用能力 | ⬜ 未开始（依赖 P1b）。现状 6 文件 / 22 条 |
+| **P1d** | **Core 去产品化：`internal/benchmark/`** | positioning §10.1 | 覆盖该目录递归批次；编排、指标、回滚及测试去产品化，由 Adapter / Manifest 提供事实 | ⬜ 未开始（依赖 P1c）。现状 0 条（已干净） |
+| **P1e** | **Core 去产品化：`internal/model/` + `internal/agent/` + `internal/codingagent/`** | positioning §10.1 | **`codingagent` 已被守卫扫描，必须纳入**；清理 Schema、提示、候选协议及测试中的产品耦合 | ⬜ 未开始（依赖 P1d）。现状 model 2 条 / agent 6 条 / codingagent 0 条 |
+| **P1f** | **Core 去产品化：`internal/worker/` + `internal/knowledge/`（含 `domain/`）+ `internal/meta/` + `internal/global/`** | positioning §10.1 | 执行、知识、平台自身策略、全局配额去产品化；**显式覆盖 `knowledge/domain/` 子包当前 25 条违规**；完成 11 目录清零核验 | ⬜ 未开始（依赖 P1e）。现状 worker 6 / knowledge/domain 25 / global 59 / meta 0 条 |
+| **P7b** | **产品名静态检查守卫（fail 模式）** | positioning §10.2 | 将 P7a warning 切为 fail；**同时删除基线文件**，要求违规与依赖边均为 0 | ⬜ 未开始（依赖 P1a–P1f）。**不得只删基线**（当前实现缺基线报 ERROR） |
+| **P2** | **Manifest 声明层级天花板** | positioning §5、§10.6 | 声明：最高层/作用域/允许变更类型/禁止边界/验证契约/先验与审批等级。**三处门禁**：候选生成拒绝、预筛校验、执行前复校；**UI/API 必须展示拒绝原因**；天花板变更走契约+审批 | ⬜ 未开始 |
+| **P3** | **候选协议骨架**（**只做骨架，不做具体变更类型**） | positioning §9、§10.5 | 定义 `CandidateChange` **外层协议**：绑定冻结契约版本+Hash+Evaluator ID+回滚协议版本+层级+作用域+目标 Object 集合+依赖前置。**具体变更类型的 DSL 归 C0** | ⬜ 未开始。`agent.go:961-967` 只有 `Config map[string]interface{}` |
+| **P4** | **优化对象抽象（全链路）** | positioning §7.5、§10.7 | `Program` 上提为 Object；**同时改** `Workload`/`Goal`/`Task`/`RunSpec`/`BenchmarkResult`/指标聚合 全部改为引用 Object（`model.go:109-118,148-157`、`benchmark.go:61-85`）。**只改引用关系，不实现系统级能力** | ⬜ 未开始。全部硬绑单 `ProgramID` |
+| **P5** | **知识库扩展（先验六字段 + 真实消费点）** | positioning §3.2、§10.3 | 六字段 + 来源可信度 + 已验证/未验证隔离；**验收必须证明「一条已验证知识被候选生成或预筛实际读取，并限制适用版本/条件/失效状态」** | ⬜ 未开始。`internal/knowledge` 仅 8 个文件；无消费点 |
+| **P6** | **层级契约冻结机制** | positioning §4.1 | L1–L5 各自预绑定验证契约；候选不能改验证标准；需新验证方式时必须新建契约+人工审批 | ⬜ 未开始 |
+
+**P1a–P1f 统一判据**（每一批都必须同时满足）：
+
+1. **本批范围内**产品名违规与禁止依赖边**归零**
+2. **全仓无新增身份**；已有存量只减不增，原本为零者保持零
+3. 基线 **shrink-only 更新且与修复代码同 commit**（否则会出现「删了但没扣账」的 `removed`，判定仍 FAIL）
+4. 相关测试与规定回归通过
+5. 新增字段仍须满足生产者 / 消费者 / 机械守卫要求（AGENTS.md）
+
+> 保留六个目录批次，但**不再承诺「必定六个 PR、互不冲突」**。实际拆分依据 P1-pre 产出的批次归属清单与依赖关系，
+> 不在此处虚构人日估算。
 
 **阶段 P 验收（机械判定）**：
-1. **P7 静态守卫测试通过**：Core 目录（§10.1 的全部 11 个目录）零产品名/产品常量/产品分支
+1. **Core 静态守卫按里程碑验收**：P7a 完成后至 P7b 切换前，仓库级守卫必须通过**基线一致性检查**——
+   扫描有效、无错误，产品名违规与禁止依赖边**均无新增、无待扣账**；
+   **允许基线内存量，但不得据此宣称「零产品名」或「阶段 P 已完成」**。
+   P7b 完成及阶段 P 最终验收时，全部 11 个 Core 目录按既定扫描范围达到产品名违规 **0**、禁止依赖边 **0**，
+   且**不再依赖存量基线放行**。
 2. **第三组件反证**：接入任一未见过的新程序，**Core 目录变更文件数 = 0**
 3. **P4 全链路**：`grep -rn "ProgramID" internal/model/*.go internal/benchmark/*.go` 中，`Workload`/`Goal`/`Task`/`RunSpec`/`BenchmarkResult` 均改为引用 Object
 4. **P5 消费点**：一条已验证知识被候选预筛实际读取（有测试证明）
@@ -142,6 +206,19 @@ P7a → P1a → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4
 ### 前端阶段 0：组件接口与诚实动效（P 之后、A 之前）
 
 组件库是所有页面的前提；不先建立它，A2/A4/A7 以及后续页面会各写一套发光环、刻度盘和证据面板，后期统一成本高于先建组件库。因此该阶段必须位于 P 之后、A 之前。
+
+#### FE0-T：前端测试入口（**本阶段首项，先于组件库**）
+
+> 来源：P7a 遗留 —— Core 卫生面板的六态判定（绿/青/红/橙/灰红/未知）目前**只靠实机截图验证**，
+> 没有自动回归。它是纯函数 `decideVerdict()`，最该有单测，却因为 `web/` 下没有任何测试框架而无从下手。
+
+| # | 任务 | 交付 | 判据 |
+|---|---|---|---|
+| **FE0-T** | **前端测试入口** | 引入 vitest（或同等）；以 `decideVerdict` 为首个被测单元 | 六态各一条用例 + 边界：`errors` 非空压掉 PASS、未知 status 不默认 PASS、`files_scanned=0` 不算通过、PASS 但带增量判无效；`npm test` 在 CI 可跑 |
+
+**为什么放在最前**：组件库本身也会包含判定型逻辑（GlowRing 的完成度、EvidencePanel 的证据完整度），
+没有测试入口就等于把「诚实动效」建立在肉眼判断上 —— 而这正是 P7a 已经踩过的坑
+（一条 digest 断言「看起来会红其实不会」，靠变异才发现）。
 
 以下接口是阶段 0 的冻结契约；所有新页面复用统一玻璃面板、发光 SVG 和动效规则。组件消费矩阵中的“必用”是验收要求；未被页面直接使用的组件仍因后续页面的稳定接口和视觉一致性而定义。
 
@@ -440,16 +517,16 @@ git diff --name-only <base>..<head> \
   | wc -l
 # 期望：0（引入第三组件的验证 PR）
 
-# P7a 创建的测试；P7b 之后同一命令改为零违规 fail 模式
-go test ./internal/adapter/ -run TestNoProductNamesInCore -v
-# 期望：PASS
+# P7a 创建的仓库级守卫；P7b 之后同一命令改为零违规 fail 模式
+go test ./tests -run '^TestNoProductNamesInCoreHygiene$' -v
+# 期望：PASS（P7b 之前 = 基线一致；P7b 之后 = 违规与依赖边均为 0）
 ```
 
 九个阶段的专属断言如下（均在基础回归之外执行，期望输出写在命令后）：
 
 | 阶段 | 专属断言命令 | 期望输出 |
 |---|---|---|
-| P | `go test ./internal/adapter/ -run 'TestNoProductNamesInCore|TestCoreObjectContract' -v` | P7a 输出违规清单/计数；P7b 输出 `0 violations`，PASS |
+| P | `go test ./tests -run '^TestNoProductNamesInCoreHygiene$' -v` 与 `go test ./internal/adapter/ -run TestCoreObjectContract -v` | ✅ P7a 已完成：输出基线一致性结论（503 扫描 / 473 条存量 / 24 条依赖边，无新增无待扣账）；P7b 后输出 0 违规 0 依赖边 |
 | A | `go test ./internal/contract/... ./internal/explore/... ./internal/baseline/... ./internal/isolation/... -run 'Test(FrozenContractRejectsMutation|ExploreEvidenceReplay|BaselineLedgerReconcile|IsolationRelease)' -v` | 修改冻结契约返回 401/403；隔离解除和探索/基线证据 PASS |
 | G | `go test ./internal/gateway/... ./internal/audit/... ./internal/baseline/... ./internal/secret/... -run 'Test(SecretAbsentFromAuditLogs|BaselineLedger|NeedsUserInput|ExceptionClosure)' -v` | Secret 明文 grep 不到；三套基线、缺失信息和异常收口 PASS |
 | B | `go test ./internal/worker/... ./internal/agent/... ./internal/runner/... -run 'Test(ContractReference|Deterministic|ParameterGate|TestStateMachine|AgentPlan)' -v` | 同候选同契约执行序列一致；非法参数/失败候选被拒绝 |
@@ -465,6 +542,19 @@ go test ./internal/adapter/ -run TestNoProductNamesInCore -v
 
 ```mermaid
 graph TD
+  subgraph P0g[P 定位对齐与通用化 P0]
+    P7a[P7a Core 卫生守卫 warning ✅] --> P1pre[P1-pre 批次归属清单]
+    P1pre --> P1env[P1-env Pulsar E2E 硬化]
+    P1env --> P1a[P1a adapter 顶层]
+    P1a --> P1b[P1b controlplane]
+    P1b --> P1c[P1c optimizer]
+    P1c --> P1d[P1d benchmark]
+    P1d --> P1e[P1e model+agent+codingagent]
+    P1e --> P1f[P1f worker+knowledge+meta+global]
+    P1f --> P7b[P7b Core 卫生守卫 fail]
+    P7b --> P2[P2..P6]
+  end
+
   subgraph A[A 让「人能用」P0]
     A1[A1 契约生命周期] --> A2[A2 契约页]
     A1 --> A3[A3 参数 Renderer]
@@ -510,7 +600,7 @@ graph TD
     H2 --> H5[H5 可视化]
   end
 
-  FE0[前端阶段 0：组件库]
+  FE0T[FE0-T 前端测试入口] --> FE0[前端阶段 0：组件库]
 
   A1 --> B1
   A3 --> B1
@@ -530,6 +620,7 @@ graph TD
   D3 --> H1
   G5 --> H2
   G4 --> H5
+  P2 --> FE0T
   FE0 --> A2
   FE0 --> A4
   FE0 --> A7
@@ -542,8 +633,13 @@ graph TD
 **执行主序**（定位对齐后的最终顺序）：
 
 ```
-P（定位对齐与通用化）→ 前端阶段 0 → A → G1/G2 → B → C0 → C（含 5 个 Adapter）→ D
-→ G3-G7 → H → E → F
+P（定位对齐与通用化）→ FE0-T（前端测试入口）→ 前端阶段 0 → A → G1/G2 → B → C0
+→ C（含 5 个 Adapter）→ D → G3-G7 → H → E → F
+```
+
+P 阶段内部（细化）：
+```
+P7a ✅ → P1-pre → P1-env → P1a → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
 ```
 
 **关键变化**：
@@ -555,21 +651,25 @@ P（定位对齐与通用化）→ 前端阶段 0 → A → G1/G2 → B → C0 �
 
 | 阶段 | 项数 | 人日 | 优先级 | 备注 |
 |---|---|---|---|---|
-| **P 定位对齐与通用化** | **8（P1–P6 六主任务 + P7a/P7b 两子任务）** | **62d** | **P0（最先）** | Core 去产品化（**11 个 Core 目录**）+ Manifest 门禁 + 候选协议骨架 + 对象抽象（**全链路 6 个类型**）+ 知识库消费点 + 层级契约 + **静态守卫测试** |
+| **P 定位对齐与通用化** | **10（P1–P6 六主任务 + P7a/P7b 两子任务 + P1-pre/P1-env 两前置）** | **P7a 已完成，余下待 P1-pre 后重估** | **P0（最先）** | Core 去产品化（**11 个 Core 目录，实测 473 处 / 58 文件**）+ Manifest 门禁 + 候选协议骨架 + 对象抽象（**全链路 6 个类型**）+ 知识库消费点 + 层级契约 + **静态守卫（P7a ✅ / P7b 待做）** |
 | A 让「人能用」 | 8 | **40d** | P0 | 契约生命周期/页面/Renderer/探索/基线/隔离 |
 | G 登记与门禁 | 7 | **45d** | P1 | 登记后端、依赖+Secret、门禁、审计、三套基线、脱敏、状态收口 |
 | B 契约驱动闭环 | 7 | **28d** | P1 | Runner 吃契约、确定性执行、参数门禁、测试四态机、AgentPlan |
 | C 编码算法 + 样本接入 | 8 | **62d** | P2 | C0 候选 DSL + 源码链路 + **5 个 Adapter（含 NATS/Nginx/Redis/Envoy）** |
 | D 架构进化 | 4 | **76d** | P2 | 多组件拓扑（19 处 `r.adapter`）+ StarRocks 基准 |
 | H 平台自身进化 | 5 | **42d** | P2 | 对象/基线/部署回滚/隔离/可视化 |
-| **前端阶段 0** | **1** | **15d** | **P0** | GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer 及消费矩阵 |
+| **前端阶段 0** | **2（FE0-T + 组件库）** | **15d（组件库）+ FE0-T 待估** | **P0** | **FE0-T 前端测试入口** + GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer 及消费矩阵 |
 | E 剩余页面 | 4 | **24d** | P2 | E0/E1/E2/E4 |
 | F ②③ 决策 | 3 | **12d** | P3 | 逐节点决策 + 清理 |
 | **合计** | **54** | **406d** | | |
 
 > **与 codex 对齐**：codex 二次评审估 385d（不含阶段 P/前端基础设施/5 个 Adapter）。
-> 加上这三块后 392d 仍可能偏低 —— **P1「Core 去产品化」涉及 51 个文件，是最不确定的一项**。
+> 加上这三块后 392d 仍可能偏低 —— **P1「Core 去产品化」实测涉及 58 文件 / 473 处违规 / 24 条测试依赖边，是最不确定的一项**。
 > 排期按 **460d** 留缓冲。
+>
+> ⚠️ **P7a 的实测结果推翻了原估算依据**：原写「51 个文件」，实际是 **58 文件 / 473 处**，
+> 且 24 条依赖边分布在 35 个 `_test.go`（其中 24 个文件文本零违规），清零需要**迁移测试**而非只改代码。
+> **P1 的真实工作量必须在 P1-pre 产出批次清单后重估**，不得沿用 62d。
 
 ### 4.1 前端工作量（补此前遗漏）
 
@@ -696,17 +796,18 @@ codex 说「契约是 11 类内容，不是 10 项」。实测 `docs/RSI...需�
 | # | 项 | 为什么必须补 | 阻塞谁 |
 |---|---|---|---|
 | **1** | **补 codex 第三轮评审提出的 9 条机械约束到任务清单** | positioning §10 已写规则，但计划里 P1–P7 的验收标准需逐条对齐（尤其「第三组件反证 Core 变更文件数 = 0」要变成可执行判据） | 阶段 P 开工 |
-| **2** | **P1 的范围与顺序细化** | 「11 个 Core 目录去产品化」是最大不确定项（51 个文件）。需拆成可独立验证的小 PR，否则一个 PR 改不完也审不动 | 阶段 P 开工 |
+| **2** | **P1 的范围与顺序细化** | 「11 个 Core 目录去产品化」是最大不确定项（**实测 58 文件 / 473 处 / 24 条测试依赖边**）。需拆成可独立验证的小 PR，否则一个 PR 改不完也审不动 | ✅ P7a 已提供客观基线；**由 P1-pre 产出批次归属清单后关闭** |
 | **3** | **细化 C6/C7/C8 三个 Adapter 的工作量** | 现在是按「一个 Adapter ≈ 8d」粗估，但 Nginx（配置解析+reload）、Redis（主从/分片）、Envoy（xDS 配置）复杂度差异大 | 阶段 C 排期 |
 | **4** | **前端阶段 0 的组件接口定义** | 15d 是估的，需先定 `GlowRing`/`TickDial`/`EvidencePanel`/`GlassPanel`/`DiffViewer` 的 props 与行为，否则 6 个页面会各写各的 | 前端开工 |
 
 ### 8.3 立即可开工的项
 
-**按执行主序，第一件是阶段 P 的 P7a（产品名静态检查守卫，warning 模式），不是旧列表意义上的 P7 一次性完成。**
+**P7a（Core 卫生守卫）已于 2026-12-08 完成**（PR #191）。**下一件是 P1-pre**（P1 批次归属清单与口径整理）。
 
-理由：它是**唯一能让后续所有工作自动受约束**的一项。
-- 先有守卫，P1 的「去产品化」才有客观判据（跑测试就知道改干净没）
-- 先有守卫，C6/C7/C8 接入时不改 Core 才有机械保证
-- 先有守卫，未来任何人加产品名会立刻被测试拦住
+理由：它是 P1 一切工作范围与判据的来源。
+- 守卫已给出客观基线：503 扫描 / 58 文件 / 473 条 / 24 条依赖边
+- 但「哪个文件归哪一批、哪些测试要迁移」还没定 —— 不定就会边做边发现重复与冲突
+- P1-env 紧随其后：全量回归是每阶段验收的一部分，Pulsar E2E 环境红不能拖到 C 阶段才处理
 
-如果先做 P1 后做 P7，就等于「凭感觉改 51 个文件，改完不知道干净没」。P7a 只记录并警告现状；P1a–P1f 清零后才执行 P7b fail，避免在已知基线违规时阻断第一批修复。
+> 当初的判断仍成立：先有守卫，P1 的「去产品化」才有客观判据。**现在守卫已经有了，所以立刻要做的是把范围固化下来**，
+> 而不是直接开始改文件。
