@@ -63,6 +63,14 @@ var probeValues = map[string]interface{}{
 //
 // ★ 这份清单是**例外**，不是「补全」：每加一条都要回答「为什么探测覆盖不到」。
 // 团队负责人明确要求：探测覆盖不到就如实列例外，不要硬凑成「探测万能」。
+// ★ 本清单是**已知例外**，不是「暂时没探测」。
+//
+// 每条必须写理由（由 `TestUnprobeableKeysAreInReportOrExplicitlyNot` 强制）。若某个键
+// 因为重构（例如把 `buildCommand` 去 `*project` 化）变得可探测，应当**把它移出本清单**，
+// 而不是留在这里 —— 留在这里会让「为什么它例外」这句话随时间变成谎话。
+//
+// 判断一个键该不该在这里：探测能不能观察到「这个键改变了注入内容」？
+// 能 ⇒ 进 probeValues；不能 ⇒ 进本清单并写清为什么。
 var unprobeableKeys = []struct {
 	key string
 	// inReport 为 true 表示「会被消费，所以要进自报」，但因为探测拿不到现场，
