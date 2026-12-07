@@ -7,11 +7,11 @@ package adapter
 //
 // # 为什么必须收口（真实缺陷 N42）
 //
-// Pulsar / StarRocks 的 ApplyConfiguration 都是同一套结构：**先读当前配置当回滚目标，
+// 领域 Adapter 的 ApplyConfiguration 都是同一套结构：**先读当前配置当回滚目标，
 // 再逐项下发**。而「读」那一步的错误被丢弃：
 //
 //	var current map[string]string
-//	_ = a.getJSON("/admin/v2/brokers/configuration/values", &current)   // 错误丢了
+//	_ = a.getJSON("/<current-config-endpoint>", &current)               // 错误丢了
 //	...
 //	a.lastApplied[key] = current[key]                                  // 读失败时是 ""
 //
@@ -73,7 +73,7 @@ func ReadConfigSnapshot(attempts int, backoff time.Duration, read func() (map[st
 // MissingSnapshotKeys 返回 keys 中「快照里根本没有这一项」的键（字典序，便于稳定文案）。
 //
 // 用 comma-ok 而不是 `snapshot[k] == ""`：参数的原值**合法地**可能就是空串
-// （Pulsar 的某些字符串型配置默认就是 ""）。那是可信原值，与「快照里没有这一项」
+// （某些字符串型配置默认就是 ""）。那是可信原值，与「快照里没有这一项」
 // 是两件事 —— 后者意味着我们根本不知道它原来是什么（参数名拼错、该参数不允许
 // 动态变更、读回结果不完整），也就没有回滚目标。
 func MissingSnapshotKeys(keys []string, snapshot map[string]string) []string {

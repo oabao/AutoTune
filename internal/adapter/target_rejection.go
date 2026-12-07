@@ -32,9 +32,9 @@ import "errors"
 //
 // 三个产生点（都在 apply 现场，代码不需要猜自己在干什么）：
 //
-//	starrocks/component.go  setBEConfig         → BE 的 /api/update_config 非 2xx
-//	starrocks/fe_console.go mysqlFEConsole.Set  → admin set frontend config 的 SQL 错误包
-//	pulsar/pulsar.go        post                → /admin/v2/brokers/configuration/... 非 2xx
+//	走 HTTP 的配置下发    → 响应非 2xx
+//	走 SQL 的配置下发     → 服务端返回错误包
+//	走 Admin API 的配置下发 → 响应非 2xx
 //
 // 快照读失败（N42 那几处）**不是**目标拒绝取值：那是「读不到」，已有自己的码。
 

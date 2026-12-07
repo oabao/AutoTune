@@ -44,8 +44,12 @@ const usage = `用法: corescan [--root PATH] [--by-file]
 // Starrocks/pulsar/Pulsar/PULSAR），Contains 不会。
 //
 // 不用正则 `\b`：`_` 与字母都是 word 字符，`\bstarrocks\b` 匹配不上
-// `starrocks_be_engine_requests_total`，也匹配不上 CamelCase 的
-// `StarRocksComponentAdapter` —— 而 positioning §10.2 前三行要拦的正是这类符号名。
+// `starrocks_be_engine_requests_total`，也匹配不上 `xxxStarRocksYyy` 这种
+// CamelCase 内嵌 —— 而 positioning §10.2 前三行要拦的正是这类符号名。
+//
+// （这里刻意用**构造出来的名字**而不是仓库里某个真实符号：
+// 实例符号会被后续批次改名或删除，注释就变成悬空指针 —— 本条注释自己
+// 就已经因为原例（一个真实的产品接口类型名）在 P1a 被删而过期过一次。）
 var tokens = []string{"starrocks", "pulsar"}
 
 // exemptPrefixes 是豁免区（相对仓库根的路径前缀）。

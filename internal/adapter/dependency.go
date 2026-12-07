@@ -206,8 +206,8 @@ const DependencyProbeTimeout = 1500 * time.Millisecond
 
 // ProbeTCPAlive 只做 TCP 建连探测，不读写数据（依赖存活性观测的公共原语）。
 //
-// 为什么放在这里而不是各 domain Adapter 各写一份：两处（StarRocks FE、
-// Pulsar service 端口）语义完全相同，各写一份的下场是超时/错误处理慢慢漂移，
+// 为什么放在这里而不是各 domain Adapter 各写一份：各处的「TCP 端口还在不在」
+// 语义完全相同，各写一份的下场是超时/错误处理慢慢漂移，
 // 于是「同样的故障在两个 Adapter 上判出不同结论」。放到本包还让它可以被
 // 单元测试直接钉住（见 dependency_test.go）。
 //

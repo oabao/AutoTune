@@ -1,4 +1,4 @@
-package adapter
+package adapterwiring
 
 import (
 	"os"
@@ -21,6 +21,13 @@ import (
 //
 // 行为的正确性由 config_test.go 的 TestApplyConfig* 负责，两者互补：
 // 那组证明「工具函数是对的」，这组证明「所有人都用了它」。
+
+// adapterDir 是 internal/adapter 的相对路径（go test 的工作目录是包目录 = tests/adapterwiring,
+// 故仓库根是 "../.."）。
+//
+// 为什么必须是常量而不是散在各处的字面量：本文件用「读源码文本」的方式守卫形状，
+// 路径写错不会静默变绿 —— 它会在 os.ReadDir / os.ReadFile 处直接 t.Fatalf 变红。
+const adapterDir = "../../internal/adapter"
 
 // adapterApplyConfigFiles 是所有实现了 ApplyConfiguration 且会写 ctx.Configuration 的适配器。
 //
@@ -47,7 +54,7 @@ var inPlaceMergePatterns = []string{
 // TestAllAdaptersUseApplyConfig 断言每个适配器都通过 ApplyConfig 合并，且不再原地赋值。
 func TestAllAdaptersUseApplyConfig(t *testing.T) {
 	for _, rel := range adapterApplyConfigFiles {
-		path := filepath.Join(".", filepath.FromSlash(rel))
+		path := filepath.Join(adapterDir, filepath.FromSlash(rel))
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("读取 %s 失败: %v", rel, err)
@@ -85,7 +92,7 @@ var domainConfigAdapters = map[string]string{
 // 一致性检查列表里，要么在「不碰 ctx.Configuration」的显式清单里 —— 两者都不在就报错，
 // 意味着一致性检查悄悄漏掉了一个适配器。
 func TestApplyConfigFileListIsComplete(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	entries, err := os.ReadDir(adapterDir)
 	if err != nil {
 		t.Fatalf("读取适配器目录失败: %v", err)
 	}
@@ -98,7 +105,7 @@ func TestApplyConfigFileListIsComplete(t *testing.T) {
 			continue
 		}
 		pkg := e.Name()
-		files, derr := os.ReadDir(pkg)
+		files, derr := os.ReadDir(filepath.Join(adapterDir, pkg))
 		if derr != nil {
 			continue
 		}
@@ -106,7 +113,7 @@ func TestApplyConfigFileListIsComplete(t *testing.T) {
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".go") || strings.HasSuffix(f.Name(), "_test.go") {
 				continue
 			}
-			data, rerr := os.ReadFile(filepath.Join(pkg, f.Name()))
+			data, rerr := os.ReadFile(filepath.Join(adapterDir, pkg, f.Name()))
 			if rerr != nil {
 				continue
 			}

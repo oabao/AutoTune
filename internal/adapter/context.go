@@ -106,7 +106,7 @@ func (c *Context) CorrectnessChecks() []CorrectnessCheck {
 
 // BuildSpec 是构建/测试/验证/部署契约（D03 §3.3 BuildRequest/TestRequest + D06 §4.6 Correctness Contract）。
 //
-// 针对需要修改源码的「复杂开源项目」（如 StarRocks/Pulsar），用户通过此契约声明：
+// 针对需要修改源码的「复杂开源项目」，用户通过此契约声明：
 //   - 构建方式（build_system + build_command）
 //   - 测试方式（test_command）
 //   - 正确性验证方式（validation_command）
@@ -133,7 +133,7 @@ type BuildSpec struct {
 	DeploySpec string `json:"deploy_spec,omitempty"` // 部署配置（JSON，如 docker-compose）
 
 	// Env 是编译环境（nil = 平台本地执行）。
-	// 复杂开源项目（如 StarRocks/Pulsar）编译依赖重，通常需要独立容器，
+	// 复杂开源项目编译依赖重，通常需要独立容器，
 	// 避免污染平台进程所在机器；编译产物落在挂载的宿主机工作目录里，可被后续步骤直接使用。
 	Env *Environment `json:"env,omitempty"`
 

@@ -149,7 +149,7 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 		return skippedResult(art, strategyID, strat.Version, err.Error(), nil), nil
 	}
 	defer cleanup()
-	// 回放结束恢复领域配置副作用（StarRocks/Pulsar），与在线 Runner 的 restoreComponentConfig 对齐。
+	// 回放结束恢复领域配置副作用（adapter.DomainStateRestorer），与在线 Runner 的 restoreComponentConfig 对齐。
 	defer restoreComponentConfig(a, ctx)
 
 	goal := CloneGoal(art.Goal)
@@ -209,7 +209,8 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 	//	   不钉**事实**。art.Baseline 也**没有**被注入引擎（下面带出去的是
 	//	   新报告的 Baseline，方向相反），所以基线同样是今天重测的。
 	//	③ 回放甚至会改真实集群配置：函数末尾 defer restoreComponentConfig
-	//	   会对 StarRocks/Pulsar 调用 RollbackConfig —— 需要回滚，说明前面确实改过。
+	//	   会对实现了 DomainStateRestorer 的 Adapter 调用 RestoreDomainState ——
+	//	   需要回滚，说明前面确实改过。
 	//
 	// 因此回放**同样跑依赖门禁**，而且这是对的：
 	//
@@ -444,16 +445,14 @@ func candidateImproved(ec *optimizer.EvaluatedCandidate, baseline map[string]flo
 	return false
 }
 
-// restoreComponentConfig 回放结束后恢复领域配置副作用（StarRocks BE / Pulsar Broker）。
+// restoreComponentConfig 回放结束后恢复领域配置副作用。
 //
 // 与 controlplane.restoreComponentConfig 语义一致，但 replay 包不能 import controlplane，
-// 故通过 adapter 领域接口类型断言等价实现。失败静默跳过（best-effort）。
+// 故通过 adapter 的通用领域契约（adapter.DomainStateRestorer）等价实现。
+// 无该契约的 Adapter 静默跳过（best-effort），失败不阻断回放结果。
 func restoreComponentConfig(a adapter.Adapter, ctx *adapter.Context) {
-	if s, ok := a.(adapter.StarRocksComponentAdapter); ok {
-		_, _ = s.RollbackConfig(ctx)
-	}
-	if p, ok := a.(adapter.PulsarComponentAdapter); ok {
-		_, _ = p.RollbackConfig(ctx)
+	if rs, ok := a.(adapter.DomainStateRestorer); ok {
+		_, _ = rs.RestoreDomainState(ctx)
 	}
 }
 

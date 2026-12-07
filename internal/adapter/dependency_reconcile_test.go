@@ -436,20 +436,20 @@ func TestGatePartiallyUnprobedKeepsDriftCode(t *testing.T) {
 
 // TestGateNotProbedNotesCarryReason 钉住「用户能不能自救」。
 //
-// 只给 ID 时用户看到「starrocks-be 未探测」，不知道要设哪个环境变量。
+// 只给 ID 时用户看到「svc-be 未探测」，不知道要设哪个环境变量。
 // 原因文字只存在于事实的 NotProbed 字段里，必须传出来。
 func TestGateNotProbedNotesCarryReason(t *testing.T) {
-	fact := NotProbedFact("starrocks-be", "http", "",
-		"STARROCKS_BE_HTTP 未配置，无法确定 BE 端点，未做 BE 健康探测", 1)
+	fact := NotProbedFact("svc-be", "http", "",
+		"SVC_BE_ENDPOINT 未配置，无法确定 BE 端点，未做 BE 健康探测", 1)
 	for _, v := range []DependencyVerdict{
 		GateDependencies(noDecl(true, fact), DependencyPolicy{}),
-		GateDependencies(withDecl([]string{"starrocks-be"}, fact), DependencyPolicy{}),
+		GateDependencies(withDecl([]string{"svc-be"}, fact), DependencyPolicy{}),
 	} {
 		if len(v.NotProbedNotes) != 1 {
 			t.Fatalf("%s：应带说明文字: %v", v.Status, v.NotProbedNotes)
 		}
-		if !strings.Contains(v.NotProbedNotes[0], "starrocks-be") ||
-			!strings.Contains(v.NotProbedNotes[0], "STARROCKS_BE_HTTP") {
+		if !strings.Contains(v.NotProbedNotes[0], "svc-be") ||
+			!strings.Contains(v.NotProbedNotes[0], "SVC_BE_ENDPOINT") {
 			t.Fatalf("%s：说明应含 ID 与缺哪个配置: %q", v.Status, v.NotProbedNotes[0])
 		}
 	}

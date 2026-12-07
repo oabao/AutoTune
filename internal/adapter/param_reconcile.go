@@ -21,9 +21,9 @@ import (
 // N45 的原文已经承认这一点（「谁是错的在对账之前不可知」）。本文件做的事只有一件：
 // 把「对账之前」这个词换成**可执行的条件** —— 信息其实一直在手里，只是被丢掉了。
 //
-//	FE 的 `admin show frontend config` 本来就返回 IsMutable（starrocks.go 的解析已读它）
+//	领域 Adapter 的配置读数本来就带「可变性」标记（读数方自己解析）
 //	BE 的 /varz 是全量配置表（所以「没有这个键」是可判的）
-//	pulsar 的 /configuration/values 只是可变集（所以「不在里面」≠「拼错了」）
+//	部分 Admin API 的读数只是可变集（所以「不在里面」≠「拼错了」）
 //
 // # 三条纪律
 //
@@ -58,7 +58,7 @@ const (
 	// # 为什么「存在」就是全部结论（真机实测，N45-d §1.3）
 	//
 	// 初稿还有一格 PresenceImmutable（读数标记 IsMutable=false ⇒ 判不可变更），
-	// **真机否掉了它**：StarRocks FE 的 `admin set frontend config` 对**任何**参数都
+	// **真机否掉了它**：目标侧的「就地变更」命令（`admin set` 一族）对**任何**参数都
 	// 成功，而且会把静态参数提升为动态（IsMutable false→true）：
 	//
 	//	初始：audit_log_json_format=false  IsMutable=false
@@ -69,7 +69,7 @@ const (
 	// 合法候选静默拒掉。那比死码严重：死码不产生结论，它会生产错误结论。
 	// 所以这一格只说「存在」，能不能改交给下发的真实结果（拒绝 ⇒ TARGET_REJECTED_VALUE）。
 	PresencePresent
-	// PresenceMutable 表示键存在，且这次读数本身**就是可动态变更集**（pulsar）。
+	// PresenceMutable 表示键存在，且这次读数本身**就是可动态变更集**（某些 Admin API 的读数形状）。
 	PresenceMutable
 )
 
@@ -94,13 +94,12 @@ func (p Presence) String() string {
 type ParamCatalogKind string
 
 const (
-	// ParamCatalogFull 是**全量**参数表（StarRocks FE 的 admin show frontend config、
-	// BE 的 /varz）。两判：存在 / 不存在。
+	// ParamCatalogFull 是**全量**参数表（能回答「这个键在不在」的读数）。两判：存在 / 不存在。
 	//
 	// 「可变性」不构成第三种判定力 —— 见 PresencePresent 的注释与 §1.3：
 	// FE 读数里那一位只用来出「实验前是静态参数」的告警，**不参与能不能改的判定**。
 	ParamCatalogFull ParamCatalogKind = "FULL"
-	// ParamCatalogMutableSetOnly 只是**可动态变更集**（Pulsar /configuration/values）。
+	// ParamCatalogMutableSetOnly 只是**可动态变更集**（只能回答「在不在这个集合里」的读数）。
 	// 一判：在 / 不在这个集合里。**判不到拼错** —— 不在集合里既可能是写法错，
 	// 也可能是一个只能改配置文件的参数，两者在没有全量表时不可区分。
 	ParamCatalogMutableSetOnly ParamCatalogKind = "MUTABLE_SET_ONLY"
@@ -130,8 +129,8 @@ type ParamEvidence struct {
 	Observed bool
 	// ObservedScope 表示「这个键应该出现在哪张参数表里」是确定的。
 	//
-	// 领域侧的意义：StarRocks 的 paramScope 对未知键默认判 fe，所以一个 BE 参数被
-	// 路由到 FE 时无论如何都「找不到」。没有这个记账点就判「键不存在」，必然冤死候选。
+	// 领域侧的意义：领域读数对未知键有**默认作用域**（读数方自己的路由规则），所以一个属于 B 侧的参数被
+	// 路由到 A 侧时无论如何都「找不到」。没有这个记账点就判「键不存在」，必然冤死候选。
 	ObservedScope bool
 	// Source 是读数来源的人读名称（只进文案，不参与判定）。
 	Source string
@@ -140,7 +139,8 @@ type ParamEvidence struct {
 	//
 	// ★ 只用于出告警，**绝不参与「能不能改」的判定**（§1.3 / §7-8）：
 	//
-	//	真机：这样的参数 `admin set` 照样成功，值真的变了，连 IsMutable 都被翻成 true。
+	//	真机：这样的参数用「就地变更」命令（`admin set` 一族）照样成功，
+	//	值真的变了，连 IsMutable 都被翻成 true。
 	//	用它判「不可改」⇒ 把合法候选静默拒掉（比死码严重：它生产错误结论）。
 	//
 	// 它支撑的两条告警是「这份测量结果能不能当证据」的限定，不是拒绝理由：
@@ -259,7 +259,7 @@ func (r ParamReconcileReport) Details() string {
 //	ABSENT && 全量表                           ⇒ PARAM_KEY_NOT_FOUND（首次有依据怪候选）
 //	UNKNOWN                                    ⇒ SNAPSHOT_KEY_MISSING
 //
-// ★ 没有「存在但不可变更」这一支：真机证明 `admin set` 对任何参数都成功，
+// ★ 没有「存在但不可变更」这一支：真机证明「就地变更」命令对任何参数都成功，
 // 连 IsMutable 都会被翻成 true ⇒ 用实验前的 IsMutable 判能力就是把状态当能力（§1.3）。
 //
 // 顺序理由：`dependency_reconcile.go` 的教训 —— 两个判定各自顺序固定，不要靠标志位
@@ -334,7 +334,7 @@ func domainFinding(key string, presence Presence, ev ParamEvidence) ParamFinding
 			// **不猜**：如实说「不在这个集合里」，处置是对账。
 			//
 			// 码名刻意陈述**观测事实**（不在可变集内）而不是推断的原因（不可变更）：
-			// pulsar 的这个读数读不出「存在但改不动」。同一句话在 FE 上甚至是错的
+			// 可变集读数读不出「存在但改不动」。同一句话在全量表上甚至是错的
 			// （真机：静态参数也改得动），所以推断性的码名在这里会误导。
 			return ParamFinding{
 				Key:  key,
@@ -351,8 +351,8 @@ func domainFinding(key string, presence Presence, ev ParamEvidence) ParamFinding
 		}
 	default:
 		return ParamFinding{
-			Key:  key,
-			Code: SkipCauseSnapshotKeyMissing,
+			Key:    key,
+			Code:   SkipCauseSnapshotKeyMissing,
 			Detail: fmt.Sprintf("参数 %s 在 %s 里的状态未知：不可判", key, sourceName(ev.Source)),
 		}
 	}

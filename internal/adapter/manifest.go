@@ -16,7 +16,7 @@ const (
 	AdapterTypeGeneric AdapterType = "generic"
 	// AdapterTypeLanguage 是 Language Adapter：语言特有能力（Go/C++/Java/Python/Rust）。
 	AdapterTypeLanguage AdapterType = "language"
-	// AdapterTypeDomain 是 Domain Adapter：复杂程序/产品的领域能力（Pulsar/StarRocks）。
+	// AdapterTypeDomain 是 Domain Adapter：复杂程序/产品的领域能力（数据库、消息中间件等）。
 	AdapterTypeDomain AdapterType = "domain"
 )
 
@@ -56,19 +56,19 @@ const (
 // 这些是领域扩展能力，不应成为 RSI Core 的依赖：RSI Core 通过类型断言可选发现，
 // 仅用于前端展示领域能力与领域指标采集。
 const (
-	// CapDomainCompactionMetrics 采集 Compaction 领域指标（StarRocks）。
+	// CapDomainCompactionMetrics 采集 Compaction 领域指标（列存/LSM 引擎的通用概念）。
 	CapDomainCompactionMetrics = "domain_compaction_metrics"
-	// CapDomainQueryProfile 采集查询 Profile / 延迟分布（StarRocks）。
+	// CapDomainQueryProfile 采集查询 Profile / 延迟分布。
 	CapDomainQueryProfile = "domain_query_profile"
-	// CapDomainConfigRollback 领域配置安全变更与回滚（StarRocks BE / Pulsar Broker）。
+	// CapDomainConfigRollback 领域配置安全变更与回滚（适用任何「先读原值再下发」的目标）。
 	CapDomainConfigRollback = "domain_config_rollback"
-	// CapDomainDataValidation 领域数据正确性验证（StarRocks）。
+	// CapDomainDataValidation 领域数据正确性验证。
 	CapDomainDataValidation = "domain_data_validation"
-	// CapDomainMessageIntegrity 消息完整性验证（Pulsar）。
+	// CapDomainMessageIntegrity 消息完整性验证。
 	CapDomainMessageIntegrity = "domain_message_integrity"
-	// CapDomainRecoveryValidation 故障恢复验证（Pulsar）。
+	// CapDomainRecoveryValidation 故障恢复验证。
 	CapDomainRecoveryValidation = "domain_recovery_validation"
-	// CapDomainBrokerMetrics 采集 Broker 发布/消费/积压指标（Pulsar）。
+	// CapDomainBrokerMetrics 采集发布/消费/积压指标。
 	CapDomainBrokerMetrics = "domain_broker_metrics"
 )
 
@@ -332,6 +332,26 @@ func (m *Manifest) SupportsLanguage(lang string) bool {
 func (m *Manifest) SupportsInterface(name string) bool {
 	for _, i := range m.Interfaces {
 		if i == name {
+			return true
+		}
+	}
+	return false
+}
+
+// DeclaresDomainOperation 报告本 Manifest 是否声明了某个领域操作（按 Name 精确匹配）。
+//
+// 消费点：各 Domain Adapter 的 SupportsDomainOperation（`internal/adapter/<domain>/component.go`
+// 各一处）。它是「能力唯一源原则（决策 D4）」的机械落地：能力是否可用只能从
+// Manifest.DomainOperations 读，不允许 Adapter 另存一份 op 白名单 —— 两份清单必然漂移，
+// 漂移后的症状是「前端能点、点了报未知操作」。
+//
+// m 为 nil 时返回 false（未声明 = 不支持，不 panic）。
+func (m *Manifest) DeclaresDomainOperation(op string) bool {
+	if m == nil || op == "" {
+		return false
+	}
+	for _, d := range m.DomainOperations {
+		if d.Name == op {
 			return true
 		}
 	}

@@ -1,10 +1,14 @@
-package adapter_test
+package adapterwiring
 
 // 本文件是 P1-3 T01 的**端到端**验收：真实 Adapter → CollectLiveFacts →
 // GateDependencies。
 //
-// 为什么放在外部测试包（adapter_test）：要 import starrocks/pulsar/goadapter，
-// 它们在内部测试包里会形成循环依赖。
+// 为什么放在本包（tests/adapterwiring）而不是 internal/adapter：本文件以**真实产品
+// Adapter** 为被测对象（import starrocks/pulsar/goadapter）。Core 不得依赖具体
+// Adapter（platform-positioning §10.1），故这类用例只能落在 tests/ 层。
+// 原注释说的「放外部测试包是为了避免循环依赖」在本批之后已不是理由 —— 现在
+// internal/adapter 顶层出现任何具体 Adapter 的 import，corehygiene 会直接报
+// 「新增依赖边」并让 TestNoProductNamesInCoreHygiene 变红。
 //
 // # 它守的是什么
 //

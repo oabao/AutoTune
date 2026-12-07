@@ -14,7 +14,7 @@ import (
 // EnvBuildTimeout 是用户声明 shell 命令默认超时的环境变量。
 //
 // 取值示例：`10m`（默认 600s）、`30m`、`2h`、`2d`（两天）、`0`（不设上限）。
-// 大型开源项目（StarRocks / Pulsar 一类）编译 + 打包动辄十几分钟到数小时，
+// 大型开源项目编译 + 打包动辄十几分钟到数小时，
 // 固定的 10 分钟会把正常编译直接掐断，故必须可配。
 const EnvBuildTimeout = "RSI_BUILD_TIMEOUT"
 

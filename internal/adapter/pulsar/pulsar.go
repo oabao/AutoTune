@@ -385,6 +385,12 @@ func (a *Adapter) getJSON(path string, out interface{}) error {
 	return json.Unmarshal(body, out)
 }
 
+// post 向 Admin API 发一个无 body 的 POST 并检查响应状态。
+//
+// ★ 本处是 `adapter.TargetRejection` 的产生点之一（P1a 从
+// internal/adapter/target_rejection.go 的原「三个产生点」对照表迁来：Core 侧只按
+// 「走 HTTP 的配置下发 / 走 SQL 的配置下发 / 走 Admin API 的配置下发」分类）。
+// 调用方只把它用于配置下发，因此「非 2xx」可以确定是目标拒绝了取值，而不是别的失败。
 func (a *Adapter) post(path string) error {
 	resp, err := http.Post(a.adminURL+path, "application/json", nil)
 	if err != nil {

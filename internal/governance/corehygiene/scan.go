@@ -299,7 +299,11 @@ func scanFile(fset *token.FileSet, root, rel string, tokens []string) ([]Violati
 // regenerate 基线（= 放弃审批环节）。spec 级锚定把漂移限制在「被改动的那一个 spec 内」。
 //
 // 反查表是 C3 ①（doc）判定的依据：**① 必须先于 ④（after）判断**，否则
-// `// StarRocksComponentAdapter 是…` 这种 doc 注释会被归给上一个实体。
+// `// FooBar 是…` 这种 doc 注释会被归给上一个实体。
+//
+// （原先这里举的例子是一个真实的产品接口名，P1a 把它删掉了 ⇒ 注释指向了不存在的符号。
+// 已改为占位名 FooBar，规则本身不变。指向已删符号的注释和悬空指针同性质：
+// 读者会去找一个根本不存在的东西。）
 //
 // 消费点：scanFile（C1/C2 的 anchorAt 与 C3 的 anchorOfComment）。
 func collectAnchors(f *ast.File) (decls, specs []declInfo, docOwners map[*ast.CommentGroup]string) {

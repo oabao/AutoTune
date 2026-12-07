@@ -418,8 +418,16 @@ func A() {}
 //
 // 用真实文件的内容做 fixture（不修改仓库里的文件）：只插入 20 个空行，
 // 指纹必须逐字节不变、判定必须仍然 PASS。
+//
+// ★ fixture 源为什么从 controlplane/component.go 换成 controlplane/programs.go（P1a）：
+// 本变异需要「一份**含违规**的真实文件内容」才有东西可测（下面的前置断言就是这条）。
+// 原 fixture 源 component.go 正是 P1a 要清零的文件，去产品化完成后它**一条违规都没有**，
+// 前置断言必然红 —— 那是「fixture 失效」，不是本变异失效。
+// 换成同包、同属 P1b 范围、当前仍含违规的 programs.go，断言与变异逻辑**一字未改**。
+// 若哪天连它也清零了，前置断言会再次显式报「应当含违规」——**不许改成沉默跳过**：
+// 那时应把 fixture 指向任意仍含违规的真实 Core 文件，或改成注入违规的合成内容。
 func TestFingerprintIgnoresCoreHygieneLineDrift(t *testing.T) {
-	realPath := filepath.Join(repoRoot(t), "internal", "controlplane", "component.go")
+	realPath := filepath.Join(repoRoot(t), "internal", "controlplane", "programs.go")
 	blob, err := os.ReadFile(realPath)
 	if err != nil {
 		t.Fatalf("读取 %s 失败: %v", realPath, err)

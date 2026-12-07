@@ -170,13 +170,13 @@ func TestRegistryResolveLanguage(t *testing.T) {
 
 func TestRegistryResolveDomainByID(t *testing.T) {
 	r := NewRegistry()
-	domain := validManifest("starrocks-adapter")
+	domain := validManifest("test-domain-adapter")
 	domain.Type = AdapterTypeDomain
 	_ = r.Register(&fakeAdapter{manifest: domain})
 
-	a, m, err := r.ResolveDomainByID("starrocks-adapter")
-	if err != nil || a == nil || m == nil || m.AdapterID != "starrocks-adapter" {
-		t.Fatalf("ResolveDomainByID(starrocks-adapter) 失败: err=%v m=%v", err, m)
+	a, m, err := r.ResolveDomainByID("test-domain-adapter")
+	if err != nil || a == nil || m == nil || m.AdapterID != "test-domain-adapter" {
+		t.Fatalf("ResolveDomainByID(test-domain-adapter) 失败: err=%v m=%v", err, m)
 	}
 
 	// 语言类型调用 ResolveDomainByID 应报错。
@@ -245,17 +245,17 @@ func TestRegistrySetStatusNotFound(t *testing.T) {
 
 func TestRegistryResolveExcludesDisabledDomain(t *testing.T) {
 	r := NewRegistry()
-	domain := validManifest("starrocks-adapter")
+	domain := validManifest("test-domain-adapter")
 	domain.Type = AdapterTypeDomain
 	_ = r.Register(&fakeAdapter{manifest: domain})
 
-	if _, _, err := r.ResolveDomainByID("starrocks-adapter"); err != nil {
+	if _, _, err := r.ResolveDomainByID("test-domain-adapter"); err != nil {
 		t.Fatalf("停用前应命中: %v", err)
 	}
-	if err := r.SetStatus("starrocks-adapter", StatusDisabled); err != nil {
+	if err := r.SetStatus("test-domain-adapter", StatusDisabled); err != nil {
 		t.Fatalf("停用失败: %v", err)
 	}
-	if _, _, err := r.ResolveDomainByID("starrocks-adapter"); !errors.Is(err, ErrAdapterNotFound) {
+	if _, _, err := r.ResolveDomainByID("test-domain-adapter"); !errors.Is(err, ErrAdapterNotFound) {
 		t.Errorf("停用后应返回 ErrAdapterNotFound，实际 %v", err)
 	}
 }
