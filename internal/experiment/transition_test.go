@@ -158,7 +158,7 @@ func TestPipelineFollowsJump(t *testing.T) {
 	//
 	// 关键在补采样节点要**根据实际状态**决定是否回跳，
 	// 无条件回跳会让预算用尽（这正是预算存在的意义）。
-	trHandler := func(in any, code NodeCode) (any, NodeStatus, string, string, Transition) {
+	trHandler := func(in Artifact, code NodeCode) (Artifact, NodeStatus, string, string, Transition) {
 		seq = append(seq, code)
 		if code == NodeRepeatOrSupplement {
 			if countOf(seq, NodeRunWorkload) < 2 {
@@ -191,7 +191,7 @@ func TestPipelineJumpExhaustedStops(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
 	jumps := 0
-	trHandler := func(_ any, code NodeCode) (any, NodeStatus, string, string, Transition) {
+	trHandler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string, Transition) {
 		if code == NodeRepeatOrSupplement {
 			jumps++
 			return nil, NodePassed, "", "", JumpTo(NodeRunWorkload, "还是不足")
@@ -219,7 +219,7 @@ func TestPipelineJumpExhaustedStops(t *testing.T) {
 func TestPipelineFollowsAbort(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
-	trHandler := func(_ any, code NodeCode) (any, NodeStatus, string, string, Transition) {
+	trHandler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string, Transition) {
 		if code == NodeAbandonCandidate {
 			return nil, NodePassed, "", "已达重试上限", Abort("放弃候选")
 		}
@@ -247,7 +247,7 @@ func TestPipelineFollowsAbort(t *testing.T) {
 func TestPipelineFollowsRetry(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
-	trHandler := func(_ any, code NodeCode) (any, NodeStatus, string, string, Transition) {
+	trHandler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string, Transition) {
 		if code == NodeCreateRetryIdentity {
 			return nil, NodePassed, "", "Worker 租约丢失", RetryAttempt("可修复失败")
 		}
@@ -275,7 +275,7 @@ func TestPipelineFollowsRetry(t *testing.T) {
 func TestPipelineDefaultHandlerStillLinear(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 	var seq []NodeCode
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		seq = append(seq, code)
 		return nil, NodePassed, "", ""
 	}
@@ -364,7 +364,7 @@ func errorsJoin(errs ...error) error { return errors.Join(errs...) }
 func TestSuccessCodeRecordedAsQualification(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		if code == NodeReconcileDependencies {
 			return nil, NodePassed, "DEPENDENCY_DRIFTED", "redis 期望 7.0 实际 6.2"
 		}
@@ -395,7 +395,7 @@ func TestSuccessCodeRecordedAsQualification(t *testing.T) {
 // 而那会让所有实验都「资格受限」。
 func TestSuccessWithoutCodeRecordsNothing(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
-	handler := func(_ any, _ NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, _ NodeCode) (Artifact, NodeStatus, string, string) {
 		return nil, NodePassed, "", ""
 	}
 	if err := RunPipeline(ctx, nil, handler); err != nil {
@@ -410,7 +410,7 @@ func TestSuccessWithoutCodeRecordsNothing(t *testing.T) {
 // 不记进限定条件（那是失败原因，不是限定）。
 func TestFailureCodeNotRecordedAsQualification(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		if code == NodeRunWorkload {
 			return nil, NodeFailed, "WORKPOINT_NOT_REACHED", "未达目标"
 		}

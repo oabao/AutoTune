@@ -28,7 +28,7 @@ import (
 func nodeWarmup(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			out, err := RunWarmup(gctx, deps.Sampling.Warmer, deps.Sampling.WarmupInput)
 			carried.Warmup = &out
 			if err != nil {
@@ -41,7 +41,7 @@ func nodeWarmup(
 func nodeRunWorkload(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			// 采集轮次校验：低于下限只能报错（不能压到下限，
 			// 否则「配置 1 轮」的实验悄悄变成 3 轮，报告里写的是 1 轮）。
 			if _, err := experiment.ValidateRepeatCount(deps.Sampling.Rounds); err != nil {
@@ -59,7 +59,7 @@ func nodeRunWorkload(
 func nodeCollectMetrics(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			if carried.Warmup == nil {
 				return carried, experiment.NodeBlocked, "WARMUP_MISSING",
 					"缺预热结果，无法确定样本是否可信"
@@ -153,7 +153,7 @@ func nodeCollectMetrics(
 func nodeReconcileDependencies(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			// 节点 13：依赖/数据流对账（④-5d）。
 			//
 			// 事实来源是**执行期采集**（DependencyObserver），

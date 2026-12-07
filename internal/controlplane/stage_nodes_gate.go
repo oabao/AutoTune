@@ -27,7 +27,7 @@ import (
 func nodeValidateInput(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	r := ValidateCandidateConstraints(deps.Validation.Input)
 
 	// 四态一一对应，不做归并。
@@ -60,7 +60,7 @@ func nodeValidateInput(
 func nodePreflight(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	a, ok := deps.Preflight.Adapter.(adapter.Adapter)
 	if !ok || a == nil {
 		return carried, experiment.NodeBlocked, "ADAPTER_MISSING",
@@ -93,7 +93,7 @@ func nodePreflight(
 func nodeCreateRetryIdentity(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	parent := deps.Retry.Parent
 	if parent.CandidateID == "" {
 		return carried, experiment.NodeBlocked, "RETRY_PARENT_MISSING",

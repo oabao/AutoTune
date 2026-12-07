@@ -28,7 +28,7 @@ import (
 func nodeApplyRuntimeChange(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	// 先判能力，再判所有权。
 	//
 	// 顺序不能反：适配器**根本没有** apply 能力时（纯参数化程序），
@@ -102,7 +102,7 @@ func nodeApplyRuntimeChange(
 func nodeDeployComponents(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	if deps.Runtime.DeployRequest.Lifecycle == adapter.LifecycleModeNone {
 		// 无长驻组件：如实跳过，不算失败
 		out := DeployOutput{Skipped: true, SkippedReadiness: true}
@@ -132,7 +132,7 @@ func nodeDeployComponents(
 func nodeProjectReadiness(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	// 就绪检查已在 DeployAndWait 内完成（LONG_RUNNING 轮询）。
 	// 这里如实反映结果：跳过就 SKIPPED，就绪就 PASSED。
 	if carried.Deploy == nil {

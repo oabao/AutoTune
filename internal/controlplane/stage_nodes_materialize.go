@@ -26,7 +26,7 @@ import (
 func nodeCreateSnapshot(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			out, err := MaterializeExperimentSnapshot(deps.Snapshot.Input)
 			if err != nil {
 				return carried, experiment.NodeFailed, "SNAPSHOT_FAILED", err.Error()
@@ -39,7 +39,7 @@ func nodeCreateSnapshot(
 func nodeMaterializeCandidate(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			// 节点 5 复用 ③-2 的物化器（已合入），不重新实现。
 			//
 			// 不启动物化时如实 SKIPPED：有些候选只改运行时参数，
@@ -60,7 +60,7 @@ func nodeMaterializeCandidate(
 func nodeBuildOrFetchArtifact(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			if deps.Build.Builder == nil {
 				return carried, experiment.NodeBlocked, "BUILDER_MISSING",
 					"未配置构建器"

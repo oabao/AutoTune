@@ -37,7 +37,7 @@ import (
 func nodePrepareInputs(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	return carried, experiment.NodePassed, "INPUTS_PREPARED_UPSTREAM",
 		"执行输入由节点 2（快照完整性）与节点 5（候选源码物化）覆盖，本阶段无独立职责"
 }
@@ -56,7 +56,7 @@ func nodePrepareInputs(
 func nodeAbandonCandidate(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	b := deps.Abandon.Budget
 	if b == nil {
 		// 没有预算事实就无从判断「还值不值得试」。
@@ -88,7 +88,7 @@ func nodeAbandonCandidate(
 func nodePersistEvidence(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	d := deps.Evidence
 	if d.Store == nil {
 		return carried, experiment.NodeBlocked, "EVIDENCE_STORE_MISSING",
@@ -141,7 +141,7 @@ func evidenceDescription(d EvidenceDeps) string {
 func nodeSubmitToCandidateMgr(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	d := deps.CandidateManager
 	if d.Store == nil || d.RoundID == "" || d.GroupID == "" {
 		return carried, experiment.NodeBlocked, "SUBMISSION_INPUT_MISSING",

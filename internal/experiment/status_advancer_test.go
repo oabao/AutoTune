@@ -172,7 +172,7 @@ func TestPipelineAdvancesStatusPerNode(t *testing.T) {
 	a := NewStatusAdvancer()
 	ctx.SetStatusAdvancer(a)
 
-	h := func(input any, code NodeCode) (any, NodeStatus, string, string) {
+	h := func(input Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		return input, NodePassed, "", ""
 	}
 	if err := RunPipeline(ctx, nil, h); err != nil {
@@ -202,7 +202,7 @@ func TestPipelineAdvancesStatusPerNode(t *testing.T) {
 func TestPipelineWithoutAdvancerStillWorks(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 	// 不调用 SetStatusAdvancer
-	h := func(input any, code NodeCode) (any, NodeStatus, string, string) {
+	h := func(input Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		return input, NodePassed, "", ""
 	}
 	if err := RunPipeline(ctx, nil, h); err != nil {
@@ -220,7 +220,7 @@ func TestAdvancerFailureStopsPipeline(t *testing.T) {
 	_ = a.Advance(ExperimentFailed, NodeValidateInput)
 	ctx.SetStatusAdvancer(a)
 
-	h := func(input any, code NodeCode) (any, NodeStatus, string, string) {
+	h := func(input Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		return input, NodePassed, "", ""
 	}
 	// 节点 2 要推 QUEUED，而 FAILED → QUEUED 非法

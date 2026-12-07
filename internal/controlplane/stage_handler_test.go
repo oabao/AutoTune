@@ -663,7 +663,7 @@ func TestPipelineStopsOnCanceledContext(t *testing.T) {
 	actx.WithContext(ctx0)
 
 	var ran []experiment.NodeCode
-	handler := func(_ any, code experiment.NodeCode) (any, experiment.NodeStatus, string, string) {
+	handler := func(_ experiment.Artifact, code experiment.NodeCode) (experiment.Artifact, experiment.NodeStatus, string, string) {
 		ran = append(ran, code)
 		return nil, experiment.NodePassed, "", ""
 	}
@@ -687,7 +687,7 @@ func TestPipelineStopsMidwayOnCancel(t *testing.T) {
 	actx.WithContext(ctx0)
 
 	count := 0
-	handler := func(_ any, code experiment.NodeCode) (any, experiment.NodeStatus, string, string) {
+	handler := func(_ experiment.Artifact, code experiment.NodeCode) (experiment.Artifact, experiment.NodeStatus, string, string) {
 		count++
 		if count == 3 {
 			cancel() // 第 3 个节点执行后取消
