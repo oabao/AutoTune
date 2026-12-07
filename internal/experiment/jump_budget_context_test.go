@@ -95,7 +95,7 @@ func TestPipelineUsesContextBudget(t *testing.T) {
 		_ = ctx.RecordResult(NodeResult{Code: c, Status: NodePassed})
 	}
 
-	h := func(input any, code NodeCode) (any, NodeStatus, string, string, Transition) {
+	h := func(input Artifact, code NodeCode) (Artifact, NodeStatus, string, string, Transition) {
 		switch code {
 		case NodeRunWorkload:
 			ctx.IncExecCount(code)

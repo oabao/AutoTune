@@ -33,7 +33,7 @@ import (
 func nodeGenerateConclusion(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	ctx := deps.Orchestration.Attempt
 	if ctx == nil {
 		// 没有编排上下文就拿不到任何节点事实。此时返回 PASSED + 空结论
@@ -82,7 +82,7 @@ func nodeGenerateConclusion(
 func nodeCleanupAndRestore(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	return carried, experiment.NodePassed, "CLEANUP_DELEGATED",
 		"清理由编排器 defer 统一执行（本节点只登记托管声明）"
 }
@@ -97,7 +97,7 @@ func nodeCleanupAndRestore(
 func nodeVerifyRollback(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 	rep := deps.Orchestration.LastRollback
 	if rep == nil {
 		// 没有报告就无从判断环境是否已恢复。判 PASSED 等于替适配器担保。

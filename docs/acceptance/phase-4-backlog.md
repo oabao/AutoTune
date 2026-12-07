@@ -179,6 +179,7 @@
 | N45-d | **Adapter 声明 ↔ 集群实际参数集无对账能力** —— `SNAPSHOT_KEY_MISSING` 到底怪候选拼错、声明漏写、还是集群不支持，**仓库里没有信息可判**。当前保守记 `blames_candidate=false + needs_declaration_audit=true` | N45 设计 | ④-12 | **✅ PR #153**；`adapter/param_reconcile.go` 判据层（纯函数）+ 3 码（`PARAM_KEY_NOT_FOUND` / `PARAM_NOT_IN_CHANGEABLE_SET` / `PARAM_ACCEPTED_BUT_IGNORED`）+ `SNAPSHOT_KEY_MISSING` 收窄为「不可判」；FE/BE 两判、pulsar 一判；**`IsMutable` 经真机否证后只出静态参数告警**（不进码表）；剩余语言侧自报见 N45-j |
 | N45-e | **源码候选在 解析/Patch/编译/跑测试 阶段失败时连跳过记录都没有** —— 与「未启用源码优化」共用同一 error 出口，且错误是 `fmt.Errorf` 拼的字符串（按文案归类就是关键词表） | N45 实施 | ④-12 | ✅ **PR #178**；两条前置条件均已具备（`Result.Cause` + `adapter.NewFailedResultWithCause` 已在 PR #148 引入，无需改跨进程协议）。做法：新增 `internal/agent/source_stage.go` —— **阶段名枚举**（8 个）× **唯一分类点** `ClassifySourceStageFailure`（构造点只声明「哪个阶段失败」，不写码，满足 `TestNoInlinedSkipCauseLiterals`）+ `sourceNotEnabledError` 区分「未启用」+ 分流纯函数 `routeSourceOutcome` 三分类（未启用 ⇒ **不记**；阶段失败 ⇒ 记；测量后失败 ⇒ **不记**，属 INVALID 一栏）。**8 个失败出口全部接线**：解析/工作树/编码 agent/生成 Patch ⇒ `ENVIRONMENT_NOT_READY`；改测试/应用 Patch/编译 ⇒ `CANDIDATE_DEFECT`；无热点 ⇒ 未归因（不知道是谁的事）。「正确性验证失败」**刻意不改**（测了，只是结论不是跳过）|
 
+| L1 | `any` 弱化编译期约束 | PR #185；`TestNodeHandlerUsesArtifactNotAny` / `TestArtifactContractIsMinimal`；变异以「最小工程 + 守卫单独跑」验证判定能力 |
 | F5 | 节点 9 契约改名 | PR #184；`TestReadinessNodeIsProjectionNotProbe` / `TestReadinessNodeHasNoProbeCapability`；变异 M29 |
 | N14 | 目标上下文未传入回滚 | PR #183；`TestApplyRunRollbackSeesTargetContext` / `TestApplyRunRollbackNilTargetIsHonestFailure` / `TestApplyRunRollbackDoesNotMutateCallerContext` / `TestCloneContextForRollbackCopiesIdentityOnly`；变异 M26–M28 |
 | N29 | 测试连接池泄漏 | PR #183；结构守卫 `TestEveryTestDSNSOpenIsClosed`（变异 M25 检出）；**行为测试无法证伪，已如实说明** |
@@ -211,7 +212,8 @@
 
 | # | 项 | 来源 | 处置 |
 |---|---|---|---|
-| L1 | `Any` 类型在编排契约里弱化编译期约束（`NodeHandler` 的 `input any`） | 报告 03 §5.4 | ⏳ 待 ④-6 完成后统一评估 |
+| L1 | `Any` 类型在编排契约里弱化编译期约束（`NodeHandler` 的 `input any`） | 报告 03 §5.4 | ✅ **PR #185**；新增 **`experiment.Artifact` 不透明契约**（只要求 `ArtifactKind() string`），`NodeHandler` / `TransitionHandler` / `RunPipeline` / `RunPipelineWithTransitions` / `runNodeSafely*` 的 input/output 全部从 `any` 收窄为 `Artifact`（23 个 `nodeXxx` 返回签名同步）。**为什么不直接换成 `*StageOutput`**：`experiment` 是叶包、产物类型在上层，直换会成环 —— `Artifact` 让编译器保证「传下去的东西确实是产物」而叶包仍不依赖上层结构。**证据**：改完后旧测试里 `return "snapshot-dir-xyz"`（把字符串当产物）直接编译失败 —— 那正是 `any` 松到何种程度的忠实记录。守卫：`TestNodeHandlerUsesArtifactNotAny`（签名里不许出现 `any`/`interface{}`）+ `TestArtifactContractIsMinimal`（接口只允许 1 个方法，防上层知识倒灌）。**变异说明**：M30/M31 在整仓里会先触发**编译失败**（比测试更早的保护）；守卫的判定能力另用最小工程单独验证（两处均按预期红） |
+
 | L2 | 没有生产链路验证（`ExperimentDispatcher` → `worker.Dispatcher` 未接线） | 报告 01 §7.5 | ✅ PR #109/#111；`ConnectProduction` + `TestEndToEndThroughProductionAssembly`（**注**：③ 的 `Runner` 仍走 `remoteJobSpec`，见 N26） |
 | L3 | 端到端测试（真实 Adapter + 真实程序） | 报告 01 §7.5 | ④-8 | ✅ PR #114；`TestEndToEndRealProgramWithRealAdapter`（真实 bin/go-demo，3 轮采样） |
 

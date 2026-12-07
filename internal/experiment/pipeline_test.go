@@ -35,7 +35,7 @@ func TestPipelineRunsNodesInOrder(t *testing.T) {
 	}
 
 	var ran []NodeCode
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		ran = append(ran, code)
 		return nil, NodePassed, "", ""
 	}
@@ -70,7 +70,7 @@ func TestPipelineStopsAtFailure(t *testing.T) {
 
 	var ran []NodeCode
 	failAt := NodeBuildOrFetchArtifact
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		ran = append(ran, code)
 		if code == failAt {
 			return nil, NodeFailed, "BUILD_FAILED", "构建失败"
@@ -112,7 +112,7 @@ func TestPipelineContinuesOnSkipped(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
 	var ran []NodeCode
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		ran = append(ran, code)
 		if code == NodeReconcileDependencies {
 			return nil, NodeSkipped, "", "无外部依赖，跳过对账"
@@ -150,7 +150,7 @@ func TestPipelineAlwaysRunsCleanups(t *testing.T) {
 		return nil
 	})
 
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		if code == NodeRunWorkload {
 			return nil, NodeFailed, "WORKLOAD_FAILED", "工作负载失败"
 		}
@@ -174,7 +174,7 @@ func TestPipelineCleanupErrorIsReported(t *testing.T) {
 		return errors.New("stop failed: permission denied")
 	})
 
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		return nil, NodePassed, "", ""
 	}
 
@@ -197,14 +197,29 @@ func TestPipelineCleanupErrorIsReported(t *testing.T) {
 // 部署节点要用构建节点产出的可执行路径。
 // 若产物只在各自函数内可见，每个节点都得重新获取一遍 ——
 // 而「重新获取」在两次获取之间环境可能已经变了。
+// testArtifact 是 L1 之后测试用的产物替身。
+//
+// # 为什么必须有个真类型（而不是像以前那样直接 return 一个字符串）
+//
+// 以前的测试把 `"snapshot-dir-xyz"` 当产物在链上传递 —— 那恰好证明了 `input any`
+// 的问题：契约只存在于注释里，任何东西都能流过去。改成 Artifact 之后，
+// 这类写法变成编译错误，而这正是我们想要的（L1）。
+//
+// 本类型只带一个可读标签，足以做「同一份产物确实被传给了下游」的断言。
+type testArtifact struct{ label string }
+
+func (a *testArtifact) ArtifactKind() string { return "test" }
+
+func (a *testArtifact) String() string { return a.label }
+
 func TestPipelinePassesOutputToNextNode(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
 	var seenAtSnapshot any
-	handler := func(in any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(in Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		switch code {
 		case NodeCreateSnapshot:
-			return "snapshot-dir-xyz", NodePassed, "", ""
+			return &testArtifact{label: "snapshot-dir-xyz"}, NodePassed, "", ""
 		case NodeBuildOrFetchArtifact:
 			seenAtSnapshot = in
 			return nil, NodePassed, "", ""
@@ -224,7 +239,8 @@ func TestPipelinePassesOutputToNextNode(t *testing.T) {
 	if !ok {
 		t.Fatal("快照节点没有结果记录")
 	}
-	if r.Output != "snapshot-dir-xyz" {
+	// 产物是 Artifact（L1 之后不再是裸字符串）；比较它的可读标识而不是原始值。
+	if got, ok := r.Output.(*testArtifact); !ok || got.label != "snapshot-dir-xyz" {
 		t.Fatalf("产物未保存: %#v", r.Output)
 	}
 }
@@ -237,9 +253,9 @@ func TestPipelineFeedsLastNonNullOutput(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
 	var gotAtWorkload any
-	handler := func(in any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(in Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		if code == NodeCreateSnapshot {
-			return "snapshot-dir-xyz", NodePassed, "", ""
+			return &testArtifact{label: "snapshot-dir-xyz"}, NodePassed, "", ""
 		}
 		if code == NodeRunWorkload {
 			gotAtWorkload = in
@@ -251,7 +267,8 @@ func TestPipelineFeedsLastNonNullOutput(t *testing.T) {
 	if err := RunPipeline(ctx, nil, handler); err != nil {
 		t.Fatalf("RunPipeline: %v", err)
 	}
-	if gotAtWorkload != "snapshot-dir-xyz" {
+	got, ok2 := gotAtWorkload.(*testArtifact)
+	if !ok2 || got.label != "snapshot-dir-xyz" {
 		t.Fatalf("下游节点没拿到最近的产物: %#v（中间节点的 nil 把上游抹掉了）", gotAtWorkload)
 	}
 }
@@ -273,7 +290,7 @@ func TestPipelineNilHandlerFails(t *testing.T) {
 
 // TestPipelineRejectsNilContext 验证空上下文被拒。
 func TestPipelineRejectsNilContext(t *testing.T) {
-	handler := func(_ any, _ NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, _ NodeCode) (Artifact, NodeStatus, string, string) {
 		return nil, NodePassed, "", ""
 	}
 	if err := RunPipeline(nil, nil, handler); err == nil {
@@ -293,7 +310,7 @@ func TestPipelineRejectsNilContext(t *testing.T) {
 func TestUnregisteredHandlerNodeIsBlocked(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		if code == NodeRepeatOrSupplement {
 			return nil, NodeBlocked, "NOT_IMPLEMENTED", "节点尚未实现"
 		}
@@ -332,7 +349,7 @@ func TestPipelineResumesFromMiddle(t *testing.T) {
 	}
 
 	var ran []NodeCode
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		ran = append(ran, code)
 		return nil, NodePassed, "", ""
 	}
@@ -361,7 +378,7 @@ func TestPipelineResumesFromMiddle(t *testing.T) {
 func TestPipelineRejectsNonTerminalHandlerStatus(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		if code == NodeWarmup {
 			return nil, NodeRunning, "", "" // 非终态
 		}
@@ -398,7 +415,7 @@ func TestPipelineCleansUpOnHandlerPanic(t *testing.T) {
 		return nil
 	})
 
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		if code == NodeDeployComponents {
 			panic("nil pointer in deploy adapter")
 		}
@@ -435,7 +452,7 @@ func TestPipelineCleansUpOnHandlerPanic(t *testing.T) {
 func TestPipelineRecordsPanickedNodeAsFailed(t *testing.T) {
 	ctx, _ := NewAttemptContext("e1", "c1", "c1", 0)
 
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		if code == NodeWarmup {
 			panic("boom")
 		}
@@ -459,7 +476,7 @@ func TestPipelineCleanupErrorNotSilencedOnPanic(t *testing.T) {
 		return errors.New("stop failed: port still bound")
 	})
 
-	handler := func(_ any, code NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, code NodeCode) (Artifact, NodeStatus, string, string) {
 		if code == NodeDeployComponents {
 			panic("boom")
 		}
@@ -503,7 +520,7 @@ func TestPipelineCleansUpWhenRecordResultFails(t *testing.T) {
 	_ = ctx.RecordResult(NodeResult{Code: NodeValidateInput, Status: NodePassed})
 	ctx.states[NodeValidateInput] = NodePending // 状态回退但 details 已有记录
 
-	handler := func(_ any, _ NodeCode) (any, NodeStatus, string, string) {
+	handler := func(_ Artifact, _ NodeCode) (Artifact, NodeStatus, string, string) {
 		return nil, NodePassed, "", ""
 	}
 	_ = RunPipeline(ctx, nil, handler)

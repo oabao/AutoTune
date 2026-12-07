@@ -327,6 +327,13 @@ type VerifyDeps struct {
 // 用一个结构体把各阶段的产物收在一起，而不是 any 里塞不同的结构体：
 // 下游节点需要同时看到快照、构建、部署、预热、工作负载的全部信息。
 // 用 any 时每个节点都要做一串类型断言，且断言失败无从报错。
+// StageOutput 满足 experiment.Artifact（L1）。
+//
+// 为什么只需要一个方法：编排器对产物的唯一操作是「非 nil 就往后传」，
+// 它不读任何字段。有了这个方法，「随手把一个 map 或字符串当成产物传进去」
+// 会变成编译错误 —— 而以前是运行期类型断言失败（或更糟：静默得到零值）。
+func (o *StageOutput) ArtifactKind() string { return "stage_output" }
+
 type StageOutput struct {
 	Materialization *MaterializeOutput
 	Snapshot        *ExperimentSnapshotOutput
@@ -394,7 +401,7 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 		}
 	}
 
-	return func(input any, code experiment.NodeCode) (any, experiment.NodeStatus, string, string) {
+	return func(input experiment.Artifact, code experiment.NodeCode) (experiment.Artifact, experiment.NodeStatus, string, string) {
 		carried, _ := input.(*StageOutput)
 		if carried == nil {
 			carried = &StageOutput{}
@@ -607,8 +614,8 @@ func NewStageTransitionHandler(gctx context.Context, deps StageDeps) experiment.
 	base := NewStageHandler(gctx, deps)
 	budgetless := deps.Sampling.RepeatOrSupplement == nil
 
-	return func(input any, code experiment.NodeCode) (
-		any, experiment.NodeStatus, string, string, experiment.Transition,
+	return func(input experiment.Artifact, code experiment.NodeCode) (
+		experiment.Artifact, experiment.NodeStatus, string, string, experiment.Transition,
 	) {
 		out, st, ec, reason := base(input, code)
 

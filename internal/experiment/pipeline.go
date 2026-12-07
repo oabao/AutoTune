@@ -42,14 +42,39 @@ import (
 //	这是 ④-5d 的工作。在此之前，节点 16 在 handler 里如实返回
 //	BLOCKED + NOT_IMPLEMENTED，不伪造「补采样已做」。
 
+// Artifact 是一份**节点产物**（L1）。
+//
+// # 为什么需要这个接口而不是继续用 `any`
+//
+// 本包是叶包（只依赖 internal/worker），而产物类型（今天只有
+// `controlplane.StageOutput`）在上层。所以不能直接把 `any` 换成具体类型 ——
+// 那会让 experiment → controlplane 成环。
+//
+// 但 `any` 也不是免费的：它把「有一条产物链」这件事**外置到运行时**。
+// 任何下游都能传任何东西，而字段访问只能靠类型断言；
+// 断言失败要么 panic，要么（更糟）被 `if x, ok := ...; !ok { return nil }` 静默吞掉。
+//
+// `Artifact` 是**不透明契约**：本包只负责「把同一个东西沿链传下去」，
+// 不关心它里面有什么；而「传下去的东西必须确实是产物」由编译器保证。
+//
+// 实现它只需要一个方法 —— 这让 `StageOutput` 这类类型几乎无成本地满足契约，
+// 同时使「随手传个字符串/map 进去」变成编译错误。
+type Artifact interface {
+	// ArtifactKind 返回产物种类的稳定标识（用于日志与排错，**不参与**流程判定）。
+	//
+	// 为什么不要求更多方法：本包对产物的唯一操作是「非 nil 就往后传」。
+	// 要求更多能让接口看起来更"有用"，但那是把上层的知识倒灌进叶包。
+	ArtifactKind() string
+}
+
 // NodeHandler 是单个节点的执行体。
 //
-// 入参 input 是**最近一次非空产物**（上游节点产出）。
+// 入参 input 是**最近一次非空产物**（上游节点产出），nil 表示「还没有产物」。
 // 返回 (output, status, errorCode, reason)：
 //
 //	status 决定编排器怎么走（PASSED/SKIPPED 继续，其余停住）
 //	output 非 nil 时会被传给下游；nil 表示「本节点无产物，沿用上游的」
-type NodeHandler func(input any, code NodeCode) (output any, status NodeStatus, errorCode, reason string)
+type NodeHandler func(input Artifact, code NodeCode) (output Artifact, status NodeStatus, errorCode, reason string)
 
 // PanicError 是「节点 panic 但清理已完成」时返回的错误。
 //
@@ -96,7 +121,7 @@ func (e *PanicError) Unwrap() error { return e.CleanupErr }
 //	② 节点失败（含 BLOCKED）—— 主要失败原因
 //	③ 清理失败 —— 补充信息，用 errors.Join 一并带出
 //	④ 上下文取消 —— 记 CANCELLED
-func RunPipeline(ctx *AttemptContext, input any, handler NodeHandler) (err error) {
+func RunPipeline(ctx *AttemptContext, input Artifact, handler NodeHandler) (err error) {
 	if ctx == nil {
 		return fmt.Errorf("编排上下文为空")
 	}
@@ -219,8 +244,8 @@ func RunPipeline(ctx *AttemptContext, input any, handler NodeHandler) (err error
 // 单独抽出来是为了让 panic 的 recover 范围最小 ——
 // 只包 handler 调用，不包记录状态。记录状态时的 panic
 // 属于编排器自身的 bug，应该原样暴露。
-func runNodeSafely(handler NodeHandler, input any, code NodeCode) (
-	output any, status NodeStatus, errorCode, reason string, panicked any,
+func runNodeSafely(handler NodeHandler, input Artifact, code NodeCode) (
+	output Artifact, status NodeStatus, errorCode, reason string, panicked any,
 ) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -254,8 +279,8 @@ func failureErrorOf(code NodeCode, status NodeStatus, errorCode, reason string) 
 // 与 NodeHandler 的区别只是多返回一个 Transition。
 // 保留 NodeHandler 是为了不破坏既有调用方（线性流程足够时
 // 不必关心转移）。
-type TransitionHandler func(input any, code NodeCode) (
-	output any, status NodeStatus, errorCode, reason string, tr Transition)
+type TransitionHandler func(input Artifact, code NodeCode) (
+	output Artifact, status NodeStatus, errorCode, reason string, tr Transition)
 
 // RetryRequired 表示本次尝试需要重试。
 //
@@ -316,7 +341,7 @@ func asRetryRequired(err error, target **RetryRequired) bool {
 // 这正是把 budget 从「必填外部参数」改成「可选覆盖」的原因：
 // 必填参数会让每个调用点都新建一份，谁都不知道上一个人用掉了多少。
 func RunPipelineWithTransitions(
-	ctx *AttemptContext, input any, handler TransitionHandler, budget *JumpBudget,
+	ctx *AttemptContext, input Artifact, handler TransitionHandler, budget *JumpBudget,
 ) (err error) {
 	if ctx == nil {
 		return fmt.Errorf("编排上下文为空")
@@ -503,8 +528,8 @@ func resetFrom(ctx *AttemptContext, target NodeCode) {
 }
 
 // runNodeSafelyWithTransition 执行单节点并把 panic 转成返回值。
-func runNodeSafelyWithTransition(handler TransitionHandler, input any, code NodeCode) (
-	output any, status NodeStatus, errorCode, reason string, tr Transition, panicked any,
+func runNodeSafelyWithTransition(handler TransitionHandler, input Artifact, code NodeCode) (
+	output Artifact, status NodeStatus, errorCode, reason string, tr Transition, panicked any,
 ) {
 	defer func() {
 		if r := recover(); r != nil {

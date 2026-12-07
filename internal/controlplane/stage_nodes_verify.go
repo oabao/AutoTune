@@ -27,7 +27,7 @@ import (
 func nodeCheckWorkPoint(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			// 节点 15：有效工作点判定（④-5d）。
 			//
 			// 需要「有效吞吐」与「目标工作点」两侧事实：
@@ -87,7 +87,7 @@ func nodeCheckWorkPoint(
 func nodeRepeatOrSupplement(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			// 节点 16：判断是否需要补采样。
 			//
 			// 本节点只**判断**，不执行回跳 —— 回跳由编排器的
@@ -108,7 +108,7 @@ func nodeRepeatOrSupplement(
 func nodeVerifyCorrectness(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
-) (any, experiment.NodeStatus, string, string) {
+) (experiment.Artifact, experiment.NodeStatus, string, string) {
 			// 节点 14：正确性验证（含五次同输入一致性）。
 			//
 			// 复用 adapter.ValidateCorrectness（benchmark.Engine 已用它做
