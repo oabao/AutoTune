@@ -126,16 +126,6 @@ func (e *RemoteFailure) FailureStage() FailureStage {
 	return e.Facts.Stage
 }
 
-// FailureWarnings 返回「成功但可能不算数」的告警（可能为空）。
-//
-// 单独给一个访问器：消费方拿到的静态类型是 `error`，不该为了读告警而做一次
-// `errors.As` 之外的字段猜解。
-func (e *RemoteFailure) FailureWarnings() []string {
-	if e == nil {
-		return nil
-	}
-	return e.Facts.Warnings
-}
 
 // remoteFailureWithCause 在**确实有码**时使用：它是唯一实现 adapter.SkipCauser 的类型。
 type remoteFailureWithCause struct {
