@@ -1,0 +1,4507 @@
+{
+  "schema_version": 1,
+  "core_dir_digest": "9917e827358cac4f",
+  "generated_at": "2026-12-07T16:46:23Z",
+  "files_scanned": 503,
+  "violations": [
+    {
+      "fingerprint": "db986f95aa72a8a9",
+      "path": "internal/adapter/buildspec.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "EnvBuildTimeout",
+      "text": "// 大型开源项目（StarRocks / Pulsar 一类）编译 + 打包动辄十几分钟到数小时，"
+    },
+    {
+      "fingerprint": "091ede89986157c1",
+      "path": "internal/adapter/buildspec.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "EnvBuildTimeout",
+      "text": "// 大型开源项目（StarRocks / Pulsar 一类）编译 + 打包动辄十几分钟到数小时，"
+    },
+    {
+      "fingerprint": "761d234cbdb845ed",
+      "path": "internal/adapter/component.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "StarRocksComponentAdapter",
+      "text": "// StarRocksComponentAdapter 是 StarRocks 领域能力扩展接口（D03 §3.5）。"
+    },
+    {
+      "fingerprint": "6b076efcffaaf337",
+      "path": "internal/adapter/component.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "StarRocksComponentAdapter",
+      "text": "// 案例目标（D03 §12.2）：降低 StarRocks BE Compaction CPU 峰值，同时降低查询干扰。"
+    },
+    {
+      "fingerprint": "3c3a3346643292d0",
+      "path": "internal/adapter/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "StarRocksComponentAdapter",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "f87bed1959894aa2",
+      "path": "internal/adapter/component.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "PulsarComponentAdapter",
+      "text": "// PulsarComponentAdapter 是 Pulsar 领域能力扩展接口（D03 §3.5）。"
+    },
+    {
+      "fingerprint": "5dd9625d50f4da39",
+      "path": "internal/adapter/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "PulsarComponentAdapter",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "89217028abcbef43",
+      "path": "internal/adapter/config_shape_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "adapterApplyConfigFiles",
+      "text": "// pulsar / starrocks 不在列表里：它们的 ApplyConfiguration 改写的是**远端集群配置**"
+    },
+    {
+      "fingerprint": "7d808f92e7090508",
+      "path": "internal/adapter/config_shape_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "adapterApplyConfigFiles",
+      "text": "// pulsar / starrocks 不在列表里：它们的 ApplyConfiguration 改写的是**远端集群配置**"
+    },
+    {
+      "fingerprint": "8be2fcf761a0408e",
+      "path": "internal/adapter/config_shape_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "domainConfigAdapters",
+      "text": "pulsar/pulsar.go"
+    },
+    {
+      "fingerprint": "1122f43040e668cb",
+      "path": "internal/adapter/config_shape_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "domainConfigAdapters",
+      "text": "starrocks/starrocks.go"
+    },
+    {
+      "fingerprint": "8664bdea94be34ab",
+      "path": "internal/adapter/config_snapshot.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "header",
+      "anchor": "\u003cadapter\u003e",
+      "text": "// Pulsar / StarRocks 的 ApplyConfiguration 都是同一套结构：**先读当前配置当回滚目标，"
+    },
+    {
+      "fingerprint": "4bba868ff6c4a586",
+      "path": "internal/adapter/config_snapshot.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "header",
+      "anchor": "\u003cadapter\u003e",
+      "text": "// Pulsar / StarRocks 的 ApplyConfiguration 都是同一套结构：**先读当前配置当回滚目标，"
+    },
+    {
+      "fingerprint": "334c3fa8c289cf7a",
+      "path": "internal/adapter/config_snapshot.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "MissingSnapshotKeys",
+      "text": "// （Pulsar 的某些字符串型配置默认就是 \"\"）。那是可信原值，与「快照里没有这一项」"
+    },
+    {
+      "fingerprint": "2cb49aaa0ea0032c",
+      "path": "internal/adapter/context.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "BuildSpec",
+      "text": "// 针对需要修改源码的「复杂开源项目」（如 StarRocks/Pulsar），用户通过此契约声明："
+    },
+    {
+      "fingerprint": "347dc7f821e76264",
+      "path": "internal/adapter/context.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "BuildSpec",
+      "text": "// 针对需要修改源码的「复杂开源项目」（如 StarRocks/Pulsar），用户通过此契约声明："
+    },
+    {
+      "fingerprint": "ef310ebc8cc6fbb7",
+      "path": "internal/adapter/context.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "BuildSpec",
+      "text": "// 复杂开源项目（如 StarRocks/Pulsar）编译依赖重，通常需要独立容器，"
+    },
+    {
+      "fingerprint": "90d4af84280f636e",
+      "path": "internal/adapter/context.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "BuildSpec",
+      "text": "// 复杂开源项目（如 StarRocks/Pulsar）编译依赖重，通常需要独立容器，"
+    },
+    {
+      "fingerprint": "477ce634fa80e87a",
+      "path": "internal/adapter/dependency.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "ProbeTCPAlive",
+      "text": "// 为什么放在这里而不是各 domain Adapter 各写一份：两处（StarRocks FE、"
+    },
+    {
+      "fingerprint": "d9cf6dc46b5338ff",
+      "path": "internal/adapter/dependency.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "ProbeTCPAlive",
+      "text": "// Pulsar service 端口）语义完全相同，各写一份的下场是超时/错误处理慢慢漂移，"
+    },
+    {
+      "fingerprint": "4660bdd5c3a95a32",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "header",
+      "anchor": "\u003cadapter_test\u003e",
+      "text": "// 为什么放在外部测试包（adapter_test）：要 import starrocks/pulsar/goadapter，"
+    },
+    {
+      "fingerprint": "e9e78ff9d94f27cc",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "header",
+      "anchor": "\u003cadapter_test\u003e",
+      "text": "// 为什么放在外部测试包（adapter_test）：要 import starrocks/pulsar/goadapter，"
+    },
+    {
+      "fingerprint": "f1891fccc7de818e",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "header",
+      "anchor": "\u003cadapter_test\u003e",
+      "text": "//\tstarrocks 没配 STARROCKS_BE_HTTP ⇒ 猜一个 127.0.0.1:8040 去探 ⇒ 连不上"
+    },
+    {
+      "fingerprint": "b443fa7a147c806b",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "header",
+      "anchor": "\u003cadapter_test\u003e",
+      "text": "//\tpulsar 没配 adminURL            ⇒ Endpoint=\"admin://未配置\" + Healthy=false"
+    },
+    {
+      "fingerprint": "adc9eb69467e0d65",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "import",
+      "text": "rsi-platform/internal/adapter/pulsar"
+    },
+    {
+      "fingerprint": "c1e7d6b0b6c2c73b",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "import",
+      "text": "rsi-platform/internal/adapter/starrocks"
+    },
+    {
+      "fingerprint": "8b58b9ff2d18a7db",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGateUnobservedForUnconfiguredAdapters",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "98245817987b96ff",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGateUnobservedForUnconfiguredAdapters",
+      "text": "starrocks(未配置 DSN)"
+    },
+    {
+      "fingerprint": "162b78b844982739",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestGateUnobservedForUnconfiguredAdapters",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "aae25493e8245bf8",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestGateUnobservedForUnconfiguredAdapters",
+      "text": "pulsar(未配置地址)"
+    },
+    {
+      "fingerprint": "ab14d62d9b409659",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "TestPulsarUnconfiguredSideIsNotProbed",
+      "text": "// TestPulsarUnconfiguredSideIsNotProbed 是缺陷 ②（pulsar）的回归。"
+    },
+    {
+      "fingerprint": "7efb5713e33c154f",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredSideIsNotProbed",
+      "text": "TestPulsarUnconfiguredSideIsNotProbed"
+    },
+    {
+      "fingerprint": "dd49922ade0d688d",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredSideIsNotProbed",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "01e16902b3a64b04",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredSideIsNotProbed",
+      "text": "pulsar-broker"
+    },
+    {
+      "fingerprint": "9364c1e27ca8112d",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredSideIsNotProbed",
+      "text": "pulsar-service"
+    },
+    {
+      "fingerprint": "9364c1e27ca8112d",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredSideIsNotProbed",
+      "text": "pulsar-service"
+    },
+    {
+      "fingerprint": "664af1ef1b2c02eb",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "TestPulsarUnconfiguredAdminIsNotProbed",
+      "text": "// TestPulsarUnconfiguredAdminIsNotProbed 是缺陷 ②（pulsar）的另一个方向。"
+    },
+    {
+      "fingerprint": "280f285209d60298",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "TestPulsarUnconfiguredAdminIsNotProbed",
+      "text": "// 原实现仍发一条 pulsar-broker 事实，Endpoint 写 \"admin://未配置\"、"
+    },
+    {
+      "fingerprint": "3631c30020e7f444",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredAdminIsNotProbed",
+      "text": "TestPulsarUnconfiguredAdminIsNotProbed"
+    },
+    {
+      "fingerprint": "9bab39e96aae66a0",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredAdminIsNotProbed",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "cdf3670836ac7d44",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredAdminIsNotProbed",
+      "text": "pulsar://127.0.0.1:1"
+    },
+    {
+      "fingerprint": "e9c6df4e9c38b106",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredAdminIsNotProbed",
+      "text": "pulsar-broker"
+    },
+    {
+      "fingerprint": "354fdaa7d1081392",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredAdminIsNotProbed",
+      "text": "pulsar-service"
+    },
+    {
+      "fingerprint": "354fdaa7d1081392",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredAdminIsNotProbed",
+      "text": "pulsar-service"
+    },
+    {
+      "fingerprint": "e9c6df4e9c38b106",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarUnconfiguredAdminIsNotProbed",
+      "text": "pulsar-broker"
+    },
+    {
+      "fingerprint": "a05bc3fd5be37c44",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "// TestStarrocksUnconfiguredBEIsNotProbed 是缺陷 ②（starrocks）的回归。"
+    },
+    {
+      "fingerprint": "fca6ce709fa797e0",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "// STARROCKS_BE_HTTP 未配置时**不得**用猜的 127.0.0.1:8040 去探并报不健康。"
+    },
+    {
+      "fingerprint": "e3da0cc6abc06cea",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "TestStarrocksUnconfiguredBEIsNotProbed"
+    },
+    {
+      "fingerprint": "c6a80b851b5c6cd9",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "ef8c6ef9998786ed",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "8d36a65c8898039d",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "starrocks-fe"
+    },
+    {
+      "fingerprint": "ced90aa35a4d097f",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "starrocks-be"
+    },
+    {
+      "fingerprint": "c6a80b851b5c6cd9",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "ced90aa35a4d097f",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "starrocks-be"
+    },
+    {
+      "fingerprint": "c6a80b851b5c6cd9",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksUnconfiguredBEIsNotProbed",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "1a4c82305fe5ae78",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestStarrocksConfiguredButDownIsUnhealthy",
+      "text": "// TestStarrocksConfiguredButDownIsUnhealthy 是对照组：配了端点且探到失败。"
+    },
+    {
+      "fingerprint": "078f00d55fb88989",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksConfiguredButDownIsUnhealthy",
+      "text": "TestStarrocksConfiguredButDownIsUnhealthy"
+    },
+    {
+      "fingerprint": "bcc1fd53ce503f2e",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksConfiguredButDownIsUnhealthy",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "98aeefb542598562",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksConfiguredButDownIsUnhealthy",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "20f775fdabf372fa",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksConfiguredButDownIsUnhealthy",
+      "text": "starrocks-be"
+    },
+    {
+      "fingerprint": "20f775fdabf372fa",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksConfiguredButDownIsUnhealthy",
+      "text": "starrocks-be"
+    },
+    {
+      "fingerprint": "be13fc7c019b90ff",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "// 会被判「环境与声明不符」，而报告里只会写「未声明的依赖：starrocks-be」。"
+    },
+    {
+      "fingerprint": "8799718d3ce9c77a",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "dafc52eff17e7829",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "starrocks(FE+BE 都配了)"
+    },
+    {
+      "fingerprint": "044dd0cf84ca9ab4",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "e7ec3cedd321f470",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "pulsar(broker+service 都配了)"
+    },
+    {
+      "fingerprint": "0e7fe6b0bf6bc25c",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "pulsar://127.0.0.1:1"
+    },
+    {
+      "fingerprint": "044dd0cf84ca9ab4",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "d6ee533e5f001ace",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "pulsar(只配 service)"
+    },
+    {
+      "fingerprint": "0e7fe6b0bf6bc25c",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "pulsar://127.0.0.1:1"
+    },
+    {
+      "fingerprint": "d9cbe99c11ca3105",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "// starrocks 的 BE 端点来自环境变量，两条 starrocks 用例分别覆盖"
+    },
+    {
+      "fingerprint": "e8f13d0b18ffe275",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "// 「配了」与「没配」，都必须产出 starrocks-be 这个 ID。"
+    },
+    {
+      "fingerprint": "4a7cd724709983bd",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "bbd80cebc9d73489",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "e1e11e5be370c7b8",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "// 第三条：starrocks 的 BE 端点未配置时，ID 集合必须不变（只是变成未探测）。"
+    },
+    {
+      "fingerprint": "c02a29924075b57f",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "starrocks(BE 未配置)"
+    },
+    {
+      "fingerprint": "bbd80cebc9d73489",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "8799718d3ce9c77a",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "b9fbccda88589a30",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "starrocks-fe"
+    },
+    {
+      "fingerprint": "c14b9823c42eed99",
+      "path": "internal/adapter/dependency_gate_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainAdapterDeclarationsMatchObservedFacts",
+      "text": "starrocks-be"
+    },
+    {
+      "fingerprint": "81e78fccfa196b93",
+      "path": "internal/adapter/dependency_reconcile.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "header",
+      "anchor": "\u003cadapter\u003e",
+      "text": "//\t\tstarrocks 不配 DSN ⇒ 适配器自报 Observed=false（没法观测）"
+    },
+    {
+      "fingerprint": "2e53a87d89c342c8",
+      "path": "internal/adapter/dependency_reconcile.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "isNilObserver",
+      "text": "// (*starrocks.Adapter)(nil)）在 interface 里**不等于 nil** —— 类型断言会成功，"
+    },
+    {
+      "fingerprint": "85f56340a3c4004f",
+      "path": "internal/adapter/dependency_reconcile.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "DependencyVerdict",
+      "text": "// NotProbedNotes 是 NotProbed 的**说明文字**（形如 \"starrocks-be：STARROCKS_BE_HTTP 未配置…\"）。"
+    },
+    {
+      "fingerprint": "dc0fdb619f3c0d56",
+      "path": "internal/adapter/dependency_reconcile.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "DependencyVerdict",
+      "text": "// 看到的会是「starrocks-be 未探测」—— 然后他不知道该设哪个环境变量。"
+    },
+    {
+      "fingerprint": "19be477d64bbf7f0",
+      "path": "internal/adapter/dependency_reconcile_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestGateNotProbedNotesCarryReason",
+      "text": "// 只给 ID 时用户看到「starrocks-be 未探测」，不知道要设哪个环境变量。"
+    },
+    {
+      "fingerprint": "afecdbc0d4feb3f0",
+      "path": "internal/adapter/dependency_reconcile_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGateNotProbedNotesCarryReason",
+      "text": "starrocks-be"
+    },
+    {
+      "fingerprint": "8344538e4322525c",
+      "path": "internal/adapter/dependency_reconcile_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGateNotProbedNotesCarryReason",
+      "text": "STARROCKS_BE_HTTP 未配置，无法确定 BE 端点，未做 BE 健康探测"
+    },
+    {
+      "fingerprint": "afecdbc0d4feb3f0",
+      "path": "internal/adapter/dependency_reconcile_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGateNotProbedNotesCarryReason",
+      "text": "starrocks-be"
+    },
+    {
+      "fingerprint": "afecdbc0d4feb3f0",
+      "path": "internal/adapter/dependency_reconcile_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGateNotProbedNotesCarryReason",
+      "text": "starrocks-be"
+    },
+    {
+      "fingerprint": "58797e5746191285",
+      "path": "internal/adapter/dependency_reconcile_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGateNotProbedNotesCarryReason",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "a7af44a2dbcd3a97",
+      "path": "internal/adapter/dependency_snapshot_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "import",
+      "text": "rsi-platform/internal/adapter/starrocks"
+    },
+    {
+      "fingerprint": "6ca804562ae71b59",
+      "path": "internal/adapter/dependency_snapshot_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "liveBEStub",
+      "text": "// liveBEStub 起一个真实 HTTP 服务，模拟 StarRocks BE 的健康端点。"
+    },
+    {
+      "fingerprint": "eda47ba95a2635d6",
+      "path": "internal/adapter/dependency_snapshot_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "liveBEStub",
+      "text": "// 而 starrocks 探的是 /api/health。用错桩会让「探活失败」伪装成被测行为。"
+    },
+    {
+      "fingerprint": "2fb9e417065aedf8",
+      "path": "internal/adapter/dependency_snapshot_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestSnapshotNilAdapterIsSafe",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "f3514e2584811d99",
+      "path": "internal/adapter/dependency_snapshot_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestSnapshotCarriesManifestDependencies",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "fd0c5570e9cdf85e",
+      "path": "internal/adapter/dependency_snapshot_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestSnapshotCarriesManifestDependencies",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "f377a71db1f3dcd7",
+      "path": "internal/adapter/dependency_snapshot_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestSnapshotDoesNotAliasManifestSlice",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "8cd3470449c99b95",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "header",
+      "anchor": "\u003cadapter_test\u003e",
+      "text": "// 本文件是 P1-3 T04 的 starrocks **三配置验收**（架构师指定）。"
+    },
+    {
+      "fingerprint": "7cf1095fd3a6c4e6",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "import",
+      "text": "rsi-platform/internal/adapter/starrocks"
+    },
+    {
+      "fingerprint": "0fb7dea681bc9467",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestStarrocksThreeConfigsLandInDifferentStages",
+      "text": "// TestStarrocksThreeConfigsLandInDifferentStages 是 T04 的三配置验收。"
+    },
+    {
+      "fingerprint": "5039c8dc37dece34",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksThreeConfigsLandInDifferentStages",
+      "text": "TestStarrocksThreeConfigsLandInDifferentStages"
+    },
+    {
+      "fingerprint": "1a8bb397440d7c82",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksThreeConfigsLandInDifferentStages",
+      "text": "// STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "2b88a7af3a65aa79",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksThreeConfigsLandInDifferentStages",
+      "text": "缺 STARROCKS_BE_HTTP（只在资格层留保留）"
+    },
+    {
+      "fingerprint": "92a4592ad479fd96",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksThreeConfigsLandInDifferentStages",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "079a72f2f3b5cb2d",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksThreeConfigsLandInDifferentStages",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "92a4592ad479fd96",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksThreeConfigsLandInDifferentStages",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "771cb62c583f7f07",
+      "path": "internal/adapter/dependency_starrocks_configs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarrocksThreeConfigsLandInDifferentStages",
+      "text": "缺 BE 端点的原因应点名 STARROCKS_BE_HTTP: %v"
+    },
+    {
+      "fingerprint": "9451f01ec037f582",
+      "path": "internal/adapter/environment.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "Environment",
+      "text": "// 如 golang:1.22 / openjdk:21 / starrocks/allin1-ubuntu"
+    },
+    {
+      "fingerprint": "b67904f31e6919b7",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "AdapterTypeDomain",
+      "text": "// AdapterTypeDomain 是 Domain Adapter：复杂程序/产品的领域能力（Pulsar/StarRocks）。"
+    },
+    {
+      "fingerprint": "2606c2fcc50a3442",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "AdapterTypeDomain",
+      "text": "// AdapterTypeDomain 是 Domain Adapter：复杂程序/产品的领域能力（Pulsar/StarRocks）。"
+    },
+    {
+      "fingerprint": "4f09bae4504db59c",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "CapDomainCompactionMetrics",
+      "text": "// CapDomainCompactionMetrics 采集 Compaction 领域指标（StarRocks）。"
+    },
+    {
+      "fingerprint": "8e5131e9f18bbfc7",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "CapDomainQueryProfile",
+      "text": "// CapDomainQueryProfile 采集查询 Profile / 延迟分布（StarRocks）。"
+    },
+    {
+      "fingerprint": "9a1b11cb100d183f",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "CapDomainConfigRollback",
+      "text": "// CapDomainConfigRollback 领域配置安全变更与回滚（StarRocks BE / Pulsar Broker）。"
+    },
+    {
+      "fingerprint": "326e4fa750ece734",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "CapDomainConfigRollback",
+      "text": "// CapDomainConfigRollback 领域配置安全变更与回滚（StarRocks BE / Pulsar Broker）。"
+    },
+    {
+      "fingerprint": "d36d86d24a73dbd2",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "CapDomainDataValidation",
+      "text": "// CapDomainDataValidation 领域数据正确性验证（StarRocks）。"
+    },
+    {
+      "fingerprint": "6a78c672eb1ff019",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "CapDomainMessageIntegrity",
+      "text": "// CapDomainMessageIntegrity 消息完整性验证（Pulsar）。"
+    },
+    {
+      "fingerprint": "0602951e334fe77f",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "CapDomainRecoveryValidation",
+      "text": "// CapDomainRecoveryValidation 故障恢复验证（Pulsar）。"
+    },
+    {
+      "fingerprint": "23b07a36352fc10c",
+      "path": "internal/adapter/manifest.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "CapDomainBrokerMetrics",
+      "text": "// CapDomainBrokerMetrics 采集 Broker 发布/消费/积压指标（Pulsar）。"
+    },
+    {
+      "fingerprint": "23144594410c3c8b",
+      "path": "internal/adapter/param_reconcile.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "//\tFE 的 `admin show frontend config` 本来就返回 IsMutable（starrocks.go 的解析已读它）"
+    },
+    {
+      "fingerprint": "ecd2bb1ac7b7917b",
+      "path": "internal/adapter/param_reconcile.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "//\tpulsar 的 /configuration/values 只是可变集（所以「不在里面」≠「拼错了」）"
+    },
+    {
+      "fingerprint": "da75b913a407e70a",
+      "path": "internal/adapter/param_reconcile.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "PresencePresent",
+      "text": "// **真机否掉了它**：StarRocks FE 的 `admin set frontend config` 对**任何**参数都"
+    },
+    {
+      "fingerprint": "21b70d017737f86e",
+      "path": "internal/adapter/param_reconcile.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "PresenceMutable",
+      "text": "// PresenceMutable 表示键存在，且这次读数本身**就是可动态变更集**（pulsar）。"
+    },
+    {
+      "fingerprint": "9b8bc008e77f9a97",
+      "path": "internal/adapter/param_reconcile.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "ParamCatalogFull",
+      "text": "// ParamCatalogFull 是**全量**参数表（StarRocks FE 的 admin show frontend config、"
+    },
+    {
+      "fingerprint": "95e64a674bf8fe31",
+      "path": "internal/adapter/param_reconcile.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "ParamCatalogMutableSetOnly",
+      "text": "// ParamCatalogMutableSetOnly 只是**可动态变更集**（Pulsar /configuration/values）。"
+    },
+    {
+      "fingerprint": "453291323700d73c",
+      "path": "internal/adapter/param_reconcile.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "ParamEvidence",
+      "text": "// 领域侧的意义：StarRocks 的 paramScope 对未知键默认判 fe，所以一个 BE 参数被"
+    },
+    {
+      "fingerprint": "04a7e485ebc11197",
+      "path": "internal/adapter/param_reconcile.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "domainFinding",
+      "text": "// pulsar 的这个读数读不出「存在但改不动」。同一句话在 FE 上甚至是错的"
+    },
+    {
+      "fingerprint": "77d57dbb0fe2102c",
+      "path": "internal/adapter/param_reconcile_static_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "paramEvidenceAllowed",
+      "text": "// StarRocks FE 的原值快照读（prepareFESnapshot）：本次 apply 已经在跑那条 SQL。"
+    },
+    {
+      "fingerprint": "632792b0a81537b8",
+      "path": "internal/adapter/param_reconcile_static_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "paramEvidenceAllowed",
+      "text": "adapter/starrocks/starrocks.go"
+    },
+    {
+      "fingerprint": "4c43ef50273cb091",
+      "path": "internal/adapter/param_reconcile_static_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "paramEvidenceAllowed",
+      "text": "// StarRocks BE 的 /varz 快照读（ApplyBEConfig）：本次 apply 已经在读它。"
+    },
+    {
+      "fingerprint": "59310851a1428060",
+      "path": "internal/adapter/param_reconcile_static_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "paramEvidenceAllowed",
+      "text": "adapter/starrocks/component.go"
+    },
+    {
+      "fingerprint": "25a24d81a7b5ab6d",
+      "path": "internal/adapter/param_reconcile_static_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "paramEvidenceAllowed",
+      "text": "// Pulsar 的 /configuration/values 快照读（prepareBrokerSnapshot）。"
+    },
+    {
+      "fingerprint": "f1f25b02cf670ffd",
+      "path": "internal/adapter/param_reconcile_static_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "paramEvidenceAllowed",
+      "text": "adapter/pulsar/component.go"
+    },
+    {
+      "fingerprint": "c2ed427953ae1c26",
+      "path": "internal/adapter/param_reconcile_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestReconcileDomainParamsTable",
+      "text": "// StarRocks FE 的 `admin set` 对 IsMutable=false 的参数照样成功、值真的变，"
+    },
+    {
+      "fingerprint": "c69d7041dec26c45",
+      "path": "internal/adapter/param_reconcile_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestReconcileDomainParamsTable",
+      "text": "pulsar：不在可变集里 ⇒ PARAM_NOT_IN_CHANGEABLE_SET（判不到拼错，不猜）"
+    },
+    {
+      "fingerprint": "883b3de6e893c59f",
+      "path": "internal/adapter/param_reconcile_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestReconcileDomainParamsTable",
+      "text": "pulsar：不在可变集里且作用域未观测 ⇒ 仍不可判（先收紧）"
+    },
+    {
+      "fingerprint": "6da21cb63f563e0a",
+      "path": "internal/adapter/param_reconcile_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestReconcileDomainMultiKeyPrecedence",
+      "text": "// pulsar 侧：不在可变集（对账）优先于「不可判」。"
+    },
+    {
+      "fingerprint": "5787c057bfa3f641",
+      "path": "internal/adapter/param_validation.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "// 这与 N43（StarRocks BE 对未知 key 返回 200 却什么都不做）同一族缺陷："
+    },
+    {
+      "fingerprint": "57ce7360c74ec7d9",
+      "path": "internal/adapter/registry_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRegistryResolveDomainByID",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "57ce7360c74ec7d9",
+      "path": "internal/adapter/registry_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRegistryResolveDomainByID",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "57ce7360c74ec7d9",
+      "path": "internal/adapter/registry_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRegistryResolveDomainByID",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "8e7094e594dd5ddc",
+      "path": "internal/adapter/registry_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRegistryResolveDomainByID",
+      "text": "ResolveDomainByID(starrocks-adapter) 失败: err=%v m=%v"
+    },
+    {
+      "fingerprint": "5a4159ce7986a7fd",
+      "path": "internal/adapter/registry_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRegistryResolveExcludesDisabledDomain",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "5a4159ce7986a7fd",
+      "path": "internal/adapter/registry_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRegistryResolveExcludesDisabledDomain",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "5a4159ce7986a7fd",
+      "path": "internal/adapter/registry_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRegistryResolveExcludesDisabledDomain",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "5a4159ce7986a7fd",
+      "path": "internal/adapter/registry_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRegistryResolveExcludesDisabledDomain",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "5b65a9e066aaec48",
+      "path": "internal/adapter/result.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "Result",
+      "text": "// 今天唯一的产生方：StarRocks FE 的「实验前是静态参数」。真机实测（§1.3）"
+    },
+    {
+      "fingerprint": "0cab235af6a52340",
+      "path": "internal/adapter/rollback_verify.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "RollbackConfigNoopDeclarer",
+      "text": "//\tcsharp/starrocks/pulsar : 真实落盘/远端配置，因此实现 VerifyRolledBack 而非声明"
+    },
+    {
+      "fingerprint": "9823b0662f862bae",
+      "path": "internal/adapter/rollback_verify.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "RollbackConfigNoopDeclarer",
+      "text": "//\tcsharp/starrocks/pulsar : 真实落盘/远端配置，因此实现 VerifyRolledBack 而非声明"
+    },
+    {
+      "fingerprint": "b8a0eb3596efbc96",
+      "path": "internal/adapter/skip_cause.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "SkipCauseParamKeyNotFound",
+      "text": "// 反例：读数只是「可动态变更集」（pulsar）⇒ 判不到拼写 ⇒ PARAM_NOT_CHANGEABLE；"
+    },
+    {
+      "fingerprint": "14dca966ff5fab29",
+      "path": "internal/adapter/skip_cause.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "SkipCauseParamNotInChangeableSet",
+      "text": "// 支持不了它。同一句话在 StarRocks FE 上甚至是**错的**：真机实测（§1.3）"
+    },
+    {
+      "fingerprint": "15ecc0d6245d78b2",
+      "path": "internal/adapter/skip_cause.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "SkipCauseParamNotInChangeableSet",
+      "text": "// 所以这个码只留给「读数本身只是可变集」的那种形状（今天只有 pulsar），"
+    },
+    {
+      "fingerprint": "7b8db9c4a5aa9958",
+      "path": "internal/adapter/target_rejection.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "//\tstarrocks/component.go  setBEConfig         → BE 的 /api/update_config 非 2xx"
+    },
+    {
+      "fingerprint": "f4f943724480f581",
+      "path": "internal/adapter/target_rejection.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "//\tstarrocks/fe_console.go mysqlFEConsole.Set  → admin set frontend config 的 SQL 错误包"
+    },
+    {
+      "fingerprint": "1c18c5630e9ea379",
+      "path": "internal/adapter/target_rejection.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "//\tpulsar/pulsar.go        post                → /admin/v2/brokers/configuration/... 非 2xx"
+    },
+    {
+      "fingerprint": "12fa1344ef4b0590",
+      "path": "internal/agent/agent.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "normalizeConfig",
+      "text": "// 之前会把全部参数用默认值补全，导致大参数空间（如 StarRocks 890 个参数）"
+    },
+    {
+      "fingerprint": "882af8639b5fdada",
+      "path": "internal/agent/candidate_skip_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "ObserveDependencies",
+      "text": "// 与 8 个内置 demo 同形。真实的 php/csharp/pulsar/starrocks 都实现了"
+    },
+    {
+      "fingerprint": "5999532b141ddfcd",
+      "path": "internal/agent/candidate_skip_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "ObserveDependencies",
+      "text": "// 与 8 个内置 demo 同形。真实的 php/csharp/pulsar/starrocks 都实现了"
+    },
+    {
+      "fingerprint": "fbc1451e38cf85a9",
+      "path": "internal/agent/domain_unknown_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "unknownDomainParam",
+      "text": "// unknownDomainParam 是 StarRocks BE 参数的真实形态：有当前值，没有边界。"
+    },
+    {
+      "fingerprint": "5e59cd69ea695592",
+      "path": "internal/agent/rollback_qualification_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "TestUnverifiedRollbackYieldsCandidateQualification",
+      "text": "// 这正是当前生产里 php / csharp / pulsar / starrocks 的形态。"
+    },
+    {
+      "fingerprint": "0a5c4e536ba66a0d",
+      "path": "internal/agent/rollback_qualification_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestUnverifiedRollbackYieldsCandidateQualification",
+      "text": "// 这正是当前生产里 php / csharp / pulsar / starrocks 的形态。"
+    },
+    {
+      "fingerprint": "1e7be92b3872a9ad",
+      "path": "internal/controlplane/adapter_service_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestAdapterServiceListFilters",
+      "text": "// language=cpp 命中 cpp-adapter 与 starrocks-adapter（Language 归一匹配）。"
+    },
+    {
+      "fingerprint": "32b91c35101b19d7",
+      "path": "internal/controlplane/builtin_program_config_validation_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "TestBuiltinProgramConfigsAreAcceptedByTheirAdapters",
+      "text": "// 只检查语言 Adapter 的程序：领域 Adapter（starrocks / pulsar）的 ApplyConfiguration"
+    },
+    {
+      "fingerprint": "4fb6f91170430508",
+      "path": "internal/controlplane/builtin_program_config_validation_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestBuiltinProgramConfigsAreAcceptedByTheirAdapters",
+      "text": "// 只检查语言 Adapter 的程序：领域 Adapter（starrocks / pulsar）的 ApplyConfiguration"
+    },
+    {
+      "fingerprint": "7560d4d06857b1f9",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "header",
+      "anchor": "\u003ccontrolplane\u003e",
+      "text": "// （StarRocksComponentAdapter / PulsarComponentAdapter），缺省时回退通用生命周期。"
+    },
+    {
+      "fingerprint": "3dd62a49f6eeadac",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "header",
+      "anchor": "\u003ccontrolplane\u003e",
+      "text": "// （StarRocksComponentAdapter / PulsarComponentAdapter），缺省时回退通用生命周期。"
+    },
+    {
+      "fingerprint": "dc332b68aa7e4a99",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "DomainCapabilities",
+      "text": "// 「能力是否可用」仍由类型断言判定（StarRocksComponentAdapter / PulsarComponentAdapter）。"
+    },
+    {
+      "fingerprint": "46fb50028265968b",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "DomainCapabilities",
+      "text": "// 「能力是否可用」仍由类型断言判定（StarRocksComponentAdapter / PulsarComponentAdapter）。"
+    },
+    {
+      "fingerprint": "eda1311bd04cae59",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "supportsDomainOp",
+      "text": "// StarRocks 领域能力。"
+    },
+    {
+      "fingerprint": "fbfcf0b9b8947e93",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "supportsDomainOp",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "8b4ff2e6af7e1fa3",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "supportsDomainOp",
+      "text": "// rollback_config 是 StarRocks / Pulsar 共有的领域操作名。"
+    },
+    {
+      "fingerprint": "b2c9b5efdfa6e500",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "supportsDomainOp",
+      "text": "// rollback_config 是 StarRocks / Pulsar 共有的领域操作名。"
+    },
+    {
+      "fingerprint": "fbfcf0b9b8947e93",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "supportsDomainOp",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "a0fec2a109589e0e",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "supportsDomainOp",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "dd3bfea2b30817e8",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "supportsDomainOp",
+      "text": "// Pulsar 领域能力。"
+    },
+    {
+      "fingerprint": "a0fec2a109589e0e",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "supportsDomainOp",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "190a4a72ecfc168a",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "// StarRocks 领域能力。"
+    },
+    {
+      "fingerprint": "311a7e30772ff89d",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "46a185d8ad0e2348",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callStarRocks"
+    },
+    {
+      "fingerprint": "311a7e30772ff89d",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "46a185d8ad0e2348",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callStarRocks"
+    },
+    {
+      "fingerprint": "311a7e30772ff89d",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "46a185d8ad0e2348",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callStarRocks"
+    },
+    {
+      "fingerprint": "311a7e30772ff89d",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "46a185d8ad0e2348",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callStarRocks"
+    },
+    {
+      "fingerprint": "311a7e30772ff89d",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "46a185d8ad0e2348",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callStarRocks"
+    },
+    {
+      "fingerprint": "a9c37aae79caca34",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "// rollback_config 是 StarRocks / Pulsar 共有操作名，按 Adapter 类型分发。"
+    },
+    {
+      "fingerprint": "0c2333ee287cc952",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "// rollback_config 是 StarRocks / Pulsar 共有操作名，按 Adapter 类型分发。"
+    },
+    {
+      "fingerprint": "311a7e30772ff89d",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "b009ac28006c5cdd",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "1a1d86fa34d9b277",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "// Pulsar 领域能力。"
+    },
+    {
+      "fingerprint": "b009ac28006c5cdd",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "84bea91e5d3f1717",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callPulsar"
+    },
+    {
+      "fingerprint": "b009ac28006c5cdd",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "84bea91e5d3f1717",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callPulsar"
+    },
+    {
+      "fingerprint": "b009ac28006c5cdd",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "84bea91e5d3f1717",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callPulsar"
+    },
+    {
+      "fingerprint": "b009ac28006c5cdd",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "84bea91e5d3f1717",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callPulsar"
+    },
+    {
+      "fingerprint": "b009ac28006c5cdd",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "84bea91e5d3f1717",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callPulsar"
+    },
+    {
+      "fingerprint": "b009ac28006c5cdd",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "84bea91e5d3f1717",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callPulsar"
+    },
+    {
+      "fingerprint": "b009ac28006c5cdd",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "84bea91e5d3f1717",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "InvokeDomainOperation",
+      "text": "callPulsar"
+    },
+    {
+      "fingerprint": "aa5800a07f6f161a",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "callStarRocks",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "429d4d5e760c6b8d",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "callStarRocks",
+      "text": "callStarRocks"
+    },
+    {
+      "fingerprint": "aa5800a07f6f161a",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "callStarRocks",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "8781c46601f2c97d",
+      "path": "internal/controlplane/component.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "callStarRocks",
+      "text": "adapter 不支持 StarRocks 领域能力"
+    },
+    {
+      "fingerprint": "5e95b0c3eef23baa",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "callPulsar",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "ca43f1f3eb994a51",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "callPulsar",
+      "text": "callPulsar"
+    },
+    {
+      "fingerprint": "5e95b0c3eef23baa",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "callPulsar",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "93ac3bf2a6da1095",
+      "path": "internal/controlplane/component.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "callPulsar",
+      "text": "adapter 不支持 Pulsar 领域能力"
+    },
+    {
+      "fingerprint": "b4cb3fb4e4b01064",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "restoreComponentConfig",
+      "text": "// 通过类型断言可选调用：StarRocks 回滚 BE/FE 配置、Pulsar 回滚 Broker 运行时配置；"
+    },
+    {
+      "fingerprint": "3e1af4d067ff4756",
+      "path": "internal/controlplane/component.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "restoreComponentConfig",
+      "text": "// 通过类型断言可选调用：StarRocks 回滚 BE/FE 配置、Pulsar 回滚 Broker 运行时配置；"
+    },
+    {
+      "fingerprint": "031d837006423a99",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "restoreComponentConfig",
+      "text": "StarRocksComponentAdapter"
+    },
+    {
+      "fingerprint": "5fe82cccfcf2bae5",
+      "path": "internal/controlplane/component.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "restoreComponentConfig",
+      "text": "PulsarComponentAdapter"
+    },
+    {
+      "fingerprint": "5bc5a0081f260705",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainCapabilitiesStarRocks",
+      "text": "TestDomainCapabilitiesStarRocks"
+    },
+    {
+      "fingerprint": "268695415492b9ba",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainCapabilitiesStarRocks",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "0586f7593bc6923c",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainCapabilitiesStarRocks",
+      "text": "starrocks 应返回 6 项领域能力，实际 %d"
+    },
+    {
+      "fingerprint": "6824f8da764c4a95",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainCapabilitiesPulsar",
+      "text": "TestDomainCapabilitiesPulsar"
+    },
+    {
+      "fingerprint": "c07707ba30304173",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainCapabilitiesPulsar",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "e3c1f35632955e86",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainCapabilitiesPulsar",
+      "text": "pulsar 应返回 8 项领域能力，实际 %d"
+    },
+    {
+      "fingerprint": "385e99486060f961",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDomainCapabilitiesPulsar",
+      "text": "pulsar 领域能力 %s 应可用"
+    },
+    {
+      "fingerprint": "2334b19111485e6d",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestSupportsDomainOpDispatch",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "518b86c3a1adb06d",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestSupportsDomainOpDispatch",
+      "text": "Resolve(starrocks) 失败: %v"
+    },
+    {
+      "fingerprint": "5d084e7ead8c9f65",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestSupportsDomainOpDispatch",
+      "text": "starrocks 应支持 get_be_configs"
+    },
+    {
+      "fingerprint": "d399524a9c03812c",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestSupportsDomainOpDispatch",
+      "text": "starrocks 不应支持 collect_backlog_metrics"
+    },
+    {
+      "fingerprint": "b030894c5540986e",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestSupportsDomainOpDispatch",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "f4a6afc4d3d03525",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestSupportsDomainOpDispatch",
+      "text": "Resolve(pulsar) 失败: %v"
+    },
+    {
+      "fingerprint": "625ea715709908c8",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestSupportsDomainOpDispatch",
+      "text": "pulsar 应支持 collect_backlog_metrics"
+    },
+    {
+      "fingerprint": "d074b90e4f9bcea1",
+      "path": "internal/controlplane/component_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestSupportsDomainOpDispatch",
+      "text": "pulsar 不应支持 get_be_configs"
+    },
+    {
+      "fingerprint": "efd8575eba62db41",
+      "path": "internal/controlplane/dependency_observer_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "import",
+      "text": "rsi-platform/internal/adapter/pulsar"
+    },
+    {
+      "fingerprint": "0e05faaff11a19d3",
+      "path": "internal/controlplane/dependency_observer_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "import",
+      "text": "rsi-platform/internal/adapter/starrocks"
+    },
+    {
+      "fingerprint": "d2683742eaa5cb2b",
+      "path": "internal/controlplane/dependency_observer_e2e_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestAllBuiltinAdaptersObserveDependencies",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "d910789872a52387",
+      "path": "internal/controlplane/dependency_observer_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestAllBuiltinAdaptersObserveDependencies",
+      "text": "starrocks-adapter(未配置)"
+    },
+    {
+      "fingerprint": "4b48b829f949e3a8",
+      "path": "internal/controlplane/dependency_observer_e2e_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestAllBuiltinAdaptersObserveDependencies",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "fa1768d8e5054917",
+      "path": "internal/controlplane/dependency_observer_e2e_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestAllBuiltinAdaptersObserveDependencies",
+      "text": "pulsar-adapter(未配置)"
+    },
+    {
+      "fingerprint": "16fc6e0965a3c286",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "f16b3f71e2d09fef",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "f16b3f71e2d09fef",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "f16b3f71e2d09fef",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "2c666e746aaba4c0",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "f16b3f71e2d09fef",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "f16b3f71e2d09fef",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "1e220e9aa6439e8a",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks 适配器字段错误: language=%s domain=%s"
+    },
+    {
+      "fingerprint": "16fc6e0965a3c286",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "16fc6e0965a3c286",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "7cf1d5ca7b97a888",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "pulsar-adapter"
+    },
+    {
+      "fingerprint": "16fc6e0965a3c286",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "16fc6e0965a3c286",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "e69850122441db73",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "pulsar 适配器字段错误: language=%s domain=%s"
+    },
+    {
+      "fingerprint": "f16b3f71e2d09fef",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "1089c9264ac54d0c",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks domain_capabilities 应为 6，实际 %d"
+    },
+    {
+      "fingerprint": "16fc6e0965a3c286",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "1291459e4672eba4",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "pulsar domain_capabilities 应为 8，实际 %d"
+    },
+    {
+      "fingerprint": "f16b3f71e2d09fef",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "5013c793c8de3acb",
+      "path": "internal/controlplane/discovery_report_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDiscoveryReportFieldsRegression",
+      "text": "starrocks 应含分布式联合调优受限提示"
+    },
+    {
+      "fingerprint": "c6d9a11861c2c96b",
+      "path": "internal/controlplane/dto_qualification_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestCandidateQualificationsJSONShape",
+      "text": "已核对的 1 条声明依赖均健康；另有 1 条未做探测（starrocks-be）"
+    },
+    {
+      "fingerprint": "28f8cadc01f141bb",
+      "path": "internal/controlplane/environment_fingerprint.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "RegisterEnvironmentInput",
+      "text": "// 节点 4 采集的是「外部服务依赖」（Pulsar/DB…），"
+    },
+    {
+      "fingerprint": "8bef36859cfd2071",
+      "path": "internal/controlplane/load_dimensions_exposure_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestAdapterInfoExposesLoadDimensions",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "118dc9d99f1a1fe6",
+      "path": "internal/controlplane/load_dimensions_exposure_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestAdapterInfoExposesLoadDimensions",
+      "text": "pulsar-adapter"
+    },
+    {
+      "fingerprint": "ac6a00d0066aba50",
+      "path": "internal/controlplane/load_dimensions_exposure_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsExposeLoadDimensions",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "1ce744e3871b3025",
+      "path": "internal/controlplane/load_dimensions_exposure_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsExposeLoadDimensions",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "fcad524c3aab71c0",
+      "path": "internal/controlplane/load_dimensions_exposure_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsExposeLoadDimensions",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a4c6665dc6d7cc6b",
+      "path": "internal/controlplane/load_dimensions_exposure_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsExposeLoadDimensions",
+      "text": "pulsar-adapter"
+    },
+    {
+      "fingerprint": "4604e55dd20bb0d9",
+      "path": "internal/controlplane/load_dimensions_exposure_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsExposeLoadDimensions",
+      "text": "// Pulsar 不读配置，故不声明维度"
+    },
+    {
+      "fingerprint": "c601533e939aa298",
+      "path": "internal/controlplane/load_dimensions_exposure_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestLoadDimensionsFallbackChain",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "ba2203481ed80a2d",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "starrocksMatrixRequest",
+      "text": "// starrocksMatrixRequest 返回一个「只声明策略、由平台按 Adapter 维度生成用例」的请求。"
+    },
+    {
+      "fingerprint": "ac6d0843fde94f78",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "starrocksMatrixRequest",
+      "text": "starrocksMatrixRequest"
+    },
+    {
+      "fingerprint": "57b6894368166c8c",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "starrocksMatrixRequest",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "363e831a233d1b21",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixGenerated",
+      "text": "starrocksMatrixRequest"
+    },
+    {
+      "fingerprint": "138fa1427daad7b4",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixDimensionsFromManifest",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "1c403bccb07494a6",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixDimensionsFromManifest",
+      "text": "starrocks-adapter 应已注册"
+    },
+    {
+      "fingerprint": "d306ab94af8c6081",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixDimensionsFromManifest",
+      "text": "starrocks-adapter 应声明 load_dimensions"
+    },
+    {
+      "fingerprint": "09fe92fda7370e31",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixDimensionsFromManifest",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "7588f17dc21fc356",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixDimensionsFromManifest",
+      "text": "内置程序 starrocks 应存在"
+    },
+    {
+      "fingerprint": "f25aa93f7986b0fa",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixExplicitCases",
+      "text": "starrocksMatrixRequest"
+    },
+    {
+      "fingerprint": "0f37b280f6a81685",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixRejectsUnknownParam",
+      "text": "starrocksMatrixRequest"
+    },
+    {
+      "fingerprint": "97069d2f6cb69a98",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixRejectsBadWeights",
+      "text": "starrocksMatrixRequest"
+    },
+    {
+      "fingerprint": "78814ce72b1d8bcd",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramLoadMatrixRejectsEmptyStrategy",
+      "text": "starrocksMatrixRequest"
+    },
+    {
+      "fingerprint": "a4d7dc76ece7270d",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramWithoutLoadMatrixCompatible",
+      "text": "starrocksMatrixRequest"
+    },
+    {
+      "fingerprint": "ecddb43c6ebc6bad",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestLoadMatrixPersistenceRoundTrip",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "c492875b179ea6d8",
+      "path": "internal/controlplane/load_matrix_handler_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestLoadDimensionsOfUnknownAdapter",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "62b94120c5c0c4e3",
+      "path": "internal/controlplane/meta.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "runShadowReplay",
+      "text": "// P0 只回放 SourceType==binary 的工件：docker 型 domain（starrocks/pulsar）不纳入，"
+    },
+    {
+      "fingerprint": "3395977636d776a9",
+      "path": "internal/controlplane/meta.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "runShadowReplay",
+      "text": "// P0 只回放 SourceType==binary 的工件：docker 型 domain（starrocks/pulsar）不纳入，"
+    },
+    {
+      "fingerprint": "982615a8c075bd0f",
+      "path": "internal/controlplane/meta_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRunIterationFiltersDockerArtifacts",
+      "text": "// docker 工件（starrocks）不应被纳入 P0 回放任务集。"
+    },
+    {
+      "fingerprint": "e590256ea47e9c93",
+      "path": "internal/controlplane/meta_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRunIterationFiltersDockerArtifacts",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "cefaf67a8d048267",
+      "path": "internal/controlplane/meta_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestRunIterationFiltersDockerArtifacts",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "295e166076ce7cb0",
+      "path": "internal/controlplane/n14_rollback_context_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "workDirDependentAdapter",
+      "text": "// csharp、读回 admin values 的 pulsar）形状与此一致。"
+    },
+    {
+      "fingerprint": "ec54d14d35ca3e8c",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "// 缓存生效：先解析 starrocks 成功。"
+    },
+    {
+      "fingerprint": "28032c1e97e56d32",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "b0aee72f9d8a7a8b",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "停用前 Resolve(starrocks) 应成功: %v"
+    },
+    {
+      "fingerprint": "fd1aa2dd201ba486",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "// 停用 starrocks-adapter 并失效缓存。"
+    },
+    {
+      "fingerprint": "b6f0eb9e2c2ce792",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "28032c1e97e56d32",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "843b1513f28da92c",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "停用后 Resolve(starrocks) 应报错"
+    },
+    {
+      "fingerprint": "239e4b018d819f79",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "停用 starrocks 后 go-demo 仍应成功: %v"
+    },
+    {
+      "fingerprint": "b6f0eb9e2c2ce792",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "b6f0eb9e2c2ce792",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "8ad35b8969f3e3f4",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "重启后 starrocks-adapter status 应为 disabled，实际 %s err=%v"
+    },
+    {
+      "fingerprint": "b6f0eb9e2c2ce792",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "28032c1e97e56d32",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "8b02fb79000372a0",
+      "path": "internal/controlplane/plugin_registry_e2e_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPluginRegistryE2E",
+      "text": "启用后 Resolve(starrocks) 应成功: %v"
+    },
+    {
+      "fingerprint": "ea6462a1264cc52e",
+      "path": "internal/controlplane/programs.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "programDef",
+      "text": "// 可选：领域 Adapter ID（如 \"starrocks-adapter\"）"
+    },
+    {
+      "fingerprint": "3814c8a71072bea7",
+      "path": "internal/controlplane/programs.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "builtinPrograms",
+      "text": "StarRocks 4.0.11（OLAP 数据库）"
+    },
+    {
+      "fingerprint": "94c92d08ec6b27ee",
+      "path": "internal/controlplane/programs.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "builtinPrograms",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "b093e5621a6b5383",
+      "path": "internal/controlplane/programs.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "builtinPrograms",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "b093e5621a6b5383",
+      "path": "internal/controlplane/programs.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "builtinPrograms",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "de0da3fbea78f2af",
+      "path": "internal/controlplane/programs.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "builtinPrograms",
+      "text": "Pulsar 4.0.2（消息队列）"
+    },
+    {
+      "fingerprint": "e6151449caf2a0bb",
+      "path": "internal/controlplane/programs.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "builtinPrograms",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "ec95e27cc5f0864a",
+      "path": "internal/controlplane/programs.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "builtinPrograms",
+      "text": "pulsar-adapter"
+    },
+    {
+      "fingerprint": "ec95e27cc5f0864a",
+      "path": "internal/controlplane/programs.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "builtinPrograms",
+      "text": "pulsar-adapter"
+    },
+    {
+      "fingerprint": "c52f5dd06b02f99e",
+      "path": "internal/controlplane/programs.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "Language",
+      "text": "// Language 返回程序主语言（go-demo=Go、starrocks=C++、pulsar=Java）。"
+    },
+    {
+      "fingerprint": "bd02d469dec86771",
+      "path": "internal/controlplane/programs.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "Language",
+      "text": "// Language 返回程序主语言（go-demo=Go、starrocks=C++、pulsar=Java）。"
+    },
+    {
+      "fingerprint": "50c4907eafaceaf4",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsDeclarative",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "2fab9eb6c352c0d1",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsDeclarative",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "a9cc6b296074b6f6",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsDeclarative",
+      "text": "starrocks DomainAdapter 应为 starrocks-adapter，实际 %s"
+    },
+    {
+      "fingerprint": "50c4907eafaceaf4",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsDeclarative",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "50c4907eafaceaf4",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsDeclarative",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "0fc1a35280387358",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsDeclarative",
+      "text": "starrocks programType/sourceType 错误"
+    },
+    {
+      "fingerprint": "b25ed32f9ccd0374",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsDeclarative",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a19e4bca6c6e8db9",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsDeclarative",
+      "text": "pulsar-adapter"
+    },
+    {
+      "fingerprint": "6dcce91ab1da1631",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsDeclarative",
+      "text": "pulsar DomainAdapter 错误"
+    },
+    {
+      "fingerprint": "9cc0b4f2324e3941",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramMetaFieldDriven",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "cfecbd491f4fa6ad",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestProgramMetaFieldDriven",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "fa536a53cff6f450",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestContextDeclarativeConsistency",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "ef9ec042b0981f80",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestContextDeclarativeConsistency",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "78d83ea4ee74fb6d",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsResolveAdapter",
+      "text": "// 领域型程序（starrocks / pulsar）的 AdapterID 指向领域适配器，此时校验 Domain；"
+    },
+    {
+      "fingerprint": "be1b0a2db0c18110",
+      "path": "internal/controlplane/programs_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestBuiltinProgramsResolveAdapter",
+      "text": "// 领域型程序（starrocks / pulsar）的 AdapterID 指向领域适配器，此时校验 Domain；"
+    },
+    {
+      "fingerprint": "46e7e983e24f7622",
+      "path": "internal/controlplane/resolve.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "InvalidateResolutions",
+      "text": "// 一个 Adapter 状态变化会同时影响多个程序（如停用 cpp-adapter 影响 cpp-demo 与 starrocks），"
+    },
+    {
+      "fingerprint": "a8df1dda0bf31a45",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveStarrocks",
+      "text": "TestResolveStarrocks"
+    },
+    {
+      "fingerprint": "9d922890c8489b43",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveStarrocks",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "4ecd09d78bc3452b",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveStarrocks",
+      "text": "Resolve(starrocks) 失败: %v"
+    },
+    {
+      "fingerprint": "ed6c6199a7614e6d",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveStarrocks",
+      "text": "starrocks 语言适配器应 cpp-adapter，实际 %v"
+    },
+    {
+      "fingerprint": "d07035f8b93591e6",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveStarrocks",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "a334e039542dc43b",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveStarrocks",
+      "text": "starrocks 领域适配器应 starrocks-adapter，实际 %v"
+    },
+    {
+      "fingerprint": "d07035f8b93591e6",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveStarrocks",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "441810bfbba51fe7",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveStarrocks",
+      "text": "starrocks Primary 应为领域适配器"
+    },
+    {
+      "fingerprint": "4062988df3288a9f",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolvePulsar",
+      "text": "TestResolvePulsar"
+    },
+    {
+      "fingerprint": "79a514829bb2de61",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolvePulsar",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a4b11dbdebc2cf4a",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolvePulsar",
+      "text": "Resolve(pulsar) 失败: %v"
+    },
+    {
+      "fingerprint": "3700aa97c0c8d417",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolvePulsar",
+      "text": "pulsar 语言适配器应 java-adapter，实际 %v"
+    },
+    {
+      "fingerprint": "2ba4d5d42f712422",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolvePulsar",
+      "text": "pulsar-adapter"
+    },
+    {
+      "fingerprint": "fdaedc099a48411b",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolvePulsar",
+      "text": "pulsar 领域适配器应 pulsar-adapter，实际 %v"
+    },
+    {
+      "fingerprint": "2ba4d5d42f712422",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolvePulsar",
+      "text": "pulsar-adapter"
+    },
+    {
+      "fingerprint": "6be469caf55a3aff",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolvePulsar",
+      "text": "pulsar Primary 应为领域适配器"
+    },
+    {
+      "fingerprint": "8128541f2c7bd235",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestAdapterDelegatesToPrimary",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "be5c1ca3c516ff88",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestAdapterDelegatesToPrimary",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "ca93b070e8cd3d6a",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestAdapterDelegatesToPrimary",
+      "text": "Adapter(starrocks) 应返回领域适配器"
+    },
+    {
+      "fingerprint": "7575504ae464abfd",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveCaches",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a6c1f77e748eaaa9",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveCaches",
+      "text": "Resolve(pulsar) 失败: %v"
+    },
+    {
+      "fingerprint": "7575504ae464abfd",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveCaches",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "d868477d7fcd4053",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestResolveCaches",
+      "text": "Resolve(pulsar) 第二次失败: %v"
+    },
+    {
+      "fingerprint": "a3df736745c24bd5",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestInvalidateResolutions",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "f68f90ff3f00cca5",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestInvalidateResolutions",
+      "text": "Resolve(starrocks) 失败: %v"
+    },
+    {
+      "fingerprint": "0106dec999d8ee33",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestInvalidateResolutions",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "a3df736745c24bd5",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestInvalidateResolutions",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "7c59e2e29236616b",
+      "path": "internal/controlplane/resolve_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestInvalidateResolutions",
+      "text": "停用并失效缓存后 Resolve(starrocks) 应报错"
+    },
+    {
+      "fingerprint": "bf265c245c9fabf5",
+      "path": "internal/global/audit_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "// 场景：节点 16，pulsar=6、starrocks=6；pulsar 申请 +8（6→8），应 APPROVED 8（不饿死申请程序）。"
+    },
+    {
+      "fingerprint": "50633a82d7296b10",
+      "path": "internal/global/audit_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "// 场景：节点 16，pulsar=6、starrocks=6；pulsar 申请 +8（6→8），应 APPROVED 8（不饿死申请程序）。"
+    },
+    {
+      "fingerprint": "fe709529f00f0300",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "493c6ef30f52aa60",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "fe709529f00f0300",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "493c6ef30f52aa60",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "8739b280952ab70c",
+      "path": "internal/global/audit_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "// pulsar 申请 +8（从 6 到 8），排除自身后剩余 16-6=10，8 ≤ 10 → 应全额批准。"
+    },
+    {
+      "fingerprint": "fe709529f00f0300",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "6e37d3d940a9aefa",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "pulsar 申请 8 应全额批准，实际 %+v（反向饿死申请程序是 bug）"
+    },
+    {
+      "fingerprint": "b154d62643762d30",
+      "path": "internal/global/audit_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "// 第二次 starrocks 申请 +8（6→8），此时节点已分配 pulsar=8、starrocks=6，剩余 16-8=8，8 ≤ 8 → 应批准。"
+    },
+    {
+      "fingerprint": "ccf04e0589b3cc35",
+      "path": "internal/global/audit_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "// 第二次 starrocks 申请 +8（6→8），此时节点已分配 pulsar=8、starrocks=6，剩余 16-8=8，8 ≤ 8 → 应批准。"
+    },
+    {
+      "fingerprint": "493c6ef30f52aa60",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "7165f38e658782ea",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestAccumulates",
+      "text": "starrocks 申请 8 应批准，实际 %+v"
+    },
+    {
+      "fingerprint": "6e2da31dfecf3b19",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestApplyAllocationCapacityCheck",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "2a284839f34d6f41",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestApplyAllocationCapacityCheck",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "6e2da31dfecf3b19",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestApplyAllocationCapacityCheck",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "2a284839f34d6f41",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestApplyAllocationCapacityCheck",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "6e2da31dfecf3b19",
+      "path": "internal/global/audit_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestApplyAllocationCapacityCheck",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "b5ae60cfb3c1208e",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a775e2903d1ec6fe",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "b5ae60cfb3c1208e",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a775e2903d1ec6fe",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "b5ae60cfb3c1208e",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a775e2903d1ec6fe",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "b5ae60cfb3c1208e",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a775e2903d1ec6fe",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "b5ae60cfb3c1208e",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a775e2903d1ec6fe",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "a775e2903d1ec6fe",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "b5ae60cfb3c1208e",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "b5ae60cfb3c1208e",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "a775e2903d1ec6fe",
+      "path": "internal/global/closed_loop_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestGlobalOptimizationClosedLoop",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "ca7e6468b28b8616",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestTopologyColocatedPrograms",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "7293593c8732e3d5",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestTopologyColocatedPrograms",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "ca7e6468b28b8616",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestTopologyColocatedPrograms",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "7293593c8732e3d5",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestTopologyColocatedPrograms",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "c9437f6ae238b891",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestTopologyColocatedPrograms",
+      "text": "pulsar 的同节点程序应为 starrocks，实际 %d 个"
+    },
+    {
+      "fingerprint": "84714fe83792fe07",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestTopologyColocatedPrograms",
+      "text": "pulsar 的同节点程序应为 starrocks，实际 %d 个"
+    },
+    {
+      "fingerprint": "f48f46c7f313dc03",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestTopologyInterferencePairs",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "d559fb630e718d70",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestTopologyInterferencePairs",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "37c00d8495d85dec",
+      "path": "internal/global/global_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "// 干扰矩阵：pulsar 对 starrocks 的 disk 干扰 0.8。"
+    },
+    {
+      "fingerprint": "87798a2f4812de81",
+      "path": "internal/global/global_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "// 干扰矩阵：pulsar 对 starrocks 的 disk 干扰 0.8。"
+    },
+    {
+      "fingerprint": "7f76d0cd74e57a10",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "cdfda22ae758d3ed",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "7f76d0cd74e57a10",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "cdfda22ae758d3ed",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "7f76d0cd74e57a10",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "cdfda22ae758d3ed",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "7f76d0cd74e57a10",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "cdfda22ae758d3ed",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDetectInterference",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "8b49cf05c7c957e0",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestAllocateWithinCapacity",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "8dd2bdbeb6ce0f70",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestAllocateWithinCapacity",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "8b49cf05c7c957e0",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestAllocateWithinCapacity",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "8dd2bdbeb6ce0f70",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestAllocateWithinCapacity",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "0122ae8c3e548b57",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestConflict",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "b2bd226290701269",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestConflict",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "0122ae8c3e548b57",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestConflict",
+      "text": "pulsar"
+    },
+    {
+      "fingerprint": "b2bd226290701269",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestConflict",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "b2bd226290701269",
+      "path": "internal/global/global_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestProcessRequestConflict",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "c50b169c9ab501be",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "header",
+      "anchor": "\u003cdomain\u003e",
+      "text": "// Package domain 沉淀 Pulsar / StarRocks 的领域知识（plan.md P6-03）。"
+    },
+    {
+      "fingerprint": "28a25745a5ce00d6",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "header",
+      "anchor": "\u003cdomain\u003e",
+      "text": "// Package domain 沉淀 Pulsar / StarRocks 的领域知识（plan.md P6-03）。"
+    },
+    {
+      "fingerprint": "850636dfc5946819",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "header",
+      "anchor": "\u003cdomain\u003e",
+      "text": "// 领域知识来自 D07 §11（StarRocks 4.0.11 优化搜索案例）与 §12（Pulsar 优化搜索案例），"
+    },
+    {
+      "fingerprint": "18b7861259e24a30",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "header",
+      "anchor": "\u003cdomain\u003e",
+      "text": "// 领域知识来自 D07 §11（StarRocks 4.0.11 优化搜索案例）与 §12（Pulsar 优化搜索案例），"
+    },
+    {
+      "fingerprint": "c4b038d9d6b7e563",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "StarRocksKnowledge",
+      "text": "// StarRocksKnowledge 返回 StarRocks 领域知识（D07 §11）。"
+    },
+    {
+      "fingerprint": "2aa4f6ee6acbcf1d",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "StarRocksKnowledge",
+      "text": "StarRocksKnowledge"
+    },
+    {
+      "fingerprint": "07e35be36b6161b4",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "StarRocksKnowledge",
+      "text": "StarRocks Compaction CPU 高会干扰查询"
+    },
+    {
+      "fingerprint": "3097363aefee357a",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "StarRocksKnowledge",
+      "text": "StarRocks 优化必须保持数据一致性"
+    },
+    {
+      "fingerprint": "58f82713524b9058",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "doc",
+      "anchor": "PulsarKnowledge",
+      "text": "// PulsarKnowledge 返回 Pulsar 领域知识（D07 §12）。"
+    },
+    {
+      "fingerprint": "c0466c97a98d350c",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "PulsarKnowledge",
+      "text": "PulsarKnowledge"
+    },
+    {
+      "fingerprint": "ea2e74942d92f967",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "PulsarKnowledge",
+      "text": "pulsar-bottleneck-broker-cpu"
+    },
+    {
+      "fingerprint": "cc2b4de0ffca07a1",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "PulsarKnowledge",
+      "text": "Pulsar Broker 单位消息 CPU 消耗高"
+    },
+    {
+      "fingerprint": "99b895e386e7e8ec",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "PulsarKnowledge",
+      "text": "pulsar-hypothesis-batching"
+    },
+    {
+      "fingerprint": "de561af891397088",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "PulsarKnowledge",
+      "text": "pulsar-constraint-delivery-semantics"
+    },
+    {
+      "fingerprint": "e8e79dae0fa7ba3a",
+      "path": "internal/knowledge/domain/domain.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "PulsarKnowledge",
+      "text": "Pulsar 优化不能破坏投递语义"
+    },
+    {
+      "fingerprint": "b158e0cceec7ae6f",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarRocksKnowledge",
+      "text": "TestStarRocksKnowledge"
+    },
+    {
+      "fingerprint": "5f9070016c9ba8e3",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarRocksKnowledge",
+      "text": "StarRocksKnowledge"
+    },
+    {
+      "fingerprint": "39c23b73546870a5",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestStarRocksKnowledge",
+      "text": "StarRocks 领域知识不应为空"
+    },
+    {
+      "fingerprint": "95e40e367b5defa6",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarKnowledge",
+      "text": "TestPulsarKnowledge"
+    },
+    {
+      "fingerprint": "efbcedfc26916130",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarKnowledge",
+      "text": "PulsarKnowledge"
+    },
+    {
+      "fingerprint": "0679156a3a675b90",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestPulsarKnowledge",
+      "text": "Pulsar 领域知识不应为空"
+    },
+    {
+      "fingerprint": "b6df02a32ef66847",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C1",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestLoadIntoStore",
+      "text": "PulsarKnowledge"
+    },
+    {
+      "fingerprint": "7d545d67435aa998",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestLoadIntoStore",
+      "text": "StarRocksKnowledge"
+    },
+    {
+      "fingerprint": "4c9dd5ade1f8b67e",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestLoadIntoStore",
+      "text": "按领域 olap 检索应返回 StarRocks 知识"
+    },
+    {
+      "fingerprint": "1c884b45758f2252",
+      "path": "internal/knowledge/domain/domain_test.go",
+      "class": "C2",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "TestLoadIntoStore",
+      "text": "按领域 message_queue 检索应返回 Pulsar 知识"
+    },
+    {
+      "fingerprint": "e0ce0a36f7d7dc79",
+      "path": "internal/model/program_registry.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "ProgramRegistry",
+      "text": "// AdapterID 是解析程序的适配器 ID（如 go-adapter / starrocks-adapter）。"
+    },
+    {
+      "fingerprint": "7e97df56dfef6aaf",
+      "path": "internal/model/program_registry.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "ProgramRegistry",
+      "text": "// DomainAdapter 是可选的领域适配器 ID（如 starrocks-adapter）。"
+    },
+    {
+      "fingerprint": "765df55b3d4b7cfc",
+      "path": "internal/optimizer/dependency_gate_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "import",
+      "text": "rsi-platform/internal/adapter/starrocks"
+    },
+    {
+      "fingerprint": "637b2d222da25d49",
+      "path": "internal/optimizer/dependency_gate_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestPartiallyUnprobedKeepsCandidateInFront",
+      "text": "// 场景：starrocks 声明了 fe+be 两条，但没配 STARROCKS_BE_HTTP（BE 未探测）。"
+    },
+    {
+      "fingerprint": "43ecb0640c38cf6c",
+      "path": "internal/optimizer/dependency_gate_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPartiallyUnprobedKeepsCandidateInFront",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "8ba383786148e82b",
+      "path": "internal/optimizer/dependency_gate_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestPartiallyUnprobedKeepsCandidateInFront",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "487626946c86d5e8",
+      "path": "internal/optimizer/dependency_gate_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestUnobservedKeepsFactsButDropsFromFront",
+      "text": "// 场景：starrocks 连 DSN 都没配 ⇒ Observed=false ⇒ UNOBSERVED。"
+    },
+    {
+      "fingerprint": "eee1919e7b5d7172",
+      "path": "internal/optimizer/dependency_gate_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestUnobservedKeepsFactsButDropsFromFront",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "dda6ac38f53cab2b",
+      "path": "internal/optimizer/dependency_gate_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDependencyGateNoticeCarriesSelfRescueInfo",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "243e559979e650c6",
+      "path": "internal/optimizer/dependency_gate_test.go",
+      "class": "C1",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDependencyGateNoticeCarriesSelfRescueInfo",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "dda6ac38f53cab2b",
+      "path": "internal/optimizer/dependency_gate_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestDependencyGateNoticeCarriesSelfRescueInfo",
+      "text": "STARROCKS_BE_HTTP"
+    },
+    {
+      "fingerprint": "134f071727c0f3eb",
+      "path": "internal/optimizer/domain_unknown_apply_skip_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "// # 为什么用替身而不是真的 StarRocks"
+    },
+    {
+      "fingerprint": "a5c8eee326ec4e1a",
+      "path": "internal/optimizer/domain_unknown_apply_skip_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "// 替身的 ApplyConfiguration 与 internal/adapter/starrocks/starrocks.go 的写失败路径"
+    },
+    {
+      "fingerprint": "87bf15f724c7508a",
+      "path": "internal/optimizer/domain_unknown_apply_skip_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "rejectingDomainAdapter",
+      "text": "// 上限拒绝过大的值 —— 这正是真实 StarRocks BE 的行为：/varz 不告诉你边界，"
+    },
+    {
+      "fingerprint": "58380be8825ccf18",
+      "path": "internal/optimizer/domain_unknown_apply_skip_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "ApplyConfiguration",
+      "text": "// ★ 与 starrocks.go 的 BE 写失败同形：目标回了响应并拒绝。"
+    },
+    {
+      "fingerprint": "d1eebb59a34a2466",
+      "path": "internal/optimizer/domain_unknown_test.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "// StarRocks / Pulsar 这类「配置中心式」目标，参数只有 key→当前值，**没有边界**："
+    },
+    {
+      "fingerprint": "947949add2921d8a",
+      "path": "internal/optimizer/domain_unknown_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "// StarRocks / Pulsar 这类「配置中心式」目标，参数只有 key→当前值，**没有边界**："
+    },
+    {
+      "fingerprint": "fc735ebc553e41ef",
+      "path": "internal/optimizer/domain_unknown_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "after",
+      "anchor": "import",
+      "text": "// 结果：StarRocks 一次 grid 搜索会把**发现到的全部数值参数（FE ~500 + BE ~700）"
+    },
+    {
+      "fingerprint": "9e65b520735b29cc",
+      "path": "internal/optimizer/domain_unknown_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestEngineRunFailsBeforeBaselineWhenNoDomainKnown",
+      "text": "// 基线是一次完整压测（StarRocks 上是真的打流量）。注定失败的路径先把基线跑完，"
+    },
+    {
+      "fingerprint": "e6d8ce3a54693e7e",
+      "path": "internal/optimizer/engine.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "Run",
+      "text": "// ★ N45-d §1.3：适配器在**成功**路径上报的告警（今天唯一来源：StarRocks FE 的"
+    },
+    {
+      "fingerprint": "610a5c8e47f0fa8c",
+      "path": "internal/optimizer/param_injection_wiring_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "warningAdapter",
+      "text": "// warningAdapter 是「apply 成功但带告警」的适配器替身（StarRocks FE 静态参数的形态）。"
+    },
+    {
+      "fingerprint": "90bc19e1f8d77eb2",
+      "path": "internal/optimizer/space.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "Parameter",
+      "text": "//\t配置中心式的目标（StarRocks FE/BE、Pulsar）：只给出「参数名 → 当前值」，"
+    },
+    {
+      "fingerprint": "174ad240ba33aebf",
+      "path": "internal/optimizer/space.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "Parameter",
+      "text": "//\t配置中心式的目标（StarRocks FE/BE、Pulsar）：只给出「参数名 → 当前值」，"
+    },
+    {
+      "fingerprint": "d57d8889d816ccb5",
+      "path": "internal/optimizer/space.go",
+      "class": "C3",
+      "token": "pulsar",
+      "anchor_kind": "inside",
+      "anchor": "Parameter",
+      "text": "//\t  BE 的 /varz 只有 key=value，Pulsar 的 /configuration/values 只有 key→value）"
+    },
+    {
+      "fingerprint": "86b3454677e8b2f5",
+      "path": "internal/worker/adapter_identity_test.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "TestCapabilitiesFromRegistrySkipsNonLanguageAdapters",
+      "text": "// 否则「这台 worker 支持 StarRocks 的领域能力」会被误当成「支持某种语言」。"
+    },
+    {
+      "fingerprint": "71197d0aa112c7a5",
+      "path": "internal/worker/adapter_identity_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestCapabilitiesFromRegistrySkipsNonLanguageAdapters",
+      "text": "starrocks-adapter"
+    },
+    {
+      "fingerprint": "52cde3e65cedc874",
+      "path": "internal/worker/adapter_identity_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestCapabilitiesFromRegistrySkipsNonLanguageAdapters",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "52cde3e65cedc874",
+      "path": "internal/worker/adapter_identity_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestCapabilitiesFromRegistrySkipsNonLanguageAdapters",
+      "text": "starrocks"
+    },
+    {
+      "fingerprint": "34c2d0176ce7a0fb",
+      "path": "internal/worker/adapter_identity_test.go",
+      "class": "C2",
+      "token": "starrocks",
+      "anchor_kind": "inside",
+      "anchor": "TestCapabilitiesFromRegistrySkipsNonLanguageAdapters",
+      "text": "把它算进去会让「支持 StarRocks 领域能力」被误当成「支持 starrocks 语言」"
+    },
+    {
+      "fingerprint": "d43c46b0a6853246",
+      "path": "internal/worker/executor.go",
+      "class": "C3",
+      "token": "starrocks",
+      "anchor_kind": "doc",
+      "anchor": "factsFromApplyFailure",
+      "text": "// 刻意**不搬** `applied.Warnings`：告警只挂在**成功**结果上（StarRocks FE 的静态参数），"
+    }
+  ],
+  "dependency_edges": [
+    {
+      "fingerprint": "7d3a04fff54b65ea",
+      "from": "internal/adapter",
+      "to": "internal/adapter/goadapter",
+      "kind": "test",
+      "chain": [
+        "internal/adapter",
+        "internal/adapter/goadapter"
+      ]
+    },
+    {
+      "fingerprint": "14936e54148227f0",
+      "from": "internal/adapter",
+      "to": "internal/adapter/jsadapter",
+      "kind": "test",
+      "chain": [
+        "internal/adapter",
+        "internal/adapter/jsadapter"
+      ]
+    },
+    {
+      "fingerprint": "569272c45cc67276",
+      "from": "internal/adapter",
+      "to": "internal/adapter/pulsar",
+      "kind": "test",
+      "chain": [
+        "internal/adapter",
+        "internal/adapter/pulsar"
+      ]
+    },
+    {
+      "fingerprint": "4b0a447482e79449",
+      "from": "internal/adapter",
+      "to": "internal/adapter/starrocks",
+      "kind": "test",
+      "chain": [
+        "internal/adapter",
+        "internal/adapter/starrocks"
+      ]
+    },
+    {
+      "fingerprint": "13ac9464e19ec14f",
+      "from": "internal/agent",
+      "to": "internal/adapter/jsadapter",
+      "kind": "test",
+      "chain": [
+        "internal/agent",
+        "internal/adapter/jsadapter"
+      ]
+    },
+    {
+      "fingerprint": "79ee6abb224f1ee1",
+      "from": "internal/agent",
+      "to": "internal/adapter/rustadapter",
+      "kind": "test",
+      "chain": [
+        "internal/agent",
+        "internal/adapter/rustadapter"
+      ]
+    },
+    {
+      "fingerprint": "ecbfe1f08598ef81",
+      "from": "internal/benchmark",
+      "to": "internal/adapter/jsadapter",
+      "kind": "test",
+      "chain": [
+        "internal/benchmark",
+        "internal/adapter/jsadapter"
+      ]
+    },
+    {
+      "fingerprint": "2821a9f31ec7cb64",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/bootstrap",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/bootstrap"
+      ]
+    },
+    {
+      "fingerprint": "7494c7c945fd8db3",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/cppadapter",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/cppadapter"
+      ]
+    },
+    {
+      "fingerprint": "4ab896be6db56354",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/csharpadapter",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/csharpadapter"
+      ]
+    },
+    {
+      "fingerprint": "bbe38eaeaa8f8dbe",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/goadapter",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/goadapter"
+      ]
+    },
+    {
+      "fingerprint": "ee2e927a02748353",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/javaadapter",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/javaadapter"
+      ]
+    },
+    {
+      "fingerprint": "2a50dc4600f55f03",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/jsadapter",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/jsadapter"
+      ]
+    },
+    {
+      "fingerprint": "24c03388ba35f860",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/phpadapter",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/phpadapter"
+      ]
+    },
+    {
+      "fingerprint": "362e119f8312d682",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/pulsar",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/pulsar"
+      ]
+    },
+    {
+      "fingerprint": "d5a8af3de76ebfc8",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/pyadapter",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/pyadapter"
+      ]
+    },
+    {
+      "fingerprint": "f295208dac265333",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/rustadapter",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/rustadapter"
+      ]
+    },
+    {
+      "fingerprint": "02df0f09f0a88c76",
+      "from": "internal/controlplane",
+      "to": "internal/adapter/starrocks",
+      "kind": "test",
+      "chain": [
+        "internal/controlplane",
+        "internal/adapter/starrocks"
+      ]
+    },
+    {
+      "fingerprint": "f9dcb9b70acdd1ae",
+      "from": "internal/optimizer",
+      "to": "internal/adapter/goadapter",
+      "kind": "test",
+      "chain": [
+        "internal/optimizer",
+        "internal/adapter/goadapter"
+      ]
+    },
+    {
+      "fingerprint": "701312785f1b9291",
+      "from": "internal/optimizer",
+      "to": "internal/adapter/jsadapter",
+      "kind": "test",
+      "chain": [
+        "internal/optimizer",
+        "internal/adapter/jsadapter"
+      ]
+    },
+    {
+      "fingerprint": "511a84d714004191",
+      "from": "internal/optimizer",
+      "to": "internal/adapter/rustadapter",
+      "kind": "test",
+      "chain": [
+        "internal/optimizer",
+        "internal/adapter/rustadapter"
+      ]
+    },
+    {
+      "fingerprint": "fc608e18e2a57f06",
+      "from": "internal/optimizer",
+      "to": "internal/adapter/starrocks",
+      "kind": "test",
+      "chain": [
+        "internal/optimizer",
+        "internal/adapter/starrocks"
+      ]
+    },
+    {
+      "fingerprint": "636bf78487b7c709",
+      "from": "internal/worker",
+      "to": "internal/adapter/bootstrap",
+      "kind": "test",
+      "chain": [
+        "internal/worker",
+        "internal/adapter/bootstrap"
+      ]
+    },
+    {
+      "fingerprint": "ff3b346d1923cae3",
+      "from": "internal/worker",
+      "to": "internal/adapter/goadapter",
+      "kind": "test",
+      "chain": [
+        "internal/worker",
+        "internal/adapter/goadapter"
+      ]
+    }
+  ]
+}
