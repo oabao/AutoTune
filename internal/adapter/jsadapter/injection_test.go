@@ -181,15 +181,19 @@ func TestProbeTableCoversEverySchemaKey(t *testing.T) {
 		t.Fatalf("声明的可调参数 %q 既不在探测表、也不在例外清单里（探测永远看不到它 ⇒ 少报）", schema.Name)
 	}
 	// 反向：探测表里不该有连读取都没发生的键（多报的另一种形态）。
-	// 用源码扫描兜底：每个探测键都应在 run.go / project.go 里被 config* 读取。
-	reads := configReadIdents(t, "run.go", "project.go")
+	// 用源码扫描兜底：每个探测键都应在生产源码里被 config* 读取。
+	//
+	// ★ N45-k 起分两组扫描：注入内容类键在 run.go / project.go 被读取，
+	// 需要工程上下文类键在 build.go / source.go 被读取。**两组都必须扫**，
+	// 只扫一组会让另一组的新探测键完全失去反向断言（守卫形同虚设）。
+	readsRuntime := configReadIdents(t, "run.go", "project.go", "build.go", "source.go")
 	for key := range probeValues {
 		ident := identOfKey(key)
 		if ident == "" {
 			t.Fatalf("探测键 %q 找不到对应常量标识符（配置常量改名了？）", key)
 		}
-		if !reads[ident] {
-			t.Fatalf("探测键 %q（%s）在运行路径里没有被读取过 —— 它不该在探测表里", key, ident)
+		if !readsRuntime[ident] {
+			t.Fatalf("探测键 %q（%s）在生产源码里没有被读取过 —— 它不该在探测表里", key, ident)
 		}
 	}
 }
@@ -262,6 +266,16 @@ func identOfKey(key string) string {
 		return "paramRunArgs"
 	case paramBenchArgs:
 		return "paramBenchArgs"
+	case paramEntry:
+		return "paramEntry"
+	case paramSource:
+		return "paramSource"
+	case paramTSTarget:
+		return "paramTSTarget"
+	case paramBundle:
+		return "paramBundle"
+	case paramMinify:
+		return "paramMinify"
 	default:
 		return ""
 	}

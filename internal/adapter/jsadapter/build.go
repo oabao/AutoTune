@@ -176,43 +176,114 @@ func buildCommand(ctx *adapter.Context, proj *project) (string, string) {
 		if strings.TrimSpace(proj.Scripts["build"]) != "" {
 			return pm + " run build", "package.json scripts.build"
 		}
-		cmd := "npx --no-install tsc -p tsconfig.json"
-		if target := configString(ctx, paramTSTarget); target != "" {
-			cmd += " --target " + target
-		}
-		return cmd, "tsc 编译"
+		return tscCommand(configString(ctx, paramTSTarget)), "tsc 编译"
 	}
 	if bundle, ok := configBool(ctx, paramBundle); ok && bundle {
-		if cmd, ok := bundleCommand(ctx, proj); ok {
+		if cmd, ok := bundleCommandForProbe(ctx, proj); ok {
 			return cmd, "esbuild 打包"
 		}
 	}
 	return "", ""
 }
 
-// bundleCommand 用工程内本地 esbuild 打包含入口文件（不联网，缺 esbuild 时返回 false）。
-func bundleCommand(ctx *adapter.Context, proj *project) (string, bool) {
-	esbuild := filepath.Join(proj.Root, "node_modules", ".bin", "esbuild")
-	if !fileExists(esbuild) || proj.Entry == "" {
+// esbuildExists 是 `buildCommand` 判断「本地 esbuild 在不在」的唯一入口。
+//
+// ★ 抽成变量（而不是内联 `fileExists`）是为了让注入探测能**替换文件系统事实**：
+// 探测现场没有 node_modules，若直接 fileExists 则 bundle/minify/ts_target 恒不可观测
+// ⇒ 只能靠人写例外清单（N45-j 的 65% 覆盖率就是这么来的）。
+// 生产路径上它恒为 `fileExists`，行为与抽之前完全一致。
+var esbuildExists = fileExists
+
+// bundleCommandForProbe 是 `buildCommand` 调用打包的那一步：
+// 取值（ctx）→ 前置条件（esbuild 存在）→ 拼装（纯函数）。
+func bundleCommandForProbe(ctx *adapter.Context, proj *project) (string, bool) {
+	if !bundleUsable(proj, esbuildExists) {
+		return "", false
+	}
+	return bundleCommandFor(esbuildPathOf(proj), proj.Entry, configString(ctx, paramTSTarget),
+		minifyEnabled(ctx))
+}
+
+// minifyEnabled 读取 minify 的生效值（未设置/非法 ⇒ false）。
+//
+// ★ 为什么不直接在调用点写 `configBoolOr`：源码扫描守卫（N45-j 的反向断言）
+// 认的是 `configBool(ctx, <ident>)` 这一种写法，用别名会让 minify 变成
+// 「探测表里有、但扫描判定它没被读取」——同一语义两种写法是自己制造的不一致。
+func minifyEnabled(ctx *adapter.Context) bool {
+	v, _ := configBool(ctx, paramMinify)
+	return v
+}
+
+// tscCommand 返回 TypeScript 编译命令。
+//
+// target 为空 ⇒ 只用 tsconfig.json（用户没指定时不强加 --target，避免与工程配置打架）。
+//
+// ★ 拆成纯函数的理由（N45-k）：`ts_target` 原先隐在 `buildCommand` 内部，
+// 而 `buildCommand` 需要 `*project`（真实工程目录）才能调用 ⇒ 注入自报只能靠
+// 人手写例外清单。抽出来后 `ts_target` 由机器验证（见 `injection_ctx.go`）。
+func tscCommand(target string) string {
+	cmd := "npx --no-install tsc -p tsconfig.json"
+	if target != "" {
+		cmd += " --target " + target
+	}
+	return cmd
+}
+
+// esbuildPathOf 返回工程内本地 esbuild 的路径。
+//
+// ★ 单独抽出的理由（N45-k）：`bundleCommand` 原先自己拼这个路径，于是
+// 「esbuild 在不在」与「bundle/minify/ts_target 怎么写进命令」耦合在一起，
+// 探测没法只替换前者。拆开后探测可以给一个虚构路径、保留后者，从而
+// 观测到这三个键的真实影响。
+//
+// 返回空串表示没有可用的本地 esbuild（`bundleCommandFor` 会判 false）。
+func esbuildPathOf(proj *project) string {
+	if proj == nil || proj.Root == "" {
+		return ""
+	}
+	return filepath.Join(proj.Root, "node_modules", ".bin", "esbuild")
+}
+
+// bundleCommandFor 是 `bundleCommand` 的**纯参数**形态：只依赖（esbuild 路径, 入口, 配置值）。
+//
+// 为什么保留 `bundleCommand` 而不直接改签名：`bundleCommand` 是「从 ctx+proj 取值」
+// 的那一层，取值语义（configString/configBool 的归一化）变了要能被既有用例抓到；
+// 而这里只负责「值 → 命令串」，是探测真正要比较的那一段。
+func bundleCommandFor(esbuild, entry, target string, minify bool) (string, bool) {
+	if esbuild == "" || entry == "" {
 		return "", false
 	}
 	outFile := filepath.Join("dist", "bundle.js")
 	parts := []string{
 		shellQuote(esbuild),
-		shellQuote(proj.Entry),
+		shellQuote(entry),
 		"--bundle",
 		"--platform=node",
 		"--outfile=" + shellQuote(outFile),
 		"--log-level=warning",
 	}
-	if target := configString(ctx, paramTSTarget); target != "" {
+	if target != "" {
 		parts = append(parts, "--target="+shellQuote(strings.ToLower(target)))
 	}
-	if minify, ok := configBool(ctx, paramMinify); ok && minify {
+	if minify {
 		parts = append(parts, "--minify")
 	}
 	return strings.Join(parts, " "), true
 }
+
+// bundleUsable 判断工程里是否真的能打包（本地 esbuild 存在且入口已探测到）。
+//
+// 这是 `bundleCommandFor` 的**前置条件**，单独成函数是为了让注入探测可以
+// 「假定前置条件成立、只比较命令串」——否则探测在没有 node_modules 的空白现场
+// 永远拿不到输出，于是 bundle/minify/ts_target 看起来「不被消费」（少报）。
+func bundleUsable(proj *project, exists func(string) bool) bool {
+	if proj == nil || proj.Entry == "" {
+		return false
+	}
+	p := esbuildPathOf(proj)
+	return p != "" && exists(p)
+}
+
 
 // staticCheckCommand 返回静态检查命令（用户契约优先；TS 默认 tsc --noEmit）。
 func staticCheckCommand(ctx *adapter.Context, proj *project) string {
