@@ -7,7 +7,7 @@ import (
 
 // 本文件实现 ④ → ③ 的状态投影（backlog F9）。
 //
-// 依据 docs/design/phase-4-consensus.md §2.2：
+// 依据 docs/archive/superseded/phase-4-consensus.md §2.2：
 //
 //	④ ExperimentStatus（18 态，执行事实）
 //	        ↓ ProjectExperimentStatus()

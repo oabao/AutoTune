@@ -1,6 +1,6 @@
 # N36 决策：跨进程结构化事实的传递（Worker → 控制面）
 
-> 决议项：N36（`docs/acceptance/phase-4-backlog.md:170`）——「Worker 分布式路径把结构化错误拍平成字符串」。
+> 决议项：N36（`docs/development/phase-4-backlog.md:170`）——「Worker 分布式路径把结构化错误拍平成字符串」。
 >
 > 本文只回答一件事：**「这个候选为什么没测成」这件事，在跨进程这一跳上能不能活着过去。**
 > 判据、分类、放行语义本文件一律**不改**，只补一条传输通道。
@@ -526,8 +526,8 @@ MN11 给它塞 `Stage=apply` ⇒ 红）、`TestRemoteFailureDoesNotShadowWarmupK
 | N36-b（登记） | agent 跳过 vs engine 回退进程内的既存分歧（§7-5） |
 
 配套图：
-- 类图 `docs/design/n36-cross-process-facts-class.mermaid`
-- 时序图 `docs/design/n36-cross-process-facts-sequence.mermaid`
+- 类图 `docs/decisions/n36-cross-process-facts-class.mermaid`
+- 时序图 `docs/decisions/n36-cross-process-facts-sequence.mermaid`
 
 ---
 

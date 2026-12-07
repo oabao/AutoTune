@@ -10,7 +10,7 @@ import (
 
 // 本文件证明 P0-1 的**端到端映射**：
 // internal/benchmark 预热阻断时返回的 *warmup.BlockedError，
-// 经 ClassifyFailure 判为 INFRASTRUCTURE_INVALID（docs/design/phase-4-consensus.md §1.2）。
+// 经 ClassifyFailure 判为 INFRASTRUCTURE_INVALID（docs/archive/superseded/phase-4-consensus.md §1.2）。
 //
 // 为什么这条映射必须单独有测试：
 //

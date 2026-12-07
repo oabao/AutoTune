@@ -13,7 +13,7 @@ import (
 
 // 本文件测试 ④-4d：部署、启动、readiness 与清理。
 //
-// 依据：docs/design/phase-4-consensus.md §6.1（④-4d）、设计文档 §6 节点 8/9/20
+// 依据：docs/archive/superseded/phase-4-consensus.md §6.1（④-4d）、设计文档 §6 节点 8/9/20
 //
 // 这一层的核心矛盾：
 //

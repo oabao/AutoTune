@@ -9,7 +9,7 @@ import (
 
 // 本文件是 P0-1「预热失败分流」在**实际执行路径**上的落地。
 //
-// 依据：docs/design/phase-4-consensus.md §1.2
+// 依据：docs/archive/superseded/phase-4-consensus.md §1.2
 //
 // 改造前（benchmark.go 的预热调用）：
 //

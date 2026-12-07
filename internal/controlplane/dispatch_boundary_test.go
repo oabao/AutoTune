@@ -17,7 +17,7 @@ import (
 
 // 本文件测试 ④-3：Worker/Sandbox 执行边界。
 //
-// 依据：docs/design/phase-4-consensus.md §6.1（④-3）
+// 依据：docs/archive/superseded/phase-4-consensus.md §6.1（④-3）
 //
 // 这一层的职责不是「再实现一遍队列」，而是把底层执行面的**三种失败**
 // 翻译成 ④ 的语义：

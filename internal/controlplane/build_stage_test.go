@@ -15,7 +15,7 @@ import (
 
 // 本文件测试 ④-4b：构建与产物登记。
 //
-// 依据：docs/design/phase-4-consensus.md §6.1（④-4b）、§7（失败映射）
+// 依据：docs/archive/superseded/phase-4-consensus.md §6.1（④-4b）、§7（失败映射）
 //
 // 职责边界很窄：**调一次构建，把产物与证据登记下来**。
 //

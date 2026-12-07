@@ -623,7 +623,7 @@ docs/生产部署与闭环优化详细设计.md:351:- Environment Fingerprint。
 docs/ExperimentPlane与分布式实验执行平台详细设计.md:135:│   ├── Environment Fingerprint
 docs/ExperimentPlane与分布式实验执行平台详细设计.md:796:## 8.2 Environment Fingerprint
 docs/ExperimentPlane与分布式实验执行平台详细设计.md:864:- Hardware Fingerprint。
-docs/acceptance/phase-P3-acceptance-report.md:104:- 补充（QA 复审建议）：环境指纹接入 BenchmarkResult 属 D04 §8 跨阶段可比性概念，归 P4 Evaluation 职责（P1 已预留 `Experiment.EnvironmentFingerprint` 字段），补入后续收尾清单。
+docs/archive/acceptance/phase-P3-acceptance-report.md:104:- 补充（QA 复审建议）：环境指纹接入 BenchmarkResult 属 D04 §8 跨阶段可比性概念，归 P4 Evaluation 职责（P1 已预留 `Experiment.EnvironmentFingerprint` 字段），补入后续收尾清单。
 internal/controlplane/evolution_run.go:345:		EnvironmentHash:    ctx.ContractHashes.EnvFingerprint,
 internal/controlplane/dto.go:114:type Candidate struct {
 internal/controlplane/hypothesis_group_test.go:332:// TestCandidateRoundResult_Categories 验证候选轮结果分类完整。
@@ -835,7 +835,7 @@ docs/handoff/codex-答复-节点21-24.md:6269:EnvFingerprint
 docs/handoff/codex-答复-节点21-24.md:6307:    if actual.EnvFingerprint != ctx.Environment.Fingerprint {
 docs/handoff/codex-答复-节点21-24.md:6581:    EnvFingerprint     string                 `json:"env_fingerprint"`
 docs/handoff/codex-答复-节点21-24.md:6614:type EvolutionEntry struct {
-docs/development/phase-P4/implementation-plan.md:37:type Candidate struct { ID string; Config map[string]any; ParentID string }
+docs/archive/development/phase-P4/implementation-plan.md:37:type Candidate struct { ID string; Config map[string]any; ParentID string }
 docs/handoff/codex-答复-②策略假设层.md:655:internal/controlplane/baseline_entry.go:287:type EvolutionEntry struct {
 docs/handoff/codex-答复-②策略假设层.md:774:internal/controlplane/evolution_budget.go:93:type BudgetPool struct {
 docs/handoff/codex-答复-②策略假设层.md:877:/bin/zsh -lc "sed -n '1,240p' internal/controlplane/group_decision.go; sed -n '230,380p' internal/controlplane/evolution_run.go; sed -n '1,180p' internal/model/evolution_group_application.go; rg -n \"type EvolutionEntry|ValidatedParameter|Baseline|WorkPoint|BudgetPolicy\" internal/controlplane internal/model | head -100; sed -n '260,430p' docs/design/evolution-core-flow-design.md" in /Users/zmb/study/RSIPlateform

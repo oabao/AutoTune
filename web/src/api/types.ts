@@ -622,3 +622,76 @@ export interface LoginResponse {
   expires_at: string;
   user: AuthUser;
 }
+
+// ---- 四阶段进度（只读计划接口：无需认证，见 cmd/rsi-web/main.go 的 public 路由组）----
+
+/**
+ * ① 接入阶段的单个节点（GET /api/v1/access/plan）。
+ *
+ * `implemented` 只回答「这个节点有没有执行器」，与流程级的 `wired` 是两个独立维度，
+ * 不可互相推导 —— 详见 {@link AccessPlanResponse.wired}。
+ */
+export interface AccessPlanNode {
+  order: number;
+  id: string;
+  name: string;
+  group: string;
+  optional: boolean;
+  /** 该节点是否已有真实执行器。 */
+  implemented: boolean;
+}
+
+/** ① 接入阶段的分组汇总。 */
+export interface AccessPlanGroup {
+  name: string;
+  count: number;
+}
+
+/** GET /api/v1/access/plan 的返回体。 */
+export interface AccessPlanResponse {
+  total: number;
+  groups: AccessPlanGroup[];
+  nodes: AccessPlanNode[];
+  /**
+   * 整条 ①-A 流程是否被生产路径驱动。
+   *
+   * `false` 表示「24 个节点执行器全部实现，但没有任何生产代码驱动这条流程」——
+   * 能力齐全但流程本身没跑。UI 必须把它显示出来，否则满绿节点会形成
+   * 「流程可用」的假象。
+   */
+  wired: boolean;
+  /** `wired` 为什么是这个值（给人看的一句话，可能缺省）。 */
+  wired_reason?: string;
+}
+
+/** ①-B 单个控制节点（GET /api/v1/evolution/plan）。 */
+export interface EvolutionPlanNode {
+  order: number;
+  id: string;
+  purpose: string;
+}
+
+/**
+ * GET /api/v1/evolution/plan 的返回体。
+ *
+ * 注意：这个接口**只有节点定义**，不透出 implemented / wired，
+ * 因此前端无法据此计算「进化阶段完成度」—— 只能报告「已定义 N 个控制节点」。
+ * 任何把 total 当成完成度的展示都是伪造的。
+ */
+export interface EvolutionPlanResponse {
+  total: number;
+  nodes: EvolutionPlanNode[];
+}
+
+/** 单级预算层级（GET /api/v1/evolution/budget-plan）。 */
+export interface EvolutionBudgetLevel {
+  level: number;
+  owner: string;
+  scope: string;
+}
+
+/** GET /api/v1/evolution/budget-plan 的返回体（五级预算层级，静态定义）。 */
+export interface EvolutionBudgetPlan {
+  depth: number;
+  levels: EvolutionBudgetLevel[];
+}

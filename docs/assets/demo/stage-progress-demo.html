@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RSI 平台 · 四阶段进度总览</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#0b1020;color:#e6edf7;font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;padding:32px 24px 60px}
+  h1{font-size:20px;font-weight:600;margin-bottom:6px}
+  .sub{color:#8b9bb4;font-size:13px;margin-bottom:28px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px;max-width:1400px}
+  .card{background:#131a2e;border:1px solid #1f2a44;border-radius:14px;padding:20px 18px;display:flex;flex-direction:column;align-items:center;position:relative;transition:.2s}
+  .card:hover{border-color:#2d3d63;transform:translateY(-2px)}
+  .ring-wrap{position:relative;width:150px;height:150px;margin-bottom:12px}
+  svg{transform:rotate(-90deg)}
+  .ring-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .pct{font-size:26px;font-weight:700;letter-spacing:-.5px}
+  .pct-sub{font-size:11px;color:#7c8aa3;margin-top:2px}
+  .name{font-size:15px;font-weight:600;margin-bottom:4px}
+  .tag{font-size:11px;padding:2px 9px;border-radius:20px;font-weight:500}
+  .t-unwired{background:rgba(245,158,11,.15);color:#f59e0b;border:1px solid rgba(245,158,11,.3)}
+  .t-declared{background:rgba(99,132,180,.15);color:#7d9bc4;border:1px solid rgba(99,132,180,.3)}
+  .t-unsupported{background:rgba(120,130,150,.12);color:#8892a6;border:1px solid rgba(120,130,150,.25)}
+  .desc{font-size:12px;color:#8b9bb4;text-align:center;margin-top:8px;line-height:1.55}
+  .facts{font-size:11.5px;color:#6b7a93;margin-top:8px;text-align:center}
+  .note{font-size:11px;color:#5d6a80;margin-top:10px;text-align:center;font-style:italic;line-height:1.5;max-width:230px}
+  .foot{max-width:1400px;margin-top:32px;padding:16px 18px;background:#101728;border:1px solid #1c2740;border-radius:10px;font-size:12.5px;color:#8b9bb4;line-height:1.7}
+  .foot b{color:#c9d5e8}
+  .legend{max-width:1400px;margin-top:14px;display:flex;gap:22px;flex-wrap:wrap;font-size:12px;color:#7c8aa3}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
+  details{margin-top:10px;font-size:11.5px;color:#7c8aa3;width:100%}
+  summary{cursor:pointer;color:#6b7a93;list-style:none;text-align:center}
+  summary::-webkit-details-marker{display:none}
+  summary:before{content:"▸ ";font-size:10px}
+  details[open] summary:before{content:"▾ "}
+  .list{margin-top:8px;max-height:180px;overflow:auto;text-align:left;border-top:1px solid #1c2740;padding-top:8px}
+  .li{display:flex;gap:8px;padding:3px 0;border-bottom:1px solid #161f33;font-size:11px}
+  .li:last-child{border:0}
+  .li .o{color:#4a5a75;min-width:16px;text-align:right}
+  .warn{max-width:1400px;margin-bottom:20px;padding:12px 16px;background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.25);border-radius:10px;font-size:13px;color:#e0a94a;line-height:1.65}
+</style>
+</head>
+<body>
+<h1>RSI 平台 · 四阶段进度总览</h1>
+<div class="sub">数据抓取时间 2026-12-07 16:09 · 来源 /api/v1/access/plan、/evolution/plan、/evolution/budget-plan</div>
+
+<div class="warn">
+  <b>四个环里只有一个能算出完成比。</b>这不是展示打了折扣，是后端目前只对 ① 暴露了「实现/接线」状态。
+  ② 的接口只给节点定义、不给实现状态；③④ 没有阶段进度接口。拿 <code>total</code> 当完成度画满环，就是造假。
+</div>
+
+<div class="grid" id="grid"></div>
+
+<div class="legend">
+  <span><i class="dot" style="background:#f59e0b"></i>未接线：执行器齐全，无生产代码驱动</span>
+  <span><i class="dot" style="background:#7d9bc4"></i>仅定义：有节点清单，无实现状态</span>
+  <span><i class="dot" style="background:#566175"></i>未提供：无阶段进度接口</span>
+</div>
+
+<div class="foot">
+  <b>口径说明</b><br>
+  · 完成比 = 已实现节点数 / 计划节点数<br>
+  · 「未接线」独立于完成比：①-A 的 24 个节点执行器全部实现，但 <code>accessRun.Step</code> 在生产路径上无调用方（<code>wired=false</code>）。
+    因此整圈用橙色而非绿色——满绿会造成「流程可用」的假象。<br>
+  · ④ 不写作「待实现」：N32 决策原文是「立即更正把它标为<b>已实现/待办</b>的状态记录」，
+    即「待办」正是被纠正掉的旧状态。
+</div>
+
+<script>
+const ACCESS = {"total": 24, "groups": [{"name": "接入", "count": 5}, {"name": "发现", "count": 6}, {"name": "验证", "count": 9}, {"name": "冻结", "count": 3}, {"name": "出口", "count": 1}], "nodes": [{"order": 1, "id": "register_program", "name": "登记程序或运行制品", "group": "接入", "optional": false, "implemented": true}, {"order": 2, "id": "register_environment", "name": "登记环境与资源策略", "group": "接入", "optional": false, "implemented": true}, {"order": 3, "id": "bind_agent", "name": "绑定 Agent/Worker/Sandbox", "group": "接入", "optional": false, "implemented": true}, {"order": 4, "id": "fill_dependency", "name": "填写并校验外部依赖信息", "group": "接入", "optional": false, "implemented": true}, {"order": 5, "id": "create_workspace", "name": "建立隔离工作区和任务上下文", "group": "接入", "optional": false, "implemented": true}, {"order": 6, "id": "discover_program", "name": "发现构建或制品获取能力", "group": "发现", "optional": false, "implemented": true}, {"order": 7, "id": "discover_lifecycle", "name": "发现生命周期或执行入口", "group": "发现", "optional": false, "implemented": true}, {"order": 8, "id": "discover_parameters", "name": "发现参数/配置/变更能力", "group": "发现", "optional": false, "implemented": true}, {"order": 9, "id": "discover_dependency", "name": "发现外部依赖、拓扑和数据流", "group": "发现", "optional": true, "implemented": true}, {"order": 10, "id": "discover_tests", "name": "发现测试、Benchmark 和正确性能力", "group": "发现", "optional": false, "implemented": true}, {"order": 11, "id": "discover_rollback", "name": "发现回滚、恢复和清理能力", "group": "发现", "optional": false, "implemented": true}, {"order": 12, "id": "verify_build", "name": "验证构建或制品可用性", "group": "验证", "optional": false, "implemented": true}, {"order": 13, "id": "verify_activate", "name": "验证部署或激活能力", "group": "验证", "optional": false, "implemented": true}, {"order": 14, "id": "verify_start", "name": "验证启动或执行入口", "group": "验证", "optional": false, "implemented": true}, {"order": 15, "id": "verify_ready", "name": "验证就绪或可执行性", "group": "验证", "optional": false, "implemented": true}, {"order": 16, "id": "verify_params", "name": "验证参数或配置实际生效", "group": "验证", "optional": false, "implemented": true}, {"order": 17, "id": "verify_tests", "name": "验证测试能力", "group": "验证", "optional": false, "implemented": true}, {"order": 18, "id": "verify_correctness", "name": "验证正确性契约", "group": "验证", "optional": false, "implemented": true}, {"order": 19, "id": "check_dep_capacity", "name": "依赖能力摸底和稳定工作点确认", "group": "验证", "optional": true, "implemented": true}, {"order": 20, "id": "verify_rollback", "name": "验证回滚、恢复和清理", "group": "验证", "optional": false, "implemented": true}, {"order": 21, "id": "verify_hash", "name": "校验契约/环境/依赖/数据版本 Hash", "group": "冻结", "optional": false, "implemented": true}, {"order": 22, "id": "freeze_contract", "name": "人工确认并冻结契约", "group": "冻结", "optional": false, "implemented": true}, {"order": 23, "id": "collect_baseline", "name": "采集并确认基线", "group": "冻结", "optional": false, "implemented": true}, {"order": 24, "id": "enter_evolution", "name": "进入程序进化控制入口", "group": "出口", "optional": false, "implemented": true}], "wired": false, "wired_reason": "①-A 的 24 节点编排（accessRun.Step）在生产路径上无调用方：节点执行器已全部实现，但没有任何生产代码驱动这条流程；当前接入行为由 controlplane 的既有服务路径决定"};
+const EVO = {"total": 6, "nodes": [{"order": 1, "id": "INIT_OR_RESUME", "purpose": "初始化或从检查点恢复（校验契约/环境/数据三方 hash）"}, {"order": 2, "id": "PREFLIGHT", "purpose": "最终校验：契约仍冻结、能力齐备、预算未耗尽"}, {"order": 3, "id": "ALLOCATE_BUDGET", "purpose": "为本组分配预算（从任务级总账本切子池）"}, {"order": 4, "id": "DISPATCH_HYPOTHESIS_GROUP", "purpose": "调用策略层创建一组假设（不传可变中间状态）"}, {"order": 5, "id": "CONSUME_GROUP_DECISION", "purpose": "接收组级决策，判定整个任务是继续还是终止"}, {"order": 6, "id": "FINALIZE", "purpose": "释放未用预算、写终态"}]};
+const BUDGET = {"depth": 5, "levels": [{"level": 1, "owner": "①-B", "scope": "任务级总账本：进化的全部预算来源"}, {"level": 2, "owner": "②", "scope": "假设组预算池：一组假设能花多少"}, {"level": 3, "owner": "③", "scope": "候选逻辑预算池：一轮候选能花多少"}, {"level": 4, "owner": "④", "scope": "实验尝试预算池：单次实验能花多少"}, {"level": 5, "owner": "④-retry", "scope": "重试预算池：与实验额度分离，防一个卡住的候选拖死其他候选"}]};
+
+const implCount = ACCESS.nodes.filter(n => n.implemented).length;
+const total = ACCESS.total;
+
+const STAGES = [
+  {
+    name: '① 接入', key: 'access',
+    status: 'unwired', tag: '未接线', color: '#f59e0b',
+    pct: implCount / total,
+    center: implCount + '/' + total,
+    centerSub: '节点已实现',
+    desc: '已实现 ' + implCount + '/' + total + ' · 无生产驱动',
+    facts: 'wired = false',
+    note: '节点执行器齐全，但没有任何生产代码驱动这条流程',
+    items: ACCESS.nodes.map(n => n.order + '. ' + n.name + (n.implemented ? '' : '（未实现）')),
+    extra: ACCESS.wired_reason || ''
+  },
+  {
+    name: '② 进化', key: 'evo',
+    status: 'declared', tag: '仅定义', color: '#7d9bc4',
+    pct: null,
+    center: '—', centerSub: '无法计算',
+    desc: '已定义 ' + EVO.total + ' 个控制节点',
+    facts: '控制节点 ' + EVO.total + ' 个 · 预算层级 ' + BUDGET.depth + ' 级',
+    note: '接口只给节点定义，未透出实现/接线状态 —— 无法计算完成度',
+    items: EVO.nodes.map(n => n.order + '. ' + n.id + '：' + n.purpose),
+    extra: '预算层级：' + BUDGET.levels.map(l => 'L' + l.level + ' ' + l.owner).join(' · ')
+  },
+  {
+    name: '③ 调度', key: 'sched',
+    status: 'unsupported', tag: '未提供', color: '#566175',
+    pct: null,
+    center: '—', centerSub: '无接口',
+    desc: '后端未提供阶段进度接口',
+    facts: '规则分散在 13 个 plan 端点',
+    note: '现有端点均为规则描述，没有「做了多少」的计数',
+    items: [], extra: ''
+  },
+  {
+    name: '④ 执行', key: 'exec',
+    status: 'unsupported', tag: '未提供', color: '#566175',
+    pct: null,
+    center: '—', centerSub: 'HTTP 404',
+    desc: '/experiment/pipeline-status 不存在',
+    facts: 'N32：已废弃执行路径 · 不虚构完成度',
+    note: '23 节点执行体已物理隔离，该层无节点级进度可报',
+    items: [], extra: ''
+  }
+];
+
+const R = 62, C = 2 * Math.PI * R;
+
+function ring(pct, color) {
+  const dash = pct === null ? 0 : C * pct;
+  const track = pct === null
+    ? '<circle cx="75" cy="75" r="62" fill="none" stroke="#1f2a44" stroke-width="10" stroke-dasharray="3 7" stroke-linecap="round"/>'
+    : '<circle cx="75" cy="75" r="62" fill="none" stroke="#1f2a44" stroke-width="10"/>';
+  const arc = pct === null ? '' :
+    '<circle cx="75" cy="75" r="62" fill="none" stroke="' + color + '" stroke-width="10" ' +
+    'stroke-dasharray="' + dash + ' ' + (C - dash) + '" stroke-linecap="round" ' +
+    'style="filter:drop-shadow(0 0 6px ' + color + '55)"/>';
+  return '<svg width="150" height="150" viewBox="0 0 150 150">' + track + arc + '</svg>';
+}
+
+document.getElementById('grid').innerHTML = STAGES.map(s => {
+  const listHtml = s.items.length
+    ? '<details><summary>明细（' + s.items.length + ' 项）</summary><div class="list">' +
+      s.items.map(t => '<div class="li"><span>' + t + '</span></div>').join('') +
+      (s.extra ? '<div class="li" style="color:#6b7a93;padding-top:6px">' + s.extra + '</div>' : '') +
+      '</div></details>'
+    : (s.extra ? '<details><summary>明细</summary><div class="list"><div class="li">' + s.extra + '</div></div></details>' : '');
+  return '<div class="card">' +
+    '<div class="ring-wrap">' + ring(s.pct, s.color) +
+      '<div class="ring-center"><div class="pct" style="color:' + s.color + '">' + s.center + '</div>' +
+      '<div class="pct-sub">' + s.centerSub + '</div></div></div>' +
+    '<div class="name">' + s.name + '</div>' +
+    '<span class="tag t-' + s.status + '">' + s.tag + '</span>' +
+    '<div class="desc">' + s.desc + '</div>' +
+    '<div class="facts">' + s.facts + '</div>' +
+    '<div class="note">' + s.note + '</div>' +
+    listHtml +
+    '</div>';
+}).join('');
+</script>
+</body>
+</html>

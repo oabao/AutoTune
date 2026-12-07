@@ -1,7 +1,7 @@
 # Adapter 插件化注册中心体系 — 系统架构设计 + 任务分解
 
 > 文档对象：`plugin-registry`（PRD：`docs/prd/plugin-registry-prd.md`）
-> 上游设计依据：`docs/AdapterSDKAndExperimentWorker详细设计.md`（重点 §2.4 / §3.5 / §13 / §14）
+> 上游设计依据：`docs/archive/superseded/AdapterSDKAndExperimentWorker详细设计.md`（重点 §2.4 / §3.5 / §13 / §14）
 > 技术栈：Go 1.22 后端（`internal/`）+ React/TS/Vite/AntD 前端（`web/`），PostgreSQL
 > 状态：P0 落地设计；P1/P2 边界说明
 

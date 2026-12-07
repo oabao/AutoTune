@@ -11,7 +11,7 @@ import (
 //
 // 缺陷位置：benchmark.go 的预热调用 `_, _ = a.Benchmark(actx)` —— 无条件丢弃错误。
 //
-// 缺陷场景（docs/design/phase-4-consensus.md §1.2 第一行）：
+// 缺陷场景（docs/archive/superseded/phase-4-consensus.md §1.2 第一行）：
 //
 //	预热失败原因是「程序根本没启动」。此后的 3 个正式轮次在这个 Adapter 里
 //	仍然返回「成功」的数字（真实世界里是重连失败后的空转数据 / 上一次的残留

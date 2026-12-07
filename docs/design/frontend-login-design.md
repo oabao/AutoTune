@@ -408,7 +408,7 @@ sequenceDiagram
   - `internal/controlplane/seed_test.go`（新增：seed 幂等）
   - `internal/controlplane/login_e2e_test.go`（新增：登录→token→受保护接口→伪造 header 401）
   - `docs/design/frontend-login-design.md`（本文档，作为验收依据）
-  - `docs/TASKS.md` / `docs/DECISIONS.md`（变更记录，如有）
+  - `TASKS.md` / `DECISIONS.md`（仓库根目录）（变更记录，如有）
 - **Dependencies**：T02、T04
 - **Priority**：P0
 - **验收**：`admin` + `admin123`（或 `RSI_DEMO_ADMIN_PASSWORD`）全流程登录；6 程序/优化任务功能不回归；重复启动不重复 seed；SSE 事件流在鉴权下正常推送；`CGO_ENABLED=0` 构建通过。

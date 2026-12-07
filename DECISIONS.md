@@ -18,7 +18,7 @@
 
 ### DEC-009 模型网关与按角色路由（补充设计，原文档留白）
 
-**依据**：`docs/总体技术架构、服务拆分与分布式部署设计.md` §3.2 服务清单（Model Gateway = 独立服务，职责「模型路由和调用」）、§9.4 模型网关（统一网关 + 模型路由 + 按任务选模型 + 成本控制）、`docs/RSI 平台总体架构设计.md` 技术栈（LLM Gateway = LiteLLM / OpenAI-compatible）。
+**依据**：`docs/archive/superseded/总体技术架构、服务拆分与分布式部署设计.md` §3.2 服务清单（Model Gateway = 独立服务，职责「模型路由和调用」）、§9.4 模型网关（统一网关 + 模型路由 + 按任务选模型 + 成本控制）、`docs/archive/superseded/RSI 平台总体架构设计.md` 技术栈（LLM Gateway = LiteLLM / OpenAI-compatible）。
 
 **决策**（用户拍板）：
 1. 路由粒度 = **按角色分槽**（非只分「分析/编码」两类）。角色槽：`default` / `analyst` / `hypothesis` / `optimizer_param` / `optimizer_source` / `meta_optimizer` / `report`。

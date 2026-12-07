@@ -13,7 +13,7 @@ import (
 
 // 本文件实现 ④-5a：预热策略与 readiness 结果。
 //
-// 依据：用户拍板（docs/design/phase-4-consensus.md §1.2）
+// 依据：用户拍板（docs/archive/superseded/phase-4-consensus.md §1.2）
 //
 // 用户拍板：**按错误类型分流**，不一律阻断也不一律忽略。
 //

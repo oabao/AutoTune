@@ -10,7 +10,7 @@ import (
 
 // 本文件实现 ④-4c：配置应用后的回滚与**回滚核验**。
 //
-// 依据：用户拍板（docs/design/phase-4-consensus.md §1.1）
+// 依据：用户拍板（docs/archive/superseded/phase-4-consensus.md §1.1）
 //
 // 用户拍板的核心：
 //

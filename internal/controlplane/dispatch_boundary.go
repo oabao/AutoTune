@@ -12,7 +12,7 @@ import (
 // 本文件实现 ④-3 的「Worker/Sandbox 执行边界」：把底层执行面的失败
 // 翻译成 ④ 的语义。
 //
-// 依据：docs/design/phase-4-consensus.md §6.1（④-3）、§7（失败映射）
+// 依据：docs/archive/superseded/phase-4-consensus.md §6.1（④-3）、§7（失败映射）
 //
 // 这一层不重新实现队列 —— 队列/租约/能力匹配由 internal/worker 负责。
 // 本层只回答一个问题：**这个失败该记在谁头上**。

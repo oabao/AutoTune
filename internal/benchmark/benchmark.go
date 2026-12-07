@@ -157,7 +157,7 @@ func (e *Engine) RunBenchmark(a adapter.Adapter, actx *adapter.Context, workload
 	// 预热（D04 §10.1 warmup_seconds / D03 §6.2 Step 7）：正式采集前先跑一轮丢弃结果，
 	// 预热 JIT 编译、缓存、连接池，避免首轮冷启动数据污染统计。
 	//
-	// 预热失败**必须分流**（docs/design/phase-4-consensus.md §1.2）：
+	// 预热失败**必须分流**（docs/archive/superseded/phase-4-consensus.md §1.2）：
 	//
 	//	程序未启动 / 依赖不可达 / 部署失败      ⇒ 阻断（本次实验作废，判 INFRASTRUCTURE_INVALID）
 	//	Adapter 声明预热是 readiness gate       ⇒ 阻断

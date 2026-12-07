@@ -1101,6 +1101,9 @@ AI 必须逐份阅读本阶段指定文档，并生成：
 
 `docs/development/phase-Px/design-understanding.md`
 
+其中 `Px` 替换为当前阶段编号；若该阶段目录不存在，必须在本阶段开始时创建。
+`docs/archive/development/phase-Px/` 仅保存历史阶段材料，不作为当前阶段输出目录。
+
 内容包括：
 
 - 本阶段目标。
@@ -1133,6 +1136,9 @@ AI 必须检查：
 创建：
 
 `docs/development/phase-Px/implementation-plan.md`
+
+其中 `Px` 替换为当前阶段编号；若该阶段目录不存在，必须在本阶段开始时创建。
+不得将当前阶段实施计划写入 `docs/archive/development/`。
 
 每个任务至少包含：
 
@@ -1171,7 +1177,7 @@ AI 必须检查：
 
 创建：
 
-`docs/acceptance/phase-Px-acceptance-report.md`
+`docs/archive/acceptance/phase-Px-acceptance-report.md`
 
 必须记录：
 

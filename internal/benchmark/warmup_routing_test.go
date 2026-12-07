@@ -10,7 +10,7 @@ import (
 )
 
 // 本文件是 P0-1「预热失败分流」的**行为矩阵**测试，逐条对应
-// docs/design/phase-4-consensus.md §1.2 的五条规则。
+// docs/archive/superseded/phase-4-consensus.md §1.2 的五条规则。
 //
 //	① 程序未启动 / 依赖不可达 / 部署失败      ⇒ 阻断
 //	② 瞬时抖动（正式轮正常、正确性通过）      ⇒ warmup_degraded 后继续

@@ -47,17 +47,17 @@ $ grep -c "ACCEPTED" TASKS.md              → 54  ← 多出的 1 次是第 3 �
 #### P0-01 设计材料整理（索引、依赖关系、冲突清单、接口清单）
 - **判定**：保持 ACCEPTED
 - **证据**：
-  - `docs/development/phase-P0/design-understanding.md:12` —— `## 2. 设计文档索引（D01~D11）`
-  - `docs/development/phase-P0/design-understanding.md:42` —— `## 5. 设计冲突清单（P0 发现）`；`:46` `| C01 | 文档版本号不一致（V1.0~V1.9） | …`；`:47` `| C02 | 技术栈 Go vs Python | …（DEC-001 已决策 Go 为主）`
-  - `docs/development/phase-P0/design-understanding.md:50` —— `## 6. 尚未定义的接口清单`
-  - `docs/development/phase-P0/design-understanding.md:21` —— `## 3. 模块依赖关系`
+  - `docs/archive/development/phase-P0/design-understanding.md:12` —— `## 2. 设计文档索引（D01~D11）`
+  - `docs/archive/development/phase-P0/design-understanding.md:42` —— `## 5. 设计冲突清单（P0 发现）`；`:46` `| C01 | 文档版本号不一致（V1.0~V1.9） | …`；`:47` `| C02 | 技术栈 Go vs Python | …（DEC-001 已决策 Go 为主）`
+  - `docs/archive/development/phase-P0/design-understanding.md:50` —— `## 6. 尚未定义的接口清单`
+  - `docs/archive/development/phase-P0/design-understanding.md:21` —— `## 3. 模块依赖关系`
   - `docs/` 下 16 份详细设计文档实体存在（`RSI 平台总体架构设计.md` 等）
 - **说明**：四项交付物（索引/依赖/冲突/接口清单）逐项有对应章节且非空，属文档类任务，达标。
 
 #### P0-02 项目工程初始化（Go 目录结构 cmd/internal/sdk/api/schemas/migrations/deployments/tests）
 - **判定**：降级 → `IMPLEMENTED`
 - **证据**：
-  - `docs/acceptance/phase-P0-acceptance-report.md:19` —— 「新建目录：`internal/*`（10 个模块）、`sdk/`、`api/`、`schemas/`、`migrations/`、`deployments/`、`examples/`、`tests/`」
+  - `docs/archive/acceptance/phase-P0-acceptance-report.md:19` —— 「新建目录：`internal/*`（10 个模块）、`sdk/`、`api/`、`schemas/`、`migrations/`、`deployments/`、`examples/`、`tests/`」
   - 实测（`ls`）：`cmd` ✅ `internal` ✅ `tests` ✅ `examples` ✅；**`sdk`、`api`、`schemas`、`migrations`、`deployments` 五个目录均不存在**
 - **实际具备**：`cmd/{rsi-web,rsi-worker,rsi-cli,rsi-server,rsi-loadgen}`、`internal/`（26 个包）、`tests/`（5 个 e2e 文件）、`scripts/`、`Makefile`、`go.mod`
 - **实际缺失**：任务明确列出的 7 个目录中有 5 个（`sdk/api/schemas/migrations/deployments`）从未落地；验收报告对它们的陈述与仓库现状不符
@@ -71,7 +71,7 @@ $ grep -c "ACCEPTED" TASKS.md              → 54  ← 多出的 1 次是第 3 �
   - 日志：`grep -rln "slog\|zap\|logrus" --include="*.go" internal/ cmd/` → 仅 `internal/controlplane/login_e2e_test.go`（测试文件）；生产代码一律裸用标准库 `log.Printf`
   - 配置：无配置模块，`os.Getenv` 散落在 `cmd/rsi-web/main.go:80,156,219,…` 等 13+ 处
   - 迁移：无 `migrations/` 目录，只有 GORM `AutoMigrate`（`internal/store/db.go:70-72`）
-- **实际具备**：`Makefile:9-19` 提供 `build / test / vet / fmt` 四个目标；`gofmt -l internal/` 空；`docs/develop/branch-and-pr-workflow.md` 有 Git 分支流程
+- **实际具备**：`Makefile:9-19` 提供 `build / test / vet / fmt` 四个目标；`gofmt -l internal/` 空；`docs/development/branch-and-pr-workflow.md` 有 Git 分支流程
 - **实际缺失**：**CI（零配置）**、**错误码体系（零实现）**、**日志规范（无统一 logger）**、**配置管理模块**、**API 版本规范文档**、**显式 migration 文件**
 - **说明**：9 个子项里 3 项（格式/测试/Git）成立，6 项缺失，其中「CI」是完全的零交付。这条最容易被误读为「工程化完善」。
 
@@ -542,7 +542,7 @@ $ grep -c "ACCEPTED" TASKS.md              → 54  ← 多出的 1 次是第 3 �
 - **实际具备**：7 条结构化领域知识（瓶颈 2 / 假设 2 / 约束 3），内容与 D07 §11/§12 一致，可信度分级诚实（K1 观察 vs K2 假设区分清楚）
 - **实际缺失**：**从未被加载**。知识库在运行时永远只有「实验抽取出来的」知识（P5-04 那 2 类），这 7 条精心写的领域知识对系统行为零影响
 - **补充**：「参数约束」这一子项实际由 Adapter 的 `DiscoverParameters` 提供（`starrocks.go:109` 发现 1504 个参数带 Min/Max/Enum），不在 domain knowledge 包里
-- **说明**：A 类问题。内容是真的，接线是零。`docs/acceptance/phase-P6-acceptance-report.md:22` 把 `internal/knowledge/domain/` 记为 P6-03 交付物「✅」，交付物确实存在，但从未生效。
+- **说明**：A 类问题。内容是真的，接线是零。`docs/archive/acceptance/phase-P6-acceptance-report.md:22` 把 `internal/knowledge/domain/` 记为 P6-03 交付物「✅」，交付物确实存在，但从未生效。
 
 #### P6-04 端到端自动优化（两个程序接入 RSI Core 完整优化任务）
 - **判定**：改判 → `TESTING`（原判「保持 ACCEPTED」，复核推翻）
@@ -554,7 +554,7 @@ $ grep -c "ACCEPTED" TASKS.md              → 54  ← 多出的 1 次是第 3 �
     ```
   - 编译期接口断言（证明不改 Core 即可接入）：`tests/p6_e2e_test.go:15 var _ adapter.Adapter = (*starrocks.Adapter)(nil)`
   - 真实集群 e2e 测试存在：`tests/p6_e2e_test.go`（112 行）、`tests/p6_pulsar_e2e_test.go`（89 行）
-  - 验收报告有 QA 独立验证 + P0/P1 缺陷修复记录：`docs/acceptance/phase-P6-acceptance-report.md:1-80`，`:10` 「Pulsar 4.0.2 与 StarRocks 4.0.11 两个 Domain Adapter 真实接入（Docker 部署，非 mock）」；`:56-72` QA 首轮不通过 → P0/P1a/P1b 修复 → 复审 ACCEPTED
+  - 验收报告有 QA 独立验证 + P0/P1 缺陷修复记录：`docs/archive/acceptance/phase-P6-acceptance-report.md:1-80`，`:10` 「Pulsar 4.0.2 与 StarRocks 4.0.11 两个 Domain Adapter 真实接入（Docker 部署，非 mock）」；`:56-72` QA 首轮不通过 → P0/P1a/P1b 修复 → 复审 ACCEPTED
 - **⚠️ 降级理由 1（e2e 从未经过 Core 编排 →「完整优化任务」无证据）**：两个 e2e 测试是**手工拼装底层原语**，既不经过 `optimizer.Engine.Run`，也不经过 `controlplane.Runner`：
   - `tests/p6_e2e_test.go:57 optimizer.BuildSpace` → `:63 s := optimizer.NewRandomSearch(42)` → `:69 be.RunBenchmark` → `:84-95` 手写 `for` 循环 `a.ApplyConfiguration` → `be.RunBenchmark` → `optimizer.Evaluate`；`tests/p6_pulsar_e2e_test.go:51-` 同构
   - 反向校验：`grep -rn "optimizer.Engine\|Engine.Run\|controlplane.NewRunner\|controlplane.Runner" tests/*.go` → **0 命中**。e2e 测试自身从不实例化 Core、也不驱动 Core 的编排循环

@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>任务详情 · 四阶段进度 Demo</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{
+    --bg:#0a0f1c; --panel:#0f172a; --panel2:#131c31; --line:#1b2740;
+    --track:#2c3e63; --text:#e6edf7; --text2:#93a3bd; --text3:#64748b;
+    --green:#22c55e; --cyan:#22d3ee; --blue:#3b82f6; --amber:#f59e0b; --red:#ef4444;
+  }
+  body{background:radial-gradient(ellipse 1200px 700px at 50% -10%,#16203a 0%,var(--bg) 55%);
+       color:var(--text);font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+       padding:26px 34px 60px;min-height:100vh}
+
+  /* ---------- 顶部标题 ---------- */
+  .head{display:flex;align-items:center;gap:14px;margin-bottom:20px}
+  .head h1{font-size:19px;font-weight:600;letter-spacing:.3px}
+  .head .badge{font-size:11.5px;padding:3px 10px;border-radius:20px;
+               background:rgba(34,211,238,.1);color:var(--cyan);border:1px solid rgba(34,211,238,.28)}
+  .head .hint{font-size:12px;color:var(--text3);margin-left:auto}
+
+  /* ---------- 卡片 ---------- */
+  .card{background:rgba(15,23,42,.72);border:1px solid var(--line);border-radius:14px;
+        backdrop-filter:blur(8px);padding:0;overflow:hidden;position:relative}
+  .card::before{content:"";position:absolute;inset:0;border-radius:14px;pointer-events:none;
+                background:linear-gradient(180deg,rgba(34,211,238,.045),transparent 45%)}
+  .card-head{display:flex;align-items:center;padding:13px 18px;border-bottom:1px solid rgba(27,39,64,.7);
+             position:relative;z-index:1}
+  .card-title{font-size:13.5px;font-weight:600;letter-spacing:.3px;display:flex;align-items:center;gap:9px}
+  .card-title:before{content:"";width:3px;height:13px;border-radius:2px;
+                     background:linear-gradient(180deg,var(--cyan),var(--green));
+                     box-shadow:0 0 8px rgba(34,211,238,.75)}
+  .card-extra{margin-left:auto;font-size:11.5px;color:var(--text3)}
+
+  /* ---------- 大圆环区 ---------- */
+  .ring-wrap{position:relative;z-index:1;display:flex;justify-content:center;padding:8px 0 0}
+  svg.big{display:block}
+
+  /* ---------- 气泡 ---------- */
+  .bubble{position:absolute;background:rgba(13,20,34,.96);border:1px solid #23314f;border-left:3px solid var(--cyan);
+          border-radius:9px;padding:11px 14px;width:250px;backdrop-filter:blur(10px);
+          box-shadow:0 10px 34px rgba(0,0,0,.6),0 0 0 1px rgba(34,211,238,.06);
+          opacity:0;transform:translateY(5px);transition:.22s;pointer-events:none;z-index:20}
+  .bubble.on{opacity:1;transform:translateY(0)}
+  .bubble .bt{font-size:11px;color:var(--cyan);letter-spacing:1.1px;font-weight:600}
+  .bubble .bn{font-size:14px;font-weight:600;margin:1px 0 6px;color:var(--text)}
+  .bubble .bd{font-size:11.5px;color:var(--text2);line-height:1.62}
+  .bubble .bl{margin-top:7px;padding-top:7px;border-top:1px solid #1c2740;font-size:11px;color:var(--text3)}
+
+  /* ---------- 播放条 ---------- */
+  .player{display:flex;align-items:center;gap:12px;padding:13px 20px;border-top:1px solid rgba(27,39,64,.7);
+          position:relative;z-index:1;background:rgba(11,17,30,.55)}
+  .btn{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2);cursor:pointer;
+       padding:4px 9px;border-radius:7px;border:1px solid transparent;transition:.16s;white-space:nowrap}
+  .btn:hover{background:rgba(34,211,238,.07);color:var(--text);border-color:rgba(34,211,238,.18)}
+  .btn.primary{background:rgba(34,211,238,.13);color:var(--cyan);border-color:rgba(34,211,238,.3)}
+  .btn.primary:hover{background:rgba(34,211,238,.2)}
+  .btn .ico{font-size:11px}
+  .spd{display:flex;gap:2px;font-size:11.5px}
+  .spd span{padding:2px 7px;border-radius:5px;color:var(--text3);cursor:pointer}
+  .spd span.on{background:rgba(34,211,238,.15);color:var(--cyan)}
+  .bar{flex:1;height:3px;background:#1b2740;border-radius:3px;position:relative;min-width:60px}
+  .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;
+         background:linear-gradient(90deg,var(--green),var(--cyan));box-shadow:0 0 9px rgba(34,197,94,.65)}
+  .bar b{position:absolute;top:50%;width:9px;height:9px;border-radius:50%;background:#e6edf7;
+         transform:translate(-50%,-50%);box-shadow:0 0 9px rgba(34,211,238,.9)}
+  .step{font-size:11.5px;color:var(--text3);white-space:nowrap}
+
+  /* ---------- 四阶段带 ---------- */
+  .band{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:16px}
+  .stage{background:rgba(15,23,42,.72);border:1px solid var(--line);border-radius:13px;
+         padding:15px 14px 13px;position:relative;overflow:hidden;transition:.22s;cursor:pointer}
+  .stage:hover{border-color:#2b3d61;transform:translateY(-2px)}
+  .stage::after{content:"";position:absolute;left:0;right:0;top:0;height:2px;
+                background:linear-gradient(90deg,transparent,var(--sc,#22d3ee),transparent);opacity:.55}
+  .stage .st-top{display:flex;align-items:center;gap:9px;margin-bottom:9px}
+  .stage .st-name{font-size:12.5px;font-weight:600}
+  .stage .st-tag{margin-left:auto;font-size:10.5px;padding:2px 8px;border-radius:20px;
+                 background:rgba(255,255,255,.05);color:var(--text2);border:1px solid rgba(255,255,255,.08)}
+  .stage .st-ring{display:flex;justify-content:center;margin:2px 0 9px}
+  .stage .st-desc{font-size:11.5px;color:var(--text2);text-align:center;line-height:1.55;min-height:34px}
+  .stage .st-facts{font-size:10.5px;color:var(--text3);text-align:center;margin-top:5px}
+
+  /* ---------- 底部说明 ---------- */
+  .note{margin-top:18px;padding:14px 18px;background:rgba(15,23,42,.55);border:1px solid var(--line);
+        border-radius:11px;font-size:12px;color:var(--text2);line-height:1.8}
+  .note b{color:var(--text)}
+  .note code{background:rgba(34,211,238,.09);color:var(--cyan);padding:1px 5px;border-radius:4px;font-size:11px}
+  .warn{color:var(--amber)}
+</style>
+</head>
+<body>
+
+<div class="head">
+  <h1>任务详情 · 四阶段进度</h1>
+  <span class="badge">Demo（静态数据）</span>
+  <span class="hint">上方大圆环 = 现有 EvolutionRing 的 10 个执行阶段 · 下方四个环 = ①接入 ②进化 ③调度 ④执行</span>
+</div>
+
+<!-- ============ 大圆环（复刻 EvolutionRing） ============ -->
+<div class="card">
+  <div class="card-head">
+    <div class="card-title">RSI 进化圆环 Evolution Ring</div>
+    <div class="card-extra">已推进 1 / 10 节点</div>
+  </div>
+
+  <div class="ring-wrap" id="ringWrap"></div>
+
+  <div class="player">
+    <div class="btn"><span class="ico">⏮</span> 上一步</div>
+    <div class="btn primary"><span class="ico">▶</span> 播放</div>
+    <div class="btn"><span class="ico">⏭</span> 下一步</div>
+    <div style="font-size:11.5px;color:var(--text3);margin-left:6px">速度</div>
+    <div class="spd"><span class="on">1x</span><span>2x</span><span>4x</span></div>
+    <div class="bar"><i id="barFill"></i><b id="barKnob"></b></div>
+    <div class="step">1 / 1 步</div>
+    <div class="btn">回到开头</div>
+  </div>
+
+  <div class="bubble" id="bubble">
+    <div class="bt" id="bCode">CREATED</div>
+    <div class="bn" id="bName">任务创建</div>
+    <div class="bd" id="bDesc"></div>
+    <div class="bl" id="bList"></div>
+  </div>
+</div>
+
+<!-- ============ 四阶段带 ============ -->
+<div class="band" id="band"></div>
+
+<div class="note">
+  <b>这张 Demo 要说明的事</b><br>
+  · 上方大圆环是<b>一个任务内部</b>的 10 个执行阶段（创建→发现→基线→…→完成），数据来自 SSE 事件流<br>
+  · 下方四个环是<b>平台能力盘点</b>：四个阶段各自做到哪一步。两者层级不同，所以分开画<br>
+  · 只有 <b>① 接入</b> 算得出完成比（<code>implemented</code> 字段齐全）。<span class="warn">① 画整圈橙色而不是绿色</span>：
+    24 个执行器全实现，但 <code>wired=false</code> —— 没有任何生产代码驱动这条流程，画满绿就是造假<br>
+  · <b>② 进化</b>：接口只给 6 个节点的 id/purpose，没有 <code>implemented</code>，<b>算不出百分比</b>，所以不画弧<br>
+  · <b>③ 调度 / ④ 执行</b>：无阶段进度接口（④ 的 <code>pipeline-status</code> 是 404，N32 已废弃 23 节点执行路径）<br>
+  · 四个环都<b>不伪造进度</b>：有数据才流动，没数据只呼吸脉冲
+</div>
+
+<script>
+const ACCESS={"total": 24, "groups": [{"name": "接入", "count": 5}, {"name": "发现", "count": 6}, {"name": "验证", "count": 9}, {"name": "冻结", "count": 3}, {"name": "出口", "count": 1}], "nodes": [{"order": 1, "id": "register_program", "name": "登记程序或运行制品", "group": "接入", "optional": false, "implemented": true}, {"order": 2, "id": "register_environment", "name": "登记环境与资源策略", "group": "接入", "optional": false, "implemented": true}, {"order": 3, "id": "bind_agent", "name": "绑定 Agent/Worker/Sandbox", "group": "接入", "optional": false, "implemented": true}, {"order": 4, "id": "fill_dependency", "name": "填写并校验外部依赖信息", "group": "接入", "optional": false, "implemented": true}, {"order": 5, "id": "create_workspace", "name": "建立隔离工作区和任务上下文", "group": "接入", "optional": false, "implemented": true}, {"order": 6, "id": "discover_program", "name": "发现构建或制品获取能力", "group": "发现", "optional": false, "implemented": true}, {"order": 7, "id": "discover_lifecycle", "name": "发现生命周期或执行入口", "group": "发现", "optional": false, "implemented": true}, {"order": 8, "id": "discover_parameters", "name": "发现参数/配置/变更能力", "group": "发现", "optional": false, "implemented": true}, {"order": 9, "id": "discover_dependency", "name": "发现外部依赖、拓扑和数据流", "group": "发现", "optional": true, "implemented": true}, {"order": 10, "id": "discover_tests", "name": "发现测试、Benchmark 和正确性能力", "group": "发现", "optional": false, "implemented": true}, {"order": 11, "id": "discover_rollback", "name": "发现回滚、恢复和清理能力", "group": "发现", "optional": false, "implemented": true}, {"order": 12, "id": "verify_build", "name": "验证构建或制品可用性", "group": "验证", "optional": false, "implemented": true}, {"order": 13, "id": "verify_activate", "name": "验证部署或激活能力", "group": "验证", "optional": false, "implemented": true}, {"order": 14, "id": "verify_start", "name": "验证启动或执行入口", "group": "验证", "optional": false, "implemented": true}, {"order": 15, "id": "verify_ready", "name": "验证就绪或可执行性", "group": "验证", "optional": false, "implemented": true}, {"order": 16, "id": "verify_params", "name": "验证参数或配置实际生效", "group": "验证", "optional": false, "implemented": true}, {"order": 17, "id": "verify_tests", "name": "验证测试能力", "group": "验证", "optional": false, "implemented": true}, {"order": 18, "id": "verify_correctness", "name": "验证正确性契约", "group": "验证", "optional": false, "implemented": true}, {"order": 19, "id": "check_dep_capacity", "name": "依赖能力摸底和稳定工作点确认", "group": "验证", "optional": true, "implemented": true}, {"order": 20, "id": "verify_rollback", "name": "验证回滚、恢复和清理", "group": "验证", "optional": false, "implemented": true}, {"order": 21, "id": "verify_hash", "name": "校验契约/环境/依赖/数据版本 Hash", "group": "冻结", "optional": false, "implemented": true}, {"order": 22, "id": "freeze_contract", "name": "人工确认并冻结契约", "group": "冻结", "optional": false, "implemented": true}, {"order": 23, "id": "collect_baseline", "name": "采集并确认基线", "group": "冻结", "optional": false, "implemented": true}, {"order": 24, "id": "enter_evolution", "name": "进入程序进化控制入口", "group": "出口", "optional": false, "implemented": true}], "wired": false, "wired_reason": "①-A 的 24 节点编排（accessRun.Step）在生产路径上无调用方：节点执行器已全部实现，但没有任何生产代码驱动这条流程；当前接入行为由 controlplane 的既有服务路径决定"};
+const EVO={"total": 6, "nodes": [{"order": 1, "id": "INIT_OR_RESUME", "purpose": "初始化或从检查点恢复（校验契约/环境/数据三方 hash）"}, {"order": 2, "id": "PREFLIGHT", "purpose": "最终校验：契约仍冻结、能力齐备、预算未耗尽"}, {"order": 3, "id": "ALLOCATE_BUDGET", "purpose": "为本组分配预算（从任务级总账本切子池）"}, {"order": 4, "id": "DISPATCH_HYPOTHESIS_GROUP", "purpose": "调用策略层创建一组假设（不传可变中间状态）"}, {"order": 5, "id": "CONSUME_GROUP_DECISION", "purpose": "接收组级决策，判定整个任务是继续还是终止"}, {"order": 6, "id": "FINALIZE", "purpose": "释放未用预算、写终态"}]};
+const BUDGET={"depth": 5, "levels": [{"level": 1, "owner": "①-B", "scope": "任务级总账本：进化的全部预算来源"}, {"level": 2, "owner": "②", "scope": "假设组预算池：一组假设能花多少"}, {"level": 3, "owner": "③", "scope": "候选逻辑预算池：一轮候选能花多少"}, {"level": 4, "owner": "④", "scope": "实验尝试预算池：单次实验能花多少"}, {"level": 5, "owner": "④-retry", "scope": "重试预算池：与实验额度分离，防一个卡住的候选拖死其他候选"}]};
+
+// ==================== 大圆环 ====================
+const FLOW = ['CREATED','DISCOVERING','BASELINING','ANALYZING','PLANNING','OPTIMIZING','EXPERIMENTING','EVALUATING','ITERATING','COMPLETED'];
+const LABEL = {
+  CREATED:'任务创建', DISCOVERING:'程序发现', BASELINING:'基线采集', ANALYZING:'瓶颈分析',
+  PLANNING:'实验规划', OPTIMIZING:'候选生成', EXPERIMENTING:'实验执行',
+  EVALUATING:'候选评价', ITERATING:'轮次迭代', COMPLETED:'优化完成'
+};
+const DESC = {
+  CREATED:'任务已创建，等待调度器分配适配器与执行资源。',
+  DISCOVERING:'静态分析程序，发现可调参数、能力边界与调用图。',
+  BASELINING:'按基线配置采集指标，作为后续改善率的参照系。',
+  ANALYZING:'分析基线指标，定位性能瓶颈并形成优化假设。',
+  PLANNING:'规划本轮实验计划、预算分配与搜索策略。',
+  OPTIMIZING:'按计划生成候选配置（或源码 patch）。',
+  EXPERIMENTING:'在隔离环境逐个执行候选实验并采集指标。',
+  EVALUATING:'校验候选正确性、评价指标并更新 Pareto 前沿。',
+  ITERATING:'汇总本轮结果，回流为下一轮的先验。',
+  COMPLETED:'闭环结束，产出最终方案与可下载产物。'
+};
+
+const VW = 660, VH = 470, CX = 226, CY = 235, R = 145, LR = 112;
+
+function polar(radius, i, total) {
+  const rad = -Math.PI / 2 + (i * 2 * Math.PI) / total;
+  return { x: CX + radius * Math.cos(rad), y: CY + radius * Math.sin(rad) };
+}
+
+// 环上的短弧段（每段代表一个阶段）
+function arcSeg(i, radius, total, gap) {
+  const step = (2 * Math.PI) / total;
+  const a0 = -Math.PI / 2 + i * step + gap;
+  const a1 = -Math.PI / 2 + (i + 1) * step - gap;
+  const x0 = CX + radius * Math.cos(a0), y0 = CY + radius * Math.sin(a0);
+  const x1 = CX + radius * Math.cos(a1), y1 = CY + radius * Math.sin(a1);
+  return `M ${x0} ${y0} A ${radius} ${radius} 0 0 1 ${x1} ${y1}`;
+}
+
+const CURRENT = 0;     // 当前在第 0 个节点（CREATED），与截图一致
+const TOTAL = FLOW.length;
+
+let ringHtml = `
+<svg class="big" width="${VW}" height="${VH}" viewBox="0 0 ${VW} ${VH}">
+  <defs>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity=".14"/>
+      <stop offset="70%" stop-color="#22d3ee" stop-opacity=".03"/>
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="flow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="3.2" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="glowSoft" x="-120%" y="-120%" width="340%" height="340%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <style>
+      @keyframes flowmove { from{stroke-dashoffset:52} to{stroke-dashoffset:0} }
+      @keyframes breathe { 0%,100%{opacity:.28} 50%{opacity:.6} }
+      .flowline{ animation: flowmove 1.4s linear infinite; }
+      .breathe{ animation: breathe 3.4s ease-in-out infinite; }
+    </style>
+  </defs>
+
+  <!-- 中心光晕 -->
+  <circle cx="${CX}" cy="${CY}" r="150" fill="url(#core)"/>
+
+  <!-- 外圈细轨道 -->
+  <circle cx="${CX}" cy="${CY}" r="${R + 22}" fill="none" stroke="#16203a" stroke-width="1"/>
+  <circle cx="${CX}" cy="${CY}" r="${R - 30}" fill="none" stroke="#16203a" stroke-width="1" stroke-dasharray="2 6"/>
+`;
+
+// 10 个阶段弧段：已完成的用流动渐变，当前的高亮，其余暗
+for (let i = 0; i < TOTAL; i++) {
+  const done = i < CURRENT;
+  const isCur = i === CURRENT;
+  const color = done ? 'url(#flow)' : (isCur ? '#22d3ee' : '#2c3e63');
+  const sw = isCur ? 4 : 3;
+  const cls = done ? 'flowline' : (isCur ? 'breathe' : '');
+  const dash = done ? 'stroke-dasharray="52 52"' : '';
+  const filt = (done || isCur) ? 'filter="url(#glow)"' : '';
+  ringHtml += `<path d="${arcSeg(i, R, TOTAL, 0.055)}" fill="none" stroke="${color}"
+      stroke-width="${sw}" stroke-linecap="round" class="${cls}" ${dash} ${filt} opacity="${done||isCur?1:.55}"/>`;
+}
+
+// 节点圆点 + 内侧标签
+for (let i = 0; i < TOTAL; i++) {
+  const p = polar(R, i, TOTAL);
+  const done = i < CURRENT, isCur = i === CURRENT;
+  const c = done ? '#22c55e' : (isCur ? '#22d3ee' : '#3a4d70');
+  const rr = isCur ? 7 : 4;
+  ringHtml += `<circle cx="${p.x}" cy="${p.y}" r="${rr}" fill="${c}" ${isCur?'filter="url(#glow)"':''}/>`;
+  if (isCur) {
+    ringHtml += `<circle cx="${p.x}" cy="${p.y}" r="7" fill="none" stroke="#22d3ee" stroke-width="1.5">
+      <animate attributeName="r" values="7;19;7" dur="2.2s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values=".75;0;.75" dur="2.2s" repeatCount="indefinite"/>
+    </circle>`;
+  }
+  const lp = polar(LR, i, TOTAL);
+  const active = done || isCur;
+  ringHtml += `<text x="${lp.x}" y="${lp.y}" text-anchor="middle" dominant-baseline="middle"
+      font-size="8.5" letter-spacing=".6" fill="${active?'#93a3bd':'#4b5b78'}">${FLOW[i]}</text>`;
+}
+
+// 中心文字
+ringHtml += `
+  <text x="${CX}" y="${CY - 12}" text-anchor="middle" font-size="30" font-weight="700"
+        fill="#e6edf7" filter="url(#glowSoft)">准备中</text>
+  <text x="${CX}" y="${CY + 10}" text-anchor="middle" font-size="10.5" letter-spacing="2.6"
+        fill="#93a3bd">PENDING START</text>
+  <text x="${CX}" y="${CY + 34}" text-anchor="middle" font-size="10" fill="#64748b">已推进 1/10 节点</text>
+  <circle cx="${CX - 32}" cy="${CY + 52}" r="2.6" fill="#22c55e" filter="url(#glow)">
+    <animate attributeName="opacity" values="1;.25;1" dur="1.6s" repeatCount="indefinite"/>
+  </circle>
+  <text x="${CX - 24}" y="${CY + 55}" font-size="9.5" fill="#64748b">实时事件流</text>
+  <circle cx="${CX}" cy="${CY}" r="0" fill="none"/>
+</svg>`;
+
+document.getElementById('ringWrap').innerHTML = ringHtml;
+
+// ---- 气泡：默认显示 CREATED，鼠标移到节点上切换 ----
+const bubble = document.getElementById('bubble');
+function showBubble(i, ev) {
+  document.getElementById('bCode').textContent = FLOW[i];
+  document.getElementById('bName').textContent = LABEL[FLOW[i]];
+  document.getElementById('bDesc').textContent = DESC[FLOW[i]];
+  const done = i < CURRENT;
+  document.getElementById('bList').textContent =
+    i === CURRENT ? '状态：进行中' : (done ? '状态：已完成' : '状态：未开始');
+  const wrap = document.getElementById('ringWrap');
+  const rect = wrap.getBoundingClientRect();
+  let top = (ev ? ev.clientY - rect.top - 30 : 60);
+  const w = 250;
+  bubble.style.left = '380px';
+  top = Math.max(8, Math.min(top, rect.height - 130));
+  bubble.style.top = top + 'px';
+  bubble.classList.add('on');
+}
+setTimeout(() => showBubble(0, null), 250);
+
+// 给每个节点加透明命中区，悬停切换气泡
+const svgEl = document.querySelector('svg.big');
+FLOW.forEach((code, i) => {
+  const p = polar(R, i, TOTAL);
+  const hit = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  hit.setAttribute('cx', p.x); hit.setAttribute('cy', p.y); hit.setAttribute('r', 16);
+  hit.setAttribute('fill', 'transparent'); hit.style.cursor = 'pointer';
+  hit.addEventListener('mouseenter', (ev) => showBubble(i, ev));
+  svgEl.appendChild(hit);
+});
+
+// 播放条进度（1/1 步）
+document.getElementById('barFill').style.width = '100%';
+document.getElementById('barKnob').style.left = '100%';
+
+// ==================== 四阶段带 ====================
+const impl = ACCESS.nodes.filter(n => n.implemented).length;
+const TOTAL_N = ACCESS.total;
+
+const STAGES = [
+  { name:'① 接入', status:'未接线', color:'#f59e0b', pct: impl/TOTAL_N,
+    center: impl+'/'+TOTAL_N, sub:'节点已实现',
+    desc:'节点执行器齐全，但无生产代码驱动',
+    facts:'wired = false',
+    ticks: ACCESS.nodes.map(n => n.implemented ? '#22c55e' : '#2c3e63'),
+    flow: true },
+  { name:'② 进化', status:'仅定义', color:'#22d3ee', pct: null,
+    center:'—', sub:'无进度数据',
+    desc:'接口只给节点定义，未透出实现状态',
+    facts:'控制节点 '+EVO.total+' · 预算 '+BUDGET.depth+' 级',
+    ticks: EVO.nodes.map(() => '#22d3ee'),
+    flow: false },
+  { name:'③ 调度', status:'未提供', color:'#64748b', pct: null,
+    center:'—', sub:'无接口',
+    desc:'后端未提供阶段进度接口',
+    facts:'规则分散在 13 个端点',
+    ticks: Array.from({length:12}, () => '#2c3e63'),
+    flow: false },
+  { name:'④ 执行', status:'未提供', color:'#64748b', pct: null,
+    center:'—', sub:'HTTP 404',
+    desc:'N32 已废弃 23 节点执行路径',
+    facts:'该层无进度可报',
+    ticks: Array.from({length:12}, () => '#2c3e63'),
+    flow: false },
+];
+
+function miniRing(s, idx) {
+  const S = 96, c = S/2, r = 36, C = 2*Math.PI*r;
+  const uid = 'sg'+idx;
+  const col = s.color;
+  const dash = s.pct === null ? 0 : C * s.pct;
+  const gap = (2*Math.PI) / Math.max(s.ticks.length, 1);
+
+  let ticks = '';
+  s.ticks.forEach((tc, i) => {
+    const a = -Math.PI/2 + i*gap;
+    const x = c + (r-9)*Math.cos(a), y = c + (r-9)*Math.sin(a);
+    ticks += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.7" fill="${tc}" opacity="${tc==='#2c3e63'?.7:.95}"/>`;
+  });
+
+  const track = `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="#1b2740" stroke-width="6"/>`;
+  let arc = '';
+  if (s.pct !== null) {
+    arc = `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${col}" stroke-width="6"
+      stroke-linecap="round" stroke-dasharray="${dash.toFixed(1)} ${(C-dash).toFixed(1)}"
+      transform="rotate(-90 ${c} ${c})" filter="url(#${uid}-glow)"/>`;
+    if (s.flow) {
+      arc += `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="#ffffff" stroke-width="2"
+        stroke-linecap="round" stroke-dasharray="9 46" opacity=".5"
+        transform="rotate(-90 ${c} ${c})" class="flowline"/>`;
+    }
+  } else {
+    // 无数据：呼吸脉冲的虚环，发光但不流动
+    arc = `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${col}" stroke-width="3"
+      stroke-dasharray="2 7" stroke-linecap="round" opacity=".42" filter="url(#${uid}-glow)"
+      class="breathe"/>`;
+  }
+
+  return `<svg width="${S}" height="${S}" viewBox="0 0 ${S} ${S}">
+    <defs><filter id="${uid}-glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="2.6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter></defs>
+    ${track}${ticks}${arc}
+    <text x="${c}" y="${c-2}" text-anchor="middle" dominant-baseline="middle"
+      font-size="${s.pct===null?20:17}" font-weight="700" fill="${col}"
+      filter="url(#${uid}-glow)">${s.center}</text>
+    <text x="${c}" y="${c+15}" text-anchor="middle" font-size="7.5" fill="#93a3bd">${s.sub}</text>
+  </svg>`;
+}
+
+document.getElementById('band').innerHTML = STAGES.map((s, i) => `
+  <div class="stage" style="--sc:${s.color}">
+    <div class="st-top">
+      <span class="st-name">${s.name}</span>
+      <span class="st-tag">${s.status}</span>
+    </div>
+    <div class="st-ring">${miniRing(s, i)}</div>
+    <div class="st-desc">${s.desc}</div>
+    <div class="st-facts">${s.facts}</div>
+  </div>`).join('');
+</script>
+</body>
+</html>

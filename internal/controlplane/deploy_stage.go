@@ -14,7 +14,7 @@ import (
 
 // 本文件实现 ④-4d：部署、启动、readiness 与清理。
 //
-// 依据：docs/design/phase-4-consensus.md §6.1（④-4d）、设计文档 §6 节点 8/9/20
+// 依据：docs/archive/superseded/phase-4-consensus.md §6.1（④-4d）、设计文档 §6 节点 8/9/20
 //
 // 这一层的核心矛盾：**每个启动都可能失败，而失败后必须清理。**
 //

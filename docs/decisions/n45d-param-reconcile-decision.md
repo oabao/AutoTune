@@ -1,6 +1,6 @@
 # N45-d 决策：Adapter 参数声明 ↔ 真实参数集的**对账能力**
 
-> 决议项：N45-d（`docs/acceptance/phase-4-backlog.md:175`）——「`SNAPSHOT_KEY_MISSING` 到底怪候选拼错、
+> 决议项：N45-d（`docs/development/phase-4-backlog.md:175`）——「`SNAPSHOT_KEY_MISSING` 到底怪候选拼错、
 > 声明漏写、还是集群不支持，仓库里没有信息可判」。
 >
 > 本文只回答一件事：**「这个参数为什么没生效」这件事，平台能不能给出有证据的归因。**
@@ -437,5 +437,5 @@ NeedsDeclarationAudit(): 加入 PARAM_NOT_IN_CHANGEABLE_SET / PARAM_ACCEPTED_BUT
 ```
 
 配套图：
-- 类图 `docs/design/n45d-param-reconcile-class.mermaid`
-- 时序图 `docs/design/n45d-param-reconcile-sequence.mermaid`
+- 类图 `docs/decisions/n45d-param-reconcile-class.mermaid`
+- 时序图 `docs/decisions/n45d-param-reconcile-sequence.mermaid`

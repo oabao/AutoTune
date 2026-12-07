@@ -2,7 +2,7 @@
 
 > 本文档是 P1 阶段的**增量** PRD，仅描述 P1 变更部分，不重写 P0。
 > 上游：旧 PRD `docs/prd/plugin-registry-prd.md`；架构 `docs/design/plugin-registry-design.md`；
-> 设计文档 `docs/AdapterSDKAndExperimentWorker详细设计.md` §14。
+> 设计文档 `docs/archive/superseded/AdapterSDKAndExperimentWorker详细设计.md` §14。
 > 说明：P0 已交付——`internal/adapter/bootstrap` 唯一接线层、`Resolve`（语言×领域组合）、4 处 switch 删除、领域能力 Manifest 驱动；`adapter.Registry` 为内存态注册中心。
 
 ---

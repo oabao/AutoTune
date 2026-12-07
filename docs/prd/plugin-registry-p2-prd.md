@@ -1,7 +1,7 @@
 # PRD（增量）：Adapter 插件化注册中心 — P2 阶段
 
 > 本文档是 P2 阶段的**增量** PRD，仅描述 P2 变更部分，不重写 P0/P1。
-> 上游：旧 PRD `docs/prd/plugin-registry-prd.md`（P2 原始 3 条）、P1 增量 PRD `docs/prd/plugin-registry-p1-prd.md`、P1 增量设计 `docs/design/plugin-registry-p1-design.md`、设计文档 `docs/AdapterSDKAndExperimentWorker详细设计.md` §9（安全隔离）/ §13（插件开发发布规范）/ §14（DB）。
+> 上游：旧 PRD `docs/prd/plugin-registry-prd.md`（P2 原始 3 条）、P1 增量 PRD `docs/prd/plugin-registry-p1-prd.md`、P1 增量设计 `docs/design/plugin-registry-p1-design.md`、设计文档 `docs/archive/superseded/AdapterSDKAndExperimentWorker详细设计.md` §9（安全隔离）/ §13（插件开发发布规范）/ §14（DB）。
 > 说明：P0/P1 已交付——编译期内置插件（bootstrap 唯一接线）+ `Resolve` 语言×领域组合 + 两表落库 + `enabled/disabled/error` 状态机 + `GET /adapters` + enable/disable + `rbac.ActionManageAdapters` + 前端 `/governance/adapters`。本文只补「外部插件」。
 
 ---

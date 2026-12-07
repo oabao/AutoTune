@@ -5,6 +5,7 @@
  */
 
 import type {
+  AccessPlanResponse,
   AdapterFilter,
   AdapterInfo,
   AgentEvent,
@@ -14,6 +15,8 @@ import type {
   ComponentOpResult,
   CreateTaskRequest,
   DiscoveryReport,
+  EvolutionBudgetPlan,
+  EvolutionPlanResponse,
   FinalCandidate,
   KnowledgeItem,
   LoginResponse,
@@ -337,7 +340,56 @@ export const api = {
   listQuotas: () => request<{ allocations: QuotaAllocation[] }>('/quotas'),
 
   listArtifacts: () => request<{ artifacts: ArtifactInfo[] }>('/artifacts'),
+
+  /**
+   * ① 接入阶段的 24 节点计划（只读，公网可访问）。
+   *
+   * 返回体里的 `wired` 是流程级接线状态，与节点级 `implemented` 相互独立，
+   * 调用方必须分别展示，不能只看 implemented。
+   */
+  getAccessPlan: () => request<AccessPlanResponse>('/access/plan'),
+
+  /** ①-B 程序进化的 6 个控制节点定义（只读，不含实现/接线状态）。 */
+  getEvolutionPlan: () => request<EvolutionPlanResponse>('/evolution/plan'),
+
+  /** ①-B 五级预算层级定义（只读，静态结构而非运行时进度）。 */
+  getEvolutionBudgetPlan: () => request<EvolutionBudgetPlan>('/evolution/budget-plan'),
 };
+
+/** 端点探测结果：区分「后端没有这个路由」与「有路由但这次没取到」。 */
+export type ProbeResult<T> =
+  | { status: 'ok'; data: T }
+  | { status: 'not-found' }
+  | { status: 'error'; message: string };
+
+/**
+ * 探测一个只读端点是否真的存在（不抛异常）。
+ *
+ * 为什么不能直接用 `api.xxx`：`request()` 会把 404 与网络故障都收敛成
+ * 一个 `Error('not found')`，而这两件事对运维的含义完全不同 ——
+ *   · 404        → 后端压根没注册这个路由，是**能力缺失**（该如实写「未提供」）
+ *   · 其它错误   → 服务在跑但这次请求失败，是**加载失败**（可重试）
+ * 四阶段进度里 ③/④ 正处于「接口可能不存在」的状态，必须把两者分开显示，
+ * 否则「没实现」会被误读成「临时故障」。
+ */
+export async function probeEndpoint<T>(path: string): Promise<ProbeResult<T>> {
+  const headers = new Headers();
+  const token = getToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+
+  try {
+    const res = await fetch(`${BASE}${path}`, { method: 'GET', headers });
+    if (res.status === 404) return { status: 'not-found' };
+    if (res.status === 401) {
+      handleUnauthorized();
+      return { status: 'error', message: await errorMessage(res) };
+    }
+    if (!res.ok) return { status: 'error', message: await errorMessage(res) };
+    return { status: 'ok', data: (await res.json()) as T };
+  } catch (err) {
+    return { status: 'error', message: (err as Error)?.message || '网络请求失败' };
+  }
+}
 
 /**
  * 聚合事件流的握手信息（后端 `stream:"hello"` 帧）。
