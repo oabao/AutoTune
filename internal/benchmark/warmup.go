@@ -43,6 +43,32 @@ type WarmupReport struct {
 	// FailureKind 是失败的**结构化类别**（缺失时为关键词表归类结果）。
 	FailureKind warmup.Kind `json:"failure_kind,omitempty"`
 	// FailureStage 是失败阶段的结构化信号（Adapter 可上报）。
+	//
+	// ⚠️ N31：**今天没有任何生产者，且唯一的消费方在已废弃的执行路径上**。
+	//
+	// # 为什么它是空的（不是「还没接」而是「接不上」）
+	//
+	// 这个信号要回答「失败只发生在预热首轮，还是持续到稳态」。而 `runWarmup`
+	// 的语义是「跑一次、失败就分流」—— **失败后不会再跑正式轮次**，
+	// 所以「后续轮次是否恢复」这个信息在那一刻**尚未产生**。任何在预热期
+	// 填这个字段的适配器都只能靠猜，而猜出来的 FIRST_ROUND 会让受污染样本
+	// 进主统计（正是 F12 要防的形态）。
+	//
+	// 全仓 `Warmup()` 的生产实现数为 0（三个实现者全在测试里），
+	// 所以连「适配器上报」这条路今天也不存在。
+	//
+	// # 唯一的消费方在死路径上
+	//
+	// `controlplane.warmupScopeOf` → `experiment.PrepareSamplesForStats` 的
+	// `WarmupScope`，属 ④ 的 23 节点流水线 —— N32 已判定它不是执行路径。
+	// 活跃路径（`optimizer.Runner` / `agent.Runner`）**完全不读本字段**：
+	// 它只看预热是否 `Degraded`（告警），以及失败是否带结构化错误码（跳过或阻断）。
+	//
+	// # 因此本字段的诚实状态是
+	//
+	//	零值（不知道）是**正确且唯一**的取值 —— 不是我漏填。
+	//	守卫生效边界：`internal/optimizer/n31_stage_has_no_producer_test.go`
+	//	（如果有人真的给活路径接了 Stage，那条用例会红，迫使同时修这里与文档）。
 	FailureStage warmup.Stage `json:"failure_stage,omitempty"`
 	// Reason 是人可读说明（不参与机器判定）。
 	Reason string `json:"reason,omitempty"`
