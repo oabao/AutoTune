@@ -745,14 +745,42 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 		// ★ 本轮非空候选集合被**全部**阻断 ⇒ 立即中止，不许继续烧后续轮次、
 		// 也不许产出「成功状的空报告」（P1-3 §4.3.1）。
 		//
-		// 判据用「进过门禁的候选数」而不是 len(evals)==0：后者会命中
-		// 「全部 apply 失败 / 全部基础设施失败」等既有语义，处置不同。
+		// 判据用「进过门禁的候选数」—— 本格的语义是**可重试的环境问题**，
+		// 文案比下面那格（N45-c）更具体，所以要它先赢。
 		if depBlockedThisRound > 0 && depBlockedThisRound == depGatedThisRound {
 			return nil, fmt.Errorf(
 				"第 %d 轮的 %d 个候选全部因外部依赖不可用被跳过（可重试）：%s；"+
 					"后续轮次不再执行，本次未产出任何测量结果，不生成报告",
 				round, depBlockedThisRound, depBlockedReason)
 		}
+	}
+
+	// ★ 一个候选都没产出测量结果 ⇒ 中止（N45-c，与 optimizer.Engine **同一判据、同一 helper**）。
+	//
+	// # 位置与引擎侧不同，这是刻意的
+	//
+	// agent 是**多轮**的：某一轮全灭不代表任务无望（下一轮模型可能提出能 apply 的候选），
+	// 所以「什么都没测成」是**任务级**判据，只能放在轮循环之后。
+	// 而轮内的 `depBlockedThisRound == depGatedThisRound` 是**优化**（环境不会自己好，
+	// 别烧后续轮次），语义不同，**保留不动**。
+	//
+	// # 判据按结果不按机制
+	//
+	// 与引擎侧同理：机制判据会让相同终局得到相反处置。唯一必须守的旧约束是
+	// **中止文案不得声称是依赖问题** —— 由 `NoMeasurementError` 按码自身的判据生成。
+	//
+	// # 计数用「实际进入过测量的候选数」
+	//
+	// 不能用 `goal.MaxExperiments`（那是预算）：实测过它会报出「全部 2 个候选」而实际只试了 1 个。
+	// 本格存在的意义就是「说清到底发生了什么」，数字错了等于没说清。
+	//
+	// # 支 B（有候选但一条 skip 都没记）在本路径上**可达**
+	//
+	// `memo.IsTested(cfg) { continue }` 命中去重时不写 skip 记录 —— 那是**合法的不测**
+	// （这批提案都测过了），不是失败原因。`NoMeasurementError` 单独有一支文案说清它，
+	// 并进「有跳过记录」那一支会让用户去查环境。
+	if len(evals) == 0 {
+		return nil, optimizer.NoMeasurementError(len(evals)+len(skips), skips)
 	}
 
 	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，

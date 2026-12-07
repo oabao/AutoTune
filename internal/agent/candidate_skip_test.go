@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"rsi-platform/internal/adapter"
@@ -154,14 +155,24 @@ func multiShapeLLM(t *testing.T, workers int) llm.Resolver {
 // runWithAdapter 用给定适配器跑一次 agent.Run（2 轮 × 1 个候选），返回报告、错误与事件。
 func runWithAdapter(t *testing.T, ad adapter.Adapter) (*optimizer.Report, error, *[]string) {
 	t.Helper()
-	r := New(multiShapeLLM(t, 2), ad, benchmark.NewEngineWithRounds(2), benchmark.Workload{},
+	return runWithLLMAdapter(t, multiShapeLLM(t, 2), ad, 2)
+}
+
+// runWithLLMAdapter 是 runWithAdapter 的可换桩版本。
+//
+// 为什么需要它：`multiShapeLLM` 每次返回**同一个** config，而 agent 对测量失败的候选
+// **不做 Untest** ⇒ 只会有 1 个候选 ⇒ 全部跳过 ⇒ N45-c 中止。凡是要验「跳过记录落在
+// 报告里」的用例，都必须有一个真的测成的候选，也就必须能换掉那个桩。
+func runWithLLMAdapter(t *testing.T, res llm.Resolver, ad adapter.Adapter, maxExperiments int) (*optimizer.Report, error, *[]string) {
+	t.Helper()
+	r := New(res, ad, benchmark.NewEngineWithRounds(2), benchmark.Workload{},
 		benchmark.RunSpec{TaskID: "task-skip"})
 	r.SetTaskID("task-skip")
 	var events []string
 	r.SetObserver(func(e optimizer.Event) { events = append(events, e.Message) })
 
 	actx := &adapter.Context{ProgramID: "fake", TaskID: "task-skip", WorkDir: t.TempDir()}
-	report, err := r.Run(&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 2}, actx)
+	report, err := r.Run(&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: maxExperiments}, actx)
 	return report, err, &events
 }
 
@@ -350,6 +361,12 @@ func (a *tailFailRollbackAdapter) RollbackConfig(ctx *adapter.Context) (*adapter
 type measureFailAdapter struct {
 	*flakyAdapter
 	candidateApplied bool
+	// benchCalls 只让**第一次**候选测量失败。
+	//
+	// 为什么必须收窄（N45-c）：全部候选都测量失败 ⇒ 什么都没测成 ⇒ Run 会中止、
+	// 不产报告，而本用例要验的是「跳过记录的 Stage 落点」。留一个测成的候选，
+	// 顺便证明「部分测量失败不会被中止」。
+	benchCalls int
 }
 
 func (a *measureFailAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
@@ -362,10 +379,67 @@ func (a *measureFailAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[st
 
 func (a *measureFailAdapter) Benchmark(ctx *adapter.Context) (*adapter.Result, error) {
 	if a.candidateApplied {
-		// 无结构化码 ⇒ 归「未归因」（N45-G1：不因为听起来像环境就归环境）。
-		return nil, errors.New("采样失败：压测客户端不可达")
+		a.benchCalls++
+		if a.benchCalls == 1 {
+			// 无结构化码 ⇒ 归「未归因」（N45-G1：不因为听起来像环境就归环境）。
+			return nil, errors.New("采样失败：压测客户端不可达")
+		}
 	}
 	return a.flakyAdapter.Benchmark(ctx)
+}
+
+// shiftingShapeLLM 每次被问都返回**不同**的 workers 值。
+//
+// 为什么不能复用 multiShapeLLM：那个桩每次都返回同一个 config，而 agent 对
+// **测量失败**的候选**不做 Untest**（只有 apply 失败 / 注入差集 / 门禁才 Untest），
+// 所以同一个 config 不会被重试 ⇒ 只会有一个候选 ⇒ 全部跳过 ⇒ N45-c 中止，报告不出现。
+// 本用例需要「一个跳过 + 一个测成」，因此必须让第二轮拿到不同的 config。
+func shiftingShapeLLM(t *testing.T) llm.Resolver {
+	t.Helper()
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		sys := ""
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				sys = m.Content
+			}
+		}
+		var content string
+		switch {
+		case strings.Contains(sys, "Analyst Agent"):
+			content = `{"findings":[{"finding_id":"f1","type":"latency_high","metric":"latency_ms","observation":"o","evidence":"e","confidence":0.8}]}`
+		case strings.Contains(sys, "Hypothesis Agent"):
+			content = `{"hypotheses":[{"hypothesis":"h","reasoning":"r","confidence":"high","expected":"e","risk":"r","verification":"v"}]}`
+		default:
+			workers := 2 + int(n.Add(1))*2 // 2、4、6…
+			cfg, _ := json.Marshal(map[string]interface{}{
+				"candidates": []map[string]interface{}{{
+					"config":          map[string]interface{}{"workers": workers},
+					"rationale":       "r",
+					"expected_impact": "e",
+					"risk":            "r",
+					"verification":    "v",
+				}},
+			})
+			content = string(cfg)
+		}
+		resp, _ := json.Marshal(map[string]interface{}{
+			"choices": []map[string]interface{}{{"message": map[string]string{"role": "assistant", "content": content}}},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(resp)
+	}))
+	t.Cleanup(srv.Close)
+	return llm.NewGateway(map[string]llm.Config{llm.RoleDefault: {
+		BaseURL: srv.URL + "/v1", APIKey: "stub", Model: "stub", APIFormat: llm.FormatOpenAI,
+	}})
 }
 
 // TestMeasureFailureIsRecordedAsMeasureStageSkip 断言测量阶段的跳过被如实记账。
@@ -375,7 +449,11 @@ func (a *measureFailAdapter) Benchmark(ctx *adapter.Context) (*adapter.Result, e
 // 而实际上配置已经生效、测量已经开始（那意味着环境被动过，排障方向完全不同）。
 func TestMeasureFailureIsRecordedAsMeasureStageSkip(t *testing.T) {
 	ad := &measureFailAdapter{flakyAdapter: &flakyAdapter{}}
-	report, err, events := runWithAdapter(t, ad)
+	// 换用「每次给不同 config」的桩：第一个候选测量失败被跳过，第二个测成 ⇒ 报告成形
+	// （N45-c 之后「全部跳过」会中止，而本用例要验的是跳过记录的落点）。
+	// 预算给 3：测量跳过会 `endAttempt(attemptID,false)` **消耗**预算（测量确实发生过），
+	// 所以「1 个跳过 + 1 个测成」需要 2 次预算，而基线/轮次可能再占一次 —— 给足即可。
+	report, err, events := runWithLLMAdapter(t, shiftingShapeLLM(t), ad, 3)
 	if err != nil {
 		t.Fatalf("单个候选测量失败是可跳过的，Run 不应整体失败：%v", err)
 	}

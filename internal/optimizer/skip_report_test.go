@@ -286,7 +286,12 @@ type codedApplyFailAdapter struct {
 	reason string
 }
 
-func (a *codedApplyFailAdapter) ApplyConfiguration(*adapter.Context, map[string]interface{}) (*adapter.Result, error) {
+func (a *codedApplyFailAdapter) ApplyConfiguration(_ *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
+	// 只对带 "fail" 标记的配置失败：本文件的用例需要一个**混合**场景
+	// （部分跳过 + 部分测成），因为「全部跳过」自 N45-c 起会中止、不产报告。
+	if _, fail := cfg["fail"]; !fail {
+		return adapter.NewSuccessResult(), nil
+	}
 	return adapter.NewFailedResultWithCause(a.cause, a.reason), nil
 }
 
@@ -299,6 +304,27 @@ func (f failingBenchRunner) Run(*adapter.Context, benchmark.RunSpec) (*benchmark
 	return nil, f.err
 }
 
+// failingNBenchRunner 只让**前 n 次**候选测量失败，之后正常返回。
+//
+// 为什么需要它：N45-c 之后「全部跳过 ⇒ 中止」，而本文件的用例要验「跳过记录的落点」——
+// 必须留一个真的测成的候选，报告才会成形。用「前 N 次失败」比给用例塞一个特制适配器
+// 更接近真实：跳过与成功本来就该能共存于同一轮。
+type failingNBenchRunner struct {
+	n   int
+	err error
+}
+
+func (f *failingNBenchRunner) Run(_ *adapter.Context, _ benchmark.RunSpec) (*benchmark.BenchmarkResult, error) {
+	if f.n > 0 {
+		f.n--
+		return nil, f.err
+	}
+	return &benchmark.BenchmarkResult{Status: benchmark.StatusCompleted,
+		Metrics: map[string]*benchmark.MetricStats{
+			"cpu_seconds": {Values: []float64{100}, Mean: 100, Median: 100},
+		}}, nil
+}
+
 // TestEngineRecordsSkipsEndToEnd 断言规则引擎的跳过记录一路进到报告。
 //
 // 覆盖 apply 阶段（带码）与 measure 阶段（哨兵），并检查会计恒等式成立：
@@ -309,8 +335,11 @@ func TestEngineRecordsSkipsEndToEnd(t *testing.T) {
 		cause:       adapter.SkipCauseCandidateParamRejected,
 		reason:      "go-adapter 未声明参数 \"worker\"",
 	}
+	// ★ 混合场景（N45-c 之后必须如此）：「全部跳过」会中止、不产报告，
+	// 所以本用例留一个**真的测成**的候选 —— 它才是「跳过记录能进报告」的前提。
+	// 反过来这也证明：部分跳过**不会**被 N45-c 误伤。
 	engine := NewEngine(ad, benchmark.NewEngineWithRounds(1),
-		fixedSearcher{configs: []map[string]interface{}{{"workers": 4}, {"workers": 8}}},
+		fixedSearcher{configs: []map[string]interface{}{{"fail": true, "workers": 4}, {"workers": 8}}},
 		benchmark.Workload{}, benchmark.RunSpec{TaskID: "task-skip-record"})
 	log := &eventLog{}
 	engine.SetObserver(log.observe)
@@ -320,11 +349,11 @@ func TestEngineRecordsSkipsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("单个候选 apply 失败是可跳过的，Run 不应失败：%v", err)
 	}
-	if report.SkipsTotal != 2 {
-		t.Fatalf("应记录 2 条跳过，实际 %d（%+v）", report.SkipsTotal, report.Skips)
+	if report.SkipsTotal != 1 {
+		t.Fatalf("应记录 1 条跳过，实际 %d（%+v）", report.SkipsTotal, report.Skips)
 	}
-	if len(report.Candidates) != 0 {
-		t.Fatalf("跳过的候选不得进入 Candidates，实际 %d 个", len(report.Candidates))
+	if len(report.Candidates) != 1 {
+		t.Fatalf("未被跳过的候选必须进 Candidates，实际 %d 个", len(report.Candidates))
 	}
 	for _, s := range report.Skips {
 		if s.Stage != SkipStageApply {
@@ -355,17 +384,20 @@ func TestEngineRecordsSkipsEndToEnd(t *testing.T) {
 
 // TestEngineRecordsMeasureSkipCause 断言测量阶段的码来自哨兵。
 func TestEngineRecordsMeasureSkipCause(t *testing.T) {
+	// 只让**第一个**候选的测量失败，第二个正常测成：N45-c 之后
+	// 「全部测量失败」会中止、不产报告，而本用例要验的是**跳过记录的落点**。
 	engine := NewEngine(&fakeAdapter{}, benchmark.NewEngineWithRounds(1),
-		fixedSearcher{configs: []map[string]interface{}{{"workers": 4}}},
+		fixedSearcher{configs: []map[string]interface{}{{"workers": 4}, {"workers": 8}}},
 		benchmark.Workload{}, benchmark.RunSpec{TaskID: "task-measure-skip"})
-	engine.SetBenchRunner(failingBenchRunner{
+	engine.SetBenchRunner(&failingNBenchRunner{
+		n: 1,
 		err: adapter.WrapSkipCauseError(adapter.SkipCauseSampleInsufficient,
 			benchmark.ErrInsufficientWindows, "有效窗口不足"),
 	})
-	report, err := engine.Run(&Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1},
+	report, err := engine.Run(&Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 2},
 		&adapter.Context{ProgramID: "fake", WorkDir: t.TempDir()})
 	if err != nil {
-		t.Fatalf("测量失败应跳过候选而不是中止任务：%v", err)
+		t.Fatalf("单个候选测量失败是可跳过的，Run 不应失败：%v", err)
 	}
 	if report.SkipsTotal != 1 || report.Skips[0].Stage != SkipStageMeasure {
 		t.Fatalf("应记 1 条 MEASURE 跳过，实际 %+v", report.Skips)
@@ -389,11 +421,12 @@ func TestEngineRecordsMeasureSkipCause(t *testing.T) {
 
 // TestEngineMeasureSkipWithoutCodeIsUnclassified 断言无码的测量失败记未知（G1）。
 func TestEngineMeasureSkipWithoutCodeIsUnclassified(t *testing.T) {
+	// 同样留一个测成的候选（N45-c：全部跳过会中止、不产报告）。
 	engine := NewEngine(&fakeAdapter{}, benchmark.NewEngineWithRounds(1),
-		fixedSearcher{configs: []map[string]interface{}{{"workers": 4}}},
+		fixedSearcher{configs: []map[string]interface{}{{"workers": 4}, {"workers": 8}}},
 		benchmark.Workload{}, benchmark.RunSpec{TaskID: "task-measure-unknown"})
-	engine.SetBenchRunner(failingBenchRunner{err: errors.New("分布式执行失败: worker 失联")})
-	report, err := engine.Run(&Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1},
+	engine.SetBenchRunner(&failingNBenchRunner{n: 1, err: errors.New("分布式执行失败: worker 失联")})
+	report, err := engine.Run(&Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 2},
 		&adapter.Context{ProgramID: "fake", WorkDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Run 不应失败：%v", err)
@@ -451,7 +484,7 @@ func (a *demoSkipAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[strin
 }
 
 func (a *demoSkipAdapter) Benchmark(ctx *adapter.Context) (*adapter.Result, error) {
-	if a.candidatePhase && a.applies > 2 {
+	if a.candidatePhase && a.applies == 3 {
 		// 第三个候选：程序没起来（环境问题，可重试）。
 		return nil, warmup.NewCodedError(warmup.KindProgramNotStarted,
 			"启动失败：可执行物缺失", nil)
@@ -470,17 +503,19 @@ func (a *demoSkipAdapter) Benchmark(ctx *adapter.Context) (*adapter.Result, erro
 // 处置短语与码的判据一致（需对账 vs 可重试）。
 func TestSkipSummaryLineReadsLikeTheDesignExample(t *testing.T) {
 	ad := &demoSkipAdapter{fakeAdapter: &fakeAdapter{}}
+	// ★ 第四个候选真的测成：N45-c 之后「全部跳过」会中止、不产报告，
+	// 而本用例要验的是**报告里那句话怎么读**。三类跳过仍然齐备（前三个候选）。
 	engine := NewEngine(ad, benchmark.NewEngineWithRounds(1),
 		fixedSearcher{configs: []map[string]interface{}{
-			{"workers": 2}, {"workers": 4}, {"workers": 6},
+			{"workers": 2}, {"workers": 4}, {"workers": 6}, {"workers": 8},
 		}}, benchmark.Workload{}, benchmark.RunSpec{TaskID: "task-demo-readout"})
 	log := &eventLog{}
 	engine.SetObserver(log.observe)
 
-	report, err := engine.Run(&Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 3},
+	report, err := engine.Run(&Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 4},
 		&adapter.Context{ProgramID: "fake", WorkDir: t.TempDir()})
 	if err != nil {
-		t.Fatalf("Run 不应失败（三类跳过都可继续）: %v", err)
+		t.Fatalf("Run 不应失败（部分跳过都可继续）: %v", err)
 	}
 	line := SkipSummaryLine(report)
 	t.Logf("收口事件：%s", line)
@@ -489,8 +524,8 @@ func TestSkipSummaryLineReadsLikeTheDesignExample(t *testing.T) {
 		t.Fatalf("应记录 3 条跳过，实际 %d（%+v）", report.SkipsTotal, report.Skips)
 	}
 	for _, want := range []string{
-		"本次预算 3 个候选",
-		"0 个有评价结论",
+		"本次预算 4 个候选",
+		"1 个有评价结论",
 		"3 个未测量",
 		"SNAPSHOT_KEY_MISSING×2 需对账 Adapter 声明",
 		"ENVIRONMENT_NOT_READY×1 环境可重试",
@@ -502,8 +537,8 @@ func TestSkipSummaryLineReadsLikeTheDesignExample(t *testing.T) {
 		}
 	}
 	// 会计恒等式：预算 = 有结论 + 未测量 + 未生成。
-	if got := len(report.Candidates) + report.SkipsTotal; got > 3 {
-		t.Fatalf("会计恒等式被破坏：%d 个有结论 + %d 个未测量 > 预算 3", len(report.Candidates), report.SkipsTotal)
+	if got := len(report.Candidates) + report.SkipsTotal; got != 4 {
+		t.Fatalf("会计恒等式被破坏：%d 个有结论 + %d 个未测量 ≠ 预算 4", len(report.Candidates), report.SkipsTotal)
 	}
 	if !log.has("未归因 0 个") {
 		t.Fatalf("收口事件必须真的发出去：\n%s", log.dump())
