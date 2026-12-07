@@ -1,6 +1,8 @@
 package pyadapter
 
 import (
+	"sort"
+
 	"rsi-platform/internal/adapter"
 )
 
@@ -46,3 +48,22 @@ var paramValidator = adapter.NewParamValidator(parameterSchemas(), adapter.Param
 	Reserved: []string{cfgKeyCommand},
 	Declared: adapter.LoadDimensionNames(loadDimensions()),
 })
+
+// injectedConfigKeys 是本适配器在运行路径上**真正会消费**的配置键（N45-j）。
+//
+// 两个键都在 `runPyDemo` 里拼进命令行：`--workers N` 与 `--size N`。
+// `workers` 同时是「可调参数」与「负载维度」，去重后仍是一个键。
+//
+// `command` **不列入**：它在 validator 的 `Reserved` 里（平台会写），但 `sourcePath`
+// 硬编码工程内入口、运行路径不读它 ⇒ 列入就是多报（同 cpp / java）。
+//
+// `py_injection_test.go` 的源码守卫断言「本表 == 包内所有 `Configuration[...]` 读取的键」。
+var injectedConfigKeys = []string{paramWorkers, paramSize}
+
+// injectedKeys 返回自报清单（排序后返回，输出稳定）。
+func (a *Adapter) injectedKeys() []string {
+	out := make([]string, len(injectedConfigKeys))
+	copy(out, injectedConfigKeys)
+	sort.Strings(out)
+	return out
+}

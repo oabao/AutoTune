@@ -205,8 +205,11 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	}
 	// 合并进**新 map**（不原地改 ctx.Configuration，理由见 adapter.ApplyConfig）。
 	adapter.ApplyConfig(ctx, normalized)
+	// ★ N45-j：成功时自报「本适配器真正会消费的键」（哨兵探测从真实构建器推导）。
+	// 失败路径（校验不过）不带自报：配置没落地时「哪些键被消费」没有意义。
 	return &adapter.Result{
-		Status: adapter.StatusSuccess,
+		Status:   adapter.StatusSuccess,
+		Injected: adapter.ReportedInjection(a.injectedKeys()),
 		Data: map[string]interface{}{
 			"applied":       len(cfg),
 			"ini_overrides": iniOverrides(ctx),
