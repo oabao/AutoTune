@@ -23,8 +23,8 @@ import (
 // TestSkipCauseCompleteness 断言枚举完备性与唯一性。
 func TestSkipCauseCompleteness(t *testing.T) {
 	all := AllSkipCauses()
-	if len(all) != 8 {
-		t.Fatalf("登记的原因码应为 8 个（零值之外的 8 类），实际 %d 个：%v", len(all), all)
+	if len(all) != 9 {
+		t.Fatalf("登记的原因码应为 9 个（零值之外的 9 类），实际 %d 个：%v", len(all), all)
 	}
 	seen := make(map[SkipCause]bool, len(all))
 	for _, c := range all {
@@ -79,6 +79,9 @@ func TestSkipCausePredicateTable(t *testing.T) {
 			"窗口不足：可重试；负载形状/隔离问题"},
 		{SkipCausePlatformWiring, false, false, true,
 			"平台接线缺口：重试与换候选都无效，必须改代码 / 对账装配"},
+		{SkipCauseTargetRejectedValue, false, false, true,
+			"目标明确拒绝取值：同一个值重试无用；不怪候选（平台不知道目标的真实边界，N45-g）；" +
+				"目标是否有未登记的取值约束需人判"},
 	}
 	for _, tc := range cases {
 		if got := tc.cause.Retriable(); got != tc.retriable {

@@ -126,6 +126,27 @@ const (
 	// 处置：**改代码**；重试与换候选都无效。并进「环境（可重试）」会让用户反复重跑、
 	// 每次都在同一处失败，最后把原因归到「这台机器不行」。
 	SkipCausePlatformWiring SkipCause = "PLATFORM_WIRING"
+
+	// SkipCauseTargetRejectedValue 表示**目标收到了这次下发，并明确拒绝了取值**。
+	//
+	// 判据唯一来源：adapter.TargetRejection —— 目标返回了响应（HTTP 非 2xx、
+	// MySQL 错误包）而拒绝了这个值。**不是**关键词表：产生方在「已知自己正在下发
+	// 参数值」的那几行代码上包码，不需要从文案里猜「像不像被拒」。
+	//
+	// 反例：连不上 / 超时 / 目标没响应 ⇒ 无码（那是环境，与「值不对」处置相反）。
+	//
+	// # 为什么这个码是 N45-g 的直接下游
+	//
+	// N45-g 确定了「平台不推断目标的取值范围」（数据源里没有边界，猜出来的边界会
+	// 变成搜索空间的采样域 —— 错误边界比没有边界更难发现）。于是**模型给出超出目标
+	// 能力范围的值是设计上允许的行为**，它的结局必须是可读的一句话，而不是
+	// 「一个候选悄悄少了一次测量」。
+	//
+	// 处置：换候选（改幅度）或按目标文档改判别；**重试同一个值无意义**。
+	// 不怪候选：平台不知道目标的真实边界，说「候选错」等于把自己不知道的事算在候选头上。
+	// 需对账：目标是否存在「平台应当登记为已知限制」的取值约束，要人来判 ——
+	// 平台**不**自动从拒绝里反推 Min/Max（那正是 N45-g 拒绝的做法）。
+	SkipCauseTargetRejectedValue SkipCause = "TARGET_REJECTED_VALUE"
 )
 
 // AllSkipCauses 返回全部**非零值**取值（完备性断言用，顺序固定便于对账）。
@@ -141,6 +162,7 @@ func AllSkipCauses() []SkipCause {
 		SkipCauseEnvironmentNotReady,
 		SkipCauseSampleInsufficient,
 		SkipCausePlatformWiring,
+		SkipCauseTargetRejectedValue,
 	}
 }
 
@@ -197,8 +219,12 @@ func (c SkipCause) BlamesCandidate() bool {
 //
 // 两类同源：键在读数里读不到（声明与实际参数集不符）与平台接线缺口（声明/装配不符）。
 // 两者的共同点是**重试与换候选都无效**，必须有人去核对声明。
+//
+// 目标拒绝取值也算一类：目标存在平台没有登记的取值约束（版本差异、范围限制），
+// 要不要把它登记成「已知限制」是人的判断 —— 平台不从拒绝里反推边界（N45-g）。
 func (c SkipCause) NeedsDeclarationAudit() bool {
-	return c == SkipCauseSnapshotKeyMissing || c == SkipCausePlatformWiring
+	return c == SkipCauseSnapshotKeyMissing || c == SkipCausePlatformWiring ||
+		c == SkipCauseTargetRejectedValue
 }
 
 // ============================================================

@@ -249,12 +249,16 @@ func (a *Adapter) getJSON(path string, out interface{}) error {
 func (a *Adapter) post(path string) error {
 	resp, err := http.Post(a.adminURL+path, "application/json", nil)
 	if err != nil {
+		// 没有响应 ⇒ 环境（连不上/超时），不是「值被拒」：不给码。
 		return err
 	}
 	defer resp.Body.Close()
 	_, _ = io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		// ★ Broker 回了响应并拒绝（N45-g 下游）：结构化证据 + 原文文案一字不改。
+		// 这里是「已知自己正在下发参数值」的那个点（调用方只把它用于配置下发）。
+		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		return adapter.NewTargetRejection("", resp.StatusCode, msg, nil)
 	}
 	return nil
 }

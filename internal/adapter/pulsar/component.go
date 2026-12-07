@@ -318,10 +318,13 @@ func (a *Adapter) ApplyBrokerConfig(ctx *adapter.Context, configuration map[stri
 
 	// 第二步：逐项下发。键的遍历顺序固定，失败文案才能被日志比对。
 	var failed []string
+	// failures 与 failed 一一对应（同一顺序）：文案给人读，错误本体给判据用。
+	var failures []error
 	for _, key := range keys {
 		path := fmt.Sprintf("/admin/v2/brokers/configuration/%s/%v", key, configuration[key])
 		if err := a.post(path); err != nil {
 			failed = append(failed, fmt.Sprintf("%s: %v", key, err))
+			failures = append(failures, err)
 			// 变更失败：该参数未变，从回滚快照移除，避免恢复时误改。
 			a.mu.Lock()
 			delete(a.lastApplied, key)
@@ -329,7 +332,13 @@ func (a *Adapter) ApplyBrokerConfig(ctx *adapter.Context, configuration map[stri
 		}
 	}
 	if len(failed) > 0 {
-		return adapter.NewFailedResult("部分配置变更失败: " + strings.Join(failed, "; ")), nil
+		msg := "部分配置变更失败: " + strings.Join(failed, "; ")
+		// 全部失败都是「Broker 回了响应并拒绝」⇒ 有码（N45-g 下游）；文案一字不改。
+		// 混着连接失败时如实留未归因（见 adapter.AllTargetRejections 的理由）。
+		if adapter.AllTargetRejections(failures) {
+			return adapter.NewFailedResultWithCause(adapter.SkipCauseTargetRejectedValue, msg), nil
+		}
+		return adapter.NewFailedResult(msg), nil
 	}
 	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"applied": applied}}, nil
 }
