@@ -88,7 +88,8 @@
 | F1 | 部署阶段 `CandidateProblem` 强制降级过宽 | 报告 02 §5.4 | ④-10 | ✅ PR #128；按证据强度分流（CodedError 不降级，弱证据仍保守降级） |
 | F2 | 7 次 `ValidateCorrectness` 成本未评估 | 报告 04 §5.4 | ④-5d | ⏳ 转 ④-7（需引擎返回输出证据才能复用） |
 | F3 | `SamplingDeps` 仍过载 | 报告 04 §5.4 | ④-6 | ✅ PR #96；拆成 Sampling/Reconcile/Verify（15→18 但每组 ≤8） |
-| F4 | `SampleSelection` 尚未落库（codex E2：应作为不可变证据） | 报告 04 §5.4 | ④-6 | ⏳ |
+| F4 | `SampleSelection` 尚未落库（codex E2：应作为不可变证据） | 报告 04 §5.4 | ④-6 | ✅ **关闭为「前提不成立，按条件重开」（PR #186）**，不是「已落库」。核实结论：`SampleSelection` 的唯一生产者是 `SelectSamplesForStats`/`PrepareSamplesForStats`，唯一生产调用方是 ④ 的 23 节点采样节点（**N32 已判定非执行路径**）；**活跃路径 `benchmark.Engine` 完全不剔除样本**（所有轮次全进统计，不产出任何 `SampleSelection`）—— 所以「把它落库」今天等于给一张没人产生的表建 schema。**重开条件**（已写成机检）：`TestActivePathDoesNotExcludeSamples` 一旦红（活路径开始剔样本），就必须在同一改动里补落库出口，否则「剔了哪几个、为什么剔」只存在于内存。另 `TestSampleSelectionIsProducedOnlyByPipeline` 用生产者白名单钉住范围。变异 M32 检出 |
+
 | F5 | 节点 9 `check_ready` 契约应改名为「readiness result projection」 | 报告 03 §5.4 | ④-6（需与设计文档同步） | ✅ **PR #184**；`NodeCheckReady` → **`NodeProjectReadiness`**（`nodeCheckReady` → `nodeProjectReadiness`，全仓 6 文件 8 处引用）。**机器码 `"check_ready"` 保持不变** —— 它出现在已落库报告与事件流里，改码会让历史工件对不上；本项的目的只是让读代码的人不被误导。契约注释写明「`DeployAndWait` 在 LONG_RUNNING 轮询里已完成探测，本节点只读 `DeployOutput.Ready` 并映射」。机检：`TestReadinessNodeIsProjectionNotProbe`（四种输入）+ `TestReadinessNodeHasNoProbeCapability`（函数体里不许出现 `HealthCheck(`/`StartServe(`/`time.Sleep(`/`time.After(`；对照断言必须真的读 `Deploy.Ready`，防御对空函数成立）。变异 M29 检出 |
 
 | F6 | 阶段 adapter switch 拆分 | 报告 03 §5.4 | ④-6 | ✅ PR #96；557 行拆成 4 个文件（78~188 行） |
@@ -179,6 +180,7 @@
 | N45-d | **Adapter 声明 ↔ 集群实际参数集无对账能力** —— `SNAPSHOT_KEY_MISSING` 到底怪候选拼错、声明漏写、还是集群不支持，**仓库里没有信息可判**。当前保守记 `blames_candidate=false + needs_declaration_audit=true` | N45 设计 | ④-12 | **✅ PR #153**；`adapter/param_reconcile.go` 判据层（纯函数）+ 3 码（`PARAM_KEY_NOT_FOUND` / `PARAM_NOT_IN_CHANGEABLE_SET` / `PARAM_ACCEPTED_BUT_IGNORED`）+ `SNAPSHOT_KEY_MISSING` 收窄为「不可判」；FE/BE 两判、pulsar 一判；**`IsMutable` 经真机否证后只出静态参数告警**（不进码表）；剩余语言侧自报见 N45-j |
 | N45-e | **源码候选在 解析/Patch/编译/跑测试 阶段失败时连跳过记录都没有** —— 与「未启用源码优化」共用同一 error 出口，且错误是 `fmt.Errorf` 拼的字符串（按文案归类就是关键词表） | N45 实施 | ④-12 | ✅ **PR #178**；两条前置条件均已具备（`Result.Cause` + `adapter.NewFailedResultWithCause` 已在 PR #148 引入，无需改跨进程协议）。做法：新增 `internal/agent/source_stage.go` —— **阶段名枚举**（8 个）× **唯一分类点** `ClassifySourceStageFailure`（构造点只声明「哪个阶段失败」，不写码，满足 `TestNoInlinedSkipCauseLiterals`）+ `sourceNotEnabledError` 区分「未启用」+ 分流纯函数 `routeSourceOutcome` 三分类（未启用 ⇒ **不记**；阶段失败 ⇒ 记；测量后失败 ⇒ **不记**，属 INVALID 一栏）。**8 个失败出口全部接线**：解析/工作树/编码 agent/生成 Patch ⇒ `ENVIRONMENT_NOT_READY`；改测试/应用 Patch/编译 ⇒ `CANDIDATE_DEFECT`；无热点 ⇒ 未归因（不知道是谁的事）。「正确性验证失败」**刻意不改**（测了，只是结论不是跳过）|
 
+| F4 | `SampleSelection` 落库 | PR #186；结论为「前提不成立」；`TestSampleSelectionIsProducedOnlyByPipeline` / `TestActivePathDoesNotExcludeSamples`；变异 M32 |
 | L1 | `any` 弱化编译期约束 | PR #185；`TestNodeHandlerUsesArtifactNotAny` / `TestArtifactContractIsMinimal`；变异以「最小工程 + 守卫单独跑」验证判定能力 |
 | F5 | 节点 9 契约改名 | PR #184；`TestReadinessNodeIsProjectionNotProbe` / `TestReadinessNodeHasNoProbeCapability`；变异 M29 |
 | N14 | 目标上下文未传入回滚 | PR #183；`TestApplyRunRollbackSeesTargetContext` / `TestApplyRunRollbackNilTargetIsHonestFailure` / `TestApplyRunRollbackDoesNotMutateCallerContext` / `TestCloneContextForRollbackCopiesIdentityOnly`；变异 M26–M28 |
