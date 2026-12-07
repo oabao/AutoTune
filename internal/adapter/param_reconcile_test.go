@@ -34,8 +34,8 @@ func evidence(catalog ParamCatalogKind, observed, observedScope bool, present ma
 // TestReconcileDomainParamsTable 逐格钉住领域侧判据树。
 //
 // ★ 表里**没有**「存在但不可变更」这一格，因为真机实测把它删掉了（§1.3）：
-// 真机实测：「就地变更」命令对 IsMutable=false 的参数照样成功、值真的变，
-// 连 IsMutable 都被翻成 true。若还留那一格，产物就是「把会成功的候选静默拒掉」。
+// 真机实测：「就地变更」命令对读数标记为「不可变」的参数照样成功、值真的变，
+// 连那个标记都被翻成「可变」。若还留那一格，产物就是「把会成功的候选静默拒掉」。
 func TestReconcileDomainParamsTable(t *testing.T) {
 	cases := []struct {
 		name     string
