@@ -13,6 +13,7 @@ import type {
   AuditLog,
   BuildSpec,
   ComponentOpResult,
+  CoreHygieneReport,
   CreateTaskRequest,
   DiscoveryReport,
   EvolutionBudgetPlan,
@@ -65,7 +66,87 @@ async function errorMessage(res: Response): Promise<string> {
   return body || `${res.status} ${res.statusText}`;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/**
+ * 带原始响应体的 API 错误。
+ *
+ * 为什么需要它：`request()` 原本只把 `{error}` 或状态码抽成 message，其余字段全丢。
+ * 但 P7a Core 卫生的 ERROR 分支是 **HTTP 500 且响应体里带完整报告**
+ * （`errors[]` + 现扫明细 + violation_total），丢掉响应体只会让面板剩下
+ * 「500 Internal Server Error」这种对排查毫无用处的信息。
+ *
+ * 保留 `status` 与解析后的 `body`，让调用方自己决定要不要用；
+ * 因为它继承 Error，所有既有 `catch (e) as Error` 调用点行为不变。
+ */
+export class ApiError extends Error {
+  /** HTTP 状态码。 */
+  readonly status: number;
+  /** 解析后的响应体（JSON 对象 / 原始文本）。 */
+  readonly body: unknown;
+
+  constructor(message: string, status: number, body: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** 构造 ApiError：抽 `{error}` 作 message，同时保留可解析的 JSON body。 */
+async function responseError(res: Response): Promise<ApiError> {
+  const text = await res.text().catch(() => '');
+  const fallback = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`;
+  let body: unknown = text;
+  let message = '';
+  let isJson = false;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    body = parsed;
+    isJson = true;
+    if (parsed && typeof parsed === 'object') {
+      const raw = (parsed as { error?: unknown }).error;
+      if (typeof raw === 'string' && raw) message = raw;
+    }
+  } catch {
+    // 非 JSON 响应：message 走下面的截断原文。
+  }
+  if (message) return new ApiError(message, res.status, body);
+
+  // 关键：**有 JSON 但没有 `error` 字段**时不要把整段 JSON 当提示。
+  // P7a 的 ERROR 分支返回的是一份报告对象（errors[] + 现扫明细），
+  // 直接 JSON.stringify 进 Alert 会把几百 KB 的 body 铺满屏幕，
+  // 真正的可读原因反而被淹没。这类响应的 message 用状态码兜底，
+  // 结构化原因由调用方从 `body` 里取。
+  const textMessage = isJson ? fallback : text.slice(0, 300).trim() || fallback;
+  return new ApiError(textMessage, res.status, body);
+}
+
+/**
+ * `request()` 的可选开关。
+ *
+ * 全局默认行为保持不变（非 2xx 一律抛错）。只有像 P7a Core 卫生这种
+ * 「ERROR 也是判定结果、且响应体就是完整报告」的端点才显式 opt-in。
+ */
+export interface RequestOptions {
+  /**
+   * 允许把「响应体自述是判定报告」的**非 2xx 响应**当数据返回。
+   *
+   * 为什么必须这样接：后端 §5.3 约定 `status=ERROR` 回 HTTP 500，但 500 的 body
+   * 是一份完整 `Report`（`status` / `errors[]` / 现扫明细）。如果照旧抛错，
+   * `useQuery` 会进 `isError`、`data` 为 `undefined`，页面就永远走不到
+   * `decideVerdict` 里「errors 非空 ⇒ 无法判定」那几条分支 —— 为「不能假通过」
+   * 写的核心逻辑，恰好对最需要它的场景不可达。
+   *
+   * 判定条件收紧到 `typeof body.status === 'string'`：gin Recovery 的空体、
+   * 路由未挂载的 404、`{"error":…}` 之类一律照旧抛错，不会被误当报告。
+   */
+  acceptErrorBody?: boolean;
+}
+
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  opts?: RequestOptions,
+): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -74,12 +155,25 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
   const res = await fetch(`${BASE}${path}`, { ...init, headers });
+  // 401 不参与 acceptErrorBody：登录失效必须仍走全局跳转。
   if (res.status === 401) {
     handleUnauthorized();
-    throw new Error(await errorMessage(res));
+    throw await responseError(res);
   }
   if (!res.ok) {
-    throw new Error(await errorMessage(res));
+    if (opts?.acceptErrorBody) {
+      const body = (await res.json().catch(() => null)) as { status?: unknown } | null;
+      if (body && typeof body.status === 'string') return body as T;
+      // 不是报告对象（空体 / 纯 error 体）⇒ 仍按失败处理，走下面的兜底文案。
+      throw new ApiError(
+        typeof (body as { error?: unknown } | null)?.error === 'string'
+          ? ((body as { error: string }).error)
+          : `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`,
+        res.status,
+        body,
+      );
+    }
+    throw await responseError(res);
   }
   return res.json() as Promise<T>;
 }
@@ -136,10 +230,10 @@ async function requestVoid(path: string, init?: RequestInit): Promise<void> {
   const res = await fetch(`${BASE}${path}`, { ...init, headers });
   if (res.status === 401) {
     handleUnauthorized();
-    throw new Error(await errorMessage(res));
+    throw await responseError(res);
   }
   if (!res.ok) {
-    throw new Error(await errorMessage(res));
+    throw await responseError(res);
   }
 }
 
@@ -326,6 +420,18 @@ export const api = {
 
   listAuditLogs: (limit = 200) =>
     request<{ logs: AuditLog[] }>(`/audit-logs?limit=${limit}`),
+
+  /**
+   * P7a Core 卫生守卫报告。
+   *
+   * 后端**无缓存**，每次请求现扫（实测 <100ms），所以这里也不加 staleTime：
+   * 面板的唯一价值是「我刚改完，红没红」，缓存会让它说谎。
+   *
+   * `acceptErrorBody: true` 是必须的：`status=ERROR` 回 500 但 body 是完整报告，
+   * 必须让它走正常渲染路径，否则「errors 非空 ⇒ 无法判定」的分支永远执行不到。
+   */
+  getCoreHygiene: () =>
+    request<CoreHygieneReport>('/governance/core-hygiene', undefined, { acceptErrorBody: true }),
 
   listRoles: () => request<{ roles: RoleInfo[] }>('/roles'),
 

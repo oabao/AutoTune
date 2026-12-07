@@ -695,3 +695,115 @@ export interface EvolutionBudgetPlan {
   depth: number;
   levels: EvolutionBudgetLevel[];
 }
+
+/* ------------------------------------------------------------------ *
+ * P7a Core 卫生守卫（GET /api/v1/governance/core-hygiene）
+ *
+ * 依据：docs/governance/p7a-design.md §5.2（响应结构）。
+ * 注意：后端与本页并行开发，字段可能暂时缺失 —— 页面侧一律走
+ * `normalizeReport()` 兜底，但兜底**绝不**把缺字段当成「通过」。
+ * ------------------------------------------------------------------ */
+
+/**
+ * 一条违规身份。
+ *
+ * `fingerprint` 是多重集比对的唯一键（**不含行号**），因此同一文件同一
+ * 声明内的重复命中会出现多条相同 fingerprint —— 用作 React key 时必须
+ * 拼接数组下标，不能单独用它。
+ */
+export interface CoreHygieneViolation {
+  fingerprint: string;
+  /** 仓库相对路径，`/` 分隔。 */
+  path: string;
+  /** `C1` | `C2` | `C3`。C1=标识符，C2=字符串，C3=注释。 */
+  class: string;
+  /** `starrocks` | `pulsar`（小写）。 */
+  token: string;
+  /** `doc` | `inside` | `after` | `header`。 */
+  anchor_kind: string;
+  /**
+   * 最近的可命名实体（函数 / 类型 / const / spec 名；文件头注释为 `<pkg>`）。
+   *
+   * 注意语义比「顶层声明名」宽：命中点可能落在某个 spec 或 const 上，
+   * 此处给的是向上找得到的最具体名字，不可当成函数/类型名硬解读。
+   */
+  anchor: string;
+  /** 命中内容（明细表展示，长文本截断 + Tooltip）。 */
+  text: string;
+  /** 行号。仅运行时有，基线序列化时被归一化掉，故为可选。 */
+  line?: number;
+}
+
+/** Core 包 → 禁止目标的一条依赖边。 */
+export interface CoreHygieneEdge {
+  fingerprint: string;
+  from: string;
+  to: string;
+  /** `prod` | `test`。`prod` 表示生产代码的耦合，比测试边严重。 */
+  kind: string;
+  /** 路径链，例：`["internal/worker","internal/adapter/bootstrap"]`。 */
+  chain: string[];
+  /** 制造这条边的文件。仅运行时有（基线里必须为空）。 */
+  via_files?: string[];
+}
+
+/** 依赖边的三份清单：当前全量 + 本次新增 + 已消除未扣基线。 */
+export interface CoreHygieneEdgeReport {
+  current: CoreHygieneEdge[];
+  added: CoreHygieneEdge[];
+  removed: CoreHygieneEdge[];
+}
+
+/** 按目录的聚合统计（后端已按 `violations` 降序返回）。 */
+export interface CoreHygienePackageStat {
+  package: string;
+  /**
+   * **该目录下「含违规」的文件数**，不是该目录被扫描的文件数。
+   *
+   * 例：`internal/controlplane` 实际被扫描 214 个文件，这里只给 18（有违规的那 18 个）。
+   * 表头必须写「含违规文件」—— 写成「文件数」会被读成目录规模，差一个数量级。
+   */
+  files: number;
+  violations: number;
+}
+
+/**
+ * GET /api/v1/governance/core-hygiene 的返回体。
+ *
+ * `status` 用的是 `string` 而不是联合字面量：后端新增状态时前端必须走
+ * 「未知状态 ⇒ 无法判定」分支，而不是靠类型断言把它当 PASS 处理。
+ */
+export interface CoreHygieneReport {
+  /** `PASS` | `FAIL` | `ERROR`（前端对未知值按「无法判定」处理）。 */
+  status: string;
+  /** 实际扫描根（绝对路径）。 */
+  root: string;
+  baseline_path: string;
+  /** 基线文件是否存在。false ⇒ 后端必然是 ERROR。 */
+  baseline_present: boolean;
+  baseline_schema_version: number;
+  /** RFC3339。 */
+  baseline_generated_at: string;
+  baseline_violation_total: number;
+  baseline_edge_total: number;
+  /** Core 目录口径指纹（16 hex），只展示前 8 位。 */
+  core_dir_digest: string;
+  /** 本次现扫到的 `.go` 文件数。0 ⇒ 结论无效。 */
+  files_scanned: number;
+  /** 本次扫描耗时（毫秒），用于证明是现扫而不是缓存。 */
+  duration_ms: number;
+  violation_total: number;
+  /** `{ C1: 83, C2: 246, C3: 145 }`。 */
+  by_class: Record<string, number>;
+  /** `{ starrocks: 291, pulsar: 183 }`。 */
+  by_token: Record<string, number>;
+  by_package: CoreHygienePackageStat[];
+  violations: CoreHygieneViolation[];
+  /** 本次新增/超量的身份（非空 ⇒ FAIL）。 */
+  added: CoreHygieneViolation[];
+  /** 已消除但基线未扣除的身份（非空 ⇒ 同样 FAIL）。 */
+  removed: CoreHygieneViolation[];
+  dependency_edges: CoreHygieneEdgeReport;
+  /** 判定错误。**非空即「无法判定」**，即使 status 是 PASS。 */
+  errors: string[];
+}
