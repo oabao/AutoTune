@@ -60,7 +60,12 @@ func nodeApplyRuntimeChange(
 		// (StatusFailed, nil)（SDK 约定，见 adapter.NewFailedResult）。只判 err 会把
 		// 「参数被拒绝」当成「应用成功」，节点继续按默认配置往下跑 —— 指标等于基线，
 		// 却被记成这个候选的结果（N46 的假结论链）。
-		applied, applyErr := applier.ApplyConfiguration(&adapter.Context{Configuration: deps.Runtime.Config}, deps.Runtime.Config)
+		// N14：apply 也走目标上下文（原先只带 Configuration，丢了 WorkDir/ProgramID）。
+		// 适配器要按 WorkDir 找工程文件、按 TaskID 打 serve 容器标签 —— 空目录会让
+		// 它们静默退化成「什么都没找到」，而那看起来像程序本身的问题。
+		applyCtx := adapter.CloneContextForRollback(deps.Runtime.Target)
+		applyCtx.Configuration = deps.Runtime.Config
+		applied, applyErr := applier.ApplyConfiguration(applyCtx, deps.Runtime.Config)
 		if applyErr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 			err := applyErr
 			if err == nil {
@@ -78,7 +83,7 @@ func nodeApplyRuntimeChange(
 		reg(func(any) error {
 			ctx2, cancel := cleanupCtx()
 			defer cancel()
-			rep := ApplyRunRollback(ctx2, r, deps.Runtime.Config)
+			rep := ApplyRunRollback(ctx2, r, deps.Runtime.Target, deps.Runtime.Config)
 			if !rep.Succeeded {
 				return fmt.Errorf("回滚未成功：%s", rep.Reason)
 			}

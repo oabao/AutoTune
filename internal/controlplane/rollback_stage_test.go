@@ -102,7 +102,7 @@ func (f *fakeConfigAdapter) counts() (int, int) {
 // TestRollbackReportSucceededWhenVerified 验证回滚成功且核验通过。
 func TestRollbackReportSucceededWhenVerified(t *testing.T) {
 	a := &fakeConfigAdapter{}
-	rep := ApplyRunRollback(context.Background(), a, nil)
+	rep := ApplyRunRollback(context.Background(), a, nil, nil)
 
 	if !rep.Attempted {
 		t.Fatal("未尝试回滚")
@@ -118,7 +118,7 @@ func TestRollbackReportSucceededWhenVerified(t *testing.T) {
 // TestRollbackReportFailedWhenAdapterErrors 验证适配器报错时判回滚失败。
 func TestRollbackReportFailedWhenAdapterErrors(t *testing.T) {
 	a := &fakeConfigAdapter{rollbackErr: errors.New("restore failed: permission denied")}
-	rep := ApplyRunRollback(context.Background(), a, nil)
+	rep := ApplyRunRollback(context.Background(), a, nil, nil)
 
 	if rep.Succeeded {
 		t.Fatal("适配器报错却判回滚成功")
@@ -142,7 +142,7 @@ func TestRollbackReportFailedWhenAdapterReturnsFailure(t *testing.T) {
 			Error:  "could not restore app.yaml",
 		},
 	}
-	rep := ApplyRunRollback(context.Background(), a, nil)
+	rep := ApplyRunRollback(context.Background(), a, nil, nil)
 	if rep.Succeeded {
 		t.Fatal("适配器返回 FAILED 却判回滚成功（环境可能还是候选状态）")
 	}
@@ -161,7 +161,7 @@ func TestRollbackReportFailedWhenVerifyFails(t *testing.T) {
 	a := &fakeConfigAdapter{
 		verifyErr: errors.New("配置项 workers 仍为 16（期望恢复到 4）"),
 	}
-	rep := ApplyRunRollback(context.Background(), a, nil)
+	rep := ApplyRunRollback(context.Background(), a, nil, nil)
 
 	if rep.Succeeded {
 		t.Fatal("核验失败却判回滚成功：下一次实验会在脏环境上跑，而它的数字看起来完全正常")
@@ -252,7 +252,7 @@ func TestRollbackHappensAfterApply(t *testing.T) {
 	if _, err := a.ApplyConfiguration(context.Background(), nil); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	_ = ApplyRunRollback(context.Background(), a, nil)
+	_ = ApplyRunRollback(context.Background(), a, nil, nil)
 
 	a.mu.Lock()
 	order := append([]string{}, a.order...)
@@ -282,7 +282,7 @@ func TestRollbackHappensAfterApply(t *testing.T) {
 // 适配器的回滚实现有 bug。
 func TestRollbackFailureIsNotCandidateProblem(t *testing.T) {
 	a := &fakeConfigAdapter{rollbackErr: errors.New("restore failed")}
-	rep := ApplyRunRollback(context.Background(), a, nil)
+	rep := ApplyRunRollback(context.Background(), a, nil, nil)
 
 	if rep.Succeeded {
 		t.Fatal("应判失败")
@@ -306,7 +306,7 @@ func TestRollbackFailureIsNotCandidateProblem(t *testing.T) {
 // 完全无法发现 —— 而这正是回滚实现最常见的 bug。
 func TestVerifyAlwaysCalledAfterSuccessfulRollback(t *testing.T) {
 	a := &fakeConfigAdapter{}
-	_ = ApplyRunRollback(context.Background(), a, nil)
+	_ = ApplyRunRollback(context.Background(), a, nil, nil)
 
 	a.mu.Lock()
 	order := append([]string{}, a.order...)
@@ -329,7 +329,7 @@ func TestVerifyAlwaysCalledAfterSuccessfulRollback(t *testing.T) {
 // 必然失败的结论，把真实原因（回滚本身失败）掩盖成「核验失败」。
 func TestVerifyNotCalledWhenRollbackFails(t *testing.T) {
 	a := &fakeConfigAdapter{rollbackErr: errors.New("restore failed")}
-	_ = ApplyRunRollback(context.Background(), a, nil)
+	_ = ApplyRunRollback(context.Background(), a, nil, nil)
 
 	a.mu.Lock()
 	order := append([]string{}, a.order...)
@@ -371,7 +371,7 @@ func (n *noopDeclaringAdapter) RollbackConfigIsVerifiableNoop(_ context.Context)
 // **不可评价**。
 func TestRollbackWithoutVerifyIsNotEvaluable(t *testing.T) {
 	a := &noVerifyAdapter{}
-	rep := ApplyRunRollback(context.Background(), a, nil)
+	rep := ApplyRunRollback(context.Background(), a, nil, nil)
 
 	if !rep.Attempted || !rep.Succeeded {
 		t.Fatalf("回滚本身应成功: %+v", rep)
@@ -401,7 +401,7 @@ func TestRollbackWithoutVerifyIsNotEvaluable(t *testing.T) {
 // 由适配器自己给出，不由控制面猜测。
 func TestRollbackWithNoopDeclarationIsEvaluable(t *testing.T) {
 	a := &noopDeclaringAdapter{}
-	rep := ApplyRunRollback(context.Background(), a, nil)
+	rep := ApplyRunRollback(context.Background(), a, nil, nil)
 
 	if !rep.VerifiedNoop {
 		t.Fatalf("显式声明无状态变更却未标 VerifiedNoop: %+v", rep)
@@ -421,7 +421,7 @@ func TestRollbackWithNoopDeclarationIsEvaluable(t *testing.T) {
 // 不能被「我声明了无变更」这句话抵掉 —— 事实优先于声明。
 func TestRollbackVerifyFailureOutranksNoopDeclaration(t *testing.T) {
 	a := &verifyFailingNoopAdapter{}
-	rep := ApplyRunRollback(context.Background(), a, nil)
+	rep := ApplyRunRollback(context.Background(), a, nil, nil)
 
 	if rep.Succeeded {
 		t.Fatal("核验失败却判回滚成功")

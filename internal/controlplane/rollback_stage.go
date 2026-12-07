@@ -134,7 +134,15 @@ type ConfigApplier interface {
 // 「适配器没有配置回滚能力」这种合法情形由调用方显式传 nil 表达
 // （`ApplyRunRollback(ctx, nil, ...)`），而不是靠任何对象都能传进去
 // 再由函数内部猜。
-func ApplyRunRollback(ctx context.Context, applier ConfigApplier, _ map[string]interface{}) RollbackReport {
+// target 是回滚的目标程序上下文（N14）。可以为 nil ⇒ 退回旧行为（空上下文）。
+//
+// # 为什么必须显式传入（而不是本函数自己拼）
+//
+// 回滚要「对哪个程序、在哪个目录」做 —— 这个信息只有调用方知道。
+// 本函数曾经构造 `&adapter.Context{}`：连 WorkDir 都没有。今天的适配器
+// 回滚只读自己保存的快照，所以看不出问题；但任何按 ProgramID/WorkDir 定位
+// 快照的适配器在这里都会**在空目录里回滚** —— 失败形态看起来像环境问题。
+func ApplyRunRollback(ctx context.Context, applier ConfigApplier, target *adapter.Context, _ map[string]interface{}) RollbackReport {
 	rep := RollbackReport{}
 
 	if applier == nil {
@@ -152,11 +160,12 @@ func ApplyRunRollback(ctx context.Context, applier ConfigApplier, _ map[string]i
 	// 不能相互替代：前者是「对哪个程序、在哪个目录回滚」，
 	// 后者是「这次回滚还允不允许继续」。
 	//
-	// 这里构造一个空 adapter.Context —— 回滚用的是 ApplyConfiguration
-	// 期间适配器自己保存的快照，不依赖传入上下文的字段。
-	// 若将来的适配器需要 ProgramID/WorkDir 定位快照，必须改成由
-	// 调用方显式传入，而不是在这里猜。
-	actx := &adapter.Context{}
+	// N14：用调用方给的目标上下文，不再构造空结构体。
+	//
+	// 仍然**拷贝**一份再交给适配器：回滚期间适配器可能改写 Configuration
+	// （例如把快照写回），若直接传调用方的指针，那次改写会污染调用方持有的
+	// 任务上下文 —— 而回滚是清理路径，不该有副作用外溢。
+	actx := adapter.CloneContextForRollback(target)
 	_ = ctx // 取消语义由调用方在 cleanupCtx() 层已施加；此处不做额外判定
 	res, err := applier.RollbackConfig(actx)
 	if err != nil {

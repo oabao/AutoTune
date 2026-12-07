@@ -218,6 +218,26 @@ type RuntimeDeps struct {
 	Applier any
 	// Config 是要应用的配置。
 	Config map[string]interface{}
+	// Target 是**目标程序上下文**（ProgramID / WorkDir / TaskID / EvalNetwork 等）。
+	//
+	// # 为什么需要它（N14）
+	//
+	// 节点 7 原先这样调适配器：
+	//
+	//	&adapter.Context{Configuration: deps.Runtime.Config}     // apply
+	//	&adapter.Context{}                                       // rollback（更糟）
+	//
+	// 两者都丢掉了 WorkDir / ProgramID / TaskID / EvalNetwork。今天没炸，是因为
+	// 现有适配器的 ApplyConfiguration / RollbackConfig 只读 Configuration；
+	// 但这意味着**任何需要按 ProgramID/WorkDir 定位快照的适配器在这里必然失败**，
+	// 而且失败形态是「在空目录里回滚」这种看起来像"环境问题"的样子。
+	//
+	// 显式传入而不是在包内拼一份：目标上下文只有调用方知道（它来自任务配置），
+	// 由本包猜出来的 WorkDir 一定是错的。
+	//
+	// 零值（nil）= 未提供 ⇒ 退回旧行为（只带 Configuration），并在 apply 前
+	// 输出一条可读提示 —— 不静默降级。
+	Target *adapter.Context
 	// ApplyOwnedBy 声明 apply/rollback 的所有权归属。
 	//
 	// 必须显式设置（见 ApplyOwner 注释）：零值 ⇒ 节点 7 判 BLOCKED。

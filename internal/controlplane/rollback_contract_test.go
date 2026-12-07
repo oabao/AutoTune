@@ -48,7 +48,7 @@ func TestApplyRunRollbackAcceptsRealAdapter(t *testing.T) {
 	a := &realShapeAdapter{}
 
 	var applier ConfigApplier = a
-	rep := ApplyRunRollback(context.Background(), applier, nil)
+	rep := ApplyRunRollback(context.Background(), applier, nil, nil)
 
 	if !rep.Attempted {
 		t.Fatal("必须尝试回滚")

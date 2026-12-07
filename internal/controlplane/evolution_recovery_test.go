@@ -411,6 +411,8 @@ func openEvolutionTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Skipf("PostgreSQL 未就绪，跳过：%v", err)
 	}
+	// N29：同 openEventTestDB —— 只开不关会累积连接池。
+	closeTestDB(t, db)
 	if err := db.AutoMigrate(&model.EvolutionGroupApplication{}); err != nil {
 		t.Fatalf("Migrate 失败：%v", err)
 	}
