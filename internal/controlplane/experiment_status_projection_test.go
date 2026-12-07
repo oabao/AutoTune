@@ -3,7 +3,9 @@ package controlplane
 import (
 	"testing"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/experiment"
+	"rsi-platform/internal/worker"
 )
 
 // 本文件覆盖 backlog F9：④ 的 18 态投影到 ③ 的 6 态。
@@ -205,5 +207,145 @@ func TestNonFailureStatusesHaveNoReason(t *testing.T) {
 		if reason != "" {
 			t.Fatalf("%s 不应带失败原因，实际 %q", s, reason)
 		}
+	}
+}
+
+// ============================================================
+// N39：SuccessFacts 必须能表达设计表第 2 行
+// ============================================================
+
+// TestRollbackFailedNoStateIsEligible 是 N39 的核心断言。
+//
+// 设计表第 2 行：「回滚失败，但核验证明环境与实验前一致」⇒ **可进有效评价**。
+// 旧实现的 `case !f.RollbackSucceeded: return FAILED, "ROLLBACK_FAILED"`
+// 把它判成失败 —— 与设计正好相反，而这条数据本来就是「一次清理报错不该废掉一批数据」。
+func TestRollbackFailedNoStateIsEligible(t *testing.T) {
+	f := SuccessFacts{
+		HasMetrics:        true,
+		CorrectnessPassed: true,
+		// 关键：回滚**报错**（Succeeded=false），但核验证明干净。
+		RollbackSucceeded: false,
+		RollbackVerified:  true,
+		RollbackVerdict:   adapter.RollbackFailedNoState,
+	}
+	st, reason := ProjectWithFacts(experiment.ExperimentCompleted, f)
+	if st != DispatchSucceeded || reason != "" {
+		t.Fatalf("表行 2（回滚失败但证明干净）应可进有效评价，实际 %s / %q", st, reason)
+	}
+}
+
+// TestRollbackFailedUnknownIsFailure 是对照组：表行 3 必须判失败。
+//
+// 没有这条，「verdict 只要非空就放行」的假实现也能通过上面那条。
+func TestRollbackFailedUnknownIsFailure(t *testing.T) {
+	cases := []struct {
+		name    string
+		verdict adapter.RollbackVerdict
+		want    string
+	}{
+		{"未知状态", adapter.RollbackFailedUnknown, "ROLLBACK_FAILED"},
+		{"确认仍脏", adapter.RollbackFailedDirty, "ROLLBACK_FAILED"},
+		{"回滚成功但未核验", adapter.RollbackUnverified, "ROLLBACK_UNVERIFIED"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := SuccessFacts{
+				HasMetrics:        true,
+				CorrectnessPassed: true,
+				// 故意给成「看起来都成功」：证明判据来自 verdict，不是 bool。
+				RollbackSucceeded: true,
+				RollbackVerified:  true,
+				RollbackVerdict:   c.verdict,
+			}
+			st, reason := ProjectWithFacts(experiment.ExperimentCompleted, f)
+			if st != DispatchFailed || reason != c.want {
+				t.Fatalf("期望 %s / %q，实际 %s / %q。\n"+
+					"若这里判成成功，说明 bool 又盖过了 verdict —— 那正是 N39 要消灭的分裂",
+					DispatchFailed, c.want, st, reason)
+			}
+		})
+	}
+}
+
+// TestEligibleVerdictsPass 正向对照：verdict 合格时即使 bool 全 false 也放行。
+//
+// 这一条防的是「verdict 被加了但实际没人读」—— 只测失败方向，
+// 一个永远返回失败码的实现也能全绿。
+func TestEligibleVerdictsPass(t *testing.T) {
+	for _, v := range []adapter.RollbackVerdict{
+		adapter.RollbackVerified,
+		adapter.RollbackVerifiedNoop,
+		adapter.RollbackNotAttempted,
+		adapter.RollbackFailedNoState,
+	} {
+		f := SuccessFacts{
+			HasMetrics: true, CorrectnessPassed: true,
+			RollbackSucceeded: false, RollbackVerified: false, // 故意与 verdict 唱反调
+			RollbackVerdict: v,
+		}
+		if st, reason := ProjectWithFacts(experiment.ExperimentCompleted, f); st != DispatchSucceeded {
+			t.Fatalf("verdict %q 具备评价资格，但被判成 %s / %q", v, st, reason)
+		}
+	}
+}
+
+// TestZeroVerdictFallsBackToBools 钉住「零值 = 退回旧判据」，历史工件行为不变。
+//
+// 零值是**未提供**，不是「合格」也不是「不合格」。若实现把零值当合格，
+// 所有历史工件（没有 verdict 字段）会一夜之间从不合格变成合格 —— 静默的数据语义变更。
+func TestZeroVerdictFallsBackToBools(t *testing.T) {
+	cases := []struct {
+		name string
+		sf   bool
+		sv   bool
+		want string // 空 = 合格
+	}{
+		{"回滚成功且核验", true, true, ""},
+		{"回滚失败", false, false, "ROLLBACK_FAILED"},
+		{"回滚成功但未核验", true, false, "ROLLBACK_UNVERIFIED"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := SuccessFacts{HasMetrics: true, CorrectnessPassed: true,
+				RollbackSucceeded: c.sf, RollbackVerified: c.sv}
+			st, reason := ProjectWithFacts(experiment.ExperimentCompleted, f)
+			if c.want == "" {
+				if st != DispatchSucceeded {
+					t.Fatalf("应合格，实际 %s / %q", st, reason)
+				}
+				return
+			}
+			if st != DispatchFailed || reason != c.want {
+				t.Fatalf("期望 %s / %q，实际 %s / %q", DispatchFailed, c.want, st, reason)
+			}
+		})
+	}
+}
+
+// TestFactsCarryWorkerVerdict 断言生产构造点真的搬运了 verdict（不只是新增字段没人填）。
+func TestFactsCarryWorkerVerdict(t *testing.T) {
+	rb := worker.RollbackStatus{
+		Attempted: true,
+		Succeeded: false, // 回滚函数报错
+		Verified:  true,  // 但核验通过 ⇒ 表行 2
+		Verdict:   string(adapter.RollbackFailedNoState),
+	}
+	f := FactsFromExecutionWithCapability(map[string]float64{"latency_ms": 1}, true, rb, true, true)
+	if f.RollbackVerdict != adapter.RollbackFailedNoState {
+		t.Fatalf("生产构造点没有搬运 worker 的 verdict（实际 %q）——"+
+			"那新增的字段就只是个摆设，表行 2 依然表达不了", f.RollbackVerdict)
+	}
+	if st, reason := ProjectWithFacts(experiment.ExperimentCompleted, f); st != DispatchSucceeded {
+		t.Fatalf("端到端：worker 报表行 2 应可进评价，实际 %s / %q", st, reason)
+	}
+
+	// 对照：未尝试时不许凭空造 verdict（那是能力声明，不是核对结果）。
+	f2 := FactsFromExecutionWithCapability(map[string]float64{"latency_ms": 1}, true,
+		worker.RollbackStatus{Attempted: false}, false, false)
+	if f2.RollbackVerdict != "" {
+		t.Fatalf("未尝试回滚时不该有 verdict（凭空造一个等于假装有人核验过），实际 %q", f2.RollbackVerdict)
+	}
+	if st, reason := ProjectWithFacts(experiment.ExperimentCompleted, f2); st != DispatchSucceeded {
+		t.Fatalf("无回滚能力（未改动环境）应可进评价，实际 %s / %q", st, reason)
 	}
 }

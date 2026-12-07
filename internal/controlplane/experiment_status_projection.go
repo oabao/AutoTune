@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/experiment"
 )
 
@@ -34,6 +35,33 @@ type SuccessFacts struct {
 	CorrectnessPassed bool
 	RollbackSucceeded bool
 	RollbackVerified  bool
+
+	// RollbackVerdict 是回滚的**结论**（N39）。零值 = 未提供。
+	//
+	// # 为什么四个 bool 不够
+	//
+	// 设计 §1.1 判定表有 7 行，而 (Succeeded, Verified) 两个 bool 只能表达 4 种组合，
+	// 其中唯一有意义的映射是：
+	//
+	//	(true,  true ) ⇒ 回滚成功且核验过        → 表行 1
+	//	(false, false) ⇒ 回滚失败且没核验        → 表行 3（未知）
+	//	(false, true ) ⇒ 回滚失败但证明干净      → **表行 2**
+	//	(true,  false) ⇒ 回滚成功但没核验        → 表外（UNVERIFIED）
+	//
+	// 表行 2（`FAILED_NO_STATE_CHANGE`）在旧实现里被判成 `ROLLBACK_FAILED` ⇒ FAILED，
+	// 与「可进有效评价」正好相反 —— 这正是 N39 记录的缺口。
+	// 而 `(false,true)` 这个组合在旧语义里还被读作「回滚失败但核验通过」，
+	// 与「回滚成功」自相矛盾，任何生产者都不敢填 ⇒ 该行**结构上无法表达**。
+	//
+	// # 为什么是 verdict 而不是再加几个 bool
+	//
+	// `adapter.RollbackVerdict` 已经是适配器层的**唯一结论载体**（7 状态，
+	// 已有 `Eligible()`）。在控制面再造一套 bool 组合就是第二份真相 ——
+	// 两者必然漂移，而漂移的表现为「同一个回滚在 ④ 与报告里结论不同」。
+	//
+	// 零值（未提供）时**退回旧的两个 bool 判定**：历史工件与旧调用方不受影响，
+	// 且「未提供」与「提供了」在行为上必须可区分（见 `rollbackEligible`）。
+	RollbackVerdict adapter.RollbackVerdict
 }
 
 // ProjectExperimentStatus 把 ④ 的执行状态投影为 ③ 的派发状态。
@@ -136,12 +164,48 @@ func ProjectWithFacts(s experiment.ExperimentStatus, f SuccessFacts) (DispatchSt
 		return DispatchFailed, "NO_METRICS"
 	case !f.CorrectnessPassed:
 		return DispatchFailed, "CORRECTNESS_FAILED"
-	case !f.RollbackSucceeded:
-		return DispatchFailed, "ROLLBACK_FAILED"
-	case !f.RollbackVerified:
-		return DispatchFailed, "ROLLBACK_UNVERIFIED"
+	}
+	// 回滚事实用**唯一判据**判断（N39）：有 verdict 时以它为准，
+	// 没有时才退回两个 bool。两套判据并存必须有明确优先级，否则
+	// 「同一个回滚在两条路径上结论不同」且没有任何报错。
+	if code := rollbackFailureCode(f); code != "" {
+		return DispatchFailed, code
 	}
 	return DispatchSucceeded, ""
+}
+
+// rollbackFailureCode 返回回滚事实导致的失败原因码（可评价时返回空串）。
+//
+// # 为什么要单独一个函数（N39）
+//
+// 判据有两套（verdict 优先、bool 兜底），而它们的**优先级**是一个独立事实。
+// 写在 switch 里会让「表行 2 能不能过」这件事藏在条件顺序中 ——
+// 改一下 case 顺序就换一种结论，且没有任何断言会红。
+func rollbackFailureCode(f SuccessFacts) string {
+	if f.RollbackVerdict != "" {
+		// verdict 是唯一载体：合格 ⇒ 不产生原因码（哪怕 Succeeded=false ——
+		// 那正是表行 2「失败但证明干净」的形态）。
+		if f.RollbackVerdict.Eligible() {
+			return ""
+		}
+		switch f.RollbackVerdict {
+		case adapter.RollbackUnverified:
+			return "ROLLBACK_UNVERIFIED"
+		case adapter.RollbackFailedDirty:
+			return "ROLLBACK_FAILED"
+		default:
+			// FailedUnknown 与任何未登记的取值：保守判失败。
+			return "ROLLBACK_FAILED"
+		}
+	}
+	// 零值（历史工件 / 旧调用方）：退回两个 bool 的旧判据，行为不变。
+	if !f.RollbackSucceeded {
+		return "ROLLBACK_FAILED"
+	}
+	if !f.RollbackVerified {
+		return "ROLLBACK_UNVERIFIED"
+	}
+	return ""
 }
 
 // failureCodeOf 把失败类执行状态映射成稳定机器码。
