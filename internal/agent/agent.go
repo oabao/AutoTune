@@ -793,22 +793,9 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 源码候选与参数候选必须用同一份带阈值的目标：否则「源码改动」这条路径会退回
 	// 平台缺省门槛，而报告里两条路径的 REGRESSION 看起来同样权威 —— 静默降级。
 	if err := r.runSourceOptimization(ctx, evalGoal, baseline, baselineStats, baselineConfig, actx, cm, &evals, mode, &skips); err != nil {
-		// ★ 已知缺口（N45 如实登记，**不**在这里补一条 SkipRecord）：
-		//
-		// 源码候选在解析 / 申请 Patch / 编译 / 跑测试阶段失败时，本函数返回 error，
-		// 于是它**没有**进 Skips —— 而按「谁该修」它多半属于候选缺陷。
-		//
-		// 不在这里补记录的理由有两个，都不含糊：
-		//
-		//	① 这个出口同时承载「源码优化根本没开始」（optimizer_source 未配置 /
-		//	   适配器不支持源码优化）。把那些也算成「候选被跳过」，会让会计恒等式
-		//	   （预算 = 有结论 + 未跳过 + 从未生成）出现凭空的条目。
-		//	② 那几处失败都是 fmt.Errorf 拼出来的字符串，没有结构化码；按文案归类
-		//	   就是关键词表（本项明令禁止）。给它们码要改 Adapter 契约（同 N36）。
-		//
-		// 也就是说：这一格目前「如实不知道」= 连记录都没有。补它的前提是 ① 能把
-		// 「未启用」与「候选失败」分开，② 失败带码。
-		r.emit("optimizer", "status", "OPTIMIZING", 0, "源码优化跳过: "+err.Error())
+		routeSourceOutcome(err, &skips, func(msg string) {
+			r.emit("optimizer", "status", "OPTIMIZING", 0, msg)
+		})
 	}
 
 	// 6. Pareto 排序（Evaluator 层）。
@@ -1431,7 +1418,9 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	}
 	sa, ok := r.adapter.(adapter.SourceOptimizationAdapter)
 	if !ok {
-		return fmt.Errorf("adapter 不支持源码优化")
+		// ★ N45-e 前置条件 ①：这是「未启用」，不是「候选被跳过」。
+		// 用专用错误类型，调用方据此**不**记 SkipRecord（否则会计恒等式凭空多一条）。
+		return newSourceNotEnabled("adapter 不支持源码优化")
 	}
 	// baselineConfig 为空表示调用方没有提供「任务原始配置」（直接调用本函数的场景）。
 	// 此时把当前配置当作基线 —— 语义上等价于「没有发生过候选改写」，后续断言仍然成立。
@@ -1439,16 +1428,16 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		baselineConfig = adapter.CloneConfiguration(actx.Configuration)
 	}
 	if r.clientFor(llm.RoleOptimizerSource) == nil {
-		return fmt.Errorf("optimizer_source 未配置模型")
+		return newSourceNotEnabled("optimizer_source 未配置模型")
 	}
 
 	parse, err := sa.ParseSource(actx)
 	if err != nil || parse.Status != adapter.StatusSuccess {
-		return fmt.Errorf("解析源码失败")
+		return newSourceStageFailure(srcStageParse, "源码候选在「解析源码」阶段失败，未进入构建与测量", sourceStageDetail(parse, err))
 	}
 	src, _ := parse.Data["source"].(string)
 	if strings.TrimSpace(src) == "" {
-		return fmt.Errorf("源码为空")
+		return newSourceStageFailure(srcStageParse, "源码候选在「解析源码」阶段失败：源码为空", nil)
 	}
 	file, _ := parse.Data["file"].(string)
 	// 提取统一程序模型（函数 + 调用关系 + 依赖），用于精准上下文供给。
@@ -1460,7 +1449,8 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	// 创建独立 worktree：后续热点定位/应用 Patch/构建/测试/Benchmark 均在副本上，原文件只读。
 	root, cleanup, wtCtx, werr := r.createSourceWorktree(actx, parse.Data, file, baselineConfig)
 	if werr != nil {
-		return werr
+		// 工作树创建失败是执行面（磁盘/权限/git），不是候选的问题 —— 归环境、可重试。
+		return newSourceStageFailure(srcStageWorktree, "源码候选在「创建隔离工作树」阶段失败，未进入构建与测量", werr)
 	}
 	defer cleanup()
 
@@ -1472,7 +1462,8 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	if diffs := adapter.DiffConfiguration(baselineConfig, wtCtx.Configuration); len(diffs) > 0 {
 		msg := "源码优化的压测配置与基线不一致，候选收益不可信：" + strings.Join(diffs, "；")
 		r.emit("optimizer", "error", "OPTIMIZING", 0, msg)
-		return fmt.Errorf("%s", msg)
+		// 这是平台自己的接线缺口（压测口径没锁住），重试与换候选都无效 —— 要改代码。
+		return newSourceStageFailure(srcStageWorktree, msg, nil)
 	}
 	r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf(
 		"源码优化压测口径校验通过：压测配置与基线逐字段一致（%d 项）", len(baselineConfig)))
@@ -1505,14 +1496,16 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		r.emit("optimizer", "status", "OPTIMIZING", 0, "委托本地 coding agent 在 worktree 副本上自主优化源码…")
 		summary, err := r.codingAgent.OptimizeSource(ctx, root, task)
 		if err != nil {
-			return fmt.Errorf("coding agent 优化失败: %w", err)
+			// 编码 agent 是执行面的一部分（模型/超时），不是候选内容有问题。
+			return newSourceStageFailure(srcStageAgent, "源码候选在「编码 agent 改码」阶段失败，未进入构建", err)
 		}
 		r.emit("optimizer", "hypothesis", "OPTIMIZING", 0, "coding agent 完成改码："+truncate(summary, 200))
 		// 平台复验之前先做防篡改校验：测试被改过就说明「通过」不可信，直接拒掉候选，
 		// 不必再花时间构建与压测。
 		if changed := guard.verify(); len(changed) > 0 {
 			r.emit("optimizer", "error", "OPTIMIZING", 0, tddViolationError(changed).Error())
-			return tddViolationError(changed)
+			// 测试被改松来「通过」验证 = 候选内容不可信 ⇒ 候选缺陷。
+			return newSourceStageFailure(srcStageTamper, "源码候选改动了测试用例（防篡改校验未通过），候选作废", tddViolationError(changed))
 		}
 		if guard.tracked() == 0 {
 			r.emit("optimizer", "status", "OPTIMIZING", 0,
@@ -1532,23 +1525,29 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		// 拿不到热点就**明确报错**，不猜：以前这里会硬编码一个具体函数名兜底，
 		// 对非该程序的工程是把 agent 指向一个不存在的函数，比失败更糟。
 		if len(hotspots) == 0 {
-			return fmt.Errorf("未定位到热点函数，无法生成函数级源码 Patch：profile 未命中目标程序自身的代码。" +
-				"请确认程序能以 bench 模式正常跑完；若需要「读源码自行定位」的能力，请启用编码 agent 模式")
+			// 这一格**故意不归因**：拿不到热点可能是程序形状（profile 没命中自身代码），
+			// 也可能是平台没采到证据 —— 平台不知道是谁的事，如实留空（零值码）。
+			return newSourceStageFailure(srcStageNoHotspot,
+				"未定位到热点函数，无法生成函数级源码 Patch：profile 未命中目标程序自身的代码。"+
+					"请确认程序能以 bench 模式正常跑完；若需要「读源码自行定位」的能力，请启用编码 agent 模式", nil)
 		}
 		patch, perr := r.proposeSource(ctx, goal, baseline, src, model, hotspots, *evals)
 		if perr != nil {
-			return perr
+			// 模型/提示词侧失败：执行面问题，不是候选内容。
+			return newSourceStageFailure(srcStagePropose, "源码候选在「生成函数级 Patch」阶段失败，未进入构建", perr)
 		}
 		r.emit("optimizer", "hypothesis", "OPTIMIZING", 0, fmt.Sprintf("生成源码 Patch：%s（%s）", patch.Function, patch.Rationale))
-		if _, aerr := sa.ApplyPatch(&wtCtx, map[string]interface{}{"function": patch.Function, "code": patch.Code}); aerr != nil {
-			return fmt.Errorf("应用 Patch 失败: %w", aerr)
+		if ares, aerr := sa.ApplyPatch(&wtCtx, map[string]interface{}{"function": patch.Function, "code": patch.Code}); aerr != nil || ares == nil || ares.Status != adapter.StatusSuccess {
+			// 候选给的代码写不进去（函数名不存在 / 边界不匹配）⇒ 候选缺陷。
+			return newSourceStageFailure(srcStageApplyPatch, "源码候选在「应用 Patch」阶段失败，未进入构建", sourceStageDetail(ares, aerr))
 		}
 		candidateLabel = patch.Function
 	}
 
 	buildRes, err := sa.Build(&wtCtx)
 	if err != nil || buildRes.Status != adapter.StatusSuccess {
-		return fmt.Errorf("编译失败: %s", resultError(buildRes, err))
+		// 候选代码编译不过 ⇒ 候选缺陷（确定性失败，重试无意义）。
+		return newSourceStageFailure(srcStageBuild, "源码候选在「编译」阶段失败，未进入测量", fmt.Errorf("%s", resultError(buildRes, err)))
 	}
 	// 结构化构建产物（D03 §6.2 Step 4）：补依赖清单并展示制品/哈希/时长。
 	br, _ := buildRes.Data["build"].(adapter.BuildResult)
@@ -1563,6 +1562,9 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	}
 	r.emit("experiment", "experiment", "EXPERIMENTING", 0, "源码已编译（worktree 副本），运行正确性验证…")
 	if res, err := sa.RunTests(&wtCtx); err != nil || res.Status != adapter.StatusSuccess {
+		// ★ 这一格**不是**跳过：测试失败是「测了、结论 INVALID 的前置」。
+		// 保留原错误形态（调用方 emit「正确性验证失败」），**不**改成 sourceStageError，
+		// 否则报告会出现「一个候选被跳过」而实际上它应当进 INVALID。
 		return fmt.Errorf("正确性验证失败: %s", resultError(res, err))
 	}
 
