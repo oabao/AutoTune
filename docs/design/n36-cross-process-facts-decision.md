@@ -87,20 +87,23 @@
 
 #### 那么「远端告警丢失」怎么办？—— ★ 不成立，通道不需要
 
-team-lead 质疑过这一点：本地有活消费（`engine.go:749-750`、`agent.go:651-652`），远端没有
+team-lead 质疑过这一点：本地有活消费（`e.emitNotes` / `r.emitNotes` 读 `applied.Warnings`），远端没有
 ⇒ 删了是不是让「远端告警消失」这件事变得不可见？**这个推论必须否掉，因为它基于一个错误前提。**
 
 **两条执行体都是「先在控制面本地 apply，再分发测量」**：
 
-| 执行体 | 本地 apply 点 | 之后才分发 |
-|---|---|---|
-| `agent.Runner` | `applyCandidateConfig`（`agent.go:592`），**无条件** | `runCandidate`（`:846`）才走 dispatcher |
-| `optimizer.Engine` | `e.adapter.ApplyConfiguration`（`engine.go:618`），**无条件** | `e.benchRunner` 才走远端 |
+> 只用函数名、不写行号：行号随重构漂移，而「某行现在是不是还这么写」无法靠行号自证。
+> 实施方复核时我给出的两个行号已经过期（`engine.go:618` 后来是 `:700`）—— 这就是不写行号的理由。
 
-而告警的 `emitNotes` 就在本地 apply 之后、分发之前（`engine.go:749`、`agent.go:651`）。
+| 执行体 | 本地 apply 点 | 告警 emit 点 | 之后才分发/测量 |
+|---|---|---|---|
+| `agent.Runner` | `applyCandidateConfig`，**无条件** | `r.emitNotes(…, applied.Warnings)` | `runCandidate` → `DispatchAndWait` |
+| `optimizer.Engine` | `e.adapter.ApplyConfiguration`，**无条件** | `e.emitNotes(…, applied.Warnings)` | `benchRunner.Run` / serve 分支 |
+
+即「**先本地 apply → 紧接 emitNotes → 才可能走远端**」。
 
 ⇒ **远端任务的告警今天就已经进事件流了**，来源是控制面那次 apply。
-worker 侧那次 apply（`executor.go:186`）是执行面的复制（让测量在自己的执行环境里成立），
+worker 侧那次 apply（`worker.Executor.Execute` 里的 `a.ApplyConfiguration`）是执行面的复制（让测量在自己的执行环境里成立），
 其告警是**同一份信息的副本**，不是新信息。而且当前唯一的告警生产者（StarRocks 静态参数）
 读的是**集群目录**，两次 apply 得到的是同一份结论，不存在「只有 worker 才知道」的告警。
 
