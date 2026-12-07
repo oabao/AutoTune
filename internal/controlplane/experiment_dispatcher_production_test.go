@@ -293,7 +293,7 @@ func TestEndToEndRequestToProjectedState(t *testing.T) {
 		FactsFromExecution(
 			map[string]float64{"latency": 12},
 			true,
-			worker.RollbackStatus{Attempted: true, Succeeded: false, Err: errors.New("磁盘只读")},
+			worker.RollbackStatus{Attempted: true, Succeeded: false, ErrText: "磁盘只读"},
 			false,
 		),
 		worker.RollbackStatus{Attempted: true, Succeeded: false},

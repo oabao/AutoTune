@@ -31,15 +31,38 @@ func NewExecutor(resolve func(adapterID string) (adapter.Adapter, error)) *Execu
 }
 
 // RollbackStatus 是一次回滚的结果摘要。
+// # ★ 协议字段纪律（N36-a / 原 N48，独立回归修复）
+//
+// 本结构**上协议**（`ResultReport.Rollback`），所以两件事必须显式：
+//
+//  1. **每个字段都要 json tag**。原实现五个字段全无 tag ⇒ wire key 是 Go 字段名
+//     （`Attempted`…），**重命名字段就是破坏协议**，而它看起来只是一次重构。
+//  2. **协议层不许出现 `error` 类型**。`Err error` 在 JSON 里会编成 `{}`，反解回
+//     `error` 接口直接失败 —— 实测（真实类型 round-trip）：
+//
+//		wire : "rollback":{"Attempted":true,…,"Err":{}}
+//		控制面: json: cannot unmarshal object into Go struct field RollbackStatus.rollback.Err of type error
+//		      ⇒ worker_handler.bindJSON 失败 ⇒ **HTTP 400，整份 ResultReport 被丢掉**
+//
+//     触发链是「回滚函数报错 ⇒ Err 非 nil」，也就是**在最需要这份事实的那一秒，
+//     报告送不进来**（控制面会继续用脏环境跑后续实验 —— N32/N41 的静默污染正中心）。
+//
+// 两个 wire key 的处置刻意不同：
+//
+//	Attempted / Succeeded / Verified / Verdict —— **一个字不改**（显式写成同名 tag）。
+//	  改成小写会让旧控制面读不到 Attempted ⇒ 判成「没尝试回滚」
+//	  ⇒ dispatcher 的 `Attempted && !Succeeded` 不成立 ⇒ **隔离门禁静默失效**。
+//	Err → ErrText —— 必须改名：原来的 "Err":{} 本来就解不开，旧控制面在 Err 为 nil 时
+//	  看到的是 null（能解），改成一个它不认识的键同样被忽略 ⇒ 双向兼容。
 type RollbackStatus struct {
 	// Attempted 表示是否真的尝试了回滚（适配器无能力时为 false）。
-	Attempted bool
+	Attempted bool `json:"Attempted"`
 	// Succeeded 表示回滚**函数**是否报成功。
 	//
 	// 注意：这不等于「环境恢复了」。N32 P0-2 之前的代码把它当等价物用
 	// （`verified = Attempted && Succeeded`），于是「适配器报成功但什么都没恢复」
 	// 在整条链路上看起来与真回滚完全一致。
-	Succeeded bool
+	Succeeded bool `json:"Succeeded"`
 	// Verified 表示**核验**确认环境已恢复到实验前状态（N32 P0-2）。
 	//
 	// 三种情形为 true：
@@ -48,14 +71,17 @@ type RollbackStatus struct {
 	//	③ 回滚报错但核验证明环境与实验前一致（未改动外部状态）。
 	//
 	// 「既无核验能力、也未声明」时为 false —— 不假定通过。
-	Verified bool
+	Verified bool `json:"Verified"`
 	// Verdict 是核验结论的稳定机器码（取值见 adapter.RollbackVerdict）。
-	Verdict string
-	// Err 是回滚失败原因。
+	Verdict string `json:"Verdict"`
+	// ErrText 是回滚失败的人读原因（空 = 没有回滚错误）。
 	//
 	// 注意它只表示「回滚函数报错」，不代表环境状态；
 	// 环境是否干净看 Verified 与 Verdict。
-	Err error
+	//
+	// ★ 它是 string 不是 error：`error` 上协议会在回滚真失败时把整份
+	// ResultReport 变成无法解码的 JSON（见本结构上方那段实测）。
+	ErrText string `json:"ErrText,omitempty"`
 }
 
 // Dirty 返回「有证据表明环境仍是候选状态」。
@@ -232,7 +258,10 @@ func (e *Executor) rollback(a adapter.Adapter, actx *adapter.Context, experiment
 	case adapter.RollbackVerified, adapter.RollbackVerifiedNoop, adapter.RollbackFailedNoState:
 		st.Verified = true
 	}
-	st.Err = rerr
+	// 只搬人读文本：协议层不出现 error（N36-a）。
+	if rerr != nil {
+		st.ErrText = rerr.Error()
+	}
 
 	if rerr != nil {
 		log.Printf("worker: 实验 %s 回滚失败（环境可能仍是候选状态，需隔离该适配器实例）: %v",

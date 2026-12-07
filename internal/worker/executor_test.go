@@ -336,11 +336,11 @@ func TestRunWithRollbackReturnsRollbackFailure(t *testing.T) {
 	if st.Succeeded {
 		t.Fatal("回滚失败却报成功")
 	}
-	if st.Err == nil {
+	if st.ErrText == "" {
 		t.Fatal("回滚失败没有带出原因")
 	}
-	if !strings.Contains(st.Err.Error(), "permission") {
-		t.Fatalf("回滚失败原因丢失: %v", st.Err)
+	if !strings.Contains(st.ErrText, "permission") {
+		t.Fatalf("回滚失败原因丢失: %v", st.ErrText)
 	}
 }
 
@@ -363,7 +363,7 @@ func TestRunWithRollbackSuccessIsClean(t *testing.T) {
 	if res == nil {
 		t.Fatal("结果为空")
 	}
-	if !st.Succeeded || st.Err != nil {
+	if !st.Succeeded || st.ErrText != "" {
 		t.Fatalf("回滚成功却状态不干净: %+v", st)
 	}
 }

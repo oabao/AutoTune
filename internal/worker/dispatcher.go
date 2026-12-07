@@ -268,8 +268,8 @@ func (d *Dispatcher) Complete(rep ResultReport) (ResultAck, error) {
 
 // rollbackReason 取回滚失败的稳定描述。
 func rollbackReason(st RollbackStatus) string {
-	if st.Err != nil {
-		return st.Err.Error()
+	if st.ErrText != "" {
+		return st.ErrText
 	}
 	return "适配器未给出原因"
 }

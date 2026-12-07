@@ -1,7 +1,6 @@
 package worker
 
 import (
-	"errors"
 	"testing"
 	"time"
 
@@ -230,7 +229,7 @@ func TestDispatcherCompletePersistsRollback(t *testing.T) {
 		WorkerID: "w1",
 		LeaseID:  lease.LeaseID,
 		Result:   &benchmark.BenchmarkResult{Status: benchmark.StatusCompleted},
-		Rollback: RollbackStatus{Attempted: true, Succeeded: false, Err: errors.New("磁盘只读")},
+		Rollback: RollbackStatus{Attempted: true, Succeeded: false, ErrText: "磁盘只读"},
 	}); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
