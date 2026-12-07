@@ -135,9 +135,12 @@ func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]i
 	}
 
 	var failed []string
+	// failures 与 failed 一一对应（同一顺序）：文案给人读，错误本体给判据用。
+	var failures []error
 	for _, key := range keys {
 		if err := a.setBEConfig(ctx, key, fmt.Sprintf("%v", configuration[key])); err != nil {
 			failed = append(failed, fmt.Sprintf("%s: %v", key, err))
+			failures = append(failures, err)
 			// 变更失败：该参数未变，从回滚快照移除，避免恢复时误改。
 			a.mu.Lock()
 			delete(a.lastApplied, key)
@@ -145,7 +148,13 @@ func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]i
 		}
 	}
 	if len(failed) > 0 {
-		return adapter.NewFailedResult("部分配置变更失败: " + strings.Join(failed, "; ")), nil
+		msg := "部分配置变更失败: " + strings.Join(failed, "; ")
+		// 全部失败都是「目标回了响应并拒绝」⇒ 有码（N45-g 下游）；文案一字不改。
+		// 混着连接失败时如实留未归因（见 adapter.AllTargetRejections 的理由）。
+		if adapter.AllTargetRejections(failures) {
+			return adapter.NewFailedResultWithCause(adapter.SkipCauseTargetRejectedValue, msg), nil
+		}
+		return adapter.NewFailedResult(msg), nil
 	}
 	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"applied": applied}}, nil
 }
@@ -239,11 +248,15 @@ func (a *Adapter) setBEConfig(ctx *adapter.Context, key, value string) error {
 	}
 	resp, err := beHTTPClient.Do(req)
 	if err != nil {
+		// 没有响应 ⇒ 环境（连不上/超时），不是「值被拒」：不给码。
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		// ★ 目标回了响应并拒绝（N45-g 下游）：结构化证据 + 原文文案一字不改。
+		// 这里是「已知自己正在下发参数值」的那个点，所以码由代码给，不从文案猜。
+		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		return adapter.NewTargetRejection(key, resp.StatusCode, msg, nil)
 	}
 	return nil
 }

@@ -245,6 +245,12 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 			if err := console.Set(key, fmt.Sprintf("%v", feCfg[key])); err != nil {
 				// 快照里保留该键：回滚会把它写回原值（幂等、无害）。
 				// 删掉反而会漏掉「写其实成功了但报错」的情形 —— 那种情况必须能回滚。
+				//
+				// ★ 目标回了错误包并拒绝这条 set（N45-g 下游）⇒ 带码；文案一字不改。
+				// 连接失败（没有响应）⇒ 无码，如实留未归因。
+				if adapter.IsTargetRejection(err) {
+					return adapter.NewFailedResultWithCause(adapter.SkipCauseTargetRejectedValue, err.Error()), nil
+				}
 				return adapter.NewFailedResult(err.Error()), nil
 			}
 		}

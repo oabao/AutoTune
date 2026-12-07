@@ -19,7 +19,12 @@ package starrocks
 // 只是把原来内联在 ApplyConfiguration / RollbackConfig 里的 SQL 挪进来。
 
 import (
+	"errors"
 	"fmt"
+
+	"github.com/go-sql-driver/mysql"
+
+	"rsi-platform/internal/adapter"
 )
 
 // feConsole 是 FE 参数的读写通道。
@@ -62,13 +67,34 @@ func (c mysqlFEConsole) Snapshot() (map[string]string, error) {
 func (c mysqlFEConsole) Set(key, value string) error {
 	db, err := c.a.connect()
 	if err != nil {
+		// 连不上 ⇒ 环境，不是「值被拒」：不给码。
 		return fmt.Errorf("连接 FE 失败: %w", err)
 	}
 	stmt := fmt.Sprintf("admin set frontend config (\"%s\" = \"%s\")", key, value)
 	if _, err := db.Exec(stmt); err != nil {
-		return fmt.Errorf("设置 %s 失败: %w", key, err)
+		return feSetFailure(key, err)
 	}
 	return nil
+}
+
+// feSetFailure 把 `admin set frontend config` 的失败分成两类（结构化判据，不读文案）。
+//
+//	FE 回了**服务端错误包**（*mysql.MySQLError）⇒ 目标收到了这条 set 并拒绝了取值
+//	                                          ⇒ adapter.TargetRejection（N45-g 下游）
+//	连接层错误（driver.ErrBadConn / net 错误）⇒ 环境，无码（处置是可重试，不是换候选）
+//
+// 抽成独立函数是为了能在没有 FE 集群的情况下测试这条判别：注入一个
+// *mysql.MySQLError 就能验「服务端错误包 ⇒ 有码」，注入 driver.ErrBadConn 就能验
+// 「连接错误 ⇒ 无码」。若把判别留在 Set 里，这两个方向都只能靠真集群验证。
+//
+// 文案**一字不改**（仍是「设置 <key> 失败: <原文>」）：码是净增信息，不重写人读文案。
+func feSetFailure(key string, err error) error {
+	msg := fmt.Sprintf("设置 %s 失败: %v", key, err)
+	var serverErr *mysql.MySQLError
+	if errors.As(err, &serverErr) {
+		return adapter.NewTargetRejection(key, int(serverErr.Number), msg, err)
+	}
+	return fmt.Errorf("设置 %s 失败: %w", key, err)
 }
 
 // feConsoleOrDefault 返回生效的 FE 通道：注入了用注入的，否则用生产实现。
