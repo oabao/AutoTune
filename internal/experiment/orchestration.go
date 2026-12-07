@@ -42,7 +42,23 @@ const (
 	NodeBuildOrFetchArtifact   NodeCode = "build_or_fetch_artifact"
 	NodeApplyRuntimeChange     NodeCode = "apply_runtime_change"
 	NodeDeployComponents       NodeCode = "deploy_components"
-	NodeCheckReady             NodeCode = "check_ready"
+	// NodeProjectReadiness 把**部署阶段已算好**的就绪结论投影成节点状态。
+	//
+	// # 为什么名字是 ProjectReadiness 而不是 CheckReady（F5）
+	//
+	// 旧名 `NodeCheckReady`（代码 `check_ready`）会让人以为这一步**执行就绪检查**，
+	// 而它根本不检查：`DeployAndWait` 在 LONG_RUNNING 轮询里已经完成了探测，
+	// 本节点只读 `DeployOutput.Ready` 并映射成 PASSED / FAILED / SKIPPED。
+	//
+	// 这个差别不是措辞洁癖：读旧名的人会去找「就绪探测的实现在哪」，
+	// 找到的却是一段 switch —— 然后怀疑实现残缺，或者更糟，在别处**再实现一遍**
+	// 探测，于是「谁来判就绪」变成两处，结论随调用顺序漂移。
+	//
+	// # 机器码保持 "check_ready" 不变
+	//
+	// 它出现在已落库的报告与事件流里。改码会让历史工件与新代码对不上，
+	// 而这条改动的目的只是让**读代码的人**不被误导 —— 机器码不是给人读的。
+	NodeProjectReadiness NodeCode = "check_ready"
 	NodeWarmup                 NodeCode = "warmup"
 	NodeRunWorkload            NodeCode = "run_workload"
 	NodeCollectMetrics         NodeCode = "collect_metrics"
@@ -67,7 +83,7 @@ func AllNodeCodes() []NodeCode {
 	return []NodeCode{
 		NodeValidateInput, NodeCreateSnapshot, NodePreflight, NodePrepareInputs,
 		NodeMaterializeCandidate, NodeBuildOrFetchArtifact, NodeApplyRuntimeChange,
-		NodeDeployComponents, NodeCheckReady, NodeWarmup, NodeRunWorkload,
+		NodeDeployComponents, NodeProjectReadiness, NodeWarmup, NodeRunWorkload,
 		NodeCollectMetrics, NodeReconcileDependencies, NodeVerifyCorrectness,
 		NodeCheckWorkPoint, NodeRepeatOrSupplement, NodeGenerateConclusion,
 		NodeCreateRetryIdentity, NodeAbandonCandidate, NodeCleanupAndRestore,

@@ -111,7 +111,7 @@ func TestCheckReadyReflectsSkip(t *testing.T) {
 	if st != experiment.NodePassed {
 		t.Fatalf("ONE_SHOT 部署应 PASSED，实际 %s", st)
 	}
-	_, st2, _, reason := h(out, experiment.NodeCheckReady)
+	_, st2, _, reason := h(out, experiment.NodeProjectReadiness)
 	if st2 != experiment.NodeSkipped {
 		t.Fatalf("ONE_SHOT 未做就绪检查应判 SKIPPED，实际 %s（判 PASSED 会让报告显示「检查通过」）", st2)
 	}
@@ -139,7 +139,7 @@ var implementedNodes = map[experiment.NodeCode]bool{
 	experiment.NodeBuildOrFetchArtifact: true,
 	experiment.NodeApplyRuntimeChange:   true,
 	experiment.NodeDeployComponents:     true,
-	experiment.NodeCheckReady:           true,
+	experiment.NodeProjectReadiness:           true,
 	experiment.NodeWarmup:               true,
 	experiment.NodeRunWorkload:          true,
 	experiment.NodeCollectMetrics:       true,
@@ -406,7 +406,7 @@ func TestStageHandlerEndToEndThroughPipeline(t *testing.T) {
 		experiment.NodeBuildOrFetchArtifact,
 		experiment.NodeApplyRuntimeChange,
 		experiment.NodeDeployComponents,
-		experiment.NodeCheckReady,
+		experiment.NodeProjectReadiness,
 		experiment.NodeWarmup,
 		experiment.NodeRunWorkload,
 		experiment.NodeCollectMetrics,

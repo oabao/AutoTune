@@ -128,8 +128,8 @@ func nodeDeployComponents(
 	return carried, experiment.NodePassed, "", ""
 }
 
-// nodeCheckReady 处理节点 experiment.NodeCheckReady。
-func nodeCheckReady(
+// nodeProjectReadiness 处理节点 experiment.NodeProjectReadiness。
+func nodeProjectReadiness(
 	carried *StageOutput, deps StageDeps, gctx context.Context,
 	reg CleanupRegistrar, cleanupCtx func() (context.Context, context.CancelFunc),
 ) (any, experiment.NodeStatus, string, string) {

@@ -59,7 +59,7 @@ func StatusForNode(code NodeCode) (ExperimentStatus, bool) {
 		return ExperimentPreparing, true
 	case NodeBuildOrFetchArtifact:
 		return ExperimentBuilding, true
-	case NodeApplyRuntimeChange, NodeDeployComponents, NodeCheckReady:
+	case NodeApplyRuntimeChange, NodeDeployComponents, NodeProjectReadiness:
 		return ExperimentTesting, true
 	case NodeWarmup:
 		return ExperimentWarmingUp, true

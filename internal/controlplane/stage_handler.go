@@ -437,8 +437,8 @@ func NewStageHandler(gctx context.Context, deps StageDeps) experiment.NodeHandle
 		case experiment.NodeDeployComponents:
 			return nodeDeployComponents(carried, deps, gctx, reg, cleanupCtx)
 
-		case experiment.NodeCheckReady:
-			return nodeCheckReady(carried, deps, gctx, reg, cleanupCtx)
+		case experiment.NodeProjectReadiness:
+			return nodeProjectReadiness(carried, deps, gctx, reg, cleanupCtx)
 
 		case experiment.NodeWarmup:
 			return nodeWarmup(carried, deps, gctx, reg, cleanupCtx)
