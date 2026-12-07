@@ -1,6 +1,8 @@
 package javaadapter
 
 import (
+	"sort"
+
 	"rsi-platform/internal/adapter"
 )
 
@@ -47,3 +49,26 @@ var paramValidator = adapter.NewParamValidator(parameterSchemas(), adapter.Param
 	Reserved: []string{cfgKeyCommand},
 	Declared: adapter.LoadDimensionNames(loadDimensions()),
 })
+
+// injectedConfigKeys 是本适配器在运行路径上**真正会消费**的配置键（N45-j）。
+//
+// # 与 cpp 同形：`parameterSchemas` 为空，但注入不为空
+//
+// Java 的调优手段是源码补丁（`CapSourceOptimization`），`parameterSchemas()` 返回 nil。
+// 但运行路径仍读 `size`（`runJavaDemo` 里 `ctx.Configuration[paramSize]` → `--size=N`）。
+//
+// ★ **`parameterSchemas` 为空 ≠ `injectedKeys` 为空**：混为一谈会让用户手写
+// ContextConfig 里的每个键都被判 `PARAM_ACCEPTED_BUT_IGNORED` —— 误杀，比不报更糟。
+//
+// `command` **不列入**：它在 validator 的 `Reserved` 里（平台会写），但 Java 的
+// `sourcePath` 硬编码工程内的入口，运行路径不读它 —— 列入就是**多报**（假确认）。
+// 这一点与 cpp 一致，`java_injection_test.go` 的源码守卫会在两个方向上强制。
+var injectedConfigKeys = []string{paramSize}
+
+// injectedKeys 返回自报清单（排序后返回，输出稳定）。
+func (a *Adapter) injectedKeys() []string {
+	out := make([]string, len(injectedConfigKeys))
+	copy(out, injectedConfigKeys)
+	sort.Strings(out)
+	return out
+}
