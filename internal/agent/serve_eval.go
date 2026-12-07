@@ -8,6 +8,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/optimizer"
+	"rsi-platform/internal/worker"
 )
 
 // 本文件是 LLM Runner 的 serve 分流（PR-B2，设计 C8 / F-补1 / B6）。
@@ -117,11 +118,15 @@ func (r *Runner) evaluateCandidate(actx *adapter.Context, jobID string, mode ben
 	}
 	res, err := r.runCandidate(actx, jobID)
 	if err != nil {
-		// 分布式路径的错误到不了结构化的码（跨进程只传了字符串），会落未知。
+		// ★ N36：远端失败现在带结构化事实（worker.RemoteFailure 实现了
+		// adapter.SkipCauser / warmup.Coder），所以这里只剩一件事 —— **用 Stage 选对分类器**。
+		// 在此之前所有远端失败一律走 ClassifyMeasureSkip，于是一次「远端 apply 失败」
+		// 会被按 measure 分类、落进错误的处置分支。
+		cause, stage := classifyRemoteFailure(err)
 		return candidateEval{
 			skipReason: fmt.Sprintf("实验执行失败（跳过该候选）：%v", err),
-			cause:      optimizer.ClassifyMeasureSkip(err),
-			stage:      optimizer.SkipStageMeasure,
+			cause:      cause,
+			stage:      stage,
 		}
 	}
 	return candidateEval{result: res}
@@ -165,10 +170,12 @@ func (r *Runner) evaluateSourceCandidate(actx *adapter.Context, jobID string, mo
 	}
 	res, err := r.runExperiment(actx, jobID)
 	if err != nil {
+		// 与参数候选同一处置（N36）：远端失败按它自报的 Stage 选分类器。
+		cause, stage := classifyRemoteFailure(err)
 		return candidateEval{
 			skipReason: fmt.Sprintf("实验执行失败（跳过源码候选）：%v", err),
-			cause:      optimizer.ClassifyMeasureSkip(err),
-			stage:      optimizer.SkipStageMeasure,
+			cause:      cause,
+			stage:      stage,
 		}
 	}
 	return candidateEval{result: res}
@@ -253,4 +260,28 @@ func (r *Runner) emitNotes(round int, subject string, notes []string) {
 		}
 		r.emit("experiment", "status", "EVALUATING", round, fmt.Sprintf("%s数据可信度：%s", subject, note))
 	}
+}
+
+// classifyRemoteFailure 按远端给出的阶段选分类器（N36 §6.4）。
+//
+// 这是 N36 在消费侧**唯一**的改动：分类逻辑一行没动（`Classify*Skip` 的判定顺序与
+// 映射是契约），只是让「用哪个分类器」由**事实**（Stage）决定，而不是由
+// 「我们只知道这是远端」决定。
+//
+//	Stage=apply    ⇒ ClassifyApplySkip（参数被拒 / 对账未通过 / 目标拒绝取值）
+//	Stage=measure  ⇒ ClassifyMeasureSkip（候选 panic / 窗口不足 / 基础设施）
+//	Stage 未知     ⇒ ClassifyMeasureSkip —— **今天的行为**，旧 worker 走这一条
+//
+// 未知一律走 measure 而不是「猜一个」：旧 worker 的报告里没有任何阶段信息，
+// 猜 apply 会把一次测量期崩溃归成「换候选」，方向指反。
+func classifyRemoteFailure(err error) (adapter.SkipCause, optimizer.SkipStage) {
+	if rf, ok := worker.RemoteFailureOf(err); ok {
+		switch rf.FailureStage() {
+		case worker.FailureStageApply:
+			return optimizer.ClassifyApplySkip(err, nil), optimizer.SkipStageApply
+		case worker.FailureStageMeasure:
+			return optimizer.ClassifyMeasureSkip(err), optimizer.SkipStageMeasure
+		}
+	}
+	return optimizer.ClassifyMeasureSkip(err), optimizer.SkipStageMeasure
 }

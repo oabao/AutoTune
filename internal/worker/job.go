@@ -57,6 +57,11 @@ type Job struct {
 	IdempotencyKey string                     `json:"idempotency_key"`
 	Result         *benchmark.BenchmarkResult `json:"result,omitempty"`
 	Err            string                     `json:"error,omitempty"`
+	// Facts 是失败的结构化事实（N36）。零值 = 旧 worker。
+	//
+	// 只活在内存态与 `DispatchAndWait` 之间：**不落库**（N36 §7-4，那要迁移，
+	// 而码只在本次任务内用于分类与报告；落库的 Err 文本已保留人读信息）。
+	Facts FailureFacts `json:"facts,omitempty"`
 	// Rollback 是本次执行带出的回滚事实（见 ResultReport.Rollback）。
 	// 与环境状态相关的判定（能否进入评价、是否隔离实例）都以它为依据。
 	Rollback RollbackStatus `json:"rollback"`
@@ -78,7 +83,17 @@ type ResultReport struct {
 	Attempt        int                        `json:"attempt"`
 	IdempotencyKey string                     `json:"idempotency_key,omitempty"`
 	Result         *benchmark.BenchmarkResult `json:"result,omitempty"`
-	Error          string                     `json:"error,omitempty"` // 执行基础设施失败
+	Error          string                     `json:"error,omitempty"` // 执行基础设施失败（**人读原文，保留**）
+
+	// Facts 是 Error 的**结构化对应物**（N36）。
+	//
+	// 零值 = 旧 worker：控制面必须退回今天的行为（只看 Error 原文），**不许**产生判定。
+	// 这是本协议唯一的兼容规则，也是「零值等价」测试钉住的那一条。
+	//
+	// 为什么必须与 Error 并行而不是替换：Error 是人读原文（参数名、逐键明细、目标返回的
+	// 错误包），N45 §1.3 已把「码（机器读）与原因（人读）不是替代关系」写成硬规则；
+	// 而且旧 worker 只填 Error，删它就是直接破兼容。
+	Facts FailureFacts `json:"facts,omitempty"`
 
 	// Rollback 是回滚事实，**任何路径都填充**（backlog B5）。
 	//
