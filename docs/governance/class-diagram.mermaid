@@ -1,0 +1,182 @@
+classDiagram
+    direction TB
+
+    class Checker {
+        +Check(root string) (Report, error)
+        -checkWith(root string, cfg config) (Report, error)
+        -coreDirs(cfg) []dirSpec
+        -absCoreDirs(root, cfg) ([]string, []string)
+    }
+
+    class cfg {
+        <<test-only 注入点>>
+        +Packages []string
+        +FlatDirs []string
+        +BaselinePath string
+    }
+
+    class Scanner {
+        +Scan(root string, cfg cfg) (ScanResult, error)
+        -enumerate(root, cfg) ([]string, []string)
+        -scanFile(rel, abs) ([]Violation, error)
+        -matchToken(s string) (string, bool)
+        -anchorOf(c *ast.Comment, cg *ast.CommentGroup, decls []declInfo) (kind, name)
+        -anchorPos(p token.Pos, decls []declInfo) (kind, name)
+    }
+
+    class Scanner__DeclIndex {
+        +declInfo{name, pos, end, doc, specDocs}
+        +buildDecls(af *ast.File) []declInfo
+    }
+
+    class Fingerprinter {
+        +fingerprint(v Violation) string
+        +edgeFingerprint(e Edge) string
+        +normText(class, raw string) string
+    }
+
+    class DepScanner {
+        +ScanDeps(root string, cfg cfg) ([]Edge, error)
+        -buildGraph(root) (prod, test map[pkg]map[import][]file)
+        -isForbiddenTarget(importPath string) bool
+        -reach(from string, prod, test) []Edge
+    }
+
+    class Multiset {
+        +toMultiset(fps []string) multiset
+        +diff(base, cur multiset) (added, removed []string)
+    }
+
+    class BaselineStore {
+        +BaselinePath string
+        +LoadBaseline(root string) (Baseline, error)
+        +loadBaseline(path string) (Baseline, error)
+        +CoreDirDigest() string
+        -baselineSchemaVersion int
+    }
+
+    class Report {
+        +Status string
+        +Root string
+        +BaselinePath string
+        +BaselinePresent bool
+        +BaselineSchemaVersion int
+        +BaselineGeneratedAt string
+        +BaselineViolationTotal int
+        +BaselineEdgeTotal int
+        +CoreDirDigest string
+        +FilesScanned int
+        +DurationMS int64
+        +ViolationTotal int
+        +ByClass map~string,int~
+        +ByToken map~string,int~
+        +ByPackage []PackageStat
+        +Violations []Violation
+        +Added []Violation
+        +Removed []Violation
+        +DependencyEdges EdgeReport
+        +Errors []string
+    }
+
+    class Violation {
+        +Fingerprint string
+        +Path string
+        +Class string
+        +Token string
+        +AnchorKind string
+        +Anchor string
+        +Text string
+        +Line int
+        -forBaseline() Violation
+    }
+
+    class Edge {
+        +Fingerprint string
+        +From string
+        +To string
+        +Kind string
+        +Chain []string
+        +ViaFiles []string
+        -forBaseline() Edge
+    }
+
+    class PackageStat {
+        +Package string
+        +Files int
+        +Violations int
+    }
+
+    class EdgeReport {
+        +Current []Edge
+        +Added []Edge
+        +Removed []Edge
+    }
+
+    class Baseline {
+        +SchemaVersion int
+        +CoreDirDigest string
+        +GeneratedAt string
+        +FilesScanned int
+        +Violations []Violation
+        +DependencyEdges []Edge
+    }
+
+    class SentinelErrors {
+        <<var>>
+        +ErrRootMissing
+        +ErrNoCoreFiles
+        +ErrBaselineMissing
+        +ErrBaselineInvalid
+        +ErrDirDigestMismatch
+        +ErrParseFailed
+    }
+
+    class coreHygieneRoutes {
+        +mountCoreHygieneRoutes(api *gin.RouterGroup)
+        -handleCoreHygiene(c *gin.Context)
+        -statusToHTTP(status string) int
+    }
+
+    class RBAC {
+        +RequirePermission(action string) gin.HandlerFunc
+        +ActionView
+    }
+
+    class CoreHygienePage {
+        +useQuery(getCoreHygiene)
+        -StatusBanner()
+        -KpiRow()
+        -ClassBreakdown()
+        -TokenBreakdown()
+        -ViolationTable()
+        -PackageTable()
+        -EdgeTable()
+        -BaselineCard()
+    }
+
+    class apiClient {
+        +getCoreHygiene() CoreHygieneReport
+        -request~T~(path, init)
+    }
+
+    Checker --> Scanner : Scan()
+    Checker --> DepScanner : ScanDeps()
+    Checker --> BaselineStore : LoadBaseline()
+    Checker --> Multiset : diff()
+    Checker --> Report : 构造
+    Checker --> SentinelErrors : 返回
+    Scanner --> Fingerprinter : 每条命中算指纹
+    Scanner --> Scanner__DeclIndex : 建顶层声明索引
+    DepScanner --> Fingerprinter : edgeFingerprint()
+    Report *-- "1..*" Violation
+    Report *-- "1..*" PackageStat
+    Report *-- "1" EdgeReport
+    EdgeReport *-- "0..*" Edge
+    Baseline *-- "0..*" Violation
+    Baseline *-- "0..*" Edge
+    BaselineStore ..> Baseline : 反序列化
+    coreHygieneRoutes --> Checker : Check(root)
+    coreHygieneRoutes ..> RBAC : RequirePermission(ActionView)
+    coreHygieneRoutes ..> Report : JSON 序列化
+    CoreHygienePage --> apiClient : 取数据
+    apiClient ..> Report : 反序列化

@@ -1,0 +1,99 @@
+sequenceDiagram
+    autonumber
+    participant FE as CoreHygienePage
+    participant API as apiClient
+    participant R as coreHygieneRoutes
+    participant MW as RequireAuth + RequirePermission
+    participant C as Checker
+    participant S as Scanner
+    participant D as DepScanner
+    participant B as BaselineStore
+    participant M as Multiset
+    participant FS as filesystem
+
+    Note over FE,FS: ① 判定：一次 GET 请求走完整条链
+    FE->>API: getCoreHygiene()
+    API->>MW: GET /api/v1/governance/core-hygiene (Bearer token)
+    MW->>MW: RequireAuth 解析 token → role
+    alt role 无 rbac.ActionView
+        MW-->>API: 403 {"error":"权限不足"}
+        API-->>FE: throw Error
+        FE->>FE: 渲染「无法判定」+ 重试（不出现绿色）
+    else 有权限
+        MW->>R: handleCoreHygiene
+        R->>C: Check(root)
+        C->>B: LoadBaseline(root)
+        B->>FS: 读 docs/governance/core-hygiene-baseline.json
+        alt 文件不存在
+            B-->>C: ErrBaselineMissing
+            C-->>R: Report{Status:ERROR}, err
+            R-->>API: 500 + errors["基线缺失：…"]
+            API-->>FE: throw Error
+            FE->>FE: 渲染「无法判定」（禁止 PASS）
+        else schema_version ≠ 1
+            B-->>C: ErrBaselineInvalid
+            C-->>R: Report{Status:ERROR}, err
+            R-->>API: 500
+        end
+        C->>C: CoreDirDigest() 与 baseline.core_dir_digest 比对
+        alt digest 不符
+            C-->>R: Report{Status:ERROR}, ErrDirDigestMismatch
+            R-->>API: 500 + errors["Core 目录口径已变更…"]
+        end
+
+        Note over C,S: ② 文本扫描（C1/C2/C3）
+        C->>S: Scan(root, cfg)
+        S->>FS: WalkDir(每个 Core 包) + ReadDir(adapter 顶层)
+        FS-->>S: []relPath（字典序）
+        loop 每个 .go 文件
+            S->>S: parser.ParseFile(ParseComments|SkipObjectResolution)
+            alt 解析失败
+                S->>S: parseFailures += rel
+            end
+            S->>S: buildDecls(af) → []declInfo{name,pos,end,doc,specDocs}
+            S->>S: ast.Inspect(*ast.Ident) → C1
+            S->>S: ast.Inspect(*ast.BasicLit{STRING}) → C2
+            loop af.Comments[i].List[j] 每个 *ast.Comment（逐行，非 CommentGroup）
+                S->>S: anchorOf(c, cg, decls) → (doc|inside|after|header, declName)
+                S->>S: matchToken(c.Text)
+            end
+            S->>S: fingerprint(v) = sha256(path,class,token,anchorKind,anchor,normText)[:16]
+        end
+        S-->>C: ScanResult{Files, Violations, ParseFailures}
+
+        Note over C,D: ③ 依赖边扫描（文本抓不到的 24 条）
+        C->>D: ScanDeps(root, cfg)
+        D->>FS: 解析全部 internal/**/*.go 的 ImportsOnly
+        D->>D: 构造 G_prod（非 _test.go）与 T[pkg]（_test.go，仅本包）
+        loop 每个 Core 包 from
+            D->>D: 沿 G_prod 传递闭包 → 命中 isForbiddenTarget 记边(chain)
+            D->>D: T[from] 的直接目标起步，再沿 G_prod 传递（测试边不跨包传递）
+        end
+        D->>D: edgeFingerprint(from,to,chain)
+        D-->>C: []Edge
+
+        Note over C,M: ④ 多重集判定
+        C->>C: 前置校验：FilesScanned==0 → ErrNoCoreFiles；ParseFailures>0 → ErrParseFailed
+        C->>M: diff(toMultiset(baseline.violations), toMultiset(current.violations))
+        M-->>C: added[], removed[]
+        C->>M: diff(基线边多重集, 当前边多重集)
+        M-->>C: edgeAdded[], edgeRemoved[]
+        alt added 非空 或 edgeAdded 非空
+            C->>C: Status = FAIL（新增身份，硬拒）
+        else removed 非空 或 edgeRemoved 非空
+            C->>C: Status = FAIL（消除项必须同 PR 扣基线，额度不得复用）
+        else 两边都空
+            C->>C: Status = PASS
+        end
+        C-->>R: Report{...}, nil
+        R->>R: statusToHTTP：PASS/FAIL → 200，ERROR → 500
+        R-->>API: 200 + Report JSON
+        API-->>FE: CoreHygieneReport
+        FE->>FE: status==PASS && errors 空 && files_scanned>0 → 绿色；否则「无法判定」
+    end
+
+    Note over FE,FS: ⑤ P1 每批的清零流程（人手动触发，非请求路径）
+    Note over C,S: 改代码 → go test ./tests -run TestNoProductNamesInCore → 红(removed 非空)
+    Note over C,S: RSI_COREHYGIENE_UPDATE=1 go test ./internal/governance/corehygiene -run TestRegenerateBaselineShrinkOnly
+    Note over C,S: 该测试：added 非空 → t.Fatal 不写盘；否则 Line=0/ViaFiles=nil 后写回（只减不增）
+    Note over C,S: 再跑 go test → 绿 → 提交（基线缩减必须与代码改动同一个 commit）

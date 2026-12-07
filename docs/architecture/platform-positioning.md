@@ -384,6 +384,8 @@
 | `internal/knowledge/` | ✅ Core | ❌ 禁止 |
 | `internal/meta/` | ✅ Core | ❌ 禁止 |
 | `internal/global/` | ✅ Core | ❌ 禁止 |
+| `internal/codingagent/` | ✅ Core | ❌ 禁止 |
+| `internal/governance/` | ❌ 非 Core（治理工具） | ✅ 允许 |
 | `demo/targets/` | 示例 | ✅ 允许 |
 | `docs/archive/examples/` | 示例 | ✅ 允许 |
 
