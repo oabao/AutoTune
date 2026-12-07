@@ -1,7 +1,7 @@
 # Adapter 插件化注册中心 — P2 增量架构设计 + 任务分解
 
 > 文档对象：`plugin-registry`（P2 增量 PRD：`docs/prd/plugin-registry-p2-prd.md`）
-> 上游：P1 增量设计 `docs/design/plugin-registry-p1-design.md`；设计文档 `docs/AdapterSDKAndExperimentWorker详细设计.md` §9/§13/§14
+> 上游：P1 增量设计 `docs/design/plugin-registry-p1-design.md`；设计文档 `docs/archive/superseded/AdapterSDKAndExperimentWorker详细设计.md` §9/§13/§14
 > 技术栈：Go 1.22（`internal/`）+ React/TS/Vite/AntD（`web/`），PostgreSQL（gorm）
 > 状态：P2 落地设计（在 P0/P1 已交付代码之上做**增量**）
 

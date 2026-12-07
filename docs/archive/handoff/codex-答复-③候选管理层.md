@@ -1,4 +1,12 @@
-> 状态：ARCHIVED_MIXED —— 原始 transcript，不得作为实现依据；有效规格已抽取到 design/optimization/ 与 design/evolution-core-flow-design.md
+> 状态：ARCHIVED_MIXED —— 原始 transcript，不得作为实现依据。
+>
+> 有效规格已抽取到：
+> - `docs/design/optimization/candidate-management-layer.md` — ③ 候选管理层 20 节点（取自本文件 `:1904-2846`）
+> - `docs/design/optimization/strategy-hypothesis-layer.md` — ② 策略/假设层（本文件多处引用其类型契约）
+> - `docs/design/evolution-core-flow-design.md` — 四层嵌套主流程
+>
+> 本文件 `:2853` 起是有效答复的**完整重复副本**。全文约 **51% 是贴的仓库源码**（1951/3791 行在代码块内），
+> 抽取时已剔除；源码以 `internal/` 下真实代码为准，不要从本文件读实现。
 
 ---
 

@@ -1,6 +1,23 @@
 # RSI 通用程序自动调优平台
 # RSI Core 内部架构与 Agent 协作机制设计
 
+> **执行入口说明（按 ADR-001 / N32 补注，2026-12-07）**
+>
+> 本文描述的是 RSI Core 的**逻辑编排**（Agent 角色、Goal Manager、Optimization Planner、
+> Candidate Manager、Evaluator）。文中出现的「实验执行」「节点编排」指**逻辑流程**，
+> 不指任何具体的执行实现。
+>
+> **真实执行引擎只有一个：Runner（`internal/controlplane/runner.go`）+ Worker（`cmd/rsi-worker`）。**
+> 历史上的 ④ 23 节点流水线（StageHandler / Pipeline）已被判定**废弃为执行路径**，
+> 执行体物理隔离；其节点词表与判定规则仍作为契约/审计规格保留
+> （见 `docs/decisions/n32-dual-execution-layer-decision.md`、`docs/decisions/adr-001-④执行层以n32为准.md`）。
+>
+> 注：本文正文**未出现**「23 节点」「StageHandler」「Pipeline」等字样（已核实），
+> 故无需改写正文，仅补此说明防止读者把「节点编排」误读为 23 节点路径。
+
+---
+
+
 **文档版本：** V1.2  
 **文档类型：** 核心系统详细设计  
 **设计范围：** RSI Core、Agent 编排、优化搜索、策略演进、评价体系  

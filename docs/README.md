@@ -92,10 +92,12 @@
 
 | 问题 | 位置 | 处置 |
 |---|---|---|
-| 技术栈与实现完全不符（NATS / ClickHouse / RustFS / Python Agent Runtime） | 根目录 `总体技术架构…V1.6.md` §4/§6/§7 | 已归档。**不要按它选技术** |
-| 「23 节点全部落库」被当作验收硬要求 | `archive/` 下的 `phase-4-consensus` | 已被 `decisions/adr-001-④执行层以n32为准.md` 推翻 |
+| 技术栈与实现完全不符（NATS / ClickHouse / RustFS / Python Agent Runtime） | `archive/superseded/tech-stack-proposal.md`、`archive/superseded/总体技术架构…V1.6.md` | 已隔离并加警示。**不要按它选技术** |
+| 「23 节点全部落库」被当作验收硬要求 | `archive/superseded/phase-4-consensus.md` | 已被 `decisions/adr-001-④执行层以n32为准.md` 推翻 |
 | `agent-first-llm-design.md` 要求改的 3 个 LLM 环节未实现 | `design/agent-first-llm-design.md` | 仍待实现；当前 3 处仍是 `CompleteJSON` 直连 |
-| F10/F7 未做完 | `design/p4-f10-f7-*.md` | T01–T04 已交付；T05–T22 未开工 |
+| F10/F7 未做完 | `design/p4-f10-f7-design.md`、`prd/p4-f10-f7-prd.md`、`development/p4-f10-f7-tasks.md` | T01–T04 已交付；T05–T22 未开工 |
+| 多程序协同文档围绕 Pulsar/StarRocks 展开 | `design/多程序协同…V1.0.md` | 文首已加技术绑定警示；正文未改（示例本身合法） |
+| `internal/agent/agent_bridge_test.go` 里出现 `"docs/testing-guide.md": false` | 该测试文件 | **不是失效链接**，是 `isTestPath` 的分类夹具（故意造一个「名字像测试但不在测试目录」的样本）。不要改 |
 
 ---
 
@@ -104,13 +106,24 @@
 ```
 docs/
 ├── README.md                        ← 你在这里
-├── RSI程序自动接入与契约驱动自进化需求文档.md    ← 需求基准 V2.0
-├── architecture/                   架构基线 + design-principles.md（五条设计原则，唯一来源）
-├── decisions/                      ADR（优先于 design/）：adr-001 + n32/n36/n45/n45c/n45d 决策 + 配套 mermaid
-├── gap-analysis/                   需求 ↔ 代码差距（requirements-gap-analysis.md、design-docs-landed-status.md）
-├── design/                         详细设计
-│   ├── evolution-core-flow-design.md   ★ 四层嵌套主流程唯一权威来源
-│   ├── optimization/               Optimization 域设计
+├── RSI程序自动接入与契约驱动自进化需求文档.md    ← 需求基准 V2.0（尺子，不参与归置）
+├── verify-accepted-evidence.md     验收证据核对（历史核查记录）
+├── architecture/                   架构层
+│   ├── architecture-baseline.md
+│   ├── design-principles.md        ★ 五条设计原则（唯一来源，效力同 decisions）
+│   └── five-plane-architecture.md  ★ 五平面架构 + 服务拆分（源自 V1.6 §2/§3）
+├── decisions/                      ADR（优先于 design/）：adr-001 + n32/n36/n45/n45c/n45d + 配套 mermaid
+├── gap-analysis/                   需求 ↔ 代码差距
+├── design/                         详细设计（各平面权威版）
+│   ├── evolution-core-flow-design.md        ★ 四层嵌套主流程唯一权威来源
+│   ├── worker-job-lifecycle.md              ★ Worker 11 步执行生命周期（V1.3 无此内容）
+│   ├── ControlPlane…V1.5 / RSICore…V1.2 / LanguageAdapterSDK…V1.5
+│   ├── Optimization Engine…V1.8 / Benchmark…V1.9 / 核心数据模型…V1.7
+│   ├── ExperimentPlane…V1.3 / Knowledge&Data Plane…V1.4
+│   ├── 多程序协同…V1.0（文首有技术绑定警示）/ 生产部署…V2.0
+│   ├── optimization/               Optimization 域细分子设计
+│   │   ├── strategy-hypothesis-layer.md     ★ ② 策略/假设层 14 节点（0✅/13🟡/1❌）
+│   │   └── candidate-management-layer.md    ★ ③ 候选管理层 20 节点（8✅/10🟡/2❌）
 │   └── frontend/                   前端设计（web-visual-baseline.md）
 ├── prd/                            需求与验收标准（含 p4-f10-f7-prd.md）
 ├── development/                    开发规范 + 活跃排期（conventions / branch-and-pr / phase-4-backlog / p4-f10-f7-tasks）
@@ -119,18 +132,31 @@ docs/
 │   ├── demo/                       可交互 Demo（html）
 │   └── ui-mockups/                 UI 高保真截图
 └── archive/                        ❌ 不可驱动开发
-    ├── superseded/                 被取代的设计（phase-4-consensus / RSI 平台总体架构 V1.0 / OptimizationSearchEngine V1.4 / 数据库 Schema V1.3）
+    ├── superseded/                 被取代/未采纳（phase-4-consensus、RSI 平台总体架构 V1.0、
+    │                               OptimizationSearchEngine V1.4、数据库 Schema V1.3、
+    │                               V1.6 原文 + tech-stack-proposal.md、V1.1 原文）
     ├── handoff/                    handoff 副本（带 ARCHIVED_MIXED 标记）
     ├── acceptance/                 旧验收报告（21 份）
     └── development/                旧分阶段开发记录（phase-P0…P9）
 ```
 
-### 本轮迁移对照（2026-12-07）
+### 本轮迁移对照（2026-12-07 第 2 批：根目录 12 份大部头）
+
+| 原位置（docs/ 根） | 新位置 |
+|---|---|
+| Optimization Engine V1.8、核心数据模型 V1.7、Benchmark V1.9、ControlPlane V1.5、ExperimentPlane V1.3、Knowledge&Data Plane V1.4、LanguageAdapterSDK V1.5、RSICore V1.2、多程序协同 V1.0、生产部署 V2.0 | `design/` |
+| 总体技术架构 V1.6 §2+§3（五平面/服务拆分） | `architecture/five-plane-architecture.md`（**抽取**） |
+| 总体技术架构 V1.6 §4/§6/§7（技术栈） | `archive/superseded/tech-stack-proposal.md`（**带「未采纳」警示**） |
+| 总体技术架构 V1.6 原文 | `archive/superseded/` |
+| AdapterSDKAndExperimentWorker V1.1 §5–§7（Worker 11 步） | `design/worker-job-lifecycle.md`（**抽取**） |
+| AdapterSDKAndExperimentWorker V1.1 原文 | `archive/superseded/` |
+
+### 第 1 批迁移对照（ADR / 验收 / 目录合并）
 
 | 原位置 | 新位置 |
 |---|---|
 | `design/n32|n36|n45|n45c|n45d-*-decision.md` + 配套 mermaid | `decisions/` |
-| `design/phase-4-consensus.md`、根目录 `RSI 平台总体架构设计.md`、`OptimizationSearchEngine…md`、`数据库 Schema…md` | `archive/superseded/` |
+| `design/phase-4-consensus.md`、`RSI 平台总体架构设计.md`、`OptimizationSearchEngine…md`、`数据库 Schema…md` | `archive/superseded/` |
 | `acceptance/*`（21 份历史报告） | `archive/acceptance/` |
 | `development/phase-P*` | `archive/development/` |
 | `develop/branch-and-pr-workflow.md` | `development/`（`develop/` 已删除） |

@@ -1,4 +1,12 @@
-> 状态：ARCHIVED_MIXED —— 原始 transcript，不得作为实现依据；有效规格已抽取到 design/optimization/ 与 design/evolution-core-flow-design.md
+> 状态：ARCHIVED_MIXED —— 原始 transcript，不得作为实现依据。
+>
+> 有效规格已抽取到：
+> - `docs/design/evolution-core-flow-design.md` — 四层嵌套主流程。**本文件 `:134-1735` 是全文最完整的副本**
+>   （含 §11 状态机、§12 实现验收 PENDING、§13 评审记录；② 那份只嵌到 §10.2 就断了）
+> - 本文 §1「两套状态机合并」与 §2「终止原因与 EventKind」（本文件 `:1739` 起）—— 是 `statemachine.Machine`
+>   与 `evolution_events` 的决策来源；当前实现状态见 `docs/gap-analysis/design-docs-landed-status.md`
+>
+> 本文件属 ①-B 的第 4 个 PR 范围（状态机/事件/恢复），**不是 ②③ 的设计**。
 
 ---
 

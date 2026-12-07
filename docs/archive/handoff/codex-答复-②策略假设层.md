@@ -1,4 +1,10 @@
-> 状态：ARCHIVED_MIXED —— 原始 transcript，不得作为实现依据；有效规格已抽取到 design/optimization/ 与 design/evolution-core-flow-design.md
+> 状态：ARCHIVED_MIXED —— 原始 transcript，不得作为实现依据。
+>
+> 有效规格已抽取到：
+> - `docs/design/optimization/strategy-hypothesis-layer.md` — ② 策略/假设层 14 节点（取自本文件 `:1599-2368`）
+> - `docs/design/evolution-core-flow-design.md` — 四层嵌套主流程（本文件 `:151-1592` 内嵌 §0-§10 副本）
+>
+> 本文件 `:2372` 起是有效答复的**完整重复副本**，`tokens used` 之后的文本不构成额外信息。
 
 ---
 

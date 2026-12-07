@@ -9,7 +9,7 @@
 > - `internal/benchmark/benchmark.go`、`internal/experiment/experiment.go`（Experiment/Job 状态机）：执行原语，未与网络调度连通。
 > - `cmd/rsi-web/main.go`：composition root，硬编码注册 `local-worker`/`replay-worker` + 心跳 goroutine，`runner.SetWorkerScheduler(workerManager, "local-worker")`；已有只读 `GET /api/workers`。
 > - `cmd/rsi-worker/main.go`：占位（`待 P3 阶段实现实验执行能力`）。
-> - 设计文档 `docs/ExperimentPlane...md` §5.3/§16/§22、`docs/AdapterSDKAndExperimentWorker...md` §5/§6/§8。
+> - 设计文档 `docs/design/ExperimentPlane...md` §5.3/§16/§22、`docs/archive/superseded/AdapterSDKAndExperimentWorker...md` §5/§6/§8。
 > 分支：`feature/worker-distributed`。
 
 ---
