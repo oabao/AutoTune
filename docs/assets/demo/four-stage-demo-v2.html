@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>四阶段进度 Demo v2 · 接入 / 假设 / 候选 / 实验</title>
+<style>
+  @keyframes flowmove { from{stroke-dashoffset:52} to{stroke-dashoffset:0} }
+  .flowline{ animation: flowmove 1.4s linear infinite; }
+  @media (prefers-reduced-motion: reduce){ .flowline{ animation:none } }
+
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{
+    --bg:#0a0f1c; --panel:#0f172a; --line:#1b2740; --track:#2c3e63;
+    --text:#e6edf7; --text2:#93a3bd; --text3:#64748b;
+    --green:#22c55e; --cyan:#22d3ee; --blue:#3b82f6; --amber:#f59e0b; --red:#ef4444; --violet:#a78bfa;
+  }
+  body{background:radial-gradient(ellipse 1100px 620px at 50% -8%,#16203a 0%,var(--bg) 58%);
+       color:var(--text);font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+       padding:26px 34px 56px;min-height:100vh}
+  .head{margin-bottom:8px}
+  .head h1{font-size:19px;font-weight:600;letter-spacing:.3px;display:flex;align-items:center;gap:10px}
+  .head h1:before{content:"";width:3px;height:16px;border-radius:2px;
+    background:linear-gradient(180deg,var(--cyan),var(--green));box-shadow:0 0 10px rgba(34,211,238,.8)}
+  .head p{font-size:12.5px;color:var(--text3);margin-top:7px;line-height:1.7}
+
+  .band{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin-top:20px}
+  .stage{background:rgba(15,23,42,.74);border:1px solid var(--line);border-radius:14px;
+         padding:16px 15px 14px;position:relative;overflow:hidden;transition:.2s}
+  .stage:hover{border-color:#2b3d61;transform:translateY(-2px)}
+  .stage::after{content:"";position:absolute;left:0;right:0;top:0;height:2px;
+                background:linear-gradient(90deg,transparent,var(--sc),transparent);opacity:.6}
+  .st-top{display:flex;align-items:center;gap:8px;margin-bottom:11px}
+  .st-no{font-size:10.5px;color:var(--sc);font-weight:700;letter-spacing:.5px;opacity:.85}
+  .st-name{font-size:13px;font-weight:600}
+  .st-tag{margin-left:auto;font-size:10px;padding:2px 7px;border-radius:20px;
+          background:rgba(255,255,255,.045);color:var(--text2);border:1px solid rgba(255,255,255,.08);white-space:nowrap}
+  .st-tag.ok{background:rgba(34,197,94,.11);color:var(--green);border-color:rgba(34,197,94,.28)}
+  .st-tag.warn{background:rgba(245,158,11,.11);color:var(--amber);border-color:rgba(245,158,11,.28)}
+  .st-tag.na{background:rgba(100,116,139,.12);color:var(--text3);border-color:rgba(100,116,139,.24)}
+
+  .st-ring{display:flex;justify-content:center;margin:4px 0 11px}
+  .st-ratio{text-align:center;font-size:11.5px;color:var(--text2);margin-bottom:9px}
+  .st-ratio b{color:var(--sc);font-weight:600}
+  .st-src{font-size:10.5px;color:var(--text3);line-height:1.65;border-top:1px solid rgba(27,39,64,.8);
+          padding-top:9px;margin-top:9px}
+  .st-src .k{color:#5d6f8c}
+  .st-src code{background:rgba(34,211,238,.08);color:#7dd3fc;padding:1px 4px;border-radius:3px;font-size:10px}
+
+  /* 可信度条 */
+  .conf{display:flex;gap:3px;margin-top:8px}
+  .conf i{height:3px;flex:1;border-radius:2px;background:#1b2740}
+  .conf i.on{background:var(--sc);box-shadow:0 0 6px var(--sc)}
+  .conf-lbl{font-size:10px;color:var(--text3);margin-top:5px}
+
+  .foot{margin-top:20px;padding:15px 18px;background:rgba(15,23,42,.55);border:1px solid var(--line);
+        border-radius:11px;font-size:12px;color:var(--text2);line-height:1.85}
+  .foot b{color:var(--text)}
+  .foot code{background:rgba(34,211,238,.09);color:#7dd3fc;padding:1px 5px;border-radius:4px;font-size:11px}
+  .foot .warn{color:var(--amber)}
+  .gap{margin-top:14px;padding:13px 16px;border-radius:9px;font-size:12px;line-height:1.8;
+       background:rgba(239,68,68,.06);border:1px solid rgba(239,68,68,.22);color:#fca5a5}
+  .gap b{color:#fecaca}
+</style>
+</head>
+<body>
+
+<div class="head">
+  <h1>四阶段进度 · 接入 / 假设 / 候选 / 实验</h1>
+  <p>所有数值都标了<b>真实数据来源</b>与<b>可信度</b>。拿不到的结构化字段标「需推断」，没有的不画弧。</p>
+</div>
+
+<div class="band" id="band"></div>
+
+<div class="gap">
+  <b>当前的真实缺口（这是本次 Demo 最重要的结论）</b><br>
+  · ① 接入：字段齐全（<code>implemented</code>/<code>wired</code>），可直接算<br>
+  · ② 假设：只能数 <code>hypothesis/hypothesis</code> 事件条数 —— 逐条发出，可数，但依赖事件流不断档<br>
+  · ③ 候选：<span class="warn">没有逐条事件</span>。候选是一个 <code>[]candidateProposal</code> 数组，只在 <code>optimizer/status</code> 的文字里提到数量 ⇒ <b>只能从文字解析</b><br>
+  · ④ 实验：<code>experiment/experiment</code> 事件混了「静态检查」「源码已编译」等同类型事件 ⇒ <b>直接计数会把分母放大</b><br>
+  · 另外：<code>optimizer/engine.go</code>（纯配置搜索那条执行体）<b>一条假设事件都没有</b>，只有 <code>agent.go</code>（LLM 驱动）有
+</div>
+
+<div class="foot">
+  <b>为什么 ②③④ 现在只能做到这种程度</b><br>
+  后端没有「任务进度」接口。四个环里只有 ① 有结构化的 <code>done / total</code> 字段；
+  ②③④ 的计数必须从事件流推断，而事件流里只有 ② 有稳定的逐条事件。<br><br>
+  <b>要做到 ②③④ 都是精确数字，需要的是</b>：执行体在每轮结束时发一条带结构化计数的进度事件
+  （形如 <code>{hypotheses_done, candidates_done, experiments_done, round, rounds}</code>）。
+  这属于后端改动 —— 你说先不动后端，所以这版 Demo 先把<b>现状能画到什么程度</b>画清楚。
+</div>
+
+<script>
+const ACCESS = {"total": 24, "groups": [{"name": "接入", "count": 5}, {"name": "发现", "count": 6}, {"name": "验证", "count": 9}, {"name": "冻结", "count": 3}, {"name": "出口", "count": 1}], "nodes": [{"order": 1, "id": "register_program", "name": "登记程序或运行制品", "group": "接入", "optional": false, "implemented": true}, {"order": 2, "id": "register_environment", "name": "登记环境与资源策略", "group": "接入", "optional": false, "implemented": true}, {"order": 3, "id": "bind_agent", "name": "绑定 Agent/Worker/Sandbox", "group": "接入", "optional": false, "implemented": true}, {"order": 4, "id": "fill_dependency", "name": "填写并校验外部依赖信息", "group": "接入", "optional": false, "implemented": true}, {"order": 5, "id": "create_workspace", "name": "建立隔离工作区和任务上下文", "group": "接入", "optional": false, "implemented": true}, {"order": 6, "id": "discover_program", "name": "发现构建或制品获取能力", "group": "发现", "optional": false, "implemented": true}, {"order": 7, "id": "discover_lifecycle", "name": "发现生命周期或执行入口", "group": "发现", "optional": false, "implemented": true}, {"order": 8, "id": "discover_parameters", "name": "发现参数/配置/变更能力", "group": "发现", "optional": false, "implemented": true}, {"order": 9, "id": "discover_dependency", "name": "发现外部依赖、拓扑和数据流", "group": "发现", "optional": true, "implemented": true}, {"order": 10, "id": "discover_tests", "name": "发现测试、Benchmark 和正确性能力", "group": "发现", "optional": false, "implemented": true}, {"order": 11, "id": "discover_rollback", "name": "发现回滚、恢复和清理能力", "group": "发现", "optional": false, "implemented": true}, {"order": 12, "id": "verify_build", "name": "验证构建或制品可用性", "group": "验证", "optional": false, "implemented": true}, {"order": 13, "id": "verify_activate", "name": "验证部署或激活能力", "group": "验证", "optional": false, "implemented": true}, {"order": 14, "id": "verify_start", "name": "验证启动或执行入口", "group": "验证", "optional": false, "implemented": true}, {"order": 15, "id": "verify_ready", "name": "验证就绪或可执行性", "group": "验证", "optional": false, "implemented": true}, {"order": 16, "id": "verify_params", "name": "验证参数或配置实际生效", "group": "验证", "optional": false, "implemented": true}, {"order": 17, "id": "verify_tests", "name": "验证测试能力", "group": "验证", "optional": false, "implemented": true}, {"order": 18, "id": "verify_correctness", "name": "验证正确性契约", "group": "验证", "optional": false, "implemented": true}, {"order": 19, "id": "check_dep_capacity", "name": "依赖能力摸底和稳定工作点确认", "group": "验证", "optional": true, "implemented": true}, {"order": 20, "id": "verify_rollback", "name": "验证回滚、恢复和清理", "group": "验证", "optional": false, "implemented": true}, {"order": 21, "id": "verify_hash", "name": "校验契约/环境/依赖/数据版本 Hash", "group": "冻结", "optional": false, "implemented": true}, {"order": 22, "id": "freeze_contract", "name": "人工确认并冻结契约", "group": "冻结", "optional": false, "implemented": true}, {"order": 23, "id": "collect_baseline", "name": "采集并确认基线", "group": "冻结", "optional": false, "implemented": true}, {"order": 24, "id": "enter_evolution", "name": "进入程序进化控制入口", "group": "出口", "optional": false, "implemented": true}], "wired": false, "wired_reason": "①-A 的 24 节点编排（accessRun.Step）在生产路径上无调用方：节点执行器已全部实现，但没有任何生产代码驱动这条流程；当前接入行为由 controlplane 的既有服务路径决定"};
+const impl = ACCESS.nodes.filter(n => n.implemented).length;
+const TOTAL = ACCESS.total;
+
+const STAGES = [
+  {
+    no:'①', name:'程序接入', color:'#f59e0b', tag:'未接线', tagCls:'warn',
+    pct: impl/TOTAL,
+    center: impl+'/'+TOTAL, sub:'节点已实现',
+    ratio: '<b>'+impl+' / '+TOTAL+'</b> 个接入节点已实现',
+    src: '来源：<code>GET /api/v1/access/plan</code><br>' +
+         '<span class="k">字段：</span><code>nodes[].implemented</code> · <code>total</code><br>' +
+         '<span class="k">接线：</span><code>wired = false</code>（无生产驱动）',
+    conf: 4, confLbl: '可信度：高（结构化字段齐全）',
+    ticks: ACCESS.nodes.map(n => n.implemented ? '#22c55e' : '#2c3e63'),
+    flow: true
+  },
+  {
+    no:'②', name:'假设层', color:'#22d3ee', tag:'需推断', tagCls:'warn',
+    pct: 0.5,
+    center: '3/4', sub:'条假设',
+    ratio: '<b>3 / 4</b> 条假设（上限 4，下限 2）',
+    src: '来源：事件流 <code>hypothesis/hypothesis</code><br>' +
+         '<span class="k">逐条发出：</span>agent.go:446<br>' +
+         '<span class="k">上限：</span><code>HypothesesMax = 4</code>（默认 2~4）',
+    conf: 3, confLbl: '可信度：中（逐条事件，依赖不断档）',
+    ticks: ['#22d3ee','#22d3ee','#22d3ee','#2c3e63'],
+    flow: true
+  },
+  {
+    no:'③', name:'候选层', color:'#a78bfa', tag:'无逐条事件', tagCls:'na',
+    pct: 5/24,
+    center: '5/24', sub:'个候选',
+    ratio: '<b>5 / 24</b> 个候选（8/轮 × 3 轮）',
+    src: '来源：<span class="k">只能从 status 文字解析</span><br>' +
+         '<span class="k">结构：</span><code>[]candidateProposal</code>（无逐条事件）<br>' +
+         '<span class="k">分母：</span><code>CandidatesPerRoundMax=8</code> × <code>rounds</code>',
+    conf: 1, confLbl: '可信度：低（需文字解析）',
+    ticks: Array.from({length:6}, (_,i) => i<1 ? '#a78bfa' : '#2c3e63'),
+    flow: false
+  },
+  {
+    no:'④', name:'实验层', color:'#3b82f6', tag:'计数有污染', tagCls:'na',
+    pct: 12/24,
+    center: '12/24', sub:'次实验',
+    ratio: '<b>12 / 24</b> 次实验已完成',
+    src: '来源：事件流 <code>experiment/experiment</code><br>' +
+         '<span class="warn">同名事件混入</span>「静态检查」「源码已编译」<br>' +
+         '<span class="k">必须</span>按 message 前缀过滤后才能计数',
+    conf: 2, confLbl: '可信度：低-中（需过滤同类型事件）',
+    ticks: Array.from({length:12}, (_,i) => i<6 ? '#3b82f6' : '#2c3e63'),
+    flow: true
+  },
+];
+
+function ring(s, idx){
+  const S=104, c=S/2, r=39, C=2*Math.PI*r;
+  const uid='r'+idx, col=s.color;
+  const dash = s.pct===null?0:C*s.pct;
+  const gap = (2*Math.PI)/Math.max(s.ticks.length,1);
+
+  let ticks='';
+  s.ticks.forEach((tc,i)=>{
+    const ang=-Math.PI/2+i*gap;
+    const x=c+(r-10)*Math.cos(ang), y=c+(r-10)*Math.sin(ang);
+    ticks+=`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.8" fill="${tc}" opacity="${tc==='#2c3e63'?.65:.95}"/>`;
+  });
+
+  const track=`<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="#1b2740" stroke-width="6.5"/>`;
+  let arc=`<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${col}" stroke-width="6.5"
+     stroke-linecap="round" stroke-dasharray="${dash.toFixed(1)} ${(C-dash).toFixed(1)}"
+     transform="rotate(-90 ${c} ${c})" filter="url(#${uid}-g)"/>`;
+  if(s.flow && dash>4){
+    arc+=`<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="#fff" stroke-width="2"
+      stroke-linecap="round" stroke-dasharray="8 60" opacity=".45"
+      transform="rotate(-90 ${c} ${c})" class="flowline"/>`;
+  }
+
+  return `<svg width="${S}" height="${S}" viewBox="0 0 ${S} ${S}">
+    <defs><filter id="${uid}-g" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="2.6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter></defs>
+    ${track}${ticks}${arc}
+    <text x="${c}" y="${c-3}" text-anchor="middle" dominant-baseline="middle"
+      font-size="16" font-weight="700" fill="${col}" filter="url(#${uid}-g)">${s.center}</text>
+    <text x="${c}" y="${c+14}" text-anchor="middle" font-size="7.5" fill="#93a3bd">${s.sub}</text>
+  </svg>`;
+}
+
+function confBar(n){
+  let h='';
+  for(let i=0;i<4;i++) h+=`<i class="${i<n?'on':''}"></i>`;
+  return `<div class="conf">${h}</div>`;
+}
+
+document.getElementById('band').innerHTML = STAGES.map((s,i)=>`
+  <div class="stage" style="--sc:${s.color}">
+    <div class="st-top">
+      <span class="st-no">${s.no}</span>
+      <span class="st-name">${s.name}</span>
+      <span class="st-tag ${s.tagCls}">${s.tag}</span>
+    </div>
+    <div class="st-ring">${ring(s,i)}</div>
+    <div class="st-ratio">${s.ratio}</div>
+    <div class="st-src">${s.src}</div>
+    ${confBar(s.conf)}
+    <div class="conf-lbl">${s.confLbl}</div>
+  </div>`).join('');
+</script>
+</body>
+</html>
