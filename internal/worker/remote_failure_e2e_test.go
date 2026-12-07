@@ -23,6 +23,7 @@ package worker_test
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -267,5 +268,50 @@ func TestOldWorkerFactsZeroKeepsTodaysBehaviour(t *testing.T) {
 		if rf.FailureStage() != worker.FailureStageUnknown {
 			t.Fatalf("旧 worker 的 Stage 必须是零值（消费侧据此沿用今天的 measure），实际 %q", rf.FailureStage())
 		}
+	}
+}
+
+// TestRemoteInsufficientWindowsSurvivesCrossProcess 钉住「哨兵过不了 JSON」这一格的闭环。
+//
+// # 为什么这条必须存在（它暴露过一个真缺陷）
+//
+// 哨兵 `benchmark.ErrInsufficientWindows` 是 `errors.Is` 的目标，**过不了 JSON**，
+// 所以协议上用 `Facts.InsufficientWindows bool` 承载。而 `ClassifyMeasureSkip` 的第一步
+// 就是 `errors.Is(err, benchmark.ErrInsufficientWindows)`。
+//
+// 于是有一个很容易漏掉的闭环要求：**`RemoteFailure` 必须让别人能用 `errors.Is` 命中它**。
+// 第一版实现里 `Unwrap()` 恒为 nil、也没实现 `Is`，结果：
+//
+//	远端「窗口不足」⇒ errors.Is 为 false ⇒ 掉到未归因（Unclassified）
+//	进程内「窗口不足」⇒ SAMPLE_INSUFFICIENT（可重试）
+//
+// 同一个失败两个结论 —— 而且 `Facts.InsufficientWindows` 变成「有生产者、无消费者」的
+// 字段（sweep 时只看协议会以为它已经接上了）。这条测试就是那个闭环的哨兵。
+func TestRemoteInsufficientWindowsSurvivesCrossProcess(t *testing.T) {
+	err := worker.NewRemoteFailure("job-windows", "窗口不足", worker.FailureFacts{
+		Stage:               worker.FailureStageMeasure,
+		InsufficientWindows: true,
+	})
+
+	if !errors.Is(err, benchmark.ErrInsufficientWindows) {
+		t.Fatal("哨兵必须能被 errors.Is 命中（否则 Facts.InsufficientWindows 没有消费者）")
+	}
+	if cause := optimizer.ClassifyMeasureSkip(err); cause != adapter.SkipCauseSampleInsufficient {
+		t.Fatalf("远端窗口不足必须判成 SAMPLE_INSUFFICIENT（与进程内一致），实际 %q", cause)
+	}
+	if !optimizer.ClassifyMeasureSkip(err).Retriable() {
+		t.Fatal("SAMPLE_INSUFFICIENT 必须标成可重试（处置与「候选问题」相反）")
+	}
+
+	// ★ 反向：没命中哨兵时**不许**多认。多认一个哨兵会把「基础设施失败」判成
+	// 「样本不足（可重试）」，处置方向正好相反。
+	plain := worker.NewRemoteFailure("job-plain", "连不上", worker.FailureFacts{
+		Stage: worker.FailureStageMeasure,
+	})
+	if errors.Is(plain, benchmark.ErrInsufficientWindows) {
+		t.Fatal("未命中哨兵时不得被 errors.Is 命中")
+	}
+	if cause := optimizer.ClassifyMeasureSkip(plain); cause == adapter.SkipCauseSampleInsufficient {
+		t.Fatalf("未命中哨兵却判成了样本不足：%q", cause)
 	}
 }

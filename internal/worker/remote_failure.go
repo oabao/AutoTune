@@ -42,6 +42,7 @@ import (
 	"strings"
 
 	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/warmup"
 )
 
@@ -78,7 +79,33 @@ func (e *RemoteFailure) Error() string {
 //
 // 为什么不是省略这个方法：实现 `Unwrap() error` 显式返回 nil 比「不实现」更能表达
 // 「这里检查过、确实没有链」，也避免后来者以为漏了。
+//
+// ★ 因此**不能**靠 Unwrap 让哨兵穿透：那会让 `errors.Is/As` 沿着一条不存在的链去
+// 匹配任意目标（例如「远端普通失败」意外命中某个哨兵）。哨兵走下面的 `Is`。
 func (e *RemoteFailure) Unwrap() error { return nil }
+
+// Is 让「窗口不足」哨兵在跨进程之后仍能被 `errors.Is` 命中（N36）。
+//
+// # 为什么必须有它（否则 InsufficientWindows 是个没人读的字段）
+//
+// `optimizer.ClassifyMeasureSkip` 的第一步就是
+// `errors.Is(err, benchmark.ErrInsufficientWindows)`，而本类型的 `Unwrap()` 恒为 nil
+// ⇒ 没有这个方法时，远端「窗口不足」会一路掉到未归因（`Unclassified`），
+// 与进程内（`SAMPLE_INSUFFICIENT`，可重试）**结论不同** —— 正是 N36 要消灭的不对称。
+// 而 `Facts.InsufficientWindows` 也就成了「有生产者、无消费者」的字段。
+//
+// # 为什么用 Is 而不是「Unwrap 返回一个包装过的 error」
+//
+// Unwrap 会让 `errors.Is/As` 沿链匹配**任意**目标（架构师点名的风险：一个不该命中的
+// 哨兵被意外命中）。`Is` 是**枚举式**的：只承认这一个哨兵，其它目标一律 false。
+func (e *RemoteFailure) Is(target error) bool {
+	if e == nil || !e.Facts.InsufficientWindows {
+		// ★ 未命中哨兵时必须返回 false：多认一个哨兵 = 把「基础设施失败」判成
+		// 「样本不足（可重试）」，处置方向相反。
+		return false
+	}
+	return errors.Is(target, benchmark.ErrInsufficientWindows)
+}
 
 // WarmupFailureKind 实现 warmup.Coder：把 Facts.WarmupKind 还原成结构化类别。
 //
