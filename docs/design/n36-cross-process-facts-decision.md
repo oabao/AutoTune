@@ -11,7 +11,7 @@
 
 | 问题 | 唯一结论 |
 |---|---|
-| **Q1 传哪些** | **三项**：`Stage`（失败发生在 apply 还是 measure）、`Cause`（适配器给的 `adapter.SkipCause`）、`WarmupKind`（`warmup.Kind`）、`InsufficientWindows`（哨兵位的跨进程等价物，**必须配 `Is` 才有消费者**，见 §6.5）。★ 初稿写的是「四项」，其中 `Warnings` **放错了类别**（告警属于**成功**的结果，不属于失败事实）⇒ 本轮删除，登记 N36-c（§2.4）。**不传** `ParamFindings`（结论已压成单一 `Cause` + 文案，`config_snapshot.go:126-133`）、**不传** `RollbackStatus`（已有）、**不传** `benchmark.BenchmarkResult` 等内容（已有）。依赖方向无阻碍：`worker` **已经** import `adapter`（`job.go:8`、`executor.go:12`），`warmup` 只 import `adapter` |
+| **Q1 传哪些** | **三项**：`Stage`（失败发生在 apply 还是 measure）、`Cause`（适配器给的 `adapter.SkipCause`）、`WarmupKind`（`warmup.Kind`）、`InsufficientWindows`（哨兵位的跨进程等价物，**必须配 `Is` 才有消费者**，见 §6.5）。★ 初稿写的是「四项」，其中 `Warnings` **放错了类别**（告警属于**成功**的结果，不属于失败事实）⇒ 本轮删除。★ **但「删除等于远端告警丢失」这个推论是错的** —— 控制面在分发前已经本地 apply 过，告警在本地就 emit 了（§2.4）。所以**不补通道**。**不传** `ParamFindings`（结论已压成单一 `Cause` + 文案，`config_snapshot.go:126-133`）、**不传** `RollbackStatus`（已有）、**不传** `benchmark.BenchmarkResult` 等内容（已有）。依赖方向无阻碍：`worker` **已经** import `adapter`（`job.go:8`、`executor.go:12`），`warmup` 只 import `adapter` |
 | **Q2 兼容** | **加可选字段，不做版本协商。** 三组合全部安全：旧 worker→新控制面 = `Facts` 零值 ⇒ **不产生任何码**（等价今天）；新 worker→旧控制面 = 多余字段被 gin 忽略（`worker_handler.go:70-82` 未用 `DisallowUnknownFields`，全库只有 `adapter/remote/artifact.go:90` 用了）；`/api/v1` 路径版本不变（`protocol.go:1`）。**唯一必须守的规则：`Facts` 零值必须与「旧 worker」完全等价** |
 | **Q3 `Error string`** | **保留原样**，新增 `Facts` 并行。它是人读原文，N45 §1.3 已确立「`Cause` 与 `Reason` 不是替代关系」。**不删、不替换、不改语义** |
 | **Q4 与 SkipCause 对接** | 传输类型 `*worker.RemoteFailure` **直接实现现有两个契约**（`adapter.SkipCauser` + `warmup.Coder`），于是 `ClassifyApplySkip` / `ClassifyMeasureSkip` / `skipCauseOfWarmup` **一行都不用改**。★ 但必须绕开一个陷阱：**「无码」不许伪装成「有码但未知」**，否则会把 `CANDIDATE_DEFECT` 吞掉（见 §6.2） |
@@ -83,20 +83,33 @@
 ⇒ 结论：**告警不是「失败事实」，它是「这次测量可能不算数」的属性，属于结果侧。**
 把它塞进 `FailureFacts` 是分类错误，而不是接线遗漏 —— 接线再补也补不出来，因为成功路径上没有 `Facts` 这个对象。
 
-**本轮处置：从 `FailureFacts` 删除 `Warnings` 与 `FailureWarnings()`**（禁止留死字段），
-**登记 N36-c**，其设计在本次审计里已经明确：
+**本轮处置：从 `FailureFacts` 删除 `Warnings` 与 `FailureWarnings()`**（禁止留死字段）。
 
-```
-ResultReport.Warnings []string          // 协议：与 Error / Result 平级，两条分支都填
-Job.Warnings []string                   // 控制面内存态承载
-benchmark.BenchmarkResult.Warnings []string
-                                        // 成功路径唯一的交付通道：DispatchAndWait 只返回
-                                        // (*BenchmarkResult, error)，没有第二个口袋
-消费点：distributedBenchRunner / serve_eval 在拿到远端结果后 emitNotes
-```
+#### 那么「远端告警丢失」怎么办？—— ★ 不成立，通道不需要
 
-**为什么不在 N36 里顺手做**：它要动 `benchmark.BenchmarkResult`（核心类型）+ 两个远端调用点
-+ 本地路径的收敛（本地现在读 `applied.Warnings`、远端将读 `res.Warnings`，两条来源要么统一、要么写清差异）。这是 **N36 之外的一次独立设计**，塞进来会同时扩大回归面与 review 面。
+team-lead 质疑过这一点：本地有活消费（`engine.go:749-750`、`agent.go:651-652`），远端没有
+⇒ 删了是不是让「远端告警消失」这件事变得不可见？**这个推论必须否掉，因为它基于一个错误前提。**
+
+**两条执行体都是「先在控制面本地 apply，再分发测量」**：
+
+| 执行体 | 本地 apply 点 | 之后才分发 |
+|---|---|---|
+| `agent.Runner` | `applyCandidateConfig`（`agent.go:592`），**无条件** | `runCandidate`（`:846`）才走 dispatcher |
+| `optimizer.Engine` | `e.adapter.ApplyConfiguration`（`engine.go:618`），**无条件** | `e.benchRunner` 才走远端 |
+
+而告警的 `emitNotes` 就在本地 apply 之后、分发之前（`engine.go:749`、`agent.go:651`）。
+
+⇒ **远端任务的告警今天就已经进事件流了**，来源是控制面那次 apply。
+worker 侧那次 apply（`executor.go:186`）是执行面的复制（让测量在自己的执行环境里成立），
+其告警是**同一份信息的副本**，不是新信息。而且当前唯一的告警生产者（StarRocks 静态参数）
+读的是**集群目录**，两次 apply 得到的是同一份结论，不存在「只有 worker 才知道」的告警。
+
+**若照「加通道」做，反而引入真缺陷：同一处 `emitNotes` 会 emit 两次**
+（本地 apply 的告警 + worker 副本回传的告警），用户看到重复条目而不知道为什么。
+
+⇒ **N36-c 结案为「不需要」**，不是「待做」。**复活条件**（写死，避免以后凭感觉重开）：
+出现**只有 worker 侧 apply 才产出、控制面拿不到**的告警时（即告警依赖 worker 本地环境差异），
+才需要成功路径的通道；届时必须同时解决「本地与远端两份来源去重」。
 
 ### 2.3 不传的三项（附理由）
 
@@ -528,7 +541,7 @@ MN11 给它塞 `Stage=apply` ⇒ 红）、`TestRemoteFailureDoesNotShadowWarmupK
 | v2 | 遮蔽陷阱只影响 `ClassifyMeasureSkip` | **两个**分类器都受影响（`ClassifyApplySkip` 同样是「码 → 预热 → 未知」） | 实施方复核 |
 | v2 | `RollbackStatus.Err` 上协议只是「字段失真」 | **整份 ResultReport 被 400 拒收**（回滚真失败时），见 §8.3 | 实施方实跑 |
 | v4 | 只写「`InsufficientWindows` 必须单列 bool」，未指定消费者 | `Unwrap` 恒 nil ⇒ `errors.Is` 永远 false ⇒ 远端窗口不足落 Unclassified、进程内落 SAMPLE_INSUFFICIENT。修法是实现**枚举式** `Is`（§6.4a） | 实施方复核 |
-| v5 | `Warnings` 列进 `FailureFacts` | **两端都是死的**：生产端只存在于成功结果上、消费端 `FailureWarnings()` 零调用、且成功路径不填 `Facts`。删除 → 登记 N36-c（结果侧承载，§2.4） | 架构师自查 |
+| v5 | `Warnings` 列进 `FailureFacts` | **两端都是死的**：生产端只存在于成功结果上、消费端 `FailureWarnings()` 零调用、且成功路径不填 `Facts`。删除。★ 进一步复核发现**通道也不需要**（控制面在分发前已本地 apply 并 emit，§2.4）⇒ N36-c 结案为「不需要」，并写死复活条件 | 架构师自查 + team-lead 质疑 |
 | v3 | 定义了 `FailureStageDispatch` 并给它一条 case | 与 §7-9 矛盾 ⇒ 无生产者的常量 + 不可达 case；且 `SkipStage` 无该取值 ⇒ **删除**（§3 注释、§6.4） | 实施方复核 |
 
 **当前状态**：`FailureStage` 只有 `""` / `apply` / `measure` 三格；`Execute` 的
