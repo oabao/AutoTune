@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -36,7 +37,7 @@ func (r *Repository) SaveExecutionJob(rec *model.ExecutionJob) error {
 	if rec.ID == "" {
 		rec.ID = model.ExecutionJobID(rec.JobID)
 	}
-	return r.db.Clauses(clause.OnConflict{
+	if err := r.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "job_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"experiment_id", "candidate_id", "task_id", "worker_id",
@@ -52,7 +53,10 @@ func (r *Repository) SaveExecutionJob(rec *model.ExecutionJob) error {
 			"rollback_attempted", "rollback_succeeded", "rollback_error",
 			"updated_at",
 		}),
-	}).Create(rec).Error
+	}).Create(rec).Error; err != nil {
+		return err
+	}
+	return r.stampIsolationSince(rec)
 }
 
 // LoadExecutionJob 按 JobID 读取执行事实。
@@ -70,6 +74,67 @@ func (r *Repository) LoadExecutionJob(jobID string) (*model.ExecutionJob, error)
 		return nil, err
 	}
 	return &rec, nil
+}
+
+// nowMillis 返回当前 Unix 毫秒。
+//
+// 隔离相关的时间列统一走毫秒（见 model.ExecutionJob 的字段注释）。
+// 刻意不复用 time.Now().Unix()：本结构体的 CreatedAt/UpdatedAt 是 GORM
+// autoCreateTime 的**秒**，两者混用会造成 1000 倍偏差。
+func nowMillis() int64 { return time.Now().UnixMilli() }
+
+// stampIsolationSince 为处于隔离状态、但还没有起算时刻的记录补上 now（P4 F10 T03）。
+//
+// 规则只有一条：**只在「由非隔离转为隔离」时置位一次，之后不可变。**
+//
+// # 为什么必须是「一条带 WHERE 的 UPDATE」而不是「先查再赋值给 rec」
+//
+// 四列刻意不在 DoUpdates 里（补报会冲掉起算时刻 / 清空解除标记），
+// 所以对一个**已存在**的行，把值赋给 rec.IsolationSince 是无效的 ——
+// upsert 走 UPDATE 分支时根本不会写这一列，值留在内存里就丢了。
+// （这正是 T03 断言 4「非隔离 → 隔离」最先暴露的问题：新行能靠 INSERT 带上，
+//   老行变脏时没有任何语句去写它。）
+//
+// 所以置位走一条独立语句，且把「只置一次」做成**原子条件**而不是读后判断：
+//
+//	UPDATE execution_jobs SET isolation_since = ? WHERE job_id = ? AND isolation_since = 0
+//
+// `AND isolation_since = 0` 一次干掉了三件事：
+//   1. 已有起算时刻 ⇒ 不匹配 ⇒ 天然不可变（补报刷新不了它）
+//   2. 两个并发补报同时决定置位 ⇒ 只有一条能匹配，不会互相覆盖
+//   3. 非隔离记录 ⇒ 不影响（本函数开头就返回了）
+//
+// 用 UpdateColumn 而不是 Update：前者不触碰 updated_at。
+// updated_at 已被 upsert 的 DoUpdates 写过，这里再刷一次只会让
+// 「隔离清单按 updated_at 排序」莫名跳动。
+//
+// 时序说明：本条语句在 upsert **之后**执行。新插入的行此时 isolation_since=0，
+// 于是被这条语句置位；老行同理。两条路径共用同一判据，不需要分支。
+func (r *Repository) stampIsolationSince(rec *model.ExecutionJob) error {
+	if !rec.RollbackRequiresIsolation() {
+		return nil
+	}
+
+	stamp := nowMillis()
+	res := r.db.Model(&model.ExecutionJob{}).
+		Where("job_id = ? AND isolation_since = 0", rec.JobID).
+		UpdateColumn("isolation_since", stamp)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected > 0 {
+		// 让调用方手里的 rec 与库内一致（同一事务外读回没必要，值就是 stamp）。
+		rec.IsolationSince = stamp
+	} else {
+		// 没匹配到 ⇒ 库里已有起算时刻，保持不变。
+		var prior model.ExecutionJob
+		if err := r.db.Select("isolation_since").
+			Where("job_id = ?", rec.JobID).Take(&prior).Error; err != nil {
+			return err
+		}
+		rec.IsolationSince = prior.IsolationSince
+	}
+	return nil
 }
 
 // ListJobsRequiringIsolation 返回所有要求隔离实例的执行记录。

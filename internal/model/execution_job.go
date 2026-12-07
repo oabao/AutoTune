@@ -57,6 +57,52 @@ type ExecutionJob struct {
 	// RollbackError 是回滚失败的具体原因（如「磁盘只读」）。
 	RollbackError string `gorm:"type:text" json:"rollback_error,omitempty"`
 
+	// ---------- 隔离生命周期（P4 F10 T03）----------
+	//
+	// # 为什么这四列不能进 SaveExecutionJob 的 DoUpdates
+	//
+	// 它们由「置位 / 解除」两条专门路径写，**不是**由 Job 补报写的：
+	//
+	//	补报带的是 worker 侧的观测，隔离起算时刻与解除证据属于控制面事实。
+	//	若进 DoUpdates，任何一次重复投递（at-least-once 下常态）都会：
+	//	  · 用一个零值 isolation_since 冲掉原起算时刻 ⇒ 隔离时长归零 ⇒ 立刻被自动解除
+	//	  · 清空 isolation_released_* ⇒ 已人工解除的记录又被重新隔离
+	//	两个方向都不安全，所以四列一律**不进** DoUpdates（见 T03 断言 5）。
+	//
+	// # 时间单位：Unix 毫秒
+	//
+	// IsolationSince / IsolationReleasedAt 是 **Unix 毫秒**（time.Now().UnixMilli()）。
+	//
+	// ★ 与同结构体的 CreatedAt / UpdatedAt **不同**：那两个是 GORM
+	// autoCreateTime 对 int64 的默认行为 —— **Unix 秒**
+	// （gorm/schema/field.go：非 milli/nano tag 时落到 UnixSecond）。
+	// 所以任何 `j.IsolationSince - j.CreatedAt` 式的写法会得到 1000 倍的错值，
+	// 这两个量**不可相减、不可互相赋值**。
+	//
+	// 用毫秒而不是秒：超时比较（如 24h）要求下界精度到秒级毫秒差即可，
+	// 但更重要的是仓库里已有的时间事实（adapter 的依赖探测缓存、controlplane 的
+	// nowMillis）都走 UnixMilli，隔离时长属于同类量，跟随同一口径。
+	//
+	// # 起算时刻不可变
+	//
+	// IsolationSince 只在「由非隔离转为隔离」时写一次，之后任何补报都不得改写：
+	// 它是自动解除的起算基准，被改写就是隔离时长被人为重置
+	// （改早会提前放行脏实例，改晚会无限延长隔离 —— 两个方向都不安全）。
+	IsolationSince int64 `gorm:"not null;default:0" json:"isolation_since"`
+	// IsolationReleasedAt 非 0 表示该记录的隔离已被解除（人工或超时留痕）。
+	//
+	// 「解除」是给**记录**打标记，不是删记录、也不是给实例打标记：
+	// 解除后立刻再污染必然产生新记录，新记录天然没有解除标记，
+	// 于是「解除后立刻再隔离」不需要任何额外逻辑。
+	IsolationReleasedAt int64 `gorm:"not null;default:0" json:"isolation_released_at"`
+	// IsolationReleasedBy 解除操作人（人工解除时为用户，超时留痕时为标记值）。
+	IsolationReleasedBy string `gorm:"size:64;not null;default:''" json:"isolation_released_by,omitempty"`
+	// IsolationReleaseReason 解除原因（给人看，用于审计与页面展示）。
+	//
+	// 加默认值而不是留 NULL：存量行（迁移前就存在）读出来必须是 ''，
+	// 否则 NULL 扫进 string 会让「读历史记录」这种纯展示路径报错。
+	IsolationReleaseReason string `gorm:"type:text;not null;default:''" json:"isolation_release_reason,omitempty"`
+
 	// Timestamps 由 GORM 维护。
 	CreatedAt int64 `gorm:"autoCreateTime" json:"created_at"`
 	UpdatedAt int64 `gorm:"autoUpdateTime" json:"updated_at"`
