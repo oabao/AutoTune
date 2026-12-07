@@ -26,9 +26,22 @@
 
 | # | 位置 | 丢掉了什么 |
 |---|---|---|
-| **P1** | `executor.go:211-215`：`out.err = fmt.Errorf("应用配置失败: %s", applyFailureReason(applied, err))` | `applied.Cause`（N46/N45-d/N45-g 的全部码）、`applied.Warnings`（静态参数告警）。**这是最要紧的一级**：码在 worker 进程内就已经没了 |
+| **P1** | `executor.go:192`：`out.err = fmt.Errorf("应用配置失败: %s", applyFailureReason(applied, err))`（行号经实施方复核更正，初稿误记为 211） | `applied.Cause`（N46/N45-d/N45-g 的全部码）、`applied.Warnings`（静态参数告警）。**这是最要紧的一级**：码在 worker 进程内就已经没了 |
 | **P2** | `agent.go:139`：`rep.Error = err.Error()`（`buildResultReport`） | 错误链上的全部结构化载体：`warmup.Coder`（`*warmup.BlockedError` 实现它）、`adapter.SkipCauser` |
 | **P3** | `dispatcher.go:416`：`fmt.Errorf("远端执行失败: %s", job.Err)` | 一切。且 `job.Err` 是 `string`（`job.go:70`，由 `Complete` 从 `rep.Error` 赋值，`dispatcher.go:186`）⇒ **在控制面内部也已经不可恢复** |
+
+### 1.1 `Execute` 一共有 5 个失败出口（实施方复核，行号已核）
+
+| 行 | 内容 | 本项是否填 `Facts` |
+|---|---|---|
+| `executor.go:134` | `executor 未配置 adapter 解析器` | **不填**（零值），见 §7-9 |
+| `executor.go:139` | `解析 adapter %s 失败: %w` | **不填**（零值） |
+| `executor.go:143` | `adapter %s 未找到` | **不填**（零值） |
+| `executor.go:192` | `应用配置失败: %s` | 填 `{Stage: apply, Cause, Warnings}` |
+| `executor.go:207` | `out.err = runErr` | 填 `{Stage: measure, Cause, WarmupKind, InsufficientWindows}` |
+
+前三个是「worker 自己装不起来」，语义上既不是 apply 也不是 measure。**本轮不填、不猜**（理由见 §7-9），
+但需要在 `Execute` 里写清这条边界，否则下一个人会「顺手」给它们编一个阶段。
 
 **这决定了 N36 的形状**：只加协议字段而不修 P1/P2，会得到一个**永远是零值的协议字段**——那正是本项目反复在杀的「声明了但没有生产者」。所以本项必须三级一起改，并用契约测试钉住（§8.2）。
 
@@ -220,6 +233,16 @@ RemoteFailure  ──(adapter.SkipCauser)──►  ClassifyApplySkip / Classify
 
 ### 6.2 ★ 必须绕开的遮蔽陷阱（本设计最容易做错的一格）
 
+**两个分类器都有同样的顺序**，所以这个陷阱在 apply 与 measure 两侧同时存在（实施方复核补充：初稿只写了 measure，那是漏的）：
+
+```go
+// ClassifyApplySkip（skip_classify.go:46-57）
+① adapter.CauseOf(err, res) → ② skipCauseOfWarmup → ③ Unclassified
+
+// ClassifyMeasureSkip（skip_classify.go:67-78）
+① errors.Is(ErrInsufficientWindows) → ② CauseOfError → ③ skipCauseOfWarmup → ④ Unclassified
+```
+
 `ClassifyMeasureSkip` 的顺序是：
 
 ```go
@@ -293,6 +316,8 @@ default: /* 旧 worker：沿用今天（measure） */        cause = optimizer.C
 | 6 | **不删 `fmt.Errorf` 的文案前缀** | 文案是排障第一手信息。`RemoteFailure.Error()` 保留 `"远端执行失败: "` 前缀，既有断言与日志检索不变 |
 | 7 | **不加协议版本协商** | 见 §4.2 |
 | 8 | **不把 `ParamFindings` 搬上协议** | 见 §2.3 |
+| 9 | **不给 `Execute` 的前三个基础设施出口填 `Facts`**（`executor.go:134/139/143`） | 它们的语义既不是 apply 也不是 measure。硬塞第三态只有两条路：① 让 `Stage=dispatch` 走 `ClassifyApplySkip` —— 那会让 `SkipRecord.Stage` 记成 apply，**报告上写一个错的阶段**；② 在传输层判 `ENVIRONMENT_NOT_READY` —— 那是**在搬运层做分类**，且要改 `ClassifyMeasureSkip` 的映射（与本表第 3 条冲突）。两条都违反「认不出就说认不出」（`skip_cause.go` 设计原则 3），所以**零值 + 注释钉边界**，行为与今天完全一致 |
+| 10 | **不改 `RollbackStatus` 那四个已有 wire key 的名字** | 见 §8.3：改 `Attempted`→`attempted` 会让旧控制面读不到它 ⇒ 判成「没尝试回滚」⇒ 隔离门禁静默失效 |
 
 ---
 
@@ -300,7 +325,7 @@ default: /* 旧 worker：沿用今天（measure） */        cause = optimizer.C
 
 ### 8.1 最大风险：造出一个「永远是零值的协议字段」
 
-**这是本项唯一的致命失败模式**：加 `Facts` 但不修 P1（`executor.go:211`）与 P2（`agent.go:139`），
+**这是本项唯一的致命失败模式**：加 `Facts` 但不修 P1（`executor.go:192`）与 P2（`agent.go:139`），
 字段就永远空 ⇒ 报告上永远「未归因」⇒ 看起来像「远端就是不支持归因」，而不是「我们没接上」。
 
 三道防线：
@@ -316,7 +341,42 @@ default: /* 旧 worker：沿用今天（measure） */        cause = optimizer.C
 | `dispatch_integration_test.go`、`rollback_propagation_test.go` | `DispatchAndWait` 返回的 error 文案 | 文案**一字不变**（`"远端执行失败: "` 前缀保留），但**类型变了**（`*worker.RemoteFailure`） | 若有用例 `errors.Is/As` 到底层 `fmt.wrapError`，需改为断言 `*RemoteFailure`。已逐个核对：这些用例断言的是文案与 `Rollback` 字段，不涉及错误类型 |
 | `job.go` 的 JSON round-trip（若有） | `ResultReport` 字段集 | 多一个 `facts` 键 | 纯增量 |
 
-### 8.3 一条**不要照抄先例**的地方
+### 8.3 ★ 已证实：回滚失败时**整份 ResultReport 被 400 拒收**（不只是丢一个字段）
+
+初稿把这里写成「风险，未验证」。实施方用真实类型实跑，结论比推断更严重，且已定性为**独立 P0**：
+
+```
+worker 侧：RollbackStatus{Attempted:true, Verdict:"FAILED_DIRTY", Err: errors.New("restore failed: disk full")}
+wire    ："rollback":{"Attempted":true,...,"Err":{}}          ← Err 编成 {}
+控制面  ：bindJSON(&rep) 失败
+          json: cannot unmarshal object into Go struct field RollbackStatus.rollback.Err of type error
+        ⇒ controlplane/worker_handler.go:170 返回 400
+        ⇒ **整份 ResultReport 被丢掉**：指标 + 回滚事实 + Verdict 一起没了
+```
+
+⇒ 触发链是 `executor.go:235` `st.Err = rerr`（**回滚函数报错时必然非 nil**）⇒ 也就是
+**在最需要这份事实的那一秒，报告送不进来**。N41/N32 关心的正是这个场景。
+
+**根因**：`RollbackStatus` 的 5 个字段全无 json tag（`executor.go:34-59`），外层 `json:"rollback"`
+有 tag、内层全是 Go 字段名，**所以更隐蔽**；而 `Err error` 根本不能上协议。对照：`ResultReport`
+（`job.go:74-93`）每个字段都有 tag —— 孤例只有这一个结构。
+
+**裁决（修在 N36 内，但作为独立可验证的第一步 T00）：**
+
+| 动作 | 细节 |
+|---|---|
+| `Err error` → `ErrText string`，tag `json:"ErrText"` | 消费点只有两处：`executor.go:235`（赋值）、`dispatcher.go:270-275` `rollbackReason`（读取）。`st.Err != nil` → `st.ErrText != ""` |
+| **`Attempted` / `Succeeded` / `Verified` / `Verdict` 的 wire key 一个字不改** | 显式写成 `json:"Attempted"` 等，把「协议 key 就是这个名字」钉成代码。⚠️ 绝不能顺手改成 `attempted`：旧控制面会读不到 `Attempted` ⇒ 判成「没尝试回滚」⇒ **隔离门禁静默失效**（`dispatcher.go:205` 的 `Attempted && !Succeeded`） |
+| 为什么这一改同时修好两个方向 | 旧 worker 发 `Err:{}` ⇒ 新控制面无此字段 ⇒ 忽略；新 worker 发 `ErrText` ⇒ 旧控制面 `Err` 得零值 ⇒ 不报错。**双向都不再 400** |
+
+**必须有的验证**（这条不能只靠读代码）：
+1. `ResultReport` 的 round-trip：`ErrText` 非空 → marshal → unmarshal → 值相等（钉住「协议层不出现 error 类型」）；
+2. 端到端：回滚失败的 worker 报告经真 `bindJSON` 能被 `Complete` 接收，且 `job.Status=FAILED`、`Rollback.Verdict` 保留；
+3. 回归：`Attempted` 等四个 key 的 JSON 名字逐字不变（防「看起来是重构」的破坏）。
+
+> 这条同时印证了初稿的判断但加强了它：**协议层不出现 `error` 类型**不是洁癖，是这个 bug 的直接根因。
+
+### 8.4 一条**不要照抄先例**的地方（保留原始论证）
 
 `RollbackStatus` 的字段没有 json tag（`executor.go:34-59`），因此：
 
@@ -329,7 +389,7 @@ default: /* 旧 worker：沿用今天（measure） */        cause = optimizer.C
 ⇒ 本设计：**所有协议字段显式 `json:"..."`；协议层不出现 `error` 类型**（用 `string` + `bool`）。
 （本节结论可在实施时用一条 round-trip 测试钉住；我当前沙箱没有 `go` 工具链，未做编译验证，**这不算已验证**。）
 
-### 8.4 其它风险
+### 8.5 其它风险
 
 | 风险 | 缓解 |
 |---|---|
@@ -343,12 +403,13 @@ default: /* 旧 worker：沿用今天（measure） */        cause = optimizer.C
 
 | ID | 任务 | 文件 | 依赖 |
 |---|---|---|---|
+| **T00** | ★ **协议损坏修复**（独立可验证的第一步）：`RollbackStatus.Err error` → `ErrText string` + 四个 key 显式 tag + round-trip 与端到端测试 | `worker/executor.go`、`worker/dispatcher.go`、`worker/job.go`、`worker/result_report_roundtrip_test.go`(新) | — |
 | **T01** | 协议载体与类型（`FailureStage`/`FailureFacts`/`RemoteFailure`/条件实现 + 编译期断言 + 单测） | `worker/job.go`、`worker/dispatcher.go`、`worker/remote_failure.go`(新)、`worker/remote_failure_test.go`(新) | — |
-| **T02** | worker 侧填充（三个失败出口填 `Facts`；`ExecuteResult.Failure`；`buildResultReport` 搬字段） | `worker/executor.go`、`worker/agent.go`、`worker/executor_test.go` | T01 |
+| **T02** | worker 侧填充（**两个**失败出口填 `Facts`：`executor.go:192`/`:207`；`ExecuteResult.Failure`；`buildResultReport` 搬字段；三个基础设施出口只写注释） | `worker/executor.go`、`worker/agent.go`、`worker/executor_test.go` | T01 |
 | **T03** | 控制面接线（`Job.Facts` 承载 + `DispatchAndWait` 返回 `*RemoteFailure` + `Stage` 路由到正确分类器） | `worker/dispatcher.go`、`agent/serve_eval.go`、`optimizer/engine.go`（若需）、`controlplane/runner.go` | T02 |
 | **T04** | 端到端契约测试 + 零值等价性测试 + 全量回归 | `worker/dispatch_integration_test.go`、`worker/remote_facts_e2e_test.go`(新)、`agent/*_test.go`、`optimizer/skip_classify_test.go` | T03 |
 
-**验收线**：一个远端 panic 候选，在报告里出现 `CANDIDATE_DEFECT`（而不是 `UNCLASSIFIED`）；
+**验收线**：① 回滚失败的报告能被控制面**完整接收**（不再 400）；② 一个远端 panic 候选，在报告里出现 `CANDIDATE_DEFECT`（而不是 `UNCLASSIFIED`）；
 一个远端 apply 参数被拒的候选，出现 `CANDIDATE_PARAM_REJECTED` 或对账码（而不是 `UNCLASSIFIED`）；
 **旧 worker（`Facts` 零值）的结论与今天逐字一致**。
 
