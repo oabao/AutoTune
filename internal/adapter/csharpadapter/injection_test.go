@@ -4,6 +4,7 @@ package csharpadapter
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -203,4 +204,95 @@ func identOfKey(key string) string {
 		ParamSize: "ParamSize", ParamIterations: "ParamIterations",
 	}
 	return m[key]
+}
+
+// TestFailurePathDoesNotReport 钉住「失败路径不带自报」（团队负责人要求把认可的判断变成断言）。
+//
+// 写 runtimeconfig.json 失败时配置**没有落地** ⇒「哪些键会被消费」没有意义 ⇒ `Reported=false`
+// ⇒ 平台不会判 `requested ⊆ injected`。若将来有人在失败路径也带自报，就会造出
+// 「配置没落地、平台却以为键被消费了」的假确认。
+//
+// ★ 断言 `Reported == false`，**不断言零值**：`Reported` 是语义位，零值是实现细节。
+func TestFailurePathDoesNotReport(t *testing.T) {
+	dir := t.TempDir()
+	// 夹具：一个**不可读**的 runtimeconfig.json ⇒ `writeRuntimeConfig` 里 os.ReadFile 失败
+	// ⇒ 走「固化 runtimeconfig.json 失败」分支。
+	//
+	// 为什么不用「非法 JSON」：`mergeRuntimeConfig` 对不完整 JSON 是容错的（实测返回 SUCCESS），
+	// 那会让本用例变成测另一个行为。不可读文件是稳定的失败触发点。
+	// outputDirOf 的默认产物目录是 <buildDir>/bin/rsi-publish，不是 ctx.WorkDir 本身。
+	outDir := filepath.Join(dir, "bin", "rsi-publish")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatalf("准备夹具失败: %v", err)
+	}
+	rc := filepath.Join(outDir, "Demo.runtimeconfig.json")
+	if err := os.WriteFile(rc, []byte(`{"runtimeOptions":{"tfm":"net8.0"}}`), 0o644); err != nil {
+		t.Fatalf("准备夹具失败: %v", err)
+	}
+	if err := os.Chmod(rc, 0o000); err != nil {
+		t.Fatalf("准备夹具失败: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(rc, 0o644) })
+	a := New()
+	res, err := a.ApplyConfiguration(&adapter.Context{WorkDir: dir},
+		map[string]interface{}{ParamGCServer: true})
+	if err != nil {
+		t.Fatalf("apply 不应返回裸 error：%v", err)
+	}
+	if res.Status != adapter.StatusFailed {
+		t.Fatalf("写入失败时必须返回 FAILED，实际 %+v", res)
+	}
+	if res.Injected.Reported {
+		t.Fatalf("失败路径**不得**自报，实际 %+v", res.Injected)
+	}
+}
+
+// TestCoverageLowerBound 给可探测比例加下界（例外清单只增不减是最可能的腐化方式）。
+func TestCoverageLowerBound(t *testing.T) {
+	total := len(parameterSchemas()) + len(loadDimensions())
+	probeable := 0
+	for _, schema := range parameterSchemas() {
+		if _, ok := probeValues[schema.Name]; ok {
+			probeable++
+		}
+	}
+	for _, dim := range loadDimensions() {
+		if _, ok := probeValues[dim.Name]; ok {
+			probeable++
+		}
+	}
+	if total == 0 {
+		t.Fatal("没有声明键？")
+	}
+	ratio := float64(probeable) / float64(total)
+	t.Logf("可探测覆盖：%d/%d = %.0f%%（例外 %d 条）", probeable, total, ratio*100, len(unprobeableKeys))
+	if ratio < 0.8 {
+		t.Fatalf("可探测比例跌到 %.0f%%（%d/%d），低于 80%% 下界：通常意味着某个键从可探测退化成例外了", ratio*100, probeable, total)
+	}
+}
+
+// TestKeysInBothEnvAndArgsDetectedIfEitherChanges 证明「两处任一变化即算」。
+//
+// 若实现成「两处都必须变化才算」，同时进 env 与 args 的键会全部漏报。
+func TestKeysInBothEnvAndArgsDetectedIfEitherChanges(t *testing.T) {
+	a := New()
+	for _, key := range []string{ParamWorkers, ParamSize, ParamIterations} {
+		if !containsKey(a.injectedKeys(), key) {
+			t.Fatalf("同时进 env 与 args 的键 %q 必须被判注入（任一变化即算）", key)
+		}
+	}
+	// 前置条件：这类键确实在 args 里。
+	withArgs := strings.Join(workloadArgs(map[string]interface{}{ParamWorkers: 4}, "bench"), " ")
+	if withArgs == strings.Join(workloadArgs(nil, "bench"), " ") {
+		t.Fatal("前置条件变了：workers 不再影响 workloadArgs")
+	}
+}
+
+func containsKey(keys []string, want string) bool {
+	for _, k := range keys {
+		if k == want {
+			return true
+		}
+	}
+	return false
 }
