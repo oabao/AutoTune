@@ -12,22 +12,30 @@ import "fmt"
 //
 // Core 无从得知这些机制，写一个「中立措辞」也只是把某个产品的解释搬到 Core 里 ——
 // 第二个产品套上去就是错的。所以 Core 只留一个 `map[string][]string` 透传字段
-// （adapter.ParamEvidence.StaticWarnings），文案逐字留在本产品里。
+// （adapter.ParamEvidence.StaticNotes），文案逐字留在本产品里。
+//
+// # 键与文案必须同源（这就是合并字段的理由）
+//
+// 返回值的**键**同时是「该参数实验前是静态」这一事实的声明（Core 只用键做门控）。
+// 初稿把它拆成「键列表 + 文案表」两个字段，于是「声明了键却忘了文案」静默通过 ——
+// 静态告警就这么消失了，没有任何东西报错。合并成一个 map 后该状态不可表达，
+// 而「值为空」由 adapter.ReconcileDomainParams 的契约校验拦下（返回 error，
+// 调用点转成 PLATFORM_WIRING 失败结果）。
 //
 // # 门控不在本文件
 //
 // 本文件**无条件**为每个「实验前静态」的键生成文案；「要不要透传出去」由
 // adapter.ReconcileDomainParams 的四条门控决定（已观测 + 属于请求键 +
-// finding.Confirmed + 在 StaticAtStart 中）。这里不重复判断，避免两处门控漂移。
+// finding.Confirmed + 键在 StaticNotes 中）。这里不重复判断，避免两处门控漂移。
 
-// staticParamWarnings 返回 need 里「实验前是静态参数」的键 → 两条告警文案。
+// staticParamNotes 返回 need 里「实验前是静态参数」的键 → 该键的两条告警文案。
 //
-// 键不在 catalog 里、或 catalog 为 nil（读数不带全貌）⇒ 不产生该键的文案：
+// 键不在 catalog 里、或 catalog 为 nil（读数不带全貌）⇒ 不产生该键的条目：
 // 「没有读数」不许被当成「静态」，那会在证据不足时凭空造出告警。
 //
-// 顺序：与 staticKeys 一致（按 need 的入参顺序），单键内文案顺序固定。
-// 最终输出顺序由 Core 按请求键排序决定，所以这里不做排序。
-func staticParamWarnings(need []string, catalog map[string]feParamEntry) map[string][]string {
+// 单键内两条文案的顺序固定（先「可能未生效」，后「不可回滚」）—— 那是给人读的顺序，
+// 测试里逐字钉住；最终输出顺序由 Core 按请求键排序决定，所以这里不做排序。
+func staticParamNotes(need []string, catalog map[string]feParamEntry) map[string][]string {
 	if catalog == nil {
 		return nil
 	}

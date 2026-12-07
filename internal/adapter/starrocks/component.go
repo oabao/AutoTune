@@ -121,8 +121,9 @@ func (a *Adapter) CollectQueryProfile(ctx *adapter.Context) (*adapter.Result, er
 //	之后：true / IsMutable=true
 //
 // ⇒ `IsMutable` 是**当前状态**，不是**能力约束**。用实验前的 IsMutable 判「不可改」会把
-// 改得动的合法候选静默拒掉。所以本函数只把 IsMutable=false 记进
-// `adapter.ParamEvidence.StaticAtStart`（出「数据能不能当证据」的告警），**不**据此拒绝。
+// 改得动的合法候选静默拒掉。所以 FE 通道只把 IsMutable=false 的键记进
+// `adapter.ParamEvidence.StaticNotes`（键+告警文案同源，见 param_warnings.go），
+// **不**据此拒绝；BE 的 /varz 读数不含可变性列，本通道不填该字段。
 func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]interface{}) (*adapter.Result, error) {
 	if len(configuration) == 0 {
 		return adapter.NewFailedResult("无配置变更"), nil
@@ -150,14 +151,21 @@ func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]i
 		// ★ N45-d：/varz 是**全量**配置表（数据源性质，不随环境变化）⇒ 两判：
 		// 存在（可变性未知，留给下发的真实结果）/ 不存在（PARAM_KEY_NOT_FOUND）。
 		// 作用域必须观测过：BE 参数集没读到过时不能断言「BE 里没有这个键」。
-		report := adapter.ReconcileDomainParams(adapter.ParamEvidence{
+		ev := adapter.ParamEvidence{
 			Requested:     need,
 			Present:       bePresence(need, full),
 			Catalog:       adapter.ParamCatalogFull,
 			Observed:      true,
 			ObservedScope: a.scopeObserved(paramScopeBE),
 			Source:        beConfigSource,
-		})
+		}
+		report, cerr := adapter.ReconcileDomainParams(ev)
+		if cerr != nil {
+			// BE 的 /varz 读数不含可变性列 ⇒ 本通道不产生静态告警，契约错误在此**不应**发生。
+			// 真发生了就是接线错了（证据被填成了半份），必须显形，不许吞。
+			return adapter.NewFailedResultWithCause(adapter.SkipCausePlatformWiring,
+				adapter.ParamEvidenceContractError(cerr)), nil
+		}
 		if code, ok := report.Cause(); ok {
 			return adapter.NewFailedResultWithCause(code,
 				adapter.ConfigParamReconcileReason(report)), nil

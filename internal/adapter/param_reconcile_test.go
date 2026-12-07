@@ -94,7 +94,10 @@ func TestReconcileDomainParamsTable(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		rep := ReconcileDomainParams(tc.ev)
+		rep, err := ReconcileDomainParams(tc.ev)
+		if err != nil {
+			t.Fatalf("%s：这些证据都没有声明静态键，不得报契约错误：%v", tc.name, err)
+		}
 		code, ok := rep.Cause()
 		if ok != tc.wantOK {
 			t.Fatalf("%s：是否产生结论不对（got ok=%v，want %v；findings=%+v）", tc.name, ok, tc.wantOK, rep.Findings)
@@ -108,14 +111,14 @@ func TestReconcileDomainParamsTable(t *testing.T) {
 	}
 }
 
-// staticWarnFixture 是 Core **完全不解释**的「领域文案」夹具（P1a-fix1）。
+// staticNoteFixture 是 Core **完全不解释**的「领域文案」夹具（P1a-fix1）。
 //
 // ★ 刻意与任何真实产品的文案毫无关系，且刻意是 3 条（真实领域侧今天给 2 条）：
 //   - 与真实文案无关 ⇒ 证明 Core 不解析、不改写、不依赖具体措辞；
 //   - 条数与真实值不同 ⇒ 证明 Core 里没有「应该是两条」这个隐含假设。
 //
 // 若将来有人在 Core 里重新拼文案（把产品语义搬回来），这些字符串就会消失或走样 ⇒ 断言红。
-func staticWarnFixture() []string {
+func staticNoteFixture() []string {
 	return []string{"领域告警甲", "领域告警乙", "领域告警丙"}
 }
 
@@ -125,12 +128,14 @@ func staticWarnFixture() []string {
 // 而告警文案的所有者是**领域 Adapter**（解释的是该产品自己的静态参数语义），
 // Core 只做逐字透传。所以本用例断言的是「完整透传」：数量、顺序、全文三者都比。
 func TestStaticParamNeverBlocksButWarns(t *testing.T) {
-	want := staticWarnFixture()
+	want := staticNoteFixture()
 	ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresencePresent}, "k")
-	ev.StaticAtStart = []string{"k"}
-	ev.StaticWarnings = map[string][]string{"k": want}
+	ev.StaticNotes = map[string][]string{"k": want}
 
-	rep := ReconcileDomainParams(ev)
+	rep, err := ReconcileDomainParams(ev)
+	if err != nil {
+		t.Fatalf("证据齐备时不得报契约错误：%v", err)
+	}
 	if code, ok := rep.Cause(); ok {
 		t.Fatalf("实验前静态**不得**产生拒绝结论（真机证明这类参数改得动），实际 %q", code)
 	}
@@ -160,9 +165,11 @@ func TestStaticParamNeverBlocksButWarns(t *testing.T) {
 // 也可解释为「输入本来就是空的」—— 那样这条用例是假通过。
 func TestStaticWarnOnlyOnReleasedKeys(t *testing.T) {
 	ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresenceAbsent}, "k")
-	ev.StaticAtStart = []string{"k"}
-	ev.StaticWarnings = map[string][]string{"k": {"领域告警甲"}}
-	rep := ReconcileDomainParams(ev)
+	ev.StaticNotes = map[string][]string{"k": {"领域告警甲"}}
+	rep, err := ReconcileDomainParams(ev)
+	if err != nil {
+		t.Fatalf("门控未通过的键不参与契约校验，不得报错：%v", err)
+	}
 	if len(rep.Warnings) != 0 {
 		t.Fatalf("判不通过的键不得产出「可能没生效」的告警，实际 %v", rep.Warnings)
 	}
@@ -171,81 +178,121 @@ func TestStaticWarnOnlyOnReleasedKeys(t *testing.T) {
 	}
 }
 
-// TestStaticWarningsGatedByDomainGates 逐条钉住四条门控与「不设默认文案」。
+// TestStaticNotesGatesAndContract 逐条钉住四条门控 + 证据契约（含正向用例）。
 //
-// 四条门控（缺一不可）：已观测、属于请求键、finding.Confirmed、在 StaticAtStart 中。
-// 另加两条零值纪律：本字段为 nil ⇒ 不造告警；缺某个键 ⇒ 那个键不造告警。
+// 四条门控（缺一不可）：已观测、属于请求键、finding.Confirmed、键在 StaticNotes 中。
 //
-// 为什么逐条写：门控是「省略一句文案」的判定，合并条件后仍然会绿 —— 只有逐条
-// 把「提供但不该透传」的输入喂进去，才会暴露某一个门被删掉。
-func TestStaticWarningsGatedByDomainGates(t *testing.T) {
-	t.Run("本字段为 nil ⇒ 不造告警", func(t *testing.T) {
+// # 为什么「声明了静态键却没给文案」必须报错（而不是「没有告警」）
+//
+// 初稿把这一位拆成两个字段（`StaticAtStart` 键列表 + `StaticWarnings` 文案表），
+// 于是「声明了静态键却漏填文案」在类型上可表达 —— 一个产品漏填，静态告警就
+// **静默消失**：报告照样 SUCCESS，只是少了两句「这次成功可能不算数」的话，
+// 没有任何东西看起来不对。把静默写进测试更糟：它就从缺陷变成了规格。
+// 所以这里断言的是**契约错误**（点名缺哪个键），且契约错误时**不得返回半份报告**
+// （半份的 Findings 是全的，AllConfirmed() 可能为 true，调用方会当成完整结论）。
+//
+// ★ 必须同时有正向用例：只测「该报错时报错了」的话，一个「永远报错」的实现也能绿。
+func TestStaticNotesGatesAndContract(t *testing.T) {
+	t.Run("声明了静态键却没给文案 ⇒ 契约错误，不静默", func(t *testing.T) {
 		ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresencePresent}, "k")
-		ev.StaticAtStart = []string{"k"}
-		ev.StaticWarnings = nil
-		rep := ReconcileDomainParams(ev)
-		if len(rep.Warnings) != 0 {
-			t.Fatalf("领域未提供文案时 Core 不得自己造告警（否则就是在猜产品语义），实际 %v", rep.Warnings)
+		// 键在 map 里、值为 nil ⇒ 声明了「k 是静态」却没给文案。
+		ev.StaticNotes = map[string][]string{"k": nil}
+		rep, err := ReconcileDomainParams(ev)
+		if err == nil {
+			t.Fatalf("声明了静态键却没给文案 ⇒ 必须返回契约错误，不得静默（rep=%+v）", rep)
 		}
-		if !rep.AllConfirmed() {
-			t.Fatalf("没有告警不影响放行，实际 findings=%+v", rep.Findings)
+		if !strings.Contains(err.Error(), "k") {
+			t.Fatalf("契约错误必须点名缺文案的键，实际 err=%v", err)
+		}
+		if len(rep.Warnings) != 0 || len(rep.Findings) != 0 {
+			t.Fatalf("契约错误时不得返回半份报告，实际 %+v", rep)
+		}
+		if rep.AllConfirmed() {
+			t.Fatal("零值报告不得被判成「一切正常」")
 		}
 	})
 
-	t.Run("缺某个键 ⇒ 那个键不造告警", func(t *testing.T) {
+	t.Run("声明了 b 但文案是空切片 ⇒ 契约错误点名 b", func(t *testing.T) {
 		ev := evidence(ParamCatalogFull, true, true,
 			map[string]Presence{"a": PresencePresent, "b": PresencePresent}, "a", "b")
-		ev.StaticAtStart = []string{"a", "b"}
-		ev.StaticWarnings = map[string][]string{"a": {"领域告警甲"}}
-		rep := ReconcileDomainParams(ev)
-		if !reflect.DeepEqual(rep.Warnings, []string{"领域告警甲"}) {
-			t.Fatalf("只有提供了文案的键才出告警（b 无文案 ⇒ 不出），实际 %v", rep.Warnings)
+		ev.StaticNotes = map[string][]string{"a": {"领域告警甲"}, "b": {}}
+		rep, err := ReconcileDomainParams(ev)
+		if err == nil || !strings.Contains(err.Error(), "b") {
+			t.Fatalf("必须点名缺文案的键 b，实际 err=%v", err)
+		}
+		if len(rep.Warnings) != 0 || len(rep.Findings) != 0 {
+			t.Fatalf("不得返回半份报告，实际 %+v", rep)
 		}
 	})
 
-	t.Run("finding 未确认 ⇒ 不透传", func(t *testing.T) {
+	t.Run("文案里有空白串 ⇒ 契约错误（空白告警等于没有告警）", func(t *testing.T) {
+		ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresencePresent}, "k")
+		ev.StaticNotes = map[string][]string{"k": {"领域告警甲", "   "}}
+		if _, err := ReconcileDomainParams(ev); err == nil {
+			t.Fatal("空白文案必须被拦下：它在报告里会变成一行空话")
+		}
+	})
+
+	t.Run("finding 未确认 ⇒ 不透传，也不报契约错误", func(t *testing.T) {
 		ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresenceAbsent}, "k")
-		ev.StaticAtStart = []string{"k"}
-		ev.StaticWarnings = map[string][]string{"k": {"领域告警甲"}}
-		rep := ReconcileDomainParams(ev)
+		ev.StaticNotes = map[string][]string{"k": {"领域告警甲"}}
+		rep, err := ReconcileDomainParams(ev)
+		if err != nil {
+			t.Fatalf("未确认的键不会被应用，不需要文案，不得报契约错误：%v", err)
+		}
 		if len(rep.Warnings) != 0 {
-			t.Fatalf("未确认的键不会被应用，不得出「应用了但可能没生效」的告警，实际 %v", rep.Warnings)
+			t.Fatalf("未确认的键不得出「应用了但可能没生效」的告警，实际 %v", rep.Warnings)
 		}
 	})
 
-	t.Run("键不在 StaticAtStart ⇒ 不透传", func(t *testing.T) {
+	t.Run("键不是请求键 ⇒ 不透传、不报契约错误", func(t *testing.T) {
 		ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresencePresent}, "k")
-		ev.StaticAtStart = nil // 领域没说它是静态
-		ev.StaticWarnings = map[string][]string{"k": {"领域告警甲"}}
-		rep := ReconcileDomainParams(ev)
-		if len(rep.Warnings) != 0 {
-			t.Fatalf("不在 StaticAtStart 里的键不得出静态告警（门控位与文案必须一致），实际 %v", rep.Warnings)
-		}
-	})
-
-	t.Run("键不是请求键 ⇒ 不透传", func(t *testing.T) {
-		ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresencePresent}, "k")
-		ev.StaticAtStart = []string{"k", "other"}
-		ev.StaticWarnings = map[string][]string{
+		ev.StaticNotes = map[string][]string{
 			"k":     {"领域告警甲"},
 			"other": {"不该出现的告警：other 不在请求键里"},
 		}
-		rep := ReconcileDomainParams(ev)
+		rep, err := ReconcileDomainParams(ev)
+		if err != nil {
+			t.Fatalf("非请求键不参与对账，不得报契约错误：%v", err)
+		}
 		if !reflect.DeepEqual(rep.Warnings, []string{"领域告警甲"}) {
 			t.Fatalf("只有请求键的文案才透传（取值域就是 ev.Requested），实际 %v", rep.Warnings)
 		}
 	})
 
-	t.Run("多键 ⇒ 按请求键顺序拼接，每键保留自己的顺序", func(t *testing.T) {
+	// ★ 正向用例：两键都声明了、都给了文案、都是请求键且都 Confirmed
+	// ⇒ err 为 nil，且按请求键顺序逐键透传（钉住顺序，不只是「有内容」）。
+	t.Run("正向：两键齐备 ⇒ err 为 nil 且按请求键顺序透传", func(t *testing.T) {
+		ev := evidence(ParamCatalogFull, true, true,
+			map[string]Presence{"a": PresencePresent, "b": PresencePresent}, "b", "a")
+		ev.StaticNotes = map[string][]string{
+			"a": {"甲"},
+			"b": {"乙"},
+		}
+		rep, err := ReconcileDomainParams(ev)
+		if err != nil {
+			t.Fatalf("证据齐备时必须 err=nil（否则「永远报错」也能让契约用例绿）：%v", err)
+		}
+		want := []string{"甲", "乙"} // sortedCopy(Requested) ⇒ a 在 b 前
+		if !reflect.DeepEqual(rep.Warnings, want) {
+			t.Fatalf("应按请求键顺序逐键透传，\n got=%v\nwant=%v", rep.Warnings, want)
+		}
+		if !rep.AllConfirmed() {
+			t.Fatalf("两键都 Confirmed，实际 findings=%+v", rep.Findings)
+		}
+	})
+
+	t.Run("多键 ⇒ 每键内部保留自己的顺序", func(t *testing.T) {
 		ev := evidence(ParamCatalogFull, true, true,
 			map[string]Presence{"z": PresencePresent, "a": PresencePresent}, "z", "a")
-		ev.StaticAtStart = []string{"z", "a"}
-		ev.StaticWarnings = map[string][]string{
+		ev.StaticNotes = map[string][]string{
 			"z": {"z-甲", "z-乙"},
 			"a": {"a-甲"},
 		}
-		rep := ReconcileDomainParams(ev)
-		// sortedCopy(Requested) ⇒ a 在 z 前；每键内部顺序与领域提供的一致。
+		rep, err := ReconcileDomainParams(ev)
+		if err != nil {
+			t.Fatalf("证据齐备时不得报错：%v", err)
+		}
 		want := []string{"a-甲", "z-甲", "z-乙"}
 		if !reflect.DeepEqual(rep.Warnings, want) {
 			t.Fatalf("告警顺序应「按请求键排序 + 每键内部保序」，\n got=%v\nwant=%v", rep.Warnings, want)
@@ -258,8 +305,11 @@ func TestStaticWarningsGatedByDomainGates(t *testing.T) {
 // 这是四道防线里的第二道：能力缺失时的后果必须是**回到今天的行为**，
 // 不是换一个结论。所以 Observed=false 时 Findings 必须为空、Cause 必须 ok=false。
 func TestReconcileUnobservedProducesNoConclusion(t *testing.T) {
-	rep := ReconcileDomainParams(evidence(ParamCatalogFull, false, true,
+	rep, err := ReconcileDomainParams(evidence(ParamCatalogFull, false, true,
 		map[string]Presence{}, "k"))
+	if err != nil {
+		t.Fatalf("未观测不进入契约校验，不得报错：%v", err)
+	}
 	if rep.Observed {
 		t.Fatal("证据未观测时 Report.Observed 必须为 false")
 	}
@@ -282,7 +332,7 @@ func TestReconcileUnobservedProducesNoConclusion(t *testing.T) {
 // 候选一次改多个键时，报告里只挂得下一个码。优先级按**读者能不能立刻动手**排：
 // 键不存在（改候选）> 不在可变集（对账）> 不可判。逐个明细都在 Details() 里，不丢证据。
 func TestReconcileDomainMultiKeyPrecedence(t *testing.T) {
-	rep := ReconcileDomainParams(ParamEvidence{
+	rep, err := ReconcileDomainParams(ParamEvidence{
 		Requested: []string{"a_absent", "b_unknown"},
 		Present: map[string]Presence{
 			"a_absent": PresenceAbsent,
@@ -292,6 +342,9 @@ func TestReconcileDomainMultiKeyPrecedence(t *testing.T) {
 		ObservedScope: true,
 		Source:        "测试读数",
 	})
+	if err != nil {
+		t.Fatalf("不得报契约错误：%v", err)
+	}
 	code, ok := rep.Cause()
 	if !ok || code != SkipCauseParamKeyNotFound {
 		t.Fatalf("最可执行的是「键不存在」，应挂 PARAM_KEY_NOT_FOUND，实际 (%q,%v)", code, ok)
@@ -307,7 +360,7 @@ func TestReconcileDomainMultiKeyPrecedence(t *testing.T) {
 	}
 
 	// 可变集读数侧：不在可变集（对账）优先于「不可判」。
-	rep2 := ReconcileDomainParams(ParamEvidence{
+	rep2, err2 := ReconcileDomainParams(ParamEvidence{
 		Requested:     []string{"a_absent", "b_unknown"},
 		Present:       map[string]Presence{"a_absent": PresenceAbsent},
 		Catalog:       ParamCatalogMutableSetOnly,
@@ -315,6 +368,9 @@ func TestReconcileDomainMultiKeyPrecedence(t *testing.T) {
 		ObservedScope: true,
 		Source:        "测试读数",
 	})
+	if err2 != nil {
+		t.Fatalf("不得报契约错误：%v", err2)
+	}
 	if code, ok := rep2.Cause(); !ok || code != SkipCauseParamNotInChangeableSet {
 		t.Fatalf("可变集读数里缺键应优先落 PARAM_NOT_IN_CHANGEABLE_SET，实际 (%q,%v)", code, ok)
 	}
@@ -324,9 +380,17 @@ func TestReconcileDomainMultiKeyPrecedence(t *testing.T) {
 func TestReconcileDomainSortedOutput(t *testing.T) {
 	ev := evidence(ParamCatalogFull, true, true,
 		map[string]Presence{}, "z_key", "a_key", "m_key")
-	first := ReconcileDomainParams(ev).Details()
+	firstRep, err := ReconcileDomainParams(ev)
+	if err != nil {
+		t.Fatalf("不得报契约错误：%v", err)
+	}
+	first := firstRep.Details()
 	ev.Requested = []string{"m_key", "z_key", "a_key"} // 换个入参顺序
-	if second := ReconcileDomainParams(ev).Details(); first != second {
+	secondRep, err := ReconcileDomainParams(ev)
+	if err != nil {
+		t.Fatalf("不得报契约错误：%v", err)
+	}
+	if second := secondRep.Details(); first != second {
 		t.Fatalf("输出必须与入参顺序无关：\n%s\n%s", first, second)
 	}
 }
@@ -341,8 +405,11 @@ func TestParamFindingCannotEncodeTwoMeanings(t *testing.T) {
 		t.Fatalf("确认的键不得同时携带码（got %q）：两者都填就是自相矛盾", confirmed.Code)
 	}
 	// 反向：未确认必须有码，且码是**已知**取值（防止有人填一个没登记的字符串）。
-	rep := ReconcileDomainParams(evidence(ParamCatalogMutableSetOnly, true, true,
+	rep, err := ReconcileDomainParams(evidence(ParamCatalogMutableSetOnly, true, true,
 		map[string]Presence{"k": PresenceAbsent}, "k"))
+	if err != nil {
+		t.Fatalf("不得报契约错误：%v", err)
+	}
 	un := rep.Unconfirmed()
 	if len(un) != 1 {
 		t.Fatalf("应有 1 条未确认结论，实际 %+v", rep.Findings)
@@ -438,13 +505,17 @@ func TestNewSuccessResultWithInjection(t *testing.T) {
 //
 // # 为什么需要它
 //
-// `StaticWarnings` 是本轮新增的透传字段（文案的所有权从 Core 挪到领域 Adapter）。
+// `StaticNotes` 是本轮新增的透传字段（文案的所有权从 Core 挪到领域 Adapter）。
 // 这类「只透传」的字段最容易长出「有生产者、无消费者」的死字段 —— 本项目在 N36
 // 已经栽过两次（Facts.Warnings / InsufficientWindows）。静态分析分不清「读」与「写」，
 // 所以这里只做两件真能拦住人的事：
 //
 //  1. 字段集**冻结**：加字段必须先改本文件（改的时候就会读到上面这段）；
 //  2. 每个字段名必须在 `param_reconcile.go` 的字段表里有一行 `名称 → 消费点：…`。
+//
+// ★ 字段**数量**也在这里被钉住：初稿的「键列表 + 文案表」两个字段能表达
+// 「声明了静态键却没给文案」这个无效状态（于是静默无告警）。合并成一个 map 之后
+// 该状态不可表达 —— 有人想再拆回去，字段数先红。
 //
 // # 守卫自己也要被变异证明
 //
@@ -455,7 +526,7 @@ func TestParamEvidenceFieldSetIsFrozen(t *testing.T) {
 	typ := reflect.TypeOf(ParamEvidence{})
 	want := []string{
 		"Requested", "Present", "Catalog", "Observed", "ObservedScope", "Source",
-		"StaticAtStart", "StaticWarnings",
+		"StaticNotes",
 	}
 	if typ.NumField() != len(want) {
 		t.Fatalf("ParamEvidence 现有 %d 个字段，期望 %d 个：**加字段前请先回答「它的消费点在哪」**，\n"+

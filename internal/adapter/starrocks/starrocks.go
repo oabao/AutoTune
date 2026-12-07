@@ -420,7 +420,7 @@ func (a *Adapter) judgeFEParams(need []string, reading feReading) ([]string, *ad
 		}
 		return nil, nil
 	}
-	report := adapter.ReconcileDomainParams(adapter.ParamEvidence{
+	ev := adapter.ParamEvidence{
 		Requested:     need,
 		Present:       fePresence(need, reading.catalog),
 		Catalog:       adapter.ParamCatalogFull,
@@ -428,11 +428,16 @@ func (a *Adapter) judgeFEParams(need []string, reading feReading) ([]string, *ad
 		ObservedScope: a.scopeObserved(paramScopeFE),
 		Source:        feConfigSource,
 		// ★ 只用于出告警，不参与判定（§1.3）：真机证明这类参数改得动、值真的变。
-		// 门控位（要不要透传）与文案本体分开填：文案由本产品生成（见 param_warnings.go），
-		// Core 不猜产品语义。
-		StaticAtStart:  staticKeys(need, reading.catalog),
-		StaticWarnings: staticParamWarnings(need, reading.catalog),
-	})
+		// 键与文案同源同表（见 param_warnings.go）：门控位不可能与文案不一致。
+		StaticNotes: staticParamNotes(need, reading.catalog),
+	}
+	report, cerr := adapter.ReconcileDomainParams(ev)
+	if cerr != nil {
+		// 契约错误（本 Adapter 声明了静态键却没给文案）⇒ 平台接线缺口，重试与换候选都无效。
+		// 绝不 `report, _ :=` 吞掉：静默会让静态告警消失，报告看起来却是完整的。
+		return nil, adapter.NewFailedResultWithCause(adapter.SkipCausePlatformWiring,
+			adapter.ParamEvidenceContractError(cerr))
+	}
 	if code, ok := report.Cause(); ok {
 		return nil, adapter.NewFailedResultWithCause(code, adapter.ConfigParamReconcileReason(report))
 	}
