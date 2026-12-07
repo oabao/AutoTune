@@ -166,3 +166,77 @@ func (r *Repository) ListJobsRequiringIsolation(limit int) ([]model.ExecutionJob
 		Find(&out).Error
 	return out, err
 }
+
+// isolationPredicate 是「这条记录本身构成污染事实」的 SQL 判据。
+//
+// 与 model.ExecutionJob.RollbackRequiresIsolation() 逐字一致，三处查询共用一份字符串，
+// 避免「同一个判据在三个函数里各抄一遍、某天只改了两处」。
+//
+// 参数顺序固定：attempted=true, succeeded=false, dirty=true。
+const isolationPredicate = "((rollback_attempted = ? AND rollback_succeeded = ?) OR rollback_dirty = ?)"
+
+// isolationPredicateArgs 返回 isolationPredicate 的绑定值。
+func isolationPredicateArgs() []interface{} {
+	return []interface{}{true, false, true}
+}
+
+// ListActiveIsolation 返回**当前生效**的隔离记录（P4 F10 T04，供调度门禁）。
+//
+// 与 ListJobsRequiringIsolation 的区别只有两点：只算**未解除**、且**未过期**。
+//
+// # sinceAfter 为什么是参数而不是在这里读配置
+//
+// 「生效超时」（如 24h）是部署配置，属于调用方（worker 门禁 / 接口层）的知识；
+// store 层知道它就意味着「改超时值要改 SQL」。所以下界由调用方算好传进来：
+//
+//	sinceAfter = time.Now().Add(-timeout).UnixMilli()   // 开启自动解除
+//	sinceAfter = 0                                     // 关闭自动解除（不设下界）
+//
+// ★ 单位必须是 **Unix 毫秒**，与 isolation_since 一致（见 model 字段注释）。
+// 传秒会得到 `isolation_since(1.79e12) > 下界(1.79e9)` 恒成立 ⇒ 永远未过期
+// ⇒ 自动解除静默失效，而一切看起来都正常。
+//
+// # 为什么 isolation_since = 0 也要算「生效中」
+//
+// 0 表示**不知道何时开始脏**（T03 之前落库的历史行，迁移后就是 0）。
+// 「不知道起算时刻」不等于「已经过期」：把它当过期会直接放行一个可能仍脏的实例，
+// 这是不安全方向。所以 0 的记录一直保留在生效集合里，等人工解除。
+//
+// 这也让 sinceAfter = 0（关闭自动解除）天然退化为「全部未解除记录」——
+// 条件里 `isolation_since > 0` 覆盖所有已置位的记录，0 的记录照样命中。
+func (r *Repository) ListActiveIsolation(sinceAfter int64, limit int) ([]model.ExecutionJob, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	var out []model.ExecutionJob
+	err := r.db.
+		Where(isolationPredicate, isolationPredicateArgs()...).
+		Where("isolation_released_at = ?", 0).
+		// (非 0 且未过期) 或 (0：起算时刻未知，保守地继续隔离)
+		Where("(isolation_since = ? OR isolation_since > ?)", 0, sinceAfter).
+		Order("isolation_since DESC").
+		Limit(limit).
+		Find(&out).Error
+	return out, err
+}
+
+// ListIsolationRecordsByWorker 返回该 worker 的**全部**隔离记录（含已解除）。
+//
+// 与 ListActiveIsolation 刻意不同：**不**过滤 released_at，也**不**过滤时间下界。
+// 它服务的是「展示与追溯」——解除弹窗要列出证据、Worker 池要显示隔离历史，
+// 这些场景恰恰需要看到**已经解除的**那些，否则「为什么解除过」无从证明。
+//
+// 按 isolation_since 倒序（最近的污染排最前），同刻用 job_id 兜底以保证顺序稳定：
+// 没有确定的次序，分页与「最新一条」的判定都会随数据库返回顺序漂移。
+func (r *Repository) ListIsolationRecordsByWorker(workerID string) ([]model.ExecutionJob, error) {
+	if workerID == "" {
+		return nil, errors.New("workerID 不能为空")
+	}
+	var out []model.ExecutionJob
+	err := r.db.
+		Where("worker_id = ?", workerID).
+		Where(isolationPredicate, isolationPredicateArgs()...).
+		Order("isolation_since DESC, job_id ASC").
+		Find(&out).Error
+	return out, err
+}

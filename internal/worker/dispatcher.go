@@ -64,8 +64,22 @@ type Dispatcher struct {
 // 测试必须准备整套仓储。
 type JobPersister interface {
 	SaveExecutionJob(rec *model.ExecutionJob) error
-	// ListJobsRequiringIsolation 返回要求隔离的执行记录（供调度门禁）。
+	// ListJobsRequiringIsolation 返回要求隔离的执行记录（含已解除，供诊断）。
 	ListJobsRequiringIsolation(limit int) ([]model.ExecutionJob, error)
+	// ListActiveIsolation 返回**当前生效**的隔离记录（未解除 且 未过期）。
+	//
+	// sinceAfter 是调用方算好的时间下界（**Unix 毫秒**）：
+	// 「生效超时」是部署配置，不该让 store 层知道。传 0 表示不设下界
+	// （关闭自动解除，隔离只能人工解除）。
+	//
+	// 单位必须是毫秒，与 model.ExecutionJob.IsolationSince 一致 ——
+	// 传秒会让比较恒成立，自动解除静默失效。
+	ListActiveIsolation(sinceAfter int64, limit int) ([]model.ExecutionJob, error)
+	// ListIsolationRecordsByWorker 返回该 worker 的全部隔离记录（含已解除）。
+	//
+	// 服务于展示与追溯（解除弹窗的证据列表、Worker 池的隔离历史），
+	// 因此刻意**不**过滤 released_at —— 恰恰要看到已解除的那些。
+	ListIsolationRecordsByWorker(workerID string) ([]model.ExecutionJob, error)
 	// LoadExecutionJob 用于判断「这个 Job 是否已回过结果」。
 	//
 	// 需要读因为重排时不能覆盖已回传的事实：
