@@ -334,8 +334,19 @@ func applyFailureReason(res *adapter.Result, err error) string {
 //
 // 刻意**不搬** `applied.Warnings`：告警只挂在**成功**结果上（StarRocks FE 的静态参数），
 // 而本函数只在失败分支被调用 ⇒ 那样搬进来的永远是空切片，是个「两端皆死」的字段。
-// 它属于结果侧（`Result.Warnings`，两条执行体进程内直接消费），远端要传得走成功路径，
-// 见 N36-c。
+//
+// # 也不需要给远端补一条告警通道（原 N36-c，已结案为「不需要」）
+//
+// 两条执行体都在**分发之前**就已经本地 apply 过、并把告警 emitNotes 出去了：
+//
+//	agent.Runner      applyCandidateConfig → emitNotes(applied.Warnings) → … → 分发
+//	optimizer.Engine  e.adapter.ApplyConfiguration → emitNotes(applied.Warnings) → 测量
+//
+// 所以远端任务的告警**今天已经在事件流里**，来源是控制面那次 apply；worker 侧的 apply
+// 是执行面的副本，其告警是同一份信息的复制 —— 再回传一次只会让同一处 emitNotes 报两遍。
+//
+// 复活条件（已写进设计 §2.4）：出现「只有 worker 侧 apply 才产出、控制面拿不到」的告警时，
+// 才开这条通道，且届时必须同时解决两份来源的去重。
 //
 // `adapter.CauseOf(err, applied)` 是**已有**的唯一提取入口（同时看两个载体），
 // 这里不另写判断，避免两处一漂移。
