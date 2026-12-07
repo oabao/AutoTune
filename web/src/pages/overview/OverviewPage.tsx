@@ -14,6 +14,7 @@ import { useNavigate } from 'react-router-dom';
 import type { OptimizationTask } from '../../api/types';
 import StatusTag from '../../components/StatusTag';
 import EvolutionStarMap from '../../components/EvolutionStarMap';
+import StageRings from '../../components/StageRings';
 
 const { Text } = Typography;
 
@@ -167,6 +168,24 @@ export default function OverviewPage() {
           />
         </Col>
       </Row>
+
+      {/*
+        四阶段进度（① 接入 / ② 进化 / ③ 调度 / ④ 执行）。
+        放在指标卡与星图之间：指标卡回答「有多少」，这里回答「每个阶段做到哪一步」。
+        数据全部来自后端只读 plan 接口，缺接口的阶段如实显示「未提供」而非编造进度。
+      */}
+      <Card
+        size="small"
+        title="四阶段进度 Stage Progress"
+        style={{ marginTop: 18 }}
+        extra={
+          <Text type="secondary" style={{ fontSize: 11.5 }}>
+            数据源：access/plan · evolution/plan · evolution/budget-plan · experiment/pipeline-status
+          </Text>
+        }
+      >
+        <StageRings />
+      </Card>
 
       {/*
         进化星图（原「大屏监控」页）：3D 星球 + 平台仪表 + 实时事件流 + 任务进度。

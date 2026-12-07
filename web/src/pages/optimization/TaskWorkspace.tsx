@@ -30,6 +30,7 @@ import { api, saveFile } from '../../api/client';
 import type { Candidate, FinalCandidate, OptimizationTask } from '../../api/types';
 import EChart from '../../components/EChart';
 import EvolutionRing, { ReplayBar } from '../../components/EvolutionRing';
+import StageRings from '../../components/StageRings';
 import StatusTag from '../../components/StatusTag';
 import MarkdownSummary from '../../components/MarkdownSummary';
 import { useAnimatePreference, useTaskEvents } from '../../hooks/useTaskEvents';
@@ -184,6 +185,24 @@ export default function TaskWorkspace() {
             description={timeline.error}
           />
         )}
+      </Card>
+
+      {/*
+        四阶段进度（全局口径）：这里回答「平台四个阶段各自做到哪一步」，
+        与上面的 EvolutionRing（本任务的 10 个运行态节点）是两个不同粒度的问题。
+        放在圆环下方，让「本任务进度」与「平台阶段能力」相邻但语义分明的呈现。
+      */}
+      <Card
+        size="small"
+        title="四阶段进度 Stage Progress"
+        style={{ marginTop: 16 }}
+        extra={
+          <Text type="secondary" style={{ fontSize: 11.5 }}>
+            全局阶段口径（非本任务进度）
+          </Text>
+        }
+      >
+        <StageRings />
       </Card>
 
       {/* 进化曲线 + 事件流（左右分栏） */}
