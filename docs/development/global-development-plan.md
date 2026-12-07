@@ -96,17 +96,39 @@
 
 ### 阶段 P：定位对齐与通用化（P0，**必须最先做**）
 
+**P 阶段内部执行顺序**：
+
+P7a → P1a → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
+
+**P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
+
+这里有一个必须显式解决的两难：**P7a 先做，但只 warning 不 fail**。P7a 产出三个东西：
+
+1. 测试 `TestNoProductNamesInCore`：扫描 11 个 Core 目录，输出违规清单和违规总数；
+2. 基线文件 `internal/adapter/testdata/core-product-names-baseline.txt`：保存当前违规数；
+3. 判定逻辑：当前违规数 ≤ 基线数则 PASS，当前违规数 > 基线数则 FAIL。这样 P1a–P1f 清零过程中不会误红，但违规也不能增加。
+
+基线清零后执行 **P7b**：删除该基线文件，判定改为「违规数必须 = 0」。**P1a 的第一个 commit 必须包含 P7a 的测试文件**；P1a 验收必须证明该测试文件存在且能运行。
+
+**这是唯一能同时解决「先守后改不知道范围」「先改后守不知道干净没」两难的办法。** P1 按目录而不是按产品名拆批：每批能独立跑测试、独立 PR、互不冲突；按产品名拆会导致同一文件被多个 PR 同时修改。
+
 > 依据：`docs/architecture/platform-positioning.md`。这阶段不做，后面所有任务都会在错的地基上叠加。
 
 | # | 任务 | 依据 | 关键交付 | 现状 |
 |---|---|---|---|---|
-| **P1** | **Core 去产品化**（范围含**全部 Core 目录**，不只 adapter） | positioning §10.1 | ①按 §10.1 登记目录归属；②移除 `component.go:10,34` 两个产品接口；③`manifest.go:59-72` 能力常量改数据化；④`config_snapshot.go:9-14`/`param_reconcile.go`/`dependency_reconcile.go:581-585` 产品分支移入 Adapter；⑤**`controlplane`/`optimizer`/`benchmark`/`model`/`agent`/`worker`/`knowledge`/`meta`/`global` 一并清查** | 排除 adapter 子包后仍有 51 个 Go 文件含产品名；**且 controlplane 等 Core 目录也有产品耦合** |
+| **P7a** | **产品名静态检查守卫（warning 模式）** | positioning §10.2 | AST/符号级扫描 Core 目录，输出守卫代码与当前违规基线清单；违规只 warning | 现有 51 个文件必然违规 |
+| **P1a** | **Core 去产品化：`internal/adapter/` 顶层文件** | positioning §10.1 | 改 `component.go`、`manifest.go`、`config_snapshot.go`、`param_reconcile.go`、`dependency_reconcile.go`、`result.go`、`context.go`、`target_rejection.go`；产品差异移入领域 Adapter，通用协议保留 | 依赖 P7a；该目录批次测试独立通过 |
+| **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | 清除产品接口、分支、字符串与枚举耦合，改为通用 Manifest/Domain Operation | 依赖 P1a；controlplane 测试与守卫违规数下降 |
+| **P1c** | **Core 去产品化：`internal/optimizer/`** | positioning §10.1 | 候选生成、预筛、策略只消费通用能力，不识别具体产品 | 依赖 P1b；optimizer 测试与守卫违规数下降 |
+| **P1d** | **Core 去产品化：`internal/benchmark/`** | positioning §10.1 | 基准编排、指标聚合、回滚判断移除产品分支，改由 Adapter/Manifest 提供事实 | 依赖 P1c；benchmark 测试与守卫违规数下降 |
+| **P1e** | **Core 去产品化：`internal/model/` + `internal/agent/`** | positioning §10.1 | Schema、AgentPlan、提示与候选协议不出现产品字段/类型；具体知识下沉 Adapter | 依赖 P1d；model/agent 测试与守卫违规数下降 |
+| **P1f** | **Core 去产品化：`internal/worker/` + `internal/knowledge/` + `internal/meta/` + `internal/global/`** | positioning §10.1 | 执行、知识、平台自身策略、全局配额只使用通用协议；补齐每个新增字段的生产者→消费者注释与测试 | 依赖 P1e；11 个 Core 目录违规数为 0 |
+| **P7b** | **产品名静态检查守卫（fail 模式）** | positioning §10.2 | 将 P7a warning 切为 fail；AST/符号级检查覆盖接口名、类型名、常量、枚举、字段、错误码、注册表和产品字符串 | 依赖 P1a–P1f；守卫 PASS |
 | **P2** | **Manifest 声明层级天花板** | positioning §5、§10.6 | 声明：最高层/作用域/允许变更类型/禁止边界/验证契约/先验与审批等级。**三处门禁**：候选生成拒绝、预筛校验、执行前复校；**UI/API 必须展示拒绝原因**；天花板变更走契约+审批 | 无 |
 | **P3** | **候选协议骨架**（**只做骨架，不做具体变更类型**） | positioning §9、§10.5 | 定义 `CandidateChange` **外层协议**：绑定冻结契约版本+Hash+Evaluator ID+回滚协议版本+层级+作用域+目标 Object 集合+依赖前置。**具体变更类型的 DSL 归 C0** | `agent.go:961-967` 只有 `Config map[string]interface{}` |
 | **P4** | **优化对象抽象（全链路）** | positioning §7.5、§10.7 | `Program` 上提为 Object；**同时改** `Workload`/`Goal`/`Task`/`RunSpec`/`BenchmarkResult`/指标聚合 全部改为引用 Object（`model.go:109-118,148-157`、`benchmark.go:61-85`）。**只改引用关系，不实现系统级能力** | 全部硬绑单 `ProgramID` |
 | **P5** | **知识库扩展（先验六字段 + 真实消费点）** | positioning §3.2、§10.3 | 六字段 + 来源可信度 + 已验证/未验证隔离；**验收必须证明「一条已验证知识被候选生成或预筛实际读取，并限制适用版本/条件/失效状态」** | `internal/knowledge` 仅 8 个文件；无消费点 |
 | **P6** | **层级契约冻结机制** | positioning §4.1 | L1–L5 各自预绑定验证契约；候选不能改验证标准；需新验证方式时必须新建契约+人工审批 | 无 |
-| **P7** | **产品名静态检查守卫** | positioning §10.2 | 写成 `_test.go`：检查 Core 目录下接口名/类型名/常量名/枚举值/字段名/错误码/默认注册表/产品字符串。**不是文本 grep，是 AST 或符号级检查** | 无 |
 
 **阶段 P 验收（机械判定）**：
 1. **P7 静态守卫测试通过**：Core 目录（§10.1 的全部 11 个目录）零产品名/产品常量/产品分支
@@ -116,6 +138,22 @@
 5. **P2 三处门禁**：超天花板候选在生成/预筛/执行三处都被拒绝，且拒绝原因可见
 
 ---
+
+### 前端阶段 0：组件接口与诚实动效（P 之后、A 之前）
+
+组件库是所有页面的前提；不先建立它，A2/A4/A7 以及后续页面会各写一套发光环、刻度盘和证据面板，后期统一成本高于先建组件库。因此该阶段必须位于 P 之后、A 之前。
+
+以下接口是阶段 0 的冻结契约；所有新页面复用统一玻璃面板、发光 SVG 和动效规则。组件消费矩阵中的“必用”是验收要求；未被页面直接使用的组件仍因后续页面的稳定接口和视觉一致性而定义。
+
+| 组件 | `/contracts` | `/explore` | `/baselines` | `/tasks/:id` | `/candidates/:id` | `/reviews` | `/programs` | `/environments` | `/agents` | `/profiles` | 组件定义理由 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| GlowRing | 必用 | 必用 | 必用 | 必用 | — | 必用 | 必用 | 必用 | — | — | 统一完成度、状态和容量可视化；候选页不直接展示环 |
+| TickDial | 必用 | — | 必用 | — | — | — | — | 必用 | 必用 | — | 统一契约完整度/容量刻度；其余页面无刻度语义 |
+| EvidencePanel | 必用 | 必用 | 必用 | 必用 | 必用 | 必用 | — | — | — | 必用 | 展示可追溯证据；登记列表页不承载证据链 |
+| GlassPanel | 必用 | 必用 | 必用 | 必用 | 必用 | 必用 | 必用 | 必用 | 必用 | 必用 | 统一所有新旧页面的容器样式 |
+| DiffViewer | — | — | — | 必用 | 必用 | 必用 | — | — | — | — | 仅任务/候选/审核有 Diff 消费点，其他页面不定义伪 Diff |
+
+组件接口定义如下（`GlowRing`、`DiffViewer` 的 loading/空态/动效规则保持原冻结契约）。
 
 ### 阶段 A：让「人能用」（P0，无此则平台不可交付）
 
@@ -166,9 +204,9 @@
 | **C3** | 算法变更候选 | 用户要求「到算法」 | C1 | 策略/算法层改动（非纯配置） | ❌ 无 |
 | **C4** | 变更类型判定接线 | §4.2 节点 6 | — | 参数/配置/运行时/源码/制品 五类 | `DetermineChangeType` 有，**无调用者** |
 | **C5** | **goadapter 通用化 + NATS Server 接入** | 验收样本 3 | C0、P1、P2 | 源码路径/构建命令/启动命令改由 BuildSpec 提供；`ParseSource`/`ApplyPatch` 面向整个 module；Manifest 能力提到源码优化；接入 NATS 固定 Go 1.22 兼容 tag | `goadapter/source.go:48,219` 硬编码 `examples/go-demo`；`goadapter.go:385` 能力仅 L2 |
-| **C6** | **Nginx Adapter** | 验收样本 1 | P1、P2 | 配置驱动样本：`nginx.conf` 解析、reload、upstream 拓扑变更 | ❌ 无 |
-| **C7** | **Redis Adapter** | 验收样本 2 | P1、P2 | 有状态样本：参数变更、主从/分片结构变更、数据正确性验证 | ❌ 无 |
-| **C8** | **Envoy Adapter** | 验收样本 5 | P1、P2 | 动态策略样本：路由策略/权重/熔断作为候选 | ❌ 无 |
+| **C6** | **Nginx Adapter** | 验收样本 1 | P1、P2 | **文件**：`adapter/nginx/*`、`nginx.conf` parser、reload/health、upstream 拓扑与测试夹具。**复杂度来源**：嵌套块语法、reload 语义和 upstream 拓扑一致性。**人日：12d。风险**：解析成功但 reload 后语义变化，需配置 dump + 流量探针双验收 | ❌ 无 |
+| **C7** | **Redis Adapter** | 验收样本 2 | P1、P2 | **文件**：`adapter/redis/*`、参数/主从/分片变更执行器、数据校验与故障注入测试。**复杂度来源**：参数变更、主从/分片结构变更，以及最难的数据正确性验证（写入、复制、重启后逐项比对）。**人日：18d。风险**：拓扑切换丢写或读到旧数据，正确性门禁失败必须阻断候选 | ❌ 无 |
+| **C8** | **Envoy Adapter** | 验收样本 5 | P1、P2 | **文件**：`adapter/envoy/*`、xDS/静态配置物化器、路由/权重/熔断候选与端到端测试。**复杂度来源**：xDS 与静态配置双路径、路由策略/权重/熔断的嵌套配置结构最复杂。**人日：15d。风险**：控制面已接受但数据面未收敛，必须以实际路由分布和熔断行为验收 | ❌ 无 |
 
 **阶段 C 验收**：Pulsar 能产出真实源码 patch 或算法变更候选，并通过正确性门禁。
 
@@ -248,6 +286,181 @@
 
 **H1–H5 中任一环节没有生产者或消费者，该项不得标记完成。**
 
+## 2.5 组件接口详细冻结契约（前置阶段 0 的接口正文）
+
+以下接口是阶段 0 的冻结契约；所有新页面复用 `rgba(13,20,34,.72)`、`1px #1a2540`、`radius 12`、`backdrop-filter: blur(6px)`。发光 SVG 使用 `feGaussianBlur stdDeviation="3.2"`。动效只允许 `1.4s linear infinite`、`2.8s`、`1.5s`、`160ms`、`.2s`。
+
+```ts
+interface GlowRingProps {
+  value: number;          // 0..1，来自真实进度/完成度
+  label: string;          // 中心标签
+  tone: 'cyan'|'blue'|'green'|'orange'|'red'|'purple'|'teal';
+  status: 'idle'|'running'|'completed'|'failed'|'empty';
+  size?: number;          // px，默认 160
+  showPercent?: boolean;  // 是否显示百分比
+}
+// running 且有真实推进事件时 1.4s 流动；其余静止。empty 显示空轨道与“未提供”，不画流光。
+
+interface TickDialProps {
+  value: number|null;     // 当前值；null 表示无数据
+  min: number; max: number; unit: string;
+  ticks: number;          // 刻度数
+  status: 'idle'|'running'|'completed'|'empty';
+  label: string;
+}
+// 仅值正在变化且 status=running 时更新指针；无数据静止并显示“—”，不制造刻度进度。
+
+interface EvidencePanelProps {
+  title: string;
+  evidence: Array<{ id: string; kind: 'metric'|'log'|'diff'|'assertion'; summary: string; href?: string }>;
+  loading: boolean; hasMore: boolean;
+  onOpen?: (id: string) => void;
+}
+// 读取/分页时可有 1.5s 实时点；数据稳定后静止。空态显示“暂无证据”，不显示假时间线。
+
+interface GlassPanelProps {
+  title?: string; subtitle?: string;
+  tone?: 'default'|'cyan'|'blue'|'orange'|'red';
+  loading?: boolean; emptyText?: string;
+  children: React.ReactNode;
+}
+// loading 时只允许 2.8s 扫光；有内容或空态均静止。空态显示 emptyText 或“未提供”。
+
+interface DiffViewerProps {
+  before: string|null; after: string|null;
+  language: string; mode: 'unified'|'split';
+  changedLines: number[]; loading: boolean;
+  onSelectLine?: (line: number) => void;
+}
+// 载入时静止骨架；差异稳定后静止，仅 hover 用 160ms，禁止用流动效果暗示“正在修改”。空态显示“暂无 Diff”。
+```
+
+### 各阶段交付与机械验收（浏览器可验收 + 机械判定）
+
+#### 前端阶段 0 交付物（阶段交付物）
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | 无；冻结组件 props、空态、loading 和动效契约 |
+| 前端交付 | `GlowRing`、`TickDial`、`EvidencePanel`、`GlassPanel`、`DiffViewer`，以及组件 × 页面消费矩阵覆盖 6 个新页面（契约/探索/基线/任务/候选/审核）和 4 个已有页面（程序/环境/Agent/Profile） |
+| 端到端验证案例 | 1. 启动组件 Story/页面预览；2. 分别注入真实 loading、空态、成功、失败数据；3. 验证矩阵中的必用组件均渲染，动效符合冻结时长且空态静止 |
+| 用户验收方式 | 打开组件预览和 A 页面草图，确认统一玻璃面板、发光环/刻度盘、证据和 Diff 外观；组件测试 PASS 后才进入 A |
+
+#### 阶段 P 交付物（阶段交付物）
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | P7a/P7b 静态守卫、通用 Manifest 能力声明、候选层级门禁；API 返回拒绝原因 |
+| 前端交付 | 现有 27 个页面功能不回归（e2e 冒烟）；程序详情页新增“能力声明”区块，读取 Manifest 的层级天花板 |
+| 端到端验证案例 | 1. 打开程序详情；2. 查看能力声明；3. 提交超过天花板的候选；4. 页面显示具体拒绝原因，原页面功能仍可操作 |
+| 用户验收方式 | 浏览器点“程序”→程序详情→“能力声明”；再点“创建候选”，看到天花板与拒绝信息即通过 |
+
+#### 阶段 A 交付物（阶段交付物）
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | 程序登记、契约草稿/冻结、探索、BaselineJob、隔离解除 API |
+| 前端交付 | `/programs`、`/contracts`、`/explore`、`/baselines`；登记表、契约版本、基线确认区块 |
+| 端到端验证案例 | 1. 新建程序并完成探索；2. 创建、冻结并尝试修改契约，页面返回 401/403 且显示“已冻结”；3. 启动 BaselineJob，核对容量曲线、推荐点和六项对账；4. 执行 T05 门禁并由 T06/T07 解除隔离；5. 页面显示解除原因、超时和留痕 |
+| 用户验收方式 | 点“程序→新建”→“契约→冻结”→“基线→确认”；状态依次变为已登记、已冻结、已确认即通过 |
+
+#### 阶段 G 交付物（阶段交付物）
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | Environment/Agent/Profile 登记、依赖与 Secret 引用、任务门禁、审计/重放、三套 BaselineLedger、异常状态收口 |
+| 前端交付 | `/environments`、`/agents`、`/profiles`、任务详情的“门禁/审计/重放”区块 |
+| 端到端验证案例 | 1. 登记 Environment/Agent/Profile 并填依赖 JSON；2. 使用 Secret 引用创建任务；3. 验证缺失信息进入 `NEEDS_USER_INPUT` 并补齐；4. 修改契约 Hash 后执行，门禁拒绝；5. 查看审计/产物/重放；6. 校验正确性、性能、回滚三套基线及 A6 依赖基线；7. 触发每类异常并确认统一收口；8. `/api/v1/audit-logs` 响应中 grep 不到 Secret 明文 |
+| 用户验收方式 | 点“环境→任务→审计”；看到 Secret 脱敏、Hash 拒绝和“重放”入口均可操作即通过 |
+
+#### 阶段 B 交付物（阶段交付物）
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | Runner 契约执行、确定性门禁、参数三态、测试四态机、AgentPlan |
+| 前端交付 | `/tasks/:id` 的“执行时间线/参数门禁/测试状态/AgentPlan”区块 |
+| 端到端验证案例 | 1. 提交候选并启动任务；2. 验证 Runner 读取冻结契约、参数三态和四态测试机；3. 查看 AgentPlan 的步骤、前置、成功/失败条件和产物；4. 评价完成后逐步追溯契约条款、参数和执行者；5. 失败候选不能进入评价，审核页 Diff 可采用/拒绝 |
+| 用户验收方式 | 点“任务→任务详情→执行”；每一步都有状态与证据，失败候选不能进入评价即通过 |
+
+#### 阶段 C 交付物（阶段交付物）
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | 变更 DSL/物化协议、NATS 源码链路、Pulsar 算法候选、Nginx/Redis/Envoy Adapter |
+| 前端交付 | `/candidates/:id` 的“变更类型/源码 Diff/配置拓扑/正确性门禁”区块 |
+| 端到端验证案例 | 1. NATS 源码候选完成读→改→编译→验证→回滚；2. Pulsar 算法候选通过正确性门禁；3. Nginx 配置变更后 dump 与流量探针一致并可 reload/回滚；4. Redis 参数及主从/分片变更后写入、复制、重启逐项比对，故障注入阻断错误候选；5. Envoy xDS/静态配置两路径变更后路由分布、权重和熔断行为符合预期；6. 三个 Adapter 各执行配置变更与回滚测试并查看真实物化 Diff |
+| 用户验收方式 | 点“候选→新建”选择样本→“物化 Diff→执行结果”；能看见真实变更与门禁结果即通过 |
+
+#### 阶段 D 交付物（阶段交付物）
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | 多组件拓扑执行、生命周期、架构候选、StarRocks FE/BE 基准与回滚 |
+| 前端交付 | `/tasks/:id` 的“拓扑图/组件 Ready/端到端指标/回滚”区块 |
+| 端到端验证案例 | 1. 提交 FE/BE 配比、分片策略和组件增减候选；2. 部署并逐组件观察生命周期 Ready；3. 跑端到端指标；4. 注入退化并确认逆序清理/回滚，拓扑、健康检查和基准结果全部恢复 |
+| 用户验收方式 | 点“任务→拓扑”；所有组件显示 Ready，指标可见，点“回滚”后拓扑恢复即通过 |
+
+#### 阶段 H 交付物（阶段交付物）
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | PlatformCandidate、平台独立 Evaluator、部署与回滚、与业务候选隔离 |
+| 前端交付 | `/meta/strategies` 的“平台候选/指标/Promote/回滚”区块 |
+| 端到端验证案例 | 1. 创建 PlatformCandidate 并运行平台正确性基线；2. 由独立 Evaluator 评价并人工 Promote；3. 部署后指标退化触发回滚；4. 验证平台候选不进入业务 Evaluator/Pareto，页面显示独立指标、部署、回滚和隔离状态 |
+| 用户验收方式 | 点“平台策略→候选详情”；看到独立指标、Promote 确认和回滚按钮即通过 |
+
+#### 阶段 E 交付物（阶段交付物）
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | 页面所需程序筛选、环境/Agent/Profile 查询、任务详情 Diff/产物/模型调用/审计 API |
+| 前端交付 | `/programs`、`/environments`、`/agents`、`/profiles`、`/tasks/:id` 完整区块 |
+| 端到端验证案例 | 1. 按类型组合筛选程序并查看契约/环境/任务；2. 打开环境、Agent、Profile 页面验证全部字段；3. 在任务详情展开 Diff、产物、模型调用、审计；4. 每个页面验证组件矩阵要求和真实空态 |
+| 用户验收方式 | 菜单逐项进入上述五个路由，字段可筛选、详情可展开且空态显示“未提供”即通过 |
+
+#### 阶段 F 交付物
+
+| 项 | 内容 |
+|---|---|
+| 后端交付 | ②③ 节点逐项生产者→消费者决策、保留/销案记录、端点清理保护 |
+| 前端交付 | `/system/decisions` 的“节点决策/消费者/证据/状态”区块 |
+| 端到端验证案例 | 1. 打开 ②③ 全部节点清单；2. 逐节点查看生产者、消费者、API/事件和测试证据；3. 分别标记保留或销案，销案前验证无前端/API/文档消费者；4. 打开证据链接并确认审计记录与端点清理保护 |
+| 用户验收方式 | 点“系统→决策”；每个节点都有消费者、测试证据和保留/销案结果即通过 |
+
+#### 各阶段阶段验收（机械判定）
+
+每个阶段结束都执行基础回归 `go test ./...`，但它只是基础回归，不是该阶段的完整验收。`<base>` = 本阶段首个 commit 的父提交，`<head>` = 本阶段最后一个 commit。P7b 之后产品名守卫必须 PASS。
+
+```bash
+# 第三组件反证（只在 C6/C7/C8 各自验收执行，不是每个阶段都执行）
+git diff --name-only <base>..<head> \
+  -- internal/adapter internal/controlplane internal/optimizer internal/benchmark \
+     internal/model internal/agent internal/codingagent internal/worker \
+     internal/knowledge internal/meta internal/global \
+  | wc -l
+# 期望：0（引入第三组件的验证 PR）
+
+# P7a 创建的测试；P7b 之后同一命令改为零违规 fail 模式
+go test ./internal/adapter/ -run TestNoProductNamesInCore -v
+# 期望：PASS
+```
+
+九个阶段的专属断言如下（均在基础回归之外执行，期望输出写在命令后）：
+
+| 阶段 | 专属断言命令 | 期望输出 |
+|---|---|---|
+| P | `go test ./internal/adapter/ -run 'TestNoProductNamesInCore|TestCoreObjectContract' -v` | P7a 输出违规清单/计数；P7b 输出 `0 violations`，PASS |
+| A | `go test ./internal/contract/... ./internal/explore/... ./internal/baseline/... ./internal/isolation/... -run 'Test(FrozenContractRejectsMutation|ExploreEvidenceReplay|BaselineLedgerReconcile|IsolationRelease)' -v` | 修改冻结契约返回 401/403；隔离解除和探索/基线证据 PASS |
+| G | `go test ./internal/gateway/... ./internal/audit/... ./internal/baseline/... ./internal/secret/... -run 'Test(SecretAbsentFromAuditLogs|BaselineLedger|NeedsUserInput|ExceptionClosure)' -v` | Secret 明文 grep 不到；三套基线、缺失信息和异常收口 PASS |
+| B | `go test ./internal/worker/... ./internal/agent/... ./internal/runner/... -run 'Test(ContractReference|Deterministic|ParameterGate|TestStateMachine|AgentPlan)' -v` | 同候选同契约执行序列一致；非法参数/失败候选被拒绝 |
+| C | `go test ./internal/adapter/nginx/... ./internal/adapter/redis/... ./internal/adapter/envoy/... -run 'Test(ConfigurationChange|Rollback|CorrectnessGate)' -v` | 三个 Adapter 各自配置变更与回滚 PASS；正确性失败阻断候选 |
+| D | `go test ./internal/benchmark/... ./internal/adapter/starrocks/... -run 'Test(TopologyReady|ReverseRollback|EndToEndBenchmark)' -v` | 组件逐个 Ready；退化后逆序回滚，指标恢复 |
+| H | `go test ./internal/meta/... ./internal/evaluator/... -run 'Test(PlatformCandidateIsolation|PlatformBaseline|PromoteRollback)' -v` | 平台候选不进入业务 Evaluator/Pareto；Promote/回滚 PASS |
+| E | `go test ./internal/gateway/... ./internal/model/... -run 'Test(PageFieldConsumer|EmptyState|TaskArtifactAudit)' -v` | 五个页面字段、空态、Diff/产物/模型调用/审计消费者均 PASS |
+| F | `go test ./internal/meta/... ./internal/gateway/... -run 'Test(DecisionEvidence|RetainOrClose|EndpointCleanupGuard)' -v` | 每个节点均有消费者证据；保留/销案和清理保护 PASS |
+
+每阶段还要启动开发服务，按对应端到端验证案例操作并保存 e2e 报告；命令中的测试由相应阶段创建，不能把不存在的测试名当作验收前提。
+
 ## 3. 阶段依赖图（含 G/H，与执行主序一致）
 
 ```mermaid
@@ -297,6 +510,8 @@ graph TD
     H2 --> H5[H5 可视化]
   end
 
+  FE0[前端阶段 0：组件库]
+
   A1 --> B1
   A3 --> B1
   A3 --> B3
@@ -315,32 +530,40 @@ graph TD
   D3 --> H1
   G5 --> H2
   G4 --> H5
+  FE0 --> A2
+  FE0 --> A4
+  FE0 --> A7
+  FE0 --> B6
+  FE0 --> E1
+  FE0 --> E2
+  FE0 --> E4
 ```
 
 **执行主序**（定位对齐后的最终顺序）：
 
 ```
-P（定位对齐与通用化）→ A → G1/G2 → B → C0 → C（含 5 个 Adapter）→ D
-→ G3-G7 → H → 前端阶段 0 → E → F
+P（定位对齐与通用化）→ 前端阶段 0 → A → G1/G2 → B → C0 → C（含 5 个 Adapter）→ D
+→ G3-G7 → H → E → F
 ```
 
 **关键变化**：
 1. **P 阶段提到最前** —— 通用化不做，后面每个 Adapter 都会往 Core 里塞产品名
-2. **前端阶段 0 独立** —— 视觉组件库是所有新页面的前提
+2. **前端阶段 0 独立且位于 P 与 A 之间** —— 视觉组件库是所有页面的前提
 3. C 阶段包含 5 个 Adapter 接入，是「通用性反证」的实际落点
 
 ## 4. 工作量估算
 
 | 阶段 | 项数 | 人日 | 优先级 | 备注 |
 |---|---|---|---|---|
-| **P 定位对齐与通用化** | 7 | **62d** | **P0（最先）** | Core 去产品化（**11 个 Core 目录**）+ Manifest 门禁 + 候选协议骨架 + 对象抽象（**全链路 6 个类型**）+ 知识库消费点 + 层级契约 + **静态守卫测试** |
+| **P 定位对齐与通用化** | **8（P1–P6 六主任务 + P7a/P7b 两子任务）** | **62d** | **P0（最先）** | Core 去产品化（**11 个 Core 目录**）+ Manifest 门禁 + 候选协议骨架 + 对象抽象（**全链路 6 个类型**）+ 知识库消费点 + 层级契约 + **静态守卫测试** |
 | A 让「人能用」 | 8 | **40d** | P0 | 契约生命周期/页面/Renderer/探索/基线/隔离 |
 | G 登记与门禁 | 7 | **45d** | P1 | 登记后端、依赖+Secret、门禁、审计、三套基线、脱敏、状态收口 |
 | B 契约驱动闭环 | 7 | **28d** | P1 | Runner 吃契约、确定性执行、参数门禁、测试四态机、AgentPlan |
 | C 编码算法 + 样本接入 | 8 | **62d** | P2 | C0 候选 DSL + 源码链路 + **5 个 Adapter（含 NATS/Nginx/Redis/Envoy）** |
 | D 架构进化 | 4 | **76d** | P2 | 多组件拓扑（19 处 `r.adapter`）+ StarRocks 基准 |
 | H 平台自身进化 | 5 | **42d** | P2 | 对象/基线/部署回滚/隔离/可视化 |
-| E 剩余页面（含前端阶段 0） | 5 | **39d** | P2 | **0.x 前端基础设施 15d** + E0/E1/E2/E4 |
+| **前端阶段 0** | **1** | **15d** | **P0** | GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer 及消费矩阵 |
+| E 剩余页面 | 4 | **24d** | P2 | E0/E1/E2/E4 |
 | F ②③ 决策 | 3 | **12d** | P3 | 逐节点决策 + 清理 |
 | **合计** | **54** | **406d** | | |
 
@@ -457,12 +680,33 @@ codex 说「契约是 11 类内容，不是 10 项」。实测 `docs/RSI...需�
 
 ---
 
-## 8. 待办（本计划的下一步）
+## 8. 待办与本计划的状态
 
-1. **补 G/H 阶段工作量估算**（需核实各任务的代码改动面）
-2. **codex 二次评审**修订后的计划
-3. 修订完成后，按 A → G1/G2 → B → C0 → C → D 顺序执行
+### 8.1 已完成
 
-> 注：阶段顺序在修订中调整为——A（人能用）优先，G1/G2（登记与依赖）紧随其后，
-> 因为 C/D 的验证场景依赖「程序能被正确登记」。原计划 A→B→C→D 的顺序会让
-> StarRocks/Pulsar 的接入基础不足。
+| # | 项 | 状态 |
+|---|---|---|
+| 1 | codex 两轮评审 + 定位对齐后的自洽性评审 | ✅ 完成（见 §7；第三轮评审结论见 §7.4） |
+| 2 | 阶段 G/H 工作量估算 | ✅ 完成（G 45d / H 42d，见 §4） |
+| 3 | 定位对齐（五层模型、验收矩阵、通用性约束） | ✅ 完成（`docs/architecture/platform-positioning.md`） |
+| 4 | 执行主序修订为 **P → 前端0 → A → G1/G2 → B → C0 → C → D → G3-G7 → H → E → F** | ✅ 完成（见 §3） |
+
+### 8.2 待补（排期前必须完成）
+
+| # | 项 | 为什么必须补 | 阻塞谁 |
+|---|---|---|---|
+| **1** | **补 codex 第三轮评审提出的 9 条机械约束到任务清单** | positioning §10 已写规则，但计划里 P1–P7 的验收标准需逐条对齐（尤其「第三组件反证 Core 变更文件数 = 0」要变成可执行判据） | 阶段 P 开工 |
+| **2** | **P1 的范围与顺序细化** | 「11 个 Core 目录去产品化」是最大不确定项（51 个文件）。需拆成可独立验证的小 PR，否则一个 PR 改不完也审不动 | 阶段 P 开工 |
+| **3** | **细化 C6/C7/C8 三个 Adapter 的工作量** | 现在是按「一个 Adapter ≈ 8d」粗估，但 Nginx（配置解析+reload）、Redis（主从/分片）、Envoy（xDS 配置）复杂度差异大 | 阶段 C 排期 |
+| **4** | **前端阶段 0 的组件接口定义** | 15d 是估的，需先定 `GlowRing`/`TickDial`/`EvidencePanel`/`GlassPanel`/`DiffViewer` 的 props 与行为，否则 6 个页面会各写各的 | 前端开工 |
+
+### 8.3 立即可开工的项
+
+**按执行主序，第一件是阶段 P 的 P7a（产品名静态检查守卫，warning 模式），不是旧列表意义上的 P7 一次性完成。**
+
+理由：它是**唯一能让后续所有工作自动受约束**的一项。
+- 先有守卫，P1 的「去产品化」才有客观判据（跑测试就知道改干净没）
+- 先有守卫，C6/C7/C8 接入时不改 Core 才有机械保证
+- 先有守卫，未来任何人加产品名会立刻被测试拦住
+
+如果先做 P1 后做 P7，就等于「凭感觉改 51 个文件，改完不知道干净没」。P7a 只记录并警告现状；P1a–P1f 清零后才执行 P7b fail，避免在已知基线违规时阻断第一批修复。
