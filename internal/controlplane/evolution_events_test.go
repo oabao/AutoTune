@@ -314,6 +314,10 @@ func openEventTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Skipf("PostgreSQL 未就绪，跳过：%v", err)
 	}
+	// N29：连接池必须归还。此前只开不关，每跑一次本包就多一个池连 rsi_test_domain；
+	// 与别的包并行时这些池一起压库，让 `TestEvolutionEvent_PersistedWithSeq` 随机 flake。
+	// 跨进程互斥（testmain 的咨询锁）只保护 rsi_test_cp，对 rsi_test_domain 无效。
+	closeTestDB(t, db)
 	if err := db.AutoMigrate(&model.EvolutionEvent{}); err != nil {
 		t.Fatalf("Migrate 失败：%v", err)
 	}

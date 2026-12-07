@@ -188,3 +188,34 @@ func EffectiveBuildTimeout(ctx *Context) int {
 	}
 	return ctx.Build.BuildTimeout()
 }
+
+// CloneContextForRollback 返回一份用于回滚的上下文副本（N14）。
+//
+// # 为什么要拷贝
+//
+// 回滚是**清理路径**：适配器在回滚期间可能改写 `Configuration`（把快照写回）。
+// 若直接传调用方的指针，那次改写会污染调用方持有的任务上下文 ——
+// 而调用方随后可能还要用它做「候选是否被回收干净」的核对。
+//
+// # 拷什么、不拷什么
+//
+//	拷贝：ProgramID / TaskID / ProgramVersion / WorkDir / EvalNetwork —— 这些是
+//	      「对哪个程序、在哪个目录回滚」的**标识**，回滚必须看到真实值
+//	不拷：Configuration / Environment / Build / Environments —— 这些是**本次候选的
+//	      配置与执行环境**，回滚不该依赖它们（回滚用适配器自己保存的快照），
+//	      传一份旧配置进去只会诱使适配器拿它当"要恢复成的目标"
+//
+// nil 入参返回非 nil 空结构体：调用方拿到的永远是可用的上下文，
+// 不必到处判空（判空漏写就是 panic）。
+func CloneContextForRollback(src *Context) *Context {
+	out := &Context{}
+	if src == nil {
+		return out
+	}
+	out.ProgramID = src.ProgramID
+	out.TaskID = src.TaskID
+	out.ProgramVersion = src.ProgramVersion
+	out.WorkDir = src.WorkDir
+	out.EvalNetwork = src.EvalNetwork
+	return out
+}
