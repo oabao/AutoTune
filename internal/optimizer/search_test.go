@@ -2,10 +2,16 @@ package optimizer
 
 import "testing"
 
+// testSpace 是各采样用例共用的搜索空间。
+//
+// 注意 DomainKnown: true：这几个参数是**手写的最小示例**，Min/Max 就是它们的真实
+// 取值域。零值 false 的语义是「取值域未知」（N45-g：配置中心式目标只给参数名→当前值），
+// 那种参数规则采样必须跳过 —— 手写示例若漏了这个字段，采样器会把整个空间当成不可采样，
+// 用例就会以「候选数为 0」的形式红，而不是测出采样行为。
 func testSpace() *SearchSpace {
 	return &SearchSpace{Parameters: []Parameter{
-		{Name: "workers", Type: "integer", Min: 1, Max: 16, Default: 4},
-		{Name: "buffer_size", Type: "integer", Min: 0, Max: 1024, Default: 0},
+		{Name: "workers", Type: "integer", Min: 1, Max: 16, Default: 4, DomainKnown: true},
+		{Name: "buffer_size", Type: "integer", Min: 0, Max: 1024, Default: 0, DomainKnown: true},
 		{Name: "mode", Type: "enum", Enum: []string{"naive", "fast"}, Default: "naive"},
 	}}
 }

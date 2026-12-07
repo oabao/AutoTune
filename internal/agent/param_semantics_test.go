@@ -19,10 +19,14 @@ import (
 // 和「不该有的没有」。
 
 // sampleSpace 构造一个覆盖各种边界形态的参数空间。
+//
+// 数值参数都带 DomainKnown: true —— 它们在这里是**手写的最小示例**，Min/Max 就是真实
+// 取值域。零值 false 的语义是「取值域未知」（N45-g），那种参数渲染时会打印
+// 「取值域未知」而不是 Min~Max，本文件的下方用例正是据此区分两种渲染。
 func sampleSpace() *optimizer.SearchSpace {
 	return &optimizer.SearchSpace{Parameters: []optimizer.Parameter{
 		{
-			Name: "gc_interval", Type: "integer", Min: 0, Max: 10000000, Default: 0,
+			Name: "gc_interval", Type: "integer", Min: 0, Max: 10000000, Default: 0, DomainKnown: true,
 			Description: "强制 GC 间隔（分配次数；0 表示交给 V8 自适应）",
 			Scope:       "runtime", Mutability: "static", Risk: "medium",
 		},
@@ -36,7 +40,7 @@ func sampleSpace() *optimizer.SearchSpace {
 		},
 		{
 			// 没有描述、没有语义字段：渲染不能留下空尾巴。
-			Name: "size", Type: "integer", Min: 1000, Max: 100000000, Default: 1000000,
+			Name: "size", Type: "integer", Min: 1000, Max: 100000000, Default: 1000000, DomainKnown: true,
 		},
 	}}
 }

@@ -79,8 +79,8 @@ func TestNewSearcher(t *testing.T) {
 	}
 
 	space := &SearchSpace{Parameters: []Parameter{
-		{Name: "workers", Type: "integer", Min: 1, Max: 64, Default: 8},
-		{Name: "ratio", Type: "float", Min: 0, Max: 1, Default: 0.5},
+		{Name: "workers", Type: "integer", Min: 1, Max: 64, Default: 8, DomainKnown: true},
+		{Name: "ratio", Type: "float", Min: 0, Max: 1, Default: 0.5, DomainKnown: true},
 	}}
 	a := NewSearcher(SearchStrategyRandom, 7).Propose(space, 5)
 	b := NewSearcher(SearchStrategyRandom, 7).Propose(space, 5)
@@ -102,9 +102,9 @@ func TestNewSearcher(t *testing.T) {
 // 如果哪天实现改成真网格，这个测试会失败 —— 那时必须同步改前端文案，否则界面又开始骗人。
 func TestGridSearchIsDiagonalNotCartesian(t *testing.T) {
 	space := &SearchSpace{Parameters: []Parameter{
-		{Name: "a", Type: "integer", Min: 0, Max: 100, Default: 0},
-		{Name: "b", Type: "float", Min: 0, Max: 1, Default: 0},
-		{Name: "c", Type: "integer", Min: 10, Max: 20, Default: 10},
+		{Name: "a", Type: "integer", Min: 0, Max: 100, Default: 0, DomainKnown: true},
+		{Name: "b", Type: "float", Min: 0, Max: 1, Default: 0, DomainKnown: true},
+		{Name: "c", Type: "integer", Min: 10, Max: 20, Default: 10, DomainKnown: true},
 	}}
 	n := 5
 	out := (&GridSearch{}).Propose(space, n)
@@ -154,8 +154,8 @@ func TestGridSearchIsDiagonalNotCartesian(t *testing.T) {
 // 这里用大范围 + 多样本从统计上验证：不同候选的同名参数不应保持固定的比例关系。
 func TestRandomSearchSamplesIndependently(t *testing.T) {
 	space := &SearchSpace{Parameters: []Parameter{
-		{Name: "a", Type: "integer", Min: 0, Max: 100, Default: 0},
-		{Name: "b", Type: "integer", Min: 0, Max: 100, Default: 0},
+		{Name: "a", Type: "integer", Min: 0, Max: 100, Default: 0, DomainKnown: true},
+		{Name: "b", Type: "integer", Min: 0, Max: 100, Default: 0, DomainKnown: true},
 		{Name: "flag", Type: "boolean", Default: false},
 		{Name: "mode", Type: "enum", Enum: []string{"x", "y", "z"}, Default: "x"},
 	}}

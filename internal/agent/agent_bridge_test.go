@@ -133,7 +133,7 @@ func stageInputs() (*optimizer.Goal, map[string]float64, *optimizer.SearchSpace)
 	goal := &optimizer.Goal{Minimize: []string{"latency_ms"}}
 	baseline := map[string]float64{"latency_ms": 120}
 	space := &optimizer.SearchSpace{Parameters: []optimizer.Parameter{
-		{Name: "workers", Type: "integer", Min: 1, Max: 128, Default: 4, Description: "worker 数"},
+		{Name: "workers", Type: "integer", Min: 1, Max: 128, Default: 4, DomainKnown: true, Description: "worker 数"},
 	}}
 	return goal, baseline, space
 }

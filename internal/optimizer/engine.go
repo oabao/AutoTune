@@ -468,9 +468,64 @@ func (e *Engine) resolvePracticalEffects() (map[string]float64, string) {
 	return e.adapter.Describe().PracticalEffects(), ""
 }
 
+// requireSamplable 校验规则采样在给定搜索空间上**至少能产出一个候选**（N45-g）。
+//
+// # 为什么这条校验存在
+//
+// 规则化路径（controlplane 的「未启用模型，使用规则化搜索」）是**活的生产分支**，
+// 不是降级路径。它只能用 grid/random 生成候选，而这两个采样器只能为「有取值域」的
+// 参数产出一个有依据的值。对「配置中心式」目标（只给参数名 → 当前值，没有边界），
+// 旧实现在这里把全部数值参数写成 0 并照常下发 —— 那是**主动把错值写进目标**。
+//
+// 修复后这些参数不可采样，于是本函数把「这条路径在这个目标上跑不了」变成一句
+// 明确的话，而不是一份看起来跑过了的空报告。
+//
+// # 代价（如实说明）
+//
+// 无模型部署下，这类目标不能再靠规则搜索优化。主路径（模型）**不受影响**：模型生成
+// 候选只需要参数名、当前值（Adapter 的 Default 已填）、说明与可变性，不需要取值域。
+// 因此补救办法不是「给规则采样编个范围」，而是「启用模型」——失败文案必须说清这一点。
+//
+// # 为什么判据挂在 Searcher 上（requiresDomain）而不是无条件执行
+//
+// 这条前置条件描述的是**规则采样算法自身的局限**（除了 Min/Max 没有别的依据决定取值），
+// 不是「候选生成」这件事的局限。带上自己候选的 Searcher（测试夹具、未来的模型驱动器）
+// 不需要取值域，对它们执行这条校验会把可用路径误判成不可用。判据由实现方声明
+// （见 DomainRequirement），引擎只负责执行。
+func requireSamplable(s Searcher, space *SearchSpace) error {
+	if !requiresDomain(s) {
+		return nil
+	}
+	if len(SamplableParameters(space)) > 0 {
+		return nil
+	}
+	domainless := DomainlessParameters(space)
+	examples := make([]string, 0, 3)
+	for _, p := range domainless {
+		if len(examples) >= 3 {
+			break
+		}
+		examples = append(examples, p.Name)
+	}
+	sample := strings.Join(examples, "、")
+	if len(domainless) > len(examples) {
+		sample += " 等"
+	}
+	return fmt.Errorf("规则采样无法生成候选：本次发现 %d 个参数，其中 %d 个数值参数没有声明取值域（如 %s），"+
+		"也没有其它可用维度；规则采样只能采样「同时给出上下界」的数值参数。"+
+		"这类目标的参数来源（配置中心）只提供「参数名 → 当前值」，平台无法据此推出合法的取值范围，"+
+		"而用 0 之类的值补齐会把无依据的值真的写进目标，因此本次任务按失败处理、不生成报告。"+
+		"请启用模型后再优化这类目标：模型生成候选只需要参数名、当前值与参数说明，不需要取值域",
+		len(space.Parameters), len(domainless), sample)
+}
+
 // Run 执行完整优化闭环（plan.md §9.4 MVP 8 步）。
 //
-// 目标 → 基线 → 发现参数 → 构建搜索空间 → 生成候选 → 实验 → 评价 → Pareto → 报告。
+// 发现参数 → 构建搜索空间（含规则采样可行性校验）→ 基线 → 生成候选 → 实验 → 评价 → Pareto → 报告。
+//
+// 「构建搜索空间」排在基线之前是有意的（N45-g）：空间构建是纯计算，而一旦发现
+// 这批参数根本无法被规则采样（取值域未知），这条路径注定产不出候选 —— 那就不该
+// 先让用户白等一场基线压测。
 func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	if err := goal.Validate(); err != nil {
 		return nil, err
@@ -528,7 +583,35 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	}
 	e.emit("planner", "status", "DISCOVERING", fmt.Sprintf("程序分析完成：语言=%s，发现 %d 个可调参数", program.Language, len(program.Parameters)))
 
-	// 2. 采集基线（D02 §7.1 阶段一 Baseline）。
+	// 2. 构建搜索空间 + 规则采样的可行性前置校验。
+	//
+	// # 为什么校验必须在基线**之前**
+	//
+	// 基线是一次完整压测（对真实目标是真打流量）。规则采样在没有取值域的参数上
+	// 根本产不出候选项 —— 这条路径注定失败，那就别先让用户白等一场压测。
+	//
+	// # 为什么必须在这里失败，而不是「生成 0 个候选」继续往下跑
+	//
+	// 全部参数都不可采样时不失败会走到：configs 为空 ⇒ 循环不执行 ⇒ evals 为空 ⇒
+	// Pareto 为空 ⇒ 产出一份「0 个候选、改善率全 0」的报告，而任务状态是 COMPLETED。
+	// 那是一份**成功形状的空报告**（本族已禁了一路：SKIPPED 伪装成无需对账、
+	// PASSED 伪装成核对过）。用户会以为「优化过了，这个方向没用」，
+	// 真相是「这次一个实验都没做」。
+	//
+	// 反过来，也**不许**用 0 之类兜底值把候选凑出来：那会把编造的值真的写进目标
+	// （N45-g 的原始形态）。诚实的少换伪造的多。
+	space, err := BuildSpace(program.Parameters)
+	if err != nil {
+		return nil, err
+	}
+	if len(space.Parameters) == 0 {
+		return nil, fmt.Errorf("未发现可调参数")
+	}
+	if err := requireSamplable(e.searcher, space); err != nil {
+		return nil, err
+	}
+
+	// 3. 采集基线（D02 §7.1 阶段一 Baseline）。
 	// 模式只解析一次：actx 在一次 Run 内不变，重复解析只会让事件文案漂移。
 	decision := e.resolveEvalMode(actx)
 	e.emitEvalMode(decision)
@@ -563,17 +646,16 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	e.emitNotes("基线", baselineNotes)
 	e.emit("experiment", "status", "BASELINING", fmt.Sprintf("基线采集完成：%s", formatMetrics(baseline)))
 
-	// 3. 构建搜索空间。
-	space, err := BuildSpace(program.Parameters)
-	if err != nil {
-		return nil, err
-	}
-	if len(space.Parameters) == 0 {
-		return nil, fmt.Errorf("未发现可调参数")
-	}
-
 	// 4. 生成候选（去重）。
+	//
+	// 规则采样会跳过取值域未知参数（见 Searcher.Propose）；requireSamplable 已保证
+	// 至少有一个参数可采样，因此这里正常会得到 >=1 个候选。空结果只可能来自
+	// 「注入的 Searcher 自己不产候选」这类接线问题 —— 同样不许往下跑出空报告。
 	configs := Dedup(e.searcher.Propose(space, goal.MaxExperiments))
+	if len(configs) == 0 {
+		return nil, fmt.Errorf("规则采样没有产出任何候选（可采样参数 %d 个，搜索算法 %T）："+
+			"本次一条实验都不会执行，不生成报告", len(SamplableParameters(space)), e.searcher)
+	}
 	e.emit("optimizer", "candidate", "OPTIMIZING", fmt.Sprintf("生成 %d 个候选配置", len(configs)))
 
 	// 5. 执行实验 + 评价（D02 §9.2 评价六步前三步）。
