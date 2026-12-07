@@ -334,8 +334,13 @@ func applyFailureReason(res *adapter.Result, err error) string {
 //
 // 刻意**不搬** `applied.Warnings`：告警只挂在**成功**结果上（StarRocks FE 的静态参数），
 // 而本函数只在失败分支被调用 ⇒ 那样搬进来的永远是空切片，是个「两端皆死」的字段。
-// 它属于结果侧（`Result.Warnings`，两条执行体进程内直接消费），远端要传得走成功路径，
-// 见 N36-c。
+// 它属于结果侧（`Result.Warnings`，两条执行体进程内直接消费）。
+//
+// ★ 远端**不需要**再传一次 —— 这一点反直觉，别"顺手补上"：控制面在分发测量**之前**
+// 就已经本地 apply 过（agent.go:592 / engine.go:618 无条件执行），告警就在本地 emit
+// （engine.go:749 / agent.go:651）。worker 侧那次 apply（executor.go 的 Execute）是
+// 执行面的副本，它的告警是同一份信息的复制；再加一条成功路径通道，只会让同一处
+// emitNotes 报两次。论证见 docs/design/n36-cross-process-facts-decision.md §2.4。
 //
 // `adapter.CauseOf(err, applied)` 是**已有**的唯一提取入口（同时看两个载体），
 // 这里不另写判断，避免两处一漂移。
