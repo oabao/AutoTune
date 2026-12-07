@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/experiment"
 	"rsi-platform/internal/worker"
@@ -272,6 +273,9 @@ func FactsFromExecution(metrics map[string]float64, correctnessPassed bool, rb w
 			CorrectnessPassed: correctnessPassed,
 			RollbackSucceeded: rb.Succeeded,
 			RollbackVerified:  verified && rb.Succeeded,
+			// N39：worker 已经把结论算成机器码（7 状态），直接搬运 ——
+			// 不在控制面用两个 bool 重新拼一遍（那是第二份真相）。
+			RollbackVerdict: adapter.RollbackVerdict(rb.Verdict),
 		}
 	}
 	// 未尝试且能力未知：不宣称已恢复。
@@ -329,7 +333,27 @@ func FactsFromExecutionWithCapability(
 		CorrectnessPassed: correctnessPassed,
 		RollbackSucceeded: rollbackOK,
 		RollbackVerified:  rollbackVerified,
+		// N39：结论以 worker 的机器码为准。`rb.Verdict` 已区分
+		// FAILED_NO_STATE_CHANGE（表行 2）与 FAILED_UNKNOWN_STATE（表行 3）——
+		// 旧的两个 bool 无法表达这个差别，会把表行 2 误判成 FAILED。
+		//
+		// 但只在**尝试过**时搬运：未尝试时 worker 没有 verdict，
+		// 本函数的判定（无回滚能力 ⇒ 默认干净）由两个 bool 表达，
+		// 凭空造一个 VERIFIED_NOOP 会假装「有人核验过」。
+		RollbackVerdict: rollbackVerdictOf(rb, rollbackCapable),
 	}
+}
+
+// rollbackVerdictOf 决定搬运哪个 verdict（零值 = 不提供，退回 bool 判据）。
+//
+// 只搬「真的发生过回滚」的那一种：未尝试时没有任何核验结论，
+// 用 bool 表达「无能力 ⇒ 默认干净」已经足够，而且更诚实
+// （那是**能力声明**，不是**核对结果**）。
+func rollbackVerdictOf(rb worker.RollbackStatus, rollbackCapable bool) adapter.RollbackVerdict {
+	if !rb.Attempted {
+		return ""
+	}
+	return adapter.RollbackVerdict(rb.Verdict)
 }
 
 // WorkerDispatcherBackend 是把真实 worker.Dispatcher 适配成
