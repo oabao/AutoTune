@@ -329,9 +329,13 @@ func applyFailureReason(res *adapter.Result, err error) string {
 //
 // 三个来源都要看，缺一个就丢掉一类失败：
 //
-//	applied.Cause     —— 适配器给的原因码（N45-d 的对账码、N45-g 下游的 TARGET_REJECTED_VALUE…）
-//	applied.Warnings  —— 「成功但可能不算数」的告警（N45-d 静态参数）
-//	err               —— 错误链上的载体（adapter.SkipCauser / warmup.Coder / 窗口哨兵）
+//	applied.Cause —— 适配器给的原因码（N45-d 的对账码、N45-g 下游的 TARGET_REJECTED_VALUE…）
+//	err           —— 错误链上的载体（adapter.SkipCauser / warmup.Coder / 窗口哨兵）
+//
+// 刻意**不搬** `applied.Warnings`：告警只挂在**成功**结果上（StarRocks FE 的静态参数），
+// 而本函数只在失败分支被调用 ⇒ 那样搬进来的永远是空切片，是个「两端皆死」的字段。
+// 它属于结果侧（`Result.Warnings`，两条执行体进程内直接消费），远端要传得走成功路径，
+// 见 N36-c。
 //
 // `adapter.CauseOf(err, applied)` 是**已有**的唯一提取入口（同时看两个载体），
 // 这里不另写判断，避免两处一漂移。
@@ -339,9 +343,6 @@ func factsFromApplyFailure(applied *adapter.Result, err error) FailureFacts {
 	facts := factsFromError(err)
 	if cause, ok := adapter.CauseOf(err, applied); ok {
 		facts.Cause = string(cause)
-	}
-	if applied != nil && len(applied.Warnings) > 0 {
-		facts.Warnings = applied.Warnings
 	}
 	return facts
 }

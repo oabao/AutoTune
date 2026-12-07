@@ -93,13 +93,10 @@ func TestRemoteFailureErrorKeepsPrefixAndText(t *testing.T) {
 // 两条路必须对**两种**形态都成立，否则「有码」与「无码」会各丢一半能力。
 func TestRemoteFailureOfSeesBothShapes(t *testing.T) {
 	withCause := NewRemoteFailure("j1", "boom", FailureFacts{Stage: FailureStageApply,
-		Cause: string(adapter.SkipCauseParamKeyNotFound), Warnings: []string{"w1"}})
+		Cause: string(adapter.SkipCauseParamKeyNotFound)})
 	rf, ok := RemoteFailureOf(withCause)
 	if !ok || rf.FailureStage() != FailureStageApply {
 		t.Fatalf("带码形态应取回 apply 阶段，实际 (%+v,%v)", rf, ok)
-	}
-	if len(rf.FailureWarnings()) != 1 {
-		t.Fatalf("告警必须能取回，实际 %v", rf.FailureWarnings())
 	}
 
 	noCause := NewRemoteFailure("j2", "boom", FailureFacts{Stage: FailureStageMeasure})
@@ -122,12 +119,13 @@ func TestFailureFactsIsZero(t *testing.T) {
 	if !(FailureFacts{}).IsZero() {
 		t.Fatal("零值 Facts 必须自证为空")
 	}
+	// 四个字段逐个自证 —— 数量与 failure_facts.go 的字段表一致。
+	// 新增字段必须同时加进本表（否则「零值 = 旧 worker」这条硬约束会静默失效）。
 	for name, facts := range map[string]FailureFacts{
 		"stage":   {Stage: FailureStageApply},
 		"cause":   {Cause: "X"},
 		"warmup":  {WarmupKind: "Y"},
 		"windows": {InsufficientWindows: true},
-		"warns":   {Warnings: []string{"w"}},
 	} {
 		if facts.IsZero() {
 			t.Fatalf("只填 %s 时不得自证为空（那会让旧 worker 判定把新事实当没有）", name)

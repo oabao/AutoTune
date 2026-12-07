@@ -45,6 +45,22 @@ const (
 )
 
 // FailureFacts 是失败的结构化事实（零值 = 旧 worker，见文件头硬约束一）。
+//
+// # ★ 每个字段必须在这里写出**消费点**（少了这一句就不许加字段）
+//
+// 这条规矩来自两次实测：`Facts.Warnings` 曾经加进来时「有生产者、无消费者」
+// （告警只挂在**成功**的 Result 上，而 Facts 只在失败分支填 ⇒ 永远拿不到），
+// 同一轮里 `InsufficientWindows` 也一度只有写入点没有读取点（远端「窗口不足」
+// 因此退化成未归因）。两次都是「字段在协议上看得见、链路其实断着」——
+// 比字段缺失更难发现。
+//
+//	Stage               → 消费点：agent.classifyRemoteFailure（选对分类器）
+//	Cause               → 消费点：remoteFailureWithCause.SkipCause →
+//	                      adapter.CauseOfError → Classify*Skip
+//	WarmupKind          → 消费点：RemoteFailure.WarmupFailureKind → warmup.KindOfError
+//	                      → skipCauseOfWarmup
+//	InsufficientWindows → 消费点：RemoteFailure.Is → errors.Is(ErrInsufficientWindows)
+//	                      → ClassifyMeasureSkip 第一段
 type FailureFacts struct {
 	// Stage 是失败阶段（见 FailureStage）。
 	Stage FailureStage `json:"stage,omitempty"`
@@ -67,11 +83,7 @@ type FailureFacts struct {
 	// （样本不足、可重试）与其它失败不同，丢掉它会让「窗口不足」在远端退化成未归因。
 	InsufficientWindows bool `json:"insufficient_windows,omitempty"`
 
-	// Warnings 是「成功但可能不算数」的人读限定（N45-d §1.3）。
-	//
-	// 它有活生产者（StarRocks FE 的静态参数告警）与活消费者（两条执行体的 emitNotes）。
-	// 不传 = 远端任务里「这次成功可能不算数」永远看不见。
-	Warnings []string `json:"warnings,omitempty"`
+
 }
 
 // IsZero 报告本事实是否为空（= 旧 worker / 什么都没学到）。
@@ -80,5 +92,5 @@ type FailureFacts struct {
 // 用 IsZero 做分支会把「有 WarmupKind 但没 Cause」这种合法组合误判成「什么都没有」。
 func (f FailureFacts) IsZero() bool {
 	return f.Stage == FailureStageUnknown && f.Cause == "" && f.WarmupKind == "" &&
-		!f.InsufficientWindows && len(f.Warnings) == 0
+		!f.InsufficientWindows
 }
