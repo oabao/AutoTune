@@ -85,32 +85,38 @@ var unprobeableKeys = []struct {
 	{
 		key:      paramEntry,
 		inReport: true,
-		reason:   "由 `entryOf(ctx, proj)` 解析：需要 `*project` 才能相对工程根定位入口脚本",
+		reason: "由 `entryOf(ctx, proj)` 解析：需要 `*project` 才能相对工程根定位入口脚本。" +
+			"**可变得可探测的条件**：把 `entryOf` 改成收 `(cfg, root string)` 两个显式参数，探测传一个假 root 即可",
 	},
 	{
 		key:      paramDocroot,
 		inReport: true,
-		reason:   "由 `docrootOf(ctx, proj)` 解析：需要工程根的静态目录探测结果",
+		reason: "由 `docrootOf(ctx, proj)` 解析：需要工程根的静态目录探测结果。" +
+			"**可探测条件**：同上，把目录探测结果作为显式参数传入",
 	},
 	{
 		key:      paramRouter,
 		inReport: true,
-		reason:   "由 `routerOf(ctx, proj)` 解析：同上",
+		reason: "由 `routerOf(ctx, proj)` 解析：与 docroot 同源。" +
+			"**可探测条件**：同上",
 	},
 	{
 		key:      paramInstallDependencies,
 		inReport: true,
-		reason: "读点位于 `ensureDependencies(ctx, proj, timeout)`：需要工程锁文件判断装不装依赖",
+		reason: "读点位于 `ensureDependencies(ctx, proj, timeout)`：需要工程锁文件判断装不装依赖。" +
+			"**可探测条件**：把「有没有锁文件」抽成显式入参（`ensureDependencies(cfg, hasLock bool, …)`），探测就能覆盖",
 	},
 	{
 		key:      paramDumpAutoload,
 		inReport: true,
-		reason:   "读点位于 `dumpAutoload(ctx, proj, timeout)`：需要工程目录执行 composer dump-autoload",
+		reason: "读点位于 `dumpAutoload(ctx, proj, timeout)`：需要工程目录执行 composer dump-autoload。" +
+			"**可探测条件**：把「要不要 dump」的判定从执行函数里提到纯函数（收 cfg + 工程标志）",
 	},
 	{
 		key:      paramSource,
 		inReport: true,
-		reason:   "源码目录配置：与 entry 同源，需工程上下文解析路径",
+		reason: "源码目录配置：与 entry 同源，需工程上下文解析路径。" +
+			"**可探测条件**：同 entry",
 	},
 	{
 		key:      "command",

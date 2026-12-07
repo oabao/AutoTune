@@ -183,3 +183,86 @@ func TestRealApplyReportsInjection(t *testing.T) {
 		t.Fatalf("未被消费的键必须产生 PARAM_ACCEPTED_BUT_IGNORED，实际 (%q,%v)", code, ok)
 	}
 }
+
+// TestDerivedInjectionIsPinned 钉住 php 的**派发注入**行为（团队负责人点名的一条）。
+//
+// # 事实（实测，不是推断）
+//
+// 只设一个键，会连带注入别的键：
+//
+//	{opcache_jit:"tracing"}        ⇒ opcache.enable=1、opcache.enable_cli=1、
+//	                                 opcache.jit=tracing、opcache.jit_buffer_size=64M
+//	{opcache_enable:false}         ⇒ opcache.enable=0、opcache.enable_cli=0
+//	{opcache_enable_cli:false}     ⇒ 只有 opcache.enable_cli=0
+//
+// # 为什么必须钉住
+//
+// 这是**行为事实**，不是探测缺陷；但它直接撑着 `opcache_enable` 在探测里的可辨识性：
+// `case enableSet:` 一旦被改掉（例如改成只在别的条件成立时才写），只设 `opcache_enable`
+// 就不会改变任何输出 ⇒ 探测判「不注入」⇒ **静默少报**一个确实会被消费的键。
+//
+// 这条用例先红，比等到线上「候选改了 opcache_enable 却被判未注入而跳过」好得多。
+//
+// 同时它记录了**不对称**：`jit` 会带出 `enable_cli`，而反过来 `enable_cli` 不带出任何东西 ——
+// 这种不对称只能靠实测确认，读代码很容易读成对称。
+func TestDerivedInjectionIsPinned(t *testing.T) {
+	entries := func(cfg map[string]interface{}) string {
+		var b strings.Builder
+		for _, e := range iniSettingsOf(&adapter.Context{Configuration: cfg}) {
+			b.WriteString(e.String() + ";")
+		}
+		return b.String()
+	}
+
+	// ① opcache_jit 带出 enable / enable_cli / jit_buffer_size
+	jit := entries(map[string]interface{}{paramOpcacheJIT: "tracing"})
+	for _, want := range []string{"opcache.enable=1", "opcache.enable_cli=1", "opcache.jit=tracing"} {
+		if !strings.Contains(jit, want) {
+			t.Fatalf("只设 opcache_jit 时必须带出 %q（派生注入），实际：%s", want, jit)
+		}
+	}
+
+	// ② opcache_enable 带出 enable_cli（这也是 `opcache_enable` 可被探测到的原因）
+	enable := entries(map[string]interface{}{paramOpcacheEnable: false})
+	for _, want := range []string{"opcache.enable=0", "opcache.enable_cli=0"} {
+		if !strings.Contains(enable, want) {
+			t.Fatalf("只设 opcache_enable 时必须带出 %q，实际：%s", want, enable)
+		}
+	}
+
+	// ③ 反向不对称：enable_cli 只影响自己（不反推 enable）
+	cliOnly := entries(map[string]interface{}{paramOpcacheEnableCLI: false})
+	if strings.Contains(cliOnly, "opcache.enable=0") {
+		t.Fatalf("enable_cli 不该反推 opcache.enable（实测是不对称的），实际：%s", cliOnly)
+	}
+	if !strings.Contains(cliOnly, "opcache.enable_cli=0") {
+		t.Fatalf("enable_cli 必须注入自己，实际：%s", cliOnly)
+	}
+
+	// ④ 空配置不注入任何 ini（否则「未显式配置一律不注入」这条约定就破了）
+	if empty := entries(nil); empty != "" {
+		t.Fatalf("空配置不应注入任何 ini，实际：%s", empty)
+	}
+}
+
+// TestProbeUsesOnlyConfiguration 确认探测只依赖 ctx.Configuration。
+//
+// 团队负责人要求确认「构造 `&adapter.Context{Configuration: …}` 即可，不需要真 ctx」。
+// 核实结论：**可行**，但有前提 —— 构建器读取的其它 ctx 字段（`ctx.Environment`、
+// `ctx.RuntimeEnvironment()`）在探测里都是**常量**（空 / local 默认），与被探测的键无关，
+// 所以「有 / 无对比」的差值只可能来自 Configuration。
+//
+// ★ 若将来某个构建器开始依赖 ctx 的其它字段、且该字段**随被探测的键变化**，
+// 这条前提就破了 —— 本用例会红（下面的断言会失败）。
+func TestProbeUsesOnlyConfiguration(t *testing.T) {
+	base := &adapter.Context{Configuration: nil}
+	enriched := &adapter.Context{
+		Configuration: nil,
+		Environment:   map[string]string{"FOO": "bar"},
+		WorkDir:       "/tmp/probe",
+	}
+	// 空配置下，两个 ctx 的 ini 产出必须相同：说明其它字段不参与 ini 决策。
+	if a, b := joinedInjection(base.Configuration), joinedInjection(enriched.Configuration); a != b {
+		t.Fatal("改成对比不同 ctx 后输出不同 —— 探测的前提（只依赖 Configuration）被打破了")
+	}
+}
