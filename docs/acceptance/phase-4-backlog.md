@@ -128,7 +128,8 @@
 | N3 | **`asRetryRequired` 不支持错误链** | codex R5 A5 | — | ✅ PR #95；`TestAsRetryRequiredFollowsErrorChain` |
 | N4 | **Adapter 未实现 `DependencyObserver`** —— 真实带依赖实验会 UNOBSERVED/BLOCKED | codex R5 B1 | ④-10 | ✅ PR #127；接口下沉 `adapter` + **10 个 Adapter 全实现**（starrocks/pulsar 真探测） |
 | N5 | **漂移机器码未投影到最终结论** | codex R5 B2 | — | ✅ PR #95；`TestSuccessCodeRecordedAsQualification` |
-| N6 | **BLOCKED 时 VersionDrift 未持久化** | codex R5 B3 | ④-6（证据落库） | ⏳ |
+| N6 | **BLOCKED 时 VersionDrift 未持久化** | codex R5 B3 | ④-6（证据落库） | ✅ **关闭为「前提不成立，按条件重开」（PR #187）**。核实：`VersionDrift` 只在 `ReconcileDependencies` 里由 `in.ExpectedVersions[id] != f.Version` 产生，而 **`ExpectedVersions` 全仓无任何生产赋值点**（`manifest.go:194` 已记录「生产恒为空，VersionDrift 只能由测试构造覆盖」；p13 决策文档 §3.1 已改：能力级 Adapter 无从知道用户集群版本，所以连字段都不留）。⇒「BLOCKED 时没持久化 VersionDrift」今天既不会发生也无法验证。**重开条件机检**：`TestExpectedVersionsHasNoProducer`（新增赋值点即红，强制回答「drift 落哪、报告怎么区分版本不符与缺失」）+ `TestVersionDriftIsNotPersisted`（`ExecutionJob` 出现该字段即红）。变异 M33/M34 检出；**M33 首轮漏抓**（允许清单按文件放行 ⇒ 文件内伪造值被放过），已改为按行形态判定「只许原样转抄 `<x>.ExpectedVersions`」 |
+
 | N7 | **`WorkPointEvaluator` 单维限制** | codex R5 | ④-10 | ✅ PR #128；**实测是 nil panic（比单维严重得多）**：生产从未注入 + `carried==nil` 第二条崩路，均已修 + 输入矩阵护栏 |
 | N8 | **`liveFactsHash` 重复 ID 不稳定** | codex R5 B4 | ④-10 | ✅ PR #127；排序改为全字段，指纹只由事实集合决定 |
 | N9 | **补采样 Samples 累积/去重语义缺失** | codex R5 A3 | — | ✅ PR #95；`SampleBatchSet` + 4 个测试 |
@@ -180,6 +181,7 @@
 | N45-d | **Adapter 声明 ↔ 集群实际参数集无对账能力** —— `SNAPSHOT_KEY_MISSING` 到底怪候选拼错、声明漏写、还是集群不支持，**仓库里没有信息可判**。当前保守记 `blames_candidate=false + needs_declaration_audit=true` | N45 设计 | ④-12 | **✅ PR #153**；`adapter/param_reconcile.go` 判据层（纯函数）+ 3 码（`PARAM_KEY_NOT_FOUND` / `PARAM_NOT_IN_CHANGEABLE_SET` / `PARAM_ACCEPTED_BUT_IGNORED`）+ `SNAPSHOT_KEY_MISSING` 收窄为「不可判」；FE/BE 两判、pulsar 一判；**`IsMutable` 经真机否证后只出静态参数告警**（不进码表）；剩余语言侧自报见 N45-j |
 | N45-e | **源码候选在 解析/Patch/编译/跑测试 阶段失败时连跳过记录都没有** —— 与「未启用源码优化」共用同一 error 出口，且错误是 `fmt.Errorf` 拼的字符串（按文案归类就是关键词表） | N45 实施 | ④-12 | ✅ **PR #178**；两条前置条件均已具备（`Result.Cause` + `adapter.NewFailedResultWithCause` 已在 PR #148 引入，无需改跨进程协议）。做法：新增 `internal/agent/source_stage.go` —— **阶段名枚举**（8 个）× **唯一分类点** `ClassifySourceStageFailure`（构造点只声明「哪个阶段失败」，不写码，满足 `TestNoInlinedSkipCauseLiterals`）+ `sourceNotEnabledError` 区分「未启用」+ 分流纯函数 `routeSourceOutcome` 三分类（未启用 ⇒ **不记**；阶段失败 ⇒ 记；测量后失败 ⇒ **不记**，属 INVALID 一栏）。**8 个失败出口全部接线**：解析/工作树/编码 agent/生成 Patch ⇒ `ENVIRONMENT_NOT_READY`；改测试/应用 Patch/编译 ⇒ `CANDIDATE_DEFECT`；无热点 ⇒ 未归因（不知道是谁的事）。「正确性验证失败」**刻意不改**（测了，只是结论不是跳过）|
 
+| N6 | BLOCKED 时 VersionDrift 落库 | PR #187；结论为「前提不成立」（无生产来源）；`TestExpectedVersionsHasNoProducer` / `TestVersionDriftIsNotPersisted`；变异 M33（修守卫后）/M34 |
 | F4 | `SampleSelection` 落库 | PR #186；结论为「前提不成立」；`TestSampleSelectionIsProducedOnlyByPipeline` / `TestActivePathDoesNotExcludeSamples`；变异 M32 |
 | L1 | `any` 弱化编译期约束 | PR #185；`TestNodeHandlerUsesArtifactNotAny` / `TestArtifactContractIsMinimal`；变异以「最小工程 + 守卫单独跑」验证判定能力 |
 | F5 | 节点 9 契约改名 | PR #184；`TestReadinessNodeIsProjectionNotProbe` / `TestReadinessNodeHasNoProbeCapability`；变异 M29 |
