@@ -30,7 +30,12 @@ web/vite.config.ts.timestamp-*.mjs
 
 # Go 构建产物
 /bin/
-/examples/go-demo/
+# ★ examples/go-demo 的**源码必须入库**：它是 worker 集成测试的夹具
+# （`TestExecutorRunWithRealGoDemo` / `dispatch_integration_test.go` 会 `go build ./examples/go-demo`）。
+# 原先整目录被忽略 ⇒ 用 git worktree 的人拿到的工作区里没有它 ⇒ 那三个用例全红，
+# 而报错是「directory not found」，看起来像代码坏了。只忽略构建产物。
+/examples/go-demo/go-demo
+/examples/go-demo/go-demo.exe
 /examples/cpp-demo/cpp-demo-bin
 /examples/java-demo/*.class
 /examples/java-demo/*.jfr
