@@ -38,6 +38,39 @@
 
 **统计：10 组里 4 组完全错、2 组半对、4 组正确。**
 
+### 1.1 与 codex 的对账结果（2026-12-07 二次核实）
+
+把分歧逐条摆给 codex 复议，**codex 明确承认前 5 条全部错误**，第 6 条承认「半对」：
+
+| # | codex 原结论 | 复议后 | codex 自己给的反证 |
+|---|---|---|---|
+| 1 | `NEEDS_USER_INPUT` 未找到 | **「我错了」** | `access_context.go:38,43`；生产使用 `fill_dependency.go:246`、`freeze_contract.go:176`、`access_orchestration.go:582`、`hypothesis_validation.go:365` |
+| 2 | `LIMITED_OBSERVATION` 未找到 | **「我错了」** | `discovery.go:38` 定义，`discovery.go:225` 生产赋值 |
+| 3 | 三个 `BLOCKED_*` 未找到 | **「我错了」** | `discovery_gates.go:29,188`；`capability_profile.go:172,174,198,205` |
+| 4 | `DEPENDENCY_SATURATED` 未找到 | **「我错了」** | `hypothesis_group.go:244`、`dispatch_boundary.go:234`、`group_decision.go:96` |
+| 5 | `ParameterState` 三态未找到 | **「我错了」** | `discovery_params_dependency.go:30,34,36,42` |
+| 6 | 六字段结构未找到 | 半对（已按实测修订） | `validation_effect.go:433-440` 有 4/6，缺 completed/failed |
+
+codex 对其漏检的解释：**「第一次漏检的具体历史命令我现在无法从会话记录还原，所以不能假装知道确切原因」**，
+随后自陈可能原因（只搜了某个子包 / 把「定义存在」误判成「未接线」/ 用了过严的完整字符串 / 没追别名与消费点）。
+
+**这条教训要记住**：codex 的「未找到」不能直接采信，必须自己 grep 验证。
+本次若直接采信，差距会被高估 —— 会把 5 组**已实现**的能力写成缺失。
+
+### 1.2 codex 保留的「未找到」结论 — 保留但降级表述
+
+这 5 组经 codex 二次 rg 复核后仍为零命中，**我方亦独立核实为零命中**：
+
+- `AgentPlan` / `PLAN_REJECTED`
+- `Renderer`（参数渲染器）
+- `BaselineJob`
+- `MODEL_PROPOSED` / `EXECUTION_VERIFIED` / `REVIEW_PENDING`
+- 契约 `FROZEN` / `UNFROZEN` / `REGENERATING`
+
+**表述统一改为「未找到」而非「不存在」** —— 不排除存在于文档、测试或语义近似实现中。
+其中 `FROZEN` 一项需特别注意：存在 `PENDING/APPROVED/REJECTED` 的**审批态**（`freeze_contract.go:36-44`），
+那是另一套状态，不能混为一谈。
+
 ---
 
 ## 2. §14 验收标准逐条（真实状态）
