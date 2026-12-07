@@ -68,11 +68,14 @@ func TestEngineEmitsApplyFailedEvent(t *testing.T) {
 	log := &eventLog{}
 	engine.SetObserver(log.observe)
 
+	// ★ 本用例只关心「apply 失败时是否 emit 了共享文案」，不关心任务终态。
+	// N45-c 之后「唯一候选也被跳过」会**中止**（那是正确的：什么都没测成不能出报告），
+	// 而 apply 失败事件在 `continue` 之前就已经发出 ⇒ 事件断言仍然成立。
+	// 这里显式允许中止，并把「中止 + 事件都在」作为新契约的一部分断言。
 	_, err := engine.Run(&Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1},
 		&adapter.Context{ProgramID: "fake", WorkDir: t.TempDir()})
-	if err != nil {
-		// 基线也可能因为假适配器而失败；只要走到了 apply 失败这条就行。
-		t.Fatalf("Run 意外失败: %v", err)
+	if err == nil {
+		t.Fatal("唯一候选 apply 失败 ⇒ 什么都没测成 ⇒ 必须中止（N45-c：不许产出成功状的空报告）")
 	}
 	want := CandidateApplyFailed(adapter.SkipCauseUnclassified, "参数 workers 超出允许范围")
 	if !log.has(want) {

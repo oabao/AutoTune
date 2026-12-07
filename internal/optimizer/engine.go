@@ -830,9 +830,8 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// 这一族我们已经禁了一路（SKIPPED 伪装成无需对账、PASSED 伪装成核对过），
 	// 而这个更重：它不是一份「有保留」的报告，是一份「看起来跑过了」的报告。
 	//
-	// 判据必须是「全部候选都被依赖门禁阻断」，**不能**用 len(evals)==0 ——
-	// 后者会命中「全部 apply 失败」「全部基础设施失败」等既有语义，
-	// 那些的处置是另一套（P1-3 不许动）。
+	// 判据必须是「全部候选都被依赖门禁阻断」—— 这一格的语义是**可重试的环境问题**，
+	// 文案与处置都比下面那格更具体，所以要它先赢。
 	//
 	// 为什么这一格必须存在：基线门禁已在 §4.3 里 return nil, err，
 	// 所以本格只在「基线通过、环境随后中途坏掉」时触发 —— 那种情况下
@@ -841,6 +840,46 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		return nil, fmt.Errorf(
 			"全部 %d 个候选都因外部依赖不可用被跳过（可重试）：%s；"+
 				"本次未产出任何测量结果，不生成报告", depBlocked, depBlockedReason)
+	}
+
+	// ★ 一个候选都没产出测量结果 ⇒ 中止（N45-c）。
+	//
+	// # 判据按**结果**，不按**机制**（推翻了本函数原先那条注释的结论）
+	//
+	// 原注释写「判据不能是 len(evals)==0，否则会命中『全部 apply 失败』等既有语义」。
+	// 复核后它的**洞见保留、结论作废**：当年唯一的中止机制是依赖中止，而它的文案写死
+	// 「因外部依赖不可用被跳过」—— 为了不让 apply 失败被冒充成依赖问题，只能用
+	// `depBlocked == depGated` 这个**机制**判据。也就是说，那是**归因正确性**驱动的选择，
+	// 被后人读成了「不许中止」。
+	//
+	// 而机制判据的后果是自相矛盾（见 TestMixedApplyFailureAndBlockStillAborts）：
+	//
+	//	全部 apply 失败                                   ⇒ 不中止
+	//	部分 apply 失败 + 其余全被阻断（终局同样什么都没测成）⇒ 必须中止
+	//
+	// 同样的终局，相反的处置 —— 差别只在「跳过它们的是哪个机制」。所以现在按**结果**判。
+	//
+	// ⚠️ 唯一必须守的旧约束：**中止文案不得声称是依赖问题**。这条由
+	// `NoMeasurementError` 的第三段（按码自身的判据生成）+ 用例共同守住。
+	//
+	// # 为什么是 `len(evals)==0`
+	//
+	//	run.result == nil（窗口不足 / 基础设施失败）⇒ 进 skips
+	//	StatusCorrectnessFailed                      ⇒ **照常进 evals**（判 INVALID）
+	//	有结果                                        ⇒ 进 evals
+	//
+	// ⇒ 严格等价于「一个候选都没产出过结果」。**「测成了但都算错」不进本格**
+	// （那是有效信息），由 `TestAllInvalidCandidatesStillProduceReport` 钉住边界。
+	//
+	// # 与上面那格的关系
+	//
+	//	依赖门禁全阻断 ⇒ 更具体的「可重试」文案（上一格先赢：顺序即语义）
+	//	其它原因        ⇒ 本格，文案由 NoMeasurementError 按真实原因生成
+	//
+	// `configs == 0` 不在本格重复判定 —— 它已被 N45-g 的前置校验拦下
+	// （文案带「可采样参数 N 个」）。把两者合并会让两处文案漂移。
+	if len(evals) == 0 {
+		return nil, NoMeasurementError(len(configs), skips)
 	}
 
 	// 任务级覆盖率告警（F-补4 第 3 条）：超过一半候选都因资源指标不可得被淘汰，
@@ -1104,3 +1143,4 @@ func (e *Engine) attachRollbackQualification(ev *EvaluatedCandidate) {
 		e.emit("evaluator", "status", "EVALUATING", msg)
 	}
 }
+

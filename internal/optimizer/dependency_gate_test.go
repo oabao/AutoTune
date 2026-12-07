@@ -534,37 +534,40 @@ func (a *applyFailsAdapter) ApplyConfiguration(_ *adapter.Context, _ map[string]
 	return &adapter.Result{Status: adapter.StatusFailed, Error: "测试夹具：应用失败"}, nil
 }
 
-// TestAllApplyFailuresDoNotTriggerDependencyAbort 守住「判据必须是全部阻断」。
+// TestAllApplyFailuresAbortWithoutClaimingDependency 守住「**不许把 apply 失败冒充成依赖问题**」。
 //
-// 这是 `depBlocked == len(configs)` 与 `len(evals) == 0` 的**唯一可区分场景**：
-// 全部候选都在 apply 阶段失败 ⇒ `evals` 也为空，但那不是依赖问题。
+// # 用例目的不变，期望变了（N45-c 之后）
 //
-// 若判据写成 `len(evals) == 0`，这条用例会看到一条「外部依赖不可用」的错误 ——
-// 而真实原因是配置应用失败。**把既有语义冒充成依赖问题**，比不中止更坏：
-// 用户会去查集群，而该改的是那次配置。
+// 原期望是「报告照出、错误里不得出现依赖字样」—— 当时唯一的中止机制就是依赖中止，
+// 为了让文案不撒谎只能用机制判据。N45-c 把判据改成按**结果**（`len(evals)==0`），
+// 于是这种情况现在**会中止**；**必须守的约束变成了文案**：
 //
-// 因此本用例断言：报告照出（既有语义不变）、错误里**不得**出现依赖字样。
-func TestAllApplyFailuresDoNotTriggerDependencyAbort(t *testing.T) {
+//	真实原因（配置应用失败）必须点名，且**不得**出现「依赖」字样
+//
+// 如果不点名真实原因（或错说成依赖），用户会去查集群，而该改的是那次配置 ——
+// 这比不中止更坏，也是原用例存在的全部理由。
+func TestAllApplyFailuresAbortWithoutClaimingDependency(t *testing.T) {
 	dir, _ := newRollbackFixture(t, false)
 	// 每个候选都在应用阶段失败。
 	ad := &applyFailsAdapter{Adapter: rustadapter.New()}
 
 	report, messages, err := runEngineProbing(t, dir, ad,
 		[]map[string]interface{}{{"opt_level": "z"}}, 1)
-	if err != nil {
-		if strings.Contains(err.Error(), "外部依赖不可用") {
-			t.Fatalf("全部 apply 失败被误报成依赖问题（判据写成了 len(evals)==0？）: %v\n事件:\n%s",
-				err, strings.Join(messages, "\n"))
-		}
-		// 既有语义允许这种情况返回错误；但绝不是依赖错误。上面已拦。
-		return
+	if err == nil {
+		t.Fatalf("全部 apply 失败 ⇒ 一个都没测成 ⇒ 必须中止（N45-c）\n事件:\n%s",
+			strings.Join(messages, "\n"))
 	}
-	// 既有语义：报告照出，候选为空。
-	if report == nil {
-		t.Fatal("全部 apply 失败时应返回报告（既有语义），实际 nil")
+	if report != nil {
+		t.Fatal("中止时报告必须为 nil（否则上游会把它当成功）")
 	}
-	if len(report.Candidates) != 0 {
-		t.Fatalf("全部 apply 失败不该有候选，实际 %d 个", len(report.Candidates))
+	msg := err.Error()
+	if strings.Contains(msg, "依赖") {
+		t.Fatalf("全部 apply 失败被误报成依赖问题 —— 用户会去查集群，而该改的是那次配置: %v", err)
+	}
+	// 必须点名真实原因：这条用例的**全部理由**是「不许误归因」，不是「不许中止」。
+	if !strings.Contains(msg, "应用失败") && !strings.Contains(msg, "未声明参数") &&
+		!strings.Contains(msg, "UNCLASSIFIED") && !strings.Contains(msg, "PARAM_KEY_NOT_FOUND") {
+		t.Fatalf("文案必须点名真实原因（apply 阶段失败），实际：%v", err)
 	}
 }
 
@@ -584,10 +587,15 @@ func TestAllApplyFailuresDoNotTriggerDependencyAbort(t *testing.T) {
 // 允许的差异只有粒度（轮内 vs 全量），**不允许分母不同**
 // （N32：两条执行体必须说同一句话）。
 //
-// # 两个方向都要守
+// # 两个方向都要守（N45-c 之后：都中止，但**走不同分支、说不同的话**）
 //
-//	全部 apply 失败（depGated==0）     ⇒ **不中止**（既有语义保留）
-//	部分 apply 失败 + 其余全被阻断      ⇒ **必须中止**
+//	全部 apply 失败（depGated==0）     ⇒ 中止，走「未产出任何测量结果」分支，
+//	                                     文案点名 apply 失败、**不得**声称依赖
+//	部分 apply 失败 + 其余全被阻断      ⇒ 中止，走**依赖**分支（可重试），
+//	                                     因为确实有候选是被门禁挡下的
+//
+// ⇒ 本用例的价值在 N45-c 之后反而更高了：它现在守的是「两条分支的文案不能串」——
+// 同一种终局（什么都没测成），两种原因，两份文案必须各自说自己的事。
 func TestMixedApplyFailureAndBlockStillAborts(t *testing.T) {
 	dir, _ := newRollbackFixture(t, false)
 

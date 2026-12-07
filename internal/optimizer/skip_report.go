@@ -1,6 +1,7 @@
 package optimizer
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -257,4 +258,140 @@ func skipCauseDisposition(c adapter.SkipCause) string {
 	default:
 		return "需人工判断"
 	}
+}
+
+// NoMeasurementError 组装「一个候选都没产出测量结果」的错误（N45-c）。
+//
+// # 为什么这个函数存在（不是「顺手拼句话」）
+//
+// 中止时 `AttachSkips` 走不到 ⇒ `SkipCounts` 不成形、报告不落库 ⇒ **用户只剩这一句 error**。
+// 不把归因写进来，我们只是把「一份看起来成功的空报告」换成「一份信息量很低的 FAILED」——
+// 好一些，但两者都不该要。
+//
+// # 三段式（缺一段都少一类信息）
+//
+//	① 结论：全部 N 个候选未产出任何测量结果，不生成报告
+//	② 原因分布：CANDIDATE_PARAM_REJECTED×5、SNAPSHOT_KEY_MISSING×3（顺序固定，便于对账）
+//	③ 处置：**按码自身的判据**（BlamesCandidate / Retriable）生成，不写关键词表
+//
+// ★ ③ 由判据生成的意义：「可重试」这个词只会在**确实全部可重试**时出现 ——
+// 这正好守住 `dependency_gate_test.go` 那条旧洞见（不得把 apply 失败冒充成依赖问题）。
+// 本函数的文案**绝不出现「依赖」字样**，由 TestNoMeasurementWordingNeverClaimsDependency 钉住。
+//
+// # 三支，不许合并
+//
+//	A `len(skips)>0`              ：有跳过记录 ⇒ 带分布 + 处置
+//	B `len(skips)==0 && total>0`  ：有候选但一条跳过也没记 —— **agent 专用**：
+//	                               `memo.IsTested(cfg) { continue }` 命中去重时不写 skip。
+//	                               这是**合法的不测**（这批提案都已测过），不是失败原因；
+//	                               并进 A 会让用户去查环境。
+//	C `total==0`                  ：没有任何候选进入测量。Engine 侧已被 N45-g 的
+//	                               `configs==0` 提前拦下（那里带「可采样参数 N 个」），
+//	                               所以本支在 Engine 不可达；保留是为了让 helper 自洽。
+func NoMeasurementError(total int, skips []SkipRecord) error {
+	switch {
+	case len(skips) > 0:
+		counts := SkipCountsOf(skips)
+		msg := fmt.Sprintf("全部 %d 个候选未产出任何测量结果，不生成报告：%s。%s",
+			total, skipCountList(counts), noMeasurementDisposition(counts))
+		// ★ 有未归因时必须带一条原文：对已归因的码，处置短语就是可执行信息；
+		// 对未归因的码**只有原文**是可执行信息 —— 只写「未归因×1」等于什么都没说
+		// （N45 的既有立场：未归因的处置就是「看 Reason 原文」，而这里没有报告可看）。
+		if counts[string(adapter.SkipCauseUnclassified)] > 0 {
+			if first := firstSkipReason(skips); first != "" {
+				msg += "；第一条未归因的原因：" + first
+			}
+		}
+		return errors.New(msg)
+	case total > 0:
+		return fmt.Errorf("全部 %d 个候选都与此前已测的配置重复，本次没有新的测量结果，不生成报告："+
+			"这是**合法的不测**（提案都被测过了），不是失败原因，不必排查环境", total)
+	default:
+		return fmt.Errorf("本次没有任何候选进入测量，不生成报告")
+	}
+}
+
+// skipCountList 生成「码×N」清单（**顺序固定**：先按登记顺序，再按字典序补未登记码）。
+//
+// 与 `skipCauseBreakdown` 的分工：那个带每码的处置短语（给报告读），本函数只列计数（给错误文案读，
+// 处置统一放在第三段）。两份都从 `AllSkipCauseStrings` 取顺序，所以对账口径一致。
+func skipCountList(counts map[string]int) string {
+	parts := make([]string, 0, len(counts))
+	emitted := make(map[string]bool, len(counts))
+	for _, code := range AllSkipCauseStrings() {
+		n := counts[code]
+		emitted[code] = true
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%s×%d", code, n))
+		}
+	}
+	// 未归因单独说：零值不是「一类原因」，但它必须显形（「全都不知道」与「都归好了」可区分）。
+	if n := counts[string(adapter.SkipCauseUnclassified)]; n > 0 {
+		emitted[string(adapter.SkipCauseUnclassified)] = true
+		parts = append(parts, fmt.Sprintf("未归因×%d", n))
+	}
+	rest := make([]string, 0, 2)
+	for code, n := range counts {
+		if emitted[code] || n <= 0 {
+			continue
+		}
+		rest = append(rest, code)
+	}
+	sort.Strings(rest)
+	for _, code := range rest {
+		parts = append(parts, fmt.Sprintf("%s×%d（未登记的原因码）", code, counts[code]))
+	}
+	if len(parts) == 0 {
+		return "无跳过记录"
+	}
+	return strings.Join(parts, "、")
+}
+
+// noMeasurementDisposition 按**码自身的判据**生成第三段处置（三档，不写关键词表）。
+//
+//	全部 BlamesCandidate()  ⇒ 候选/声明问题（重试无效）
+//	全部 Retriable()        ⇒ 环境问题（修好重试）
+//	其余（混合 / 含未归因）  ⇒ 分别处置，只有「可重试」的那几类重跑才有意义
+//
+// 「全部」的判定必须同时要求**没有未归因**：未归因的 `Retriable()` 是 false、
+// `BlamesCandidate()` 也是 false，混在里面还宣称「全部可重试」就是在替未知下结论。
+func noMeasurementDisposition(counts map[string]int) string {
+	known := 0
+	allBlame, allRetry := true, true
+	for _, code := range AllSkipCauseStrings() {
+		if counts[code] <= 0 {
+			continue
+		}
+		known++
+		c := adapter.SkipCause(code)
+		if !c.BlamesCandidate() {
+			allBlame = false
+		}
+		if !c.Retriable() {
+			allRetry = false
+		}
+	}
+	hasUnclassified := counts[string(adapter.SkipCauseUnclassified)] > 0
+	switch {
+	case known > 0 && !hasUnclassified && allBlame:
+		return "这些是候选/声明问题（重试无效）：请按原因修候选或 Adapter 声明，再重跑"
+	case known > 0 && !hasUnclassified && allRetry:
+		return "这些是环境问题：修好环境后重试"
+	default:
+		return "请按各原因分别处置；只有「可重试」的那几类重跑才有意义"
+	}
+}
+
+// firstSkipReason 返回最早一条跳过记录的原因原文（按记录顺序，稳定）。
+//
+// 为什么中止文案需要它：对**已归因**的码，第三段的处置短语就是可执行信息；
+// 对**未归因**的码，原文是**唯一**可执行信息 —— 而中止时没有报告可看
+// （N45 的既有立场：未归因的处置就是「看 Reason 原文」）。
+func firstSkipReason(skips []SkipRecord) string {
+	for _, s := range skips {
+		if strings.TrimSpace(s.Reason) != "" {
+			return s.Reason
+		}
+	}
+	return ""
 }
