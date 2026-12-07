@@ -433,7 +433,10 @@ func TestFECatalog_StaticParamNotesNeverEmpty(t *testing.T) {
 	for _, key := range []string{"static_a", "static_b"} {
 		list, ok := notes[key]
 		if !ok {
-			t.Fatalf("静态键 %s 必须产条目（缺了就等于声明了静态却没给文案，Core 会报契约错误）", key)
+			// 注意这里**不会**被 Core 的契约校验兜住：生成函数没产条目 ⇒ Core 收到的 map 里
+			// 根本没有这个键 ⇒ Core 认为是「该产品没有静态参数」，不报错、也不出告警。
+			// 也就是说这是**唯一一个「漏填不会被 Core 发现」的位置**，只能靠本测试在产生点炸。
+			t.Fatalf("静态键 %s 必须产条目（漏了 Core 无从发现：map 里没这个键 = 未声明，不会报契约错误），实际 notes=%v", key, notes)
 		}
 		if len(list) == 0 {
 			t.Fatalf("静态键 %s 的文案不得为空（Core 契约要求非空）", key)
