@@ -47,6 +47,14 @@
 | `assets/` | — | 图片、Demo HTML（`demo/`）、UI 稿（`ui-mockups/`） |
 | **`archive/`** | ❌ **不可以** | 已被取代/废弃的设计、旧 handoff、旧验收、旧开发记录 |
 
+### 目录分组（按「能否驱动开发」分三档）
+
+**可以驱动开发（权威）**：`architecture/`、`design/`、`prd/`、`decisions/`、`gap-analysis/`、`development/`
+
+**只供参考（不驱动开发）**：`handoff/`（原始 transcript）、`assets/`（图片与 demo）
+
+**仅追溯**：`archive/`
+
 ### archive/ 为什么不能驱动开发
 
 `archive/` 里的文档都**曾经**是权威，但因为下列原因之一被移出：
@@ -56,6 +64,13 @@
 - 是阶段性产物，结论已过期
 
 拿 archive 里的文档当依据，会**复现已废弃的方案**。要引用 archive 的内容，必须先在 `decisions/` 补一条 ADR 说明「为什么重新采用」。
+
+### archive 内引用规则
+
+`archive/` 内文档仅用于历史追溯。其内部链接、相对路径、章节号和代码引用**均不保证在当前
+仓库中可解析**，也不保证对应对象仍然存在。阅读 archive 文档时，不得将其中的路径或引用
+当作当前目录结构、当前实现或当前开发入口；如需重新采用其中的内容，必须先在 `decisions/`
+建立新的 ADR，并将当前有效路径和消费方写清楚。
 
 ---
 
@@ -67,7 +82,7 @@
 2. **`design/evolution-core-flow-design.md`** — 四层嵌套主流程。**这是主流程的权威来源**（见 §4）
 3. **`decisions/`** — 先读 ADR，知道哪些方案已经被否掉，避免读到废弃设计还当真
 4. **`design/` 下按平面读**：ControlPlane → RSI Core → Adaptation → Optimization → Benchmark → Experiment → Knowledge
-5. **`development/conventions.md`** + **`develop/branch-and-pr-workflow.md`** — 动手前的规范
+5. **`development/conventions.md`** + **`development/branch-and-pr-workflow.md`** — 动手前的规范
 6. **`gap-analysis/`** — 知道哪些还没做
 
 **不要先读 `docs/` 根目录下的大部头**（`RSI 平台总体架构设计.md` 等）。它们是 V1.x 的完整方案集，多数章节已被 `design/` 的细分设计取代，且部分技术选型从未落地。
@@ -96,8 +111,8 @@
 | 「23 节点全部落库」被当作验收硬要求 | `archive/superseded/phase-4-consensus.md` | 已被 `decisions/adr-001-④执行层以n32为准.md` 推翻 |
 | `agent-first-llm-design.md` 要求改的 3 个 LLM 环节未实现 | `design/agent-first-llm-design.md` | 仍待实现；当前 3 处仍是 `CompleteJSON` 直连 |
 | F10/F7 未做完 | `design/p4-f10-f7-design.md`、`prd/p4-f10-f7-prd.md`、`development/p4-f10-f7-tasks.md` | T01–T04 已交付；T05–T22 未开工 |
-| 多程序协同文档围绕 Pulsar/StarRocks 展开 | `design/多程序协同…V1.0.md` | 文首已加技术绑定警示；正文未改（示例本身合法） |
-| `internal/agent/agent_bridge_test.go` 里出现 `"docs/testing-guide.md": false` | 该测试文件 | **不是失效链接**，是 `isTestPath` 的分类夹具（故意造一个「名字像测试但不在测试目录」的样本）。不要改 |
+| 多程序协同文档曾围绕两个具体产品展开 | 已拆分 | 通用版 `design/multi-program-coordination-and-resource-scheduling.md`（**零产品名**）；产品版移至 `archive/examples/`（仅实例化参考） |
+| `internal/agent/agent_bridge_test.go` 里有一个文件名形如 `testing-*.md` 的测试夹具 | 该测试文件 | **不是失效链接**，是 `isTestPath` 的分类夹具（故意造一个「名字像测试但不在测试目录」的样本）。不要改 |
 
 ---
 
@@ -120,7 +135,8 @@ docs/
 │   ├── ControlPlane…V1.5 / RSICore…V1.2 / LanguageAdapterSDK…V1.5
 │   ├── Optimization Engine…V1.8 / Benchmark…V1.9 / 核心数据模型…V1.7
 │   ├── ExperimentPlane…V1.3 / Knowledge&Data Plane…V1.4
-│   ├── 多程序协同…V1.0（文首有技术绑定警示）/ 生产部署…V2.0
+│   ├── multi-program-coordination-and-resource-scheduling.md  ★ 多程序协同（通用版，无产品名）
+│   ├── 生产部署…V2.0
 │   ├── optimization/               Optimization 域细分子设计
 │   │   ├── strategy-hypothesis-layer.md     ★ ② 策略/假设层 14 节点（0✅/13🟡/1❌）
 │   │   └── candidate-management-layer.md    ★ ③ 候选管理层 20 节点（8✅/10🟡/2❌）
@@ -137,6 +153,7 @@ docs/
     │                               V1.6 原文 + tech-stack-proposal.md、V1.1 原文）
     ├── handoff/                    handoff 副本（带 ARCHIVED_MIXED 标记）
     ├── acceptance/                 旧验收报告（21 份）
+    ├── examples/                   产品特定案例（如多程序协同的 Pulsar/StarRocks 实例化版）
     └── development/                旧分阶段开发记录（phase-P0…P9）
 ```
 
@@ -150,6 +167,7 @@ docs/
 | 总体技术架构 V1.6 原文 | `archive/superseded/` |
 | AdapterSDKAndExperimentWorker V1.1 §5–§7（Worker 11 步） | `design/worker-job-lifecycle.md`（**抽取**） |
 | AdapterSDKAndExperimentWorker V1.1 原文 | `archive/superseded/` |
+| 多程序协同 V1.0 原文（含产品名） | `archive/examples/`（**重写为通用版** `design/multi-program-coordination-and-resource-scheduling.md`） |
 
 ### 第 1 批迁移对照（ADR / 验收 / 目录合并）
 
