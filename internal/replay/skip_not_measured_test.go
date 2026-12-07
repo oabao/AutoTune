@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/meta"
 	"rsi-platform/internal/optimizer"
 )
 
@@ -67,14 +68,23 @@ func TestReplaySkipsWhenAllCandidatesSkippedBeforeMeasuring(t *testing.T) {
 	if len(res.Notices) == 0 {
 		t.Fatalf("Skipped 的原因必须进 Notices：%+v", res)
 	}
-	if !strings.Contains(res.Notices[0], "什么都没测成") {
+	// ★ N45-c 之后这条走的是 `engine.Run` 的**失败分支**：文案来自引擎
+	// （`NoMeasurementError`），不再由 replay 自己拼。所以不再断言「不是策略退化」那句 ——
+	// 那条读法现在由**结构**排除：`Regression == false` + `Error != ""`（上面已断言），
+	// 而且 Improvement 根本没被计算（引擎没产报告）。
+	//
+	// 要求不变：文案必须说清「什么都没测成」并且带出原因码。
+	if !strings.Contains(res.Notices[0], "未产出任何测量结果") {
 		t.Fatalf("文案必须说清「什么都没测成」而不是「退化」: %q", res.Notices[0])
-	}
-	if !strings.Contains(res.Notices[0], "不是策略退化") {
-		t.Fatalf("文案必须显式否定「策略退化」这一读法: %q", res.Notices[0])
 	}
 	if !strings.Contains(res.Notices[0], "CANDIDATE_PARAM_REJECTED") {
 		t.Fatalf("文案必须带出具体原因码（用户据此知道该换候选还是该重跑）: %q", res.Notices[0])
+	}
+	// ★ 用户可见原因的唯一出口是 Notices，而 Error 与它必须**是同一句**
+	// （两套措辞迟早不一致：判定用一句、解释用另一句，比只有一句更难排查）。
+	if res.Error != res.Notices[0] {
+		t.Fatalf("Error 与 Notices 必须同源同文（不允许两套措辞）：Error=%q Notices=%q",
+			res.Error, res.Notices)
 	}
 	if len(emitted) == 0 {
 		t.Fatal("Skipped 必须 emit（否则用户只看到一条没有原因的跳过）")
@@ -191,5 +201,69 @@ func TestReplayPrefersDisqualificationWhenBothSkipAndDisqualificationPresent(t *
 	}
 	if strings.Contains(res.Notices[0], "什么都没测成") {
 		t.Fatalf("不得把「数据不可用」说成「全被跳过」（处置方向完全不同）: %q", res.Notices[0])
+	}
+}
+
+// TestEverySkippedPathWritesNotices 守「Error 有值但用户看不到」这整类。
+//
+// # 为什么要有这条（而不是靠上面的单条用例）
+//
+// N45-c 之后 `engine.Run` 在「全部跳过」时直接返回 err ⇒ replay 走**失败分支**，
+// 而那条分支当时只写 `Error`、`Notices` 为空 ⇒ 用户看到一片空白
+// （`controlplane.replayNoticesOf` 只读 Notices，完全不读 Error）。
+//
+// 同一个病还有其他入口：作用域无策略、重建上下文失败、工件缺 Goal。
+// 这条用例把「Skipped ⇒ Notices 非空 且 Error == Notices[0] 且 emit 过」变成对**所有**
+// 提前返回路径的统一要求 —— 新增一条 Skipped 分支时漏写 Notices，两条断言里至少红一条。
+func TestEverySkippedPathWritesNotices(t *testing.T) {
+	cases := []struct {
+		name  string
+		build func(t *testing.T) (*ReplayArtifact, *meta.Registry, adapter.Adapter)
+	}{
+		{
+			name: "作用域无策略",
+			build: func(t *testing.T) (*ReplayArtifact, *meta.Registry, adapter.Adapter) {
+				return newTestArtifact("task-no-strategy"), meta.NewRegistry(), &fakeAdapter{}
+			},
+		},
+		{
+			name: "工件缺 Goal",
+			build: func(t *testing.T) (*ReplayArtifact, *meta.Registry, adapter.Adapter) {
+				art := newTestArtifact("task-no-goal")
+				art.Goal = nil
+				return art, newTestScope("grid"), &fakeAdapter{}
+			},
+		},
+		{
+			name: "全部跳过（engine.Run 失败分支）",
+			build: func(t *testing.T) (*ReplayArtifact, *meta.Registry, adapter.Adapter) {
+				return newTestArtifact("task-all-skip"), newTestScope("grid"),
+					&skipAllCandidatesAdapter{fakeAdapter: &fakeAdapter{}}
+			},
+		},
+	}
+	for _, tc := range cases {
+		art, scope, ad := tc.build(t)
+		var emitted []string
+		ex := NewReplayExecutor(ExecutorOpts{Emit: func(taskID, msg string) {
+			emitted = append(emitted, msg)
+		}})
+		res, err := ex.Execute(art, scope, ad)
+		if err != nil {
+			t.Fatalf("%s：Execute 不应返回编程错误：%v", tc.name, err)
+		}
+		if res.Error == "" {
+			t.Fatalf("%s：应判 Skipped（Error 非空）", tc.name)
+		}
+		if len(res.Notices) == 0 {
+			t.Fatalf("%s：Skipped 的原因必须进 Notices（用户可见唯一出口）：%+v", tc.name, res)
+		}
+		if res.Notices[len(res.Notices)-1] != res.Error {
+			t.Fatalf("%s：Error 与 Notices 必须同源同文，Error=%q Notices=%v",
+				tc.name, res.Error, res.Notices)
+		}
+		if len(emitted) == 0 {
+			t.Fatalf("%s：Skipped 必须 emit（事件流里也要有原因）", tc.name)
+		}
 	}
 }

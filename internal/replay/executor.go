@@ -138,16 +138,15 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 	strategyID := string(meta.StrategySearchAlgorithm)
 	strat := scope.GetActive(strategyID)
 	if strat == nil {
-		return &ReplayResult{
-			TaskID:     art.TaskID,
-			StrategyID: strategyID,
-			Error:      "回放作用域无 ACTIVE search_algorithm 策略",
-		}, nil
+		const reason = "回放作用域无 ACTIVE search_algorithm 策略"
+		e.emitNotice(art.TaskID, reason)
+		return skippedResult(art, strategyID, 0, reason, nil), nil
 	}
 
 	ctx, cleanup, err := RebuildContext(art)
 	if err != nil {
-		return &ReplayResult{TaskID: art.TaskID, StrategyID: strategyID, StrategyVersion: strat.Version, Error: err.Error()}, nil
+		e.emitNotice(art.TaskID, err.Error())
+		return skippedResult(art, strategyID, strat.Version, err.Error(), nil), nil
 	}
 	defer cleanup()
 	// 回放结束恢复领域配置副作用（StarRocks/Pulsar），与在线 Runner 的 restoreComponentConfig 对齐。
@@ -155,7 +154,9 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 
 	goal := CloneGoal(art.Goal)
 	if goal == nil {
-		return &ReplayResult{TaskID: art.TaskID, StrategyID: strategyID, StrategyVersion: strat.Version, Error: "工件缺少 Goal"}, nil
+		const reason = "工件缺少 Goal"
+		e.emitNotice(art.TaskID, reason)
+		return skippedResult(art, strategyID, strat.Version, reason, nil), nil
 	}
 
 	// 生效门槛：**优先用工件里记录的历史值**，缺失才回落当前 Adapter 声明。
@@ -224,10 +225,16 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 	// 而他们不会回头去翻文件头。
 	report, err := engine.Run(goal, ctx)
 	if err != nil {
-		return &ReplayResult{
-			TaskID: art.TaskID, StrategyID: strategyID, StrategyVersion: strat.Version,
-			PracticalEffectsOrigin: origin, Notices: notices, Error: err.Error(),
-		}, nil
+		// ★ N45-c 之后这条分支变成**常走**：`Engine.Run` 在「全部跳过」时直接返回 err
+		// （不再产空报告）。原因必须同时进 `Notices` —— 用户可见的唯一出口是它。
+		//
+		// 这里用 helper 保持「Error 与 Notices 同一句」，但**保留已有的 notices**
+		// （门槛回落等说明仍要让用户看到）。
+		e.emitNotice(art.TaskID, err.Error())
+		return skippedResult(art, strategyID, strat.Version, err.Error(), func(r *ReplayResult) {
+			r.PracticalEffectsOrigin = origin
+			r.Notices = append(notices, err.Error())
+		}), nil
 	}
 
 	// ★ R2（N45）：全部候选都在**测量前**被跳过 ⇒ 什么都没测成，不是策略退化。
@@ -337,6 +344,44 @@ func practicalEffectsFallbackNotice(art *ReplayArtifact) string {
 			"已回落当前 Adapter %s@%s 的指标声明重新解算 —— "+
 			"本次结论的「可复现」保证降级为「可重跑」，重新采集工件可恢复",
 		art.AdapterID, art.AdapterVersion)
+}
+
+// skippedResult 组装「无法评价」的结果：**Error 与 Notices 用同一句**。
+//
+// # 为什么必须收口（N45-c × T06 的交互缺口，实测回归）
+//
+// `controlplane.replayNoticesOf` **只读 Notices、完全不读 Error**（`meta.go:288`）。
+// 只写 Error 的结果，用户在回放详情里看到的是一片空白 —— 而这正是「Error 有值但用户
+// 看不到」那个病在 replay 层的复现。
+//
+// N45-c 之后 `engine.Run` 在「全部跳过」时**直接返回 err**（不再产报告），于是 replay 走上
+// 失败分支；那条分支当时只写了 `Error`，`Notices` 为空 ⇒ 用户看不到原因。
+//
+// # 为什么是同一个字符串而不是两套措辞
+//
+// `Error` 决定「是否 Skipped」（非空即 Skipped，T06 语义，**不加第三态**），
+// `Notices` 决定「用户看到什么」。同一个原因写两份文案，两处迟早不一致，
+// 而不一致时的表现是「判定用一句、解释用另一句」—— 比只有一句更难排查。
+//
+// ★ 调用点一律用它，不要再手写 `&ReplayResult{... Error: …}`（那样又会漏 Notices）。
+func skippedResult(art *ReplayArtifact, strategyID string, strategyVersion int, reason string,
+	extras func(*ReplayResult)) *ReplayResult {
+
+	res := &ReplayResult{
+		TaskID:          art.TaskID,
+		StrategyID:      strategyID,
+		StrategyVersion: strategyVersion,
+		// ★ 唯一出口：用户可见原因只从 Notices 读。
+		Notices: []string{reason},
+		// Error 非空 = Skipped：不进 SuccessRate/Regression 的分母，并计入 SkippedTasks。
+		// **不加第三态**：任何「必须与 Skipped 同样处理」的新取值，都是多一条忘改就静默
+		// 算进 regression 的路。
+		Error: reason,
+	}
+	if extras != nil {
+		extras(res)
+	}
+	return res
 }
 
 // emitNotice 把回放说明推送到事件出口（未注入出口时调用方仍能从 Notices 读到）。
