@@ -637,6 +637,25 @@ type AccessPlanResponse struct {
 	Total  int                `json:"total"`
 	Groups []AccessGroupInfo  `json:"groups"`
 	Nodes  []AccessNodeDetail `json:"nodes"`
+
+	// Wired 表示**整条 ①-A 流程是否被生产路径驱动**（N33）。
+	//
+	// # 为什么节点级的 Implemented 不够
+	//
+	// `Implemented` 回答的是「这个节点有没有执行器」，而 24 个节点全部为 true
+	// 时读者得到的印象是「流程可用」。实际事实是：`accessRun.Step` 在非测试代码里
+	// **零调用**，`NewAccessRunWithBuiltinNodes` 只被本函数用来查询能力 ——
+	// 也就是说 24 个节点「全实现、无一执行」（N33，与 N32 是同一个病）。
+	//
+	// 节点级的 Implemented 与流程级的 Wired 是**两个独立维度**：
+	//
+	//	Implemented=true,  Wired=false  ⇒ 能力齐全但没有任何生产驱动（今天的事实）
+	//	Implemented=false, Wired=true   ⇒ 流程在跑但有节点是空壳（更危险，会静默跳过）
+	//
+	// 只报前者会让第二种形态无法表达，只报后者会让「能力缺口」不可见。两个都要。
+	Wired bool `json:"wired"`
+	// WiredReason 说明 Wired 为什么是这个值（留给运维看的一句话，不是机器码）。
+	WiredReason string `json:"wired_reason,omitempty"`
 }
 
 // AccessGroupInfo 是一个分组的汇总。
@@ -663,7 +682,17 @@ type AccessNodeDetail struct {
 func BuildAccessPlanResponse() AccessPlanResponse {
 	nodes := AccessPlan()
 
-	resp := AccessPlanResponse{Total: len(nodes)}
+	// N33：①-A 的编排体在生产路径上零调用（`accessRun.Step` 非测试零引用），
+	// 因此如实报 Wired=false。这个常量不是「暂时写死」，它就是**当前事实**；
+	// 哪天有人真的接线，`internal/controlplane/n32_liveness_test.go` 会先红，
+	// 迫使接线者在同一个 PR 里改这里 —— 而不是让这个字段悄悄变成谎话。
+	resp := AccessPlanResponse{
+		Total: len(nodes),
+		Wired: false,
+		WiredReason: "①-A 的 24 节点编排（accessRun.Step）在生产路径上无调用方：" +
+			"节点执行器已全部实现，但没有任何生产代码驱动这条流程；" +
+			"当前接入行为由 controlplane 的既有服务路径决定",
+	}
 	groupCount := map[string]int{}
 	groupOrder := []string{}
 
