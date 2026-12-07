@@ -102,6 +102,27 @@ func (a *Adapter) CollectQueryProfile(ctx *adapter.Context) (*adapter.Result, er
 // 读失败在历史实现里已经会报错，但「读成功、却读不到这个键」同样会把原值记成空串
 // （`old := current[key]` 没有 comma-ok），回滚时等于把参数设成空串。现在两种
 // 「拿不到可信原值」都在下发前拦住，且都不改动集群。
+//
+// # N43：目标对未知 key 返回 200 却什么都不做（本 Adapter 的具体形态）
+//
+// StarRocks BE 的 `/api/update_config` 对不认识的 key 回 200、但不生效 —— 于是
+// 「apply 成功」与「参数真的改了」是两件事。这是 param_validation.go 里
+// 「白名单必须真正生效」那条论证的原型案例。（P1a 从 `internal/adapter/param_validation.go`
+// 迁来：Core 侧只保留中性表述「目标对未知 key 返回 200 却什么都不做」。）
+//
+// # 真机实测：静态参数也能就地变更（P1a 从 `internal/adapter/param_reconcile.go` 迁来）
+//
+// 原始记录源：`ReconcileDomainParams` 上方「存在即结论」那段论证（Core 侧已中性化）。
+// 本 Adapter 侧的具体事实是：
+//
+//	通道：FE 的 `admin set frontend config ("<key>" = "<value>")`
+//	样本：audit_log_json_format   初始 false / IsMutable=false
+//	下发：没有任何报错
+//	之后：true / IsMutable=true
+//
+// ⇒ `IsMutable` 是**当前状态**，不是**能力约束**。用实验前的 IsMutable 判「不可改」会把
+// 改得动的合法候选静默拒掉。所以本函数只把 IsMutable=false 记进
+// `adapter.ParamEvidence.StaticAtStart`（出「数据能不能当证据」的告警），**不**据此拒绝。
 func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]interface{}) (*adapter.Result, error) {
 	if len(configuration) == 0 {
 		return adapter.NewFailedResult("无配置变更"), nil
@@ -258,6 +279,11 @@ func (a *Adapter) ValidateData(ctx *adapter.Context) (*adapter.Result, error) {
 // ---- 内部实现 ----
 
 // setBEConfig 通过 BE HTTP POST /api/update_config 变更单项配置。
+//
+// ★ 本处是 `adapter.TargetRejection` 的产生点之一（P1a 从
+// internal/adapter/target_rejection.go 的原「三个产生点」对照表迁来：Core 侧只按
+// 「走 HTTP 的配置下发 / 走 SQL 的配置下发 / 走 Admin API 的配置下发」分类）。
+// 判据是结构性的：**我们发出了请求，目标回了响应且说不行** —— 不是靠文案关键词猜。
 func (a *Adapter) setBEConfig(ctx *adapter.Context, key, value string) error {
 	url := fmt.Sprintf("%s/api/update_config?%s=%s", beBaseURL(ctx), key, value)
 	req, err := http.NewRequest(http.MethodPost, url, nil)
@@ -467,4 +493,59 @@ func bePresence(keys []string, full map[string]string) map[string]adapter.Presen
 		out[key] = adapter.PresenceAbsent
 	}
 	return out
+}
+
+// ---- 通用领域能力契约（P1a）----
+
+// 编译期断言（P1a）：漏实现就编译不过。
+// 依据 internal/adapter/dependency.go:8-28 的先例 —— 契约定义在 adapter 包，
+// 断言写在实现方，使「谁该实现它」在类型系统里可见，而不是等到运行期才发现。
+var (
+	_ adapter.DomainOperationInvoker = (*Adapter)(nil)
+	_ adapter.DomainStateRestorer    = (*Adapter)(nil)
+)
+
+// SupportsDomainOperation 报告本 Adapter 是否支持某个领域操作。
+//
+// 唯一依据是本 Adapter 自己 Manifest.DomainOperations（决策 D4），不另立白名单 ——
+// 这就是跨产品负例（本 Adapter 不声明 collect_backlog_metrics 一类）能被如实回答的原因。
+// 消费点：controlplane.Registry.supportsDomainOp → DomainCapabilities[].Available。
+func (a *Adapter) SupportsDomainOperation(op string) bool {
+	return a.manifest.DeclaresDomainOperation(op)
+}
+
+// InvokeDomainOperation 按操作名分发到本 Adapter 的领域能力实现。
+//
+// op 的取值域就是本包 manifest 里 DomainOperations 的 Name 集合（6 项）；default 分支
+// 保留了与 P1a 之前 Core 完全相同的错误文案（「未知领域操作: %s」），使
+// POST /programs/:id/component/:op 的 400 响应体一字不变。
+//
+// params 只有 apply_be_config 使用（要变更的配置项），其余操作为 nil。
+// 消费点：controlplane.Registry.InvokeDomainOperation（cmd/rsi-web/main.go:919）。
+func (a *Adapter) InvokeDomainOperation(ctx *adapter.Context, op string, params map[string]interface{}) (*adapter.Result, error) {
+	switch op {
+	case "get_be_configs":
+		return a.GetBEConfigs(ctx)
+	case "collect_compaction_metrics":
+		return a.CollectCompactionMetrics(ctx)
+	case "collect_query_profile":
+		return a.CollectQueryProfile(ctx)
+	case "apply_be_config":
+		return a.ApplyBEConfig(ctx, params)
+	case "validate_data":
+		return a.ValidateData(ctx)
+	case "rollback_config":
+		return a.RollbackConfig(ctx)
+	default:
+		return nil, fmt.Errorf("未知领域操作: %s", op)
+	}
+}
+
+// RestoreDomainState 撤销本次运行的领域配置变更（执行体收尾调用）。
+//
+// 与 InvokeDomainOperation("rollback_config") 落到同一个底层实现，但入口分开：
+// 收尾回滚是无条件动作，不需要操作名，也不出现在 domain_capabilities 清单里。
+// 消费点：controlplane.restoreComponentConfig / replay.restoreComponentConfig。
+func (a *Adapter) RestoreDomainState(ctx *adapter.Context) (*adapter.Result, error) {
+	return a.RollbackConfig(ctx)
 }

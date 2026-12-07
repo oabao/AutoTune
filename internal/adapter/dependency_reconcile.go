@@ -25,7 +25,7 @@ package adapter
 //	ReconcileDependencies 的第一个判断是 `len(Expected)==0 ⇒ SKIPPED`。
 //	这在「没有声明」时把结论压成了「无需对账」，于是：
 //
-//		starrocks 不配 DSN ⇒ 适配器自报 Observed=false（没法观测）
+//		领域目标未配端点 ⇒ 适配器自报 Observed=false（没法观测）
 //		                   ⇒ 结论却是 SKIPPED「无外部依赖，无需对账」
 //
 //	把「没法核对」报成了「无需核对」。无声明时的正确用法不是「不做判断」，
@@ -387,7 +387,7 @@ func normalizeLiveFacts(raw []LiveDependencyFact) []LiveDependencyFact {
 // isNilObserver 判断观察者是否「真的没有」。
 //
 // 为什么需要它：observer 以 any 传入，一个类型化的 nil 指针（例如
-// (*starrocks.Adapter)(nil)）在 interface 里**不等于 nil** —— 类型断言会成功，
+// (*SomeAdapter)(nil)）在 interface 里**不等于 nil** —— 类型断言会成功，
 // 随后调用方法可能 panic，或者更糟：返回空事实被当成「观测过、确认无依赖」。
 // 把这种输入判成 observed=false（不知道），是唯一诚实的处理。
 func isNilObserver(observer any) bool {
@@ -578,11 +578,11 @@ type DependencyVerdict struct {
 	// 未探测是接线缺口。合成一列会让「配了没通」和「压根没配」在下游
 	// 长得一模一样。
 	NotProbed []string
-	// NotProbedNotes 是 NotProbed 的**说明文字**（形如 "starrocks-be：STARROCKS_BE_HTTP 未配置…"）。
+	// NotProbedNotes 是 NotProbed 的**说明文字**（形如 "svc-be：SVC_BE_ENDPOINT 未配置…"）。
 	//
 	// 为什么不能只留 ID：未探测的唯一可行动信息是「缺哪个配置」，
 	// 而那句话只存在于事实的 NotProbed 字段里。只把 ID 传下去，用户
-	// 看到的会是「starrocks-be 未探测」—— 然后他不知道该设哪个环境变量。
+	// 看到的会是「svc-be 未探测」—— 然后他不知道该设哪个环境变量。
 	// 事件文案要原样输出本字段。
 	NotProbedNotes []string
 	// FactHash 是观测事实指纹（含 NotProbed，见 LiveFactsHash 的 v2 说明）。

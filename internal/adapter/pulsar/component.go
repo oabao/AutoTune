@@ -477,3 +477,62 @@ func brokerPresence(keys []string, values map[string]string) map[string]adapter.
 	}
 	return out
 }
+
+// ---- 通用领域能力契约（P1a）----
+
+// 编译期断言（P1a）：漏实现就编译不过。
+// 依据 internal/adapter/dependency.go:8-28 的先例 —— 契约定义在 adapter 包，
+// 断言写在实现方，使「谁该实现它」在类型系统里可见，而不是等到运行期才发现。
+var (
+	_ adapter.DomainOperationInvoker = (*Adapter)(nil)
+	_ adapter.DomainStateRestorer    = (*Adapter)(nil)
+)
+
+// SupportsDomainOperation 报告本 Adapter 是否支持某个领域操作。
+//
+// 唯一依据是本 Adapter 自己 Manifest.DomainOperations（决策 D4），不另立白名单 ——
+// 这就是跨产品负例（本 Adapter 不声明 get_be_configs 一类）能被如实回答的原因。
+// 消费点：controlplane.Registry.supportsDomainOp → DomainCapabilities[].Available。
+func (a *Adapter) SupportsDomainOperation(op string) bool {
+	return a.manifest.DeclaresDomainOperation(op)
+}
+
+// InvokeDomainOperation 按操作名分发到本 Adapter 的领域能力实现。
+//
+// op 的取值域就是本包 manifest 里 DomainOperations 的 Name 集合（8 项）；default 分支
+// 保留了与 P1a 之前 Core 完全相同的错误文案（「未知领域操作: %s」），使
+// POST /programs/:id/component/:op 的 400 响应体一字不变。
+//
+// params 只有 apply_broker_config 使用（要变更的配置项），其余操作为 nil。
+// 消费点：controlplane.Registry.InvokeDomainOperation（cmd/rsi-web/main.go:919）。
+func (a *Adapter) InvokeDomainOperation(ctx *adapter.Context, op string, params map[string]interface{}) (*adapter.Result, error) {
+	switch op {
+	case "get_broker_config":
+		return a.GetBrokerConfig(ctx)
+	case "collect_publish_metrics":
+		return a.CollectPublishMetrics(ctx)
+	case "collect_consume_metrics":
+		return a.CollectConsumeMetrics(ctx)
+	case "collect_backlog_metrics":
+		return a.CollectBacklogMetrics(ctx)
+	case "validate_message_integrity":
+		return a.ValidateMessageIntegrity(ctx)
+	case "validate_recovery":
+		return a.ValidateRecovery(ctx)
+	case "apply_broker_config":
+		return a.ApplyBrokerConfig(ctx, params)
+	case "rollback_config":
+		return a.RollbackConfig(ctx)
+	default:
+		return nil, fmt.Errorf("未知领域操作: %s", op)
+	}
+}
+
+// RestoreDomainState 撤销本次运行的领域配置变更（执行体收尾调用）。
+//
+// 与 InvokeDomainOperation("rollback_config") 落到同一个底层实现，但入口分开：
+// 收尾回滚是无条件动作，不需要操作名，也不出现在 domain_capabilities 清单里。
+// 消费点：controlplane.restoreComponentConfig / replay.restoreComponentConfig。
+func (a *Adapter) RestoreDomainState(ctx *adapter.Context) (*adapter.Result, error) {
+	return a.RollbackConfig(ctx)
+}

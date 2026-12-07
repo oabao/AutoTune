@@ -140,6 +140,11 @@ func (c mysqlFEConsole) Set(key, value string) error {
 // 「连接错误 ⇒ 无码」。若把判别留在 Set 里，这两个方向都只能靠真集群验证。
 //
 // 文案**一字不改**（仍是「设置 <key> 失败: <原文>」）：码是净增信息，不重写人读文案。
+//
+// ★ 本处（而非调用方 mysqlFEConsole.Set）是 `adapter.TargetRejection` 的产生点之一。
+// P1a 把 internal/adapter/target_rejection.go 的原「三个产生点」对照表按下发通道分类，
+// 具体位置迁到产生方自己：原表写的是 `mysqlFEConsole.Set`，实测构造点在它调用的
+// 本函数里，迁移时按实测位置记录（顺手修掉了那处指错）。
 func feSetFailure(key string, err error) error {
 	msg := fmt.Sprintf("设置 %s 失败: %v", key, err)
 	var serverErr *mysql.MySQLError

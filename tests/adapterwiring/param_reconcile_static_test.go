@@ -1,4 +1,4 @@
-package adapter
+package adapterwiring
 
 import (
 	"os"
@@ -37,7 +37,9 @@ var paramEvidenceAllowed = map[string]string{
 
 // TestParamEvidenceOnlyConstructedAtKnownSites 扫描 internal/ 下的源码。
 func TestParamEvidenceOnlyConstructedAtKnownSites(t *testing.T) {
-	root := filepath.Join("..")
+	// go test 的工作目录是包目录 = tests/adapterwiring ⇒ 仓库根是 "../.."，内部源码树
+	// 是 "../../internal"。白名单键（相对 internal/）一字不改 ⇒ 守卫语义完全不变。
+	root := filepath.Join("..", "..", "internal")
 	violations, err := scanParamEvidenceLiterals(root, paramEvidenceAllowed)
 	if err != nil {
 		t.Fatalf("扫描源码失败: %v", err)

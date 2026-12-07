@@ -73,7 +73,7 @@ type RollbackVerifier interface {
 // 它总还有别的执行路径会落盘：
 //
 //	php  : serve 进程写 <work_dir>/.rsi/（php-fpm pool）；L3 源码补丁写回 .php 源码
-//	csharp/starrocks/pulsar : 真实落盘/远端配置，因此实现 VerifyRolledBack 而非声明
+//	csharp 与全部 domain Adapter : 真实落盘/远端配置，因此实现 VerifyRolledBack 而非声明
 //
 // 旧名下 php 的实现只能靠注释自行窄化（见 phpadapter/verify.go 的「声明范围必须窄化」），
 // 于是**契约说的是一件事、实现说的是另一件事**，而接口本身看不出来。

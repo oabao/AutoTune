@@ -1,4 +1,4 @@
-package adapter_test
+package adapterwiring
 
 // 本文件守 T03 的第一跳：`Manifest.Dependencies` 怎么变成门禁的 `Expected`。
 //

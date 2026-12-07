@@ -1,4 +1,4 @@
-package adapter_test
+package adapterwiring
 
 // 本文件是 P1-3 T04 的 starrocks **三配置验收**（架构师指定）。
 //

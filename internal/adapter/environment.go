@@ -59,7 +59,7 @@ const defaultContainerWorkDir = "/rsi/work"
 type Environment struct {
 	Kind EnvKind `json:"kind"`
 	// Docker 专用。
-	Image      string            `json:"image,omitempty"`        // 如 golang:1.22 / openjdk:21 / starrocks/allin1-ubuntu
+	Image      string            `json:"image,omitempty"`        // 如 golang:1.22 / openjdk:21 / ubuntu:22.04
 	WorkDir    string            `json:"work_dir,omitempty"`     // 容器内工作目录（绝对路径，缺省 /rsi/work）
 	Mounts     []EnvMount        `json:"mounts,omitempty"`       // 宿主机目录挂载（缺省为宿主 WorkDir → 容器 WorkDir）
 	Env        map[string]string `json:"env,omitempty"`          // 容器内环境变量

@@ -32,7 +32,7 @@ func evidence(catalog ParamCatalogKind, observed, observedScope bool, present ma
 // TestReconcileDomainParamsTable 逐格钉住领域侧判据树。
 //
 // ★ 表里**没有**「存在但不可变更」这一格，因为真机实测把它删掉了（§1.3）：
-// StarRocks FE 的 `admin set` 对 IsMutable=false 的参数照样成功、值真的变，
+// 真机实测：「就地变更」命令对 IsMutable=false 的参数照样成功、值真的变，
 // 连 IsMutable 都被翻成 true。若还留那一格，产物就是「把会成功的候选静默拒掉」。
 func TestReconcileDomainParamsTable(t *testing.T) {
 	cases := []struct {
@@ -68,14 +68,14 @@ func TestReconcileDomainParamsTable(t *testing.T) {
 			wantOK:   true,
 		},
 		{
-			name: "pulsar：不在可变集里 ⇒ PARAM_NOT_IN_CHANGEABLE_SET（判不到拼错，不猜）",
+			name: "可变集读数：不在可变集里 ⇒ PARAM_NOT_IN_CHANGEABLE_SET（判不到拼错，不猜）",
 			ev: evidence(ParamCatalogMutableSetOnly, true, true,
 				map[string]Presence{"k": PresenceAbsent}, "k"),
 			wantCode: SkipCauseParamNotInChangeableSet,
 			wantOK:   true,
 		},
 		{
-			name: "pulsar：不在可变集里且作用域未观测 ⇒ 仍不可判（先收紧）",
+			name: "可变集读数：不在可变集里且作用域未观测 ⇒ 仍不可判（先收紧）",
 			ev: evidence(ParamCatalogMutableSetOnly, true, false,
 				map[string]Presence{"k": PresenceAbsent}, "k"),
 			wantCode: SkipCauseSnapshotKeyMissing,
@@ -206,7 +206,7 @@ func TestReconcileDomainMultiKeyPrecedence(t *testing.T) {
 		t.Fatalf("两个键都未确认，实际 %d 个", len(rep.Unconfirmed()))
 	}
 
-	// pulsar 侧：不在可变集（对账）优先于「不可判」。
+	// 可变集读数侧：不在可变集（对账）优先于「不可判」。
 	rep2 := ReconcileDomainParams(ParamEvidence{
 		Requested:     []string{"a_absent", "b_unknown"},
 		Present:       map[string]Presence{"a_absent": PresenceAbsent},

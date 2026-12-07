@@ -1,62 +1,79 @@
 package adapter
 
-// Component Adapter（D03 §3.5）：补充具体产品的领域知识。
+// 本文件定义 Domain Adapter 的**通用领域能力契约**（D03 §3.5）。
 //
-// 与 Generic / Language Adapter 不同，Component Adapter 是「领域扩展」——负责
-// 软件版本识别、专用参数定义、专用性能指标、产品运行状态、领域正确性验证、
-// 专用 Benchmark、安全的配置变更。这些接口只是领域扩展，不应成为 RSI Core 的依赖：
-// RSI Core 通过类型断言（可选调用）发现并消费领域能力，缺省时回退通用生命周期。
-
-// StarRocksComponentAdapter 是 StarRocks 领域能力扩展接口（D03 §3.5）。
+// # 为什么 Core 只认「操作名 + 参数 + 结果」，不认具体领域操作
 //
-// 案例目标（D03 §12.2）：降低 StarRocks BE Compaction CPU 峰值，同时降低查询干扰。
-// 领域能力聚焦：BE 配置读取、Compaction 指标、查询 Profile、BE 配置安全变更与回滚、数据正确性验证。
-type StarRocksComponentAdapter interface {
-	// GetBEConfigs 读取 BE 配置（key=value）。
-	GetBEConfigs(ctx *Context) (*Result, error)
+// 领域操作名由 Domain Adapter 在自己 Manifest 的 DomainOperations[].Name 里声明，
+// 经 /programs/:id 的 domain_capabilities 暴露给前端，再由
+// POST /programs/:id/component/:op 回传。也就是说**操作名是 Adapter 与用户之间的
+// 协议**，Core 只是转发者：
+//
+//	Manifest.DomainOperations[].Name  →  前端展示 / 用户点击  →  :op  →  本接口
+//
+// 一旦 Core 用 `switch op { case "<某个领域操作名>": … }` 认识具体操作名，Core 就重新
+// 变成了「产品结构」：新增一个 Domain Adapter 必须改 Core 才能用。这正是本契约要
+// 消掉的东西 —— 故这里只有**操作名透传**，没有按操作分的方法。
+//
+// 判定力边界：Core 不解读 op 的语义、不校验 params 的键、不假设 Result 的结构。
+// 这三件事全部由实现方（Domain Adapter）负责，Core 只负责「转达 + 把 error 原样上抛」。
 
-	// CollectCompactionMetrics 采集 BE Compaction 领域指标（base/cumulative/update 三类）。
-	CollectCompactionMetrics(ctx *Context) (*Result, error)
+// DomainOperationInvoker 是 Domain Adapter 的领域操作执行契约。
+//
+// 消费点：
+//   - controlplane.Registry.supportsDomainOp（DomainCapabilities[].Available 的判定）
+//   - controlplane.Registry.InvokeDomainOperation（POST /programs/:id/component/:op）
+//
+// 实现方：既有 Domain Adapter（`internal/adapter/<domain>/component.go`，各自写
+// 编译期断言 `var _ adapter.DomainOperationInvoker = (*Adapter)(nil)`）。
+type DomainOperationInvoker interface {
+	// SupportsDomainOperation 报告本 Adapter 是否支持某个领域操作。
+	//
+	// op 取自本 Adapter 自己 Manifest.DomainOperations 的 Name。实现**必须**由该清单
+	// 派生（决策 D4：Manifest 是能力唯一事实源），不得另立白名单 —— 两份清单漂移后
+	// 的症状是「前端能点，点了报错」，而且报的是「未知领域操作」，排障方向完全错。
+	//
+	// ★ 正因为它必须由各 Adapter 自己回答，「实现了本接口」**不等于**「支持任何 op」：
+	// 跨产品负例（A 产品的 op 名问到 B 产品上）必须返回 false。这是既有验收用例
+	// TestSupportsDomainOpDispatch 钉死的行为，也是本接口有两个方法而不是一个的原因。
+	SupportsDomainOperation(op string) bool
 
-	// CollectQueryProfile 采集查询 Profile / 延迟分布（P50/P99/max，Query P99 验证）。
-	CollectQueryProfile(ctx *Context) (*Result, error)
-
-	// ApplyBEConfig 变更 BE 配置（安全：记录旧值，供 RollbackConfig 回滚）。
-	ApplyBEConfig(ctx *Context, configuration map[string]interface{}) (*Result, error)
-
-	// ValidateData 执行领域数据正确性验证。
-	ValidateData(ctx *Context) (*Result, error)
-
-	// RollbackConfig 回滚 BE 配置到 ApplyBEConfig 前的值。
-	RollbackConfig(ctx *Context) (*Result, error)
+	// InvokeDomainOperation 执行一个领域操作。
+	//
+	// params 是操作参数（今天只有配置变更类操作使用，其余传 nil）。op 的语义、
+	// params 的键、Result 的内容全部由实现方解释。
+	//
+	// 返回 error 时 Core 原样上抛（HTTP 层转 400 + {"error": …}），**不做兜底、
+	// 不做重试、不把 error 翻译成"不支持"** —— 后者会把「参数写错」伪装成「能力缺失」。
+	InvokeDomainOperation(ctx *Context, op string, params map[string]interface{}) (*Result, error)
 }
 
-// PulsarComponentAdapter 是 Pulsar 领域能力扩展接口（D03 §3.5）。
+// DomainStateRestorer 是领域副作用恢复契约（平台级关切，**不是**用户可调用的操作）。
 //
-// 案例目标（D03 §12.3）：降低 Broker CPU/内存成本，同时保证消息可靠性和读写性能。
-// 领域能力聚焦：Broker 配置读取、发布/消费/积压指标、消息完整性验证、故障恢复验证。
-type PulsarComponentAdapter interface {
-	// GetBrokerConfig 读取 Broker 运行时配置。
-	GetBrokerConfig(ctx *Context) (*Result, error)
-
-	// CollectPublishMetrics 采集发布（Publish）领域指标（速率/吞吐）。
-	CollectPublishMetrics(ctx *Context) (*Result, error)
-
-	// CollectConsumeMetrics 采集消费（Consume）领域指标（速率/吞吐）。
-	CollectConsumeMetrics(ctx *Context) (*Result, error)
-
-	// CollectBacklogMetrics 采集消息积压（Backlog）领域指标。
-	CollectBacklogMetrics(ctx *Context) (*Result, error)
-
-	// ValidateMessageIntegrity 执行消息完整性验证（序号连续、无丢失、无重复、无乱序）。
-	ValidateMessageIntegrity(ctx *Context) (*Result, error)
-
-	// ValidateRecovery 执行故障恢复验证（重启后消息不丢失）。
-	ValidateRecovery(ctx *Context) (*Result, error)
-
-	// ApplyBrokerConfig 变更 Broker 运行时配置（记录旧值，供 RollbackConfig 回滚）。
-	ApplyBrokerConfig(ctx *Context, configuration map[string]interface{}) (*Result, error)
-
-	// RollbackConfig 回滚 Broker 运行时配置到 ApplyBrokerConfig/ApplyConfiguration 前。
-	RollbackConfig(ctx *Context) (*Result, error)
+// # 为什么与 DomainOperationInvoker 分开，而不是复用 op = "rollback_config"
+//
+// 因为 Core 一旦写出那个字符串，就重新"认识"了 Adapter manifest 里的一个键 ——
+// 这正是本批要消掉的耦合形态（Core 决定 Adapter 的 manifest 里有哪些 key）。
+// 语义上两者也不同：
+//
+//	InvokeDomainOperation —— 用户可调用、必须在 Manifest 里声明、出现在能力清单里
+//	RestoreDomainState    —— 执行体无条件收尾动作、不声明、不出现在能力清单里
+//
+// # 为什么必须有它（没有它会退化成什么）
+//
+// 执行体跑完一个候选后必须撤销领域配置变更（否则下一个候选跑在被改过的集群上）。
+// 若不做成契约，调用方只能 `a.(interface{ RollbackConfig(*Context) (*Result, error) })`
+// —— 匿名接口里的方法名仍是产品结构，C1 从 adapter 挪到 controlplane，总数不变。
+//
+// 消费点：
+//   - controlplane.restoreComponentConfig（internal/controlplane/runner.go:537 的 defer）
+//   - replay.restoreComponentConfig（internal/replay/executor.go:153 的 defer）
+//
+// 实现方：既有 Domain Adapter（同上，编译期断言 `DomainStateRestorer`）。
+type DomainStateRestorer interface {
+	// RestoreDomainState 把领域配置恢复到本次变更前的值（best-effort）。
+	//
+	// 失败不阻断任务结果：调用方一律 `_, _ =` 丢弃返回值 —— 回滚核验另有自己的
+	// 通道（RollbackVerifier / VerifyRolledBack），不靠这里报错。
+	RestoreDomainState(ctx *Context) (*Result, error)
 }
