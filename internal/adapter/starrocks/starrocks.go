@@ -428,7 +428,10 @@ func (a *Adapter) judgeFEParams(need []string, reading feReading) ([]string, *ad
 		ObservedScope: a.scopeObserved(paramScopeFE),
 		Source:        feConfigSource,
 		// ★ 只用于出告警，不参与判定（§1.3）：真机证明这类参数改得动、值真的变。
-		StaticAtStart: staticKeys(need, reading.catalog),
+		// 门控位（要不要透传）与文案本体分开填：文案由本产品生成（见 param_warnings.go），
+		// Core 不猜产品语义。
+		StaticAtStart:  staticKeys(need, reading.catalog),
+		StaticWarnings: staticParamWarnings(need, reading.catalog),
 	})
 	if code, ok := report.Cause(); ok {
 		return nil, adapter.NewFailedResultWithCause(code, adapter.ConfigParamReconcileReason(report))

@@ -111,6 +111,17 @@ const (
 // ApplyConfiguration 返回点），由 param_reconcile_static_test.go 的静态守卫扫字面量。
 // 理由：证据必须来自「本次操作已经在做的那个动作」；多一处构造点就多一条可能
 // 编造证据的路径，而编造的证据会产出看起来理直气壮的错归因。
+//
+// 字段表（每个字段都必须写消费点 —— AGENTS.md「不许无消费者字段」）：
+//
+//	Requested      → 消费点：ReconcileDomainParams 逐键判定（sortedCopy 保证输出稳定）
+//	Present        → 消费点：ReconcileDomainParams → domainFinding（单键状态判定）
+//	Catalog        → 消费点：domainFinding 的 ABSENT 分支（决定「不存在」能不能说出口）
+//	Observed       → 消费点：ReconcileDomainParams 首行的早退 + Report.Observed
+//	ObservedScope  → 消费点：domainFinding 的 ABSENT 分支（作用域未观测 ⇒ 先收紧到不可判）
+//	Source         → 消费点：sourceName（只进文案，不参与判定）
+//	StaticAtStart  → 消费点：ReconcileDomainParams 的告警门控（只决定要不要取 StaticWarnings 的文案）
+//	StaticWarnings → 消费点：ReconcileDomainParams → Rep.Warnings（逐键透传，见下方字段注释）
 type ParamEvidence struct {
 	// Requested 是候选要改的键（构造函数会排序，输出稳定）。
 	Requested []string
@@ -137,16 +148,27 @@ type ParamEvidence struct {
 
 	// StaticAtStart 是「**实验前**是静态参数」的键（读数里 IsMutable=false 的那些）。
 	//
-	// ★ 只用于出告警，**绝不参与「能不能改」的判定**（§1.3 / §7-8）：
+	// ★ 只用于**告警门控**，**绝不参与「能不能改」的判定**（§1.3 / §7-8）：
+	// 「就地变更」命令对这样的参数照样成功、值真的变，连可变性标记都会被翻成 true
+	// （真机实测，事实与机理记在领域 Adapter 侧）。用它判「不可改」⇒ 把合法候选
+	// 静默拒掉（比死码严重：它生产错误结论）。
 	//
-	//	真机：这样的参数用「就地变更」命令（`admin set` 一族）照样成功，
-	//	值真的变了，连 IsMutable 都被翻成 true。
-	//	用它判「不可改」⇒ 把合法候选静默拒掉（比死码严重：它生产错误结论）。
-	//
-	// 它支撑的两条告警是「这份测量结果能不能当证据」的限定，不是拒绝理由：
-	//   - 取值可能未在运行时生效 ⇒ 指标等于基线时不能判「这个参数没用」；
-	//   - IsMutable 翻转 rollback 恢复不了 ⇒ 核验看不见的环境漂移（N41 同族）。
+	// 本字段唯一的用途：决定「要不要把 StaticWarnings 里这个键的文案透传出去」。
+	// **文案本身不在这里** —— 见 StaticWarnings。
 	StaticAtStart []string
+
+	// StaticWarnings 是「实验前是静态参数」的逐键告警文案，**由领域 Adapter 生成**，Core 只透传。
+	//
+	// 为什么在 Adapter 侧：文案解释的是该产品自己的「静态参数」语义（是否需重启、能否回滚），
+	// Core 无从得知，也不该猜。
+	//
+	// ★ 不设默认文案：本字段为 nil 或缺少某个键 ⇒ 该键不产生这类告警。
+	// 给一个中立措辞同样是在 Core 里留「某个产品的一套解释」，第二个产品套上去就是错的。
+	//
+	// 消费点：ReconcileDomainParams —— 按「已观测 + 属于请求键 + finding.Confirmed +
+	// 在 StaticAtStart 中」四条门控，把本字段里对应键的文案按请求键顺序追加到
+	// ParamReconcileReport.Warnings。
+	StaticWarnings map[string][]string
 }
 
 // ParamFinding 是一个键的对账结论。
@@ -253,7 +275,7 @@ func (r ParamReconcileReport) Details() string {
 // ReconcileDomainParams 按判据树判定领域侧的参数对账（顺序固定，不允许重排）。
 //
 //	!Observed                                  ⇒ 不产生结论
-//	PRESENT / MUTABLE                          ⇒ 放行、不下结论（实验前是静态参数时附两条告警）
+//	PRESENT / MUTABLE                          ⇒ 放行、不下结论（实验前是静态参数时附领域提供的告警）
 //	ABSENT && !ObservedScope                   ⇒ SNAPSHOT_KEY_MISSING（作用域未观测，不可判）
 //	ABSENT && 读数只是可变集                   ⇒ PARAM_NOT_IN_CHANGEABLE_SET（判不到拼错，不猜）
 //	ABSENT && 全量表                           ⇒ PARAM_KEY_NOT_FOUND（首次有依据怪候选）
@@ -285,28 +307,18 @@ func ReconcileDomainParams(ev ParamEvidence) ParamReconcileReport {
 		rep.Findings = append(rep.Findings, finding)
 		// 告警只挂在**放行**的键上：判不通过时它根本不会被应用，告警没有意义，
 		// 反而会让读者以为「应用了但可能没生效」。
+		//
+		// ★ 四条门控缺一不可：已观测（上面已早退）+ 属于请求键（本循环的取值域）
+		// + finding.Confirmed（本行）+ 在 StaticAtStart 中（本行）。
+		// 文案来自 ev.StaticWarnings —— Core 只透传，不生成、不兜底：
+		// 未提供该键的文案 ⇒ 这个键就不产生这类告警。
 		if finding.Confirmed {
 			if _, isStatic := static[key]; isStatic {
-				rep.Warnings = append(rep.Warnings, staticParamWarnings(key)...)
+				rep.Warnings = append(rep.Warnings, ev.StaticWarnings[key]...)
 			}
 		}
 	}
 	return rep
-}
-
-// staticParamWarnings 返回「本次变更命中了一个实验前是静态的参数」的两条告警。
-//
-// ★ 两条都是**人读告警**，不是 SkipCause、不是 Qualification、不拒绝也不放行（§1.3）：
-// 真机证明这样的参数改得动、值真的变，所以拒绝合法候选是错的；
-// 但它确实带来两处「数据能不能当证据」的问题，必须让看报告的人知道。
-func staticParamWarnings(key string) []string {
-	return []string{
-		fmt.Sprintf("参数 %s 在实验前是静态参数（IsMutable=false）：`admin set` 成功只说明配置表里的值变了，"+
-			"**不说明运行时行为已生效**（静态参数通常需要重启）；若该候选的指标与基线相同，"+
-			"不能据此判定「这个参数没用」（N45-i）", key),
-		fmt.Sprintf("本次变更把参数 %s 从静态提升为动态（IsMutable 由 false 变 true），这个副作用**不可回滚**："+
-			"取值可以写回原值，动态能力状态恢复不了，而回滚核验只比对取值 ⇒ 这是一处核验看不见的环境漂移（N45-i）", key),
-	}
 }
 
 // domainFinding 是判据树的单键实现（顺序即语义）。

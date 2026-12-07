@@ -1,6 +1,8 @@
 package adapter
 
 import (
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -106,14 +108,27 @@ func TestReconcileDomainParamsTable(t *testing.T) {
 	}
 }
 
+// staticWarnFixture 是 Core **完全不解释**的「领域文案」夹具（P1a-fix1）。
+//
+// ★ 刻意与任何真实产品的文案毫无关系，且刻意是 3 条（真实领域侧今天给 2 条）：
+//   - 与真实文案无关 ⇒ 证明 Core 不解析、不改写、不依赖具体措辞；
+//   - 条数与真实值不同 ⇒ 证明 Core 里没有「应该是两条」这个隐含假设。
+//
+// 若将来有人在 Core 里重新拼文案（把产品语义搬回来），这些字符串就会消失或走样 ⇒ 断言红。
+func staticWarnFixture() []string {
+	return []string{"领域告警甲", "领域告警乙", "领域告警丙"}
+}
+
 // TestStaticParamNeverBlocksButWarns 是 §1.3 的核心守门。
 //
-// 实验前是静态参数（IsMutable=false）**不得**影响放行 —— 真机证明它改得动；
-// 但必须产出两条告警（取值可能未生效 / 状态不可回滚），因为这两件事会改变
-// 「这份测量结果能不能当证据」。
+// 实验前是静态参数**不得**影响放行 —— 这一位只用来出告警；
+// 而告警文案的所有者是**领域 Adapter**（解释的是该产品自己的静态参数语义），
+// Core 只做逐字透传。所以本用例断言的是「完整透传」：数量、顺序、全文三者都比。
 func TestStaticParamNeverBlocksButWarns(t *testing.T) {
+	want := staticWarnFixture()
 	ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresencePresent}, "k")
 	ev.StaticAtStart = []string{"k"}
+	ev.StaticWarnings = map[string][]string{"k": want}
 
 	rep := ReconcileDomainParams(ev)
 	if code, ok := rep.Cause(); ok {
@@ -122,14 +137,13 @@ func TestStaticParamNeverBlocksButWarns(t *testing.T) {
 	if !rep.AllConfirmed() {
 		t.Fatalf("静态参数必须被放行，实际 findings=%+v", rep.Findings)
 	}
-	if len(rep.Warnings) != 2 {
-		t.Fatalf("必须产出两条告警（未生效风险 + 状态不可回滚），实际 %d 条：%v", len(rep.Warnings), rep.Warnings)
+	if len(rep.Warnings) != len(want) {
+		t.Fatalf("告警必须与领域提供的一致：期望 %d 条，实际 %d 条：%v", len(want), len(rep.Warnings), rep.Warnings)
 	}
-	if !strings.Contains(rep.Warnings[0], "不能据此判定") {
-		t.Fatalf("第一条告警必须限定「指标等于基线时不能判这个参数没用」，实际 %q", rep.Warnings[0])
-	}
-	if !strings.Contains(rep.Warnings[1], "不可回滚") {
-		t.Fatalf("第二条告警必须说明状态不可回滚 / 核验看不见，实际 %q", rep.Warnings[1])
+	// ★ 全文 + 顺序 + 数量一起比：Core 里只要还有一处改写/拼接/重排，这里就红。
+	// （比改前的「Contains 一条关键短语」更强，不是削弱。）
+	if !reflect.DeepEqual(rep.Warnings, want) {
+		t.Fatalf("Core 必须**逐字**透传领域文案（不改写、不重排）：\n got=%v\nwant=%v", rep.Warnings, want)
 	}
 	// 告警不是码：码表里不得因此多出任何东西。
 	if !rep.AllConfirmed() && len(rep.Unconfirmed()) != 0 {
@@ -141,9 +155,13 @@ func TestStaticParamNeverBlocksButWarns(t *testing.T) {
 //
 // 判不通过的键根本不会被应用，对它出「可能没生效」的告警会让读者以为
 // 「应用了但可能没生效」，方向指反。
+//
+// ★ 夹具**必须真的提供文案**：不提供时「没有告警」既可解释为「门控生效」，
+// 也可解释为「输入本来就是空的」—— 那样这条用例是假通过。
 func TestStaticWarnOnlyOnReleasedKeys(t *testing.T) {
 	ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresenceAbsent}, "k")
 	ev.StaticAtStart = []string{"k"}
+	ev.StaticWarnings = map[string][]string{"k": {"领域告警甲"}}
 	rep := ReconcileDomainParams(ev)
 	if len(rep.Warnings) != 0 {
 		t.Fatalf("判不通过的键不得产出「可能没生效」的告警，实际 %v", rep.Warnings)
@@ -151,6 +169,88 @@ func TestStaticWarnOnlyOnReleasedKeys(t *testing.T) {
 	if code, ok := rep.Cause(); !ok || code != SkipCauseParamKeyNotFound {
 		t.Fatalf("缺键应仍落 PARAM_KEY_NOT_FOUND，实际 (%q,%v)", code, ok)
 	}
+}
+
+// TestStaticWarningsGatedByDomainGates 逐条钉住四条门控与「不设默认文案」。
+//
+// 四条门控（缺一不可）：已观测、属于请求键、finding.Confirmed、在 StaticAtStart 中。
+// 另加两条零值纪律：本字段为 nil ⇒ 不造告警；缺某个键 ⇒ 那个键不造告警。
+//
+// 为什么逐条写：门控是「省略一句文案」的判定，合并条件后仍然会绿 —— 只有逐条
+// 把「提供但不该透传」的输入喂进去，才会暴露某一个门被删掉。
+func TestStaticWarningsGatedByDomainGates(t *testing.T) {
+	t.Run("本字段为 nil ⇒ 不造告警", func(t *testing.T) {
+		ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresencePresent}, "k")
+		ev.StaticAtStart = []string{"k"}
+		ev.StaticWarnings = nil
+		rep := ReconcileDomainParams(ev)
+		if len(rep.Warnings) != 0 {
+			t.Fatalf("领域未提供文案时 Core 不得自己造告警（否则就是在猜产品语义），实际 %v", rep.Warnings)
+		}
+		if !rep.AllConfirmed() {
+			t.Fatalf("没有告警不影响放行，实际 findings=%+v", rep.Findings)
+		}
+	})
+
+	t.Run("缺某个键 ⇒ 那个键不造告警", func(t *testing.T) {
+		ev := evidence(ParamCatalogFull, true, true,
+			map[string]Presence{"a": PresencePresent, "b": PresencePresent}, "a", "b")
+		ev.StaticAtStart = []string{"a", "b"}
+		ev.StaticWarnings = map[string][]string{"a": {"领域告警甲"}}
+		rep := ReconcileDomainParams(ev)
+		if !reflect.DeepEqual(rep.Warnings, []string{"领域告警甲"}) {
+			t.Fatalf("只有提供了文案的键才出告警（b 无文案 ⇒ 不出），实际 %v", rep.Warnings)
+		}
+	})
+
+	t.Run("finding 未确认 ⇒ 不透传", func(t *testing.T) {
+		ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresenceAbsent}, "k")
+		ev.StaticAtStart = []string{"k"}
+		ev.StaticWarnings = map[string][]string{"k": {"领域告警甲"}}
+		rep := ReconcileDomainParams(ev)
+		if len(rep.Warnings) != 0 {
+			t.Fatalf("未确认的键不会被应用，不得出「应用了但可能没生效」的告警，实际 %v", rep.Warnings)
+		}
+	})
+
+	t.Run("键不在 StaticAtStart ⇒ 不透传", func(t *testing.T) {
+		ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresencePresent}, "k")
+		ev.StaticAtStart = nil // 领域没说它是静态
+		ev.StaticWarnings = map[string][]string{"k": {"领域告警甲"}}
+		rep := ReconcileDomainParams(ev)
+		if len(rep.Warnings) != 0 {
+			t.Fatalf("不在 StaticAtStart 里的键不得出静态告警（门控位与文案必须一致），实际 %v", rep.Warnings)
+		}
+	})
+
+	t.Run("键不是请求键 ⇒ 不透传", func(t *testing.T) {
+		ev := evidence(ParamCatalogFull, true, true, map[string]Presence{"k": PresencePresent}, "k")
+		ev.StaticAtStart = []string{"k", "other"}
+		ev.StaticWarnings = map[string][]string{
+			"k":     {"领域告警甲"},
+			"other": {"不该出现的告警：other 不在请求键里"},
+		}
+		rep := ReconcileDomainParams(ev)
+		if !reflect.DeepEqual(rep.Warnings, []string{"领域告警甲"}) {
+			t.Fatalf("只有请求键的文案才透传（取值域就是 ev.Requested），实际 %v", rep.Warnings)
+		}
+	})
+
+	t.Run("多键 ⇒ 按请求键顺序拼接，每键保留自己的顺序", func(t *testing.T) {
+		ev := evidence(ParamCatalogFull, true, true,
+			map[string]Presence{"z": PresencePresent, "a": PresencePresent}, "z", "a")
+		ev.StaticAtStart = []string{"z", "a"}
+		ev.StaticWarnings = map[string][]string{
+			"z": {"z-甲", "z-乙"},
+			"a": {"a-甲"},
+		}
+		rep := ReconcileDomainParams(ev)
+		// sortedCopy(Requested) ⇒ a 在 z 前；每键内部顺序与领域提供的一致。
+		want := []string{"a-甲", "z-甲", "z-乙"}
+		if !reflect.DeepEqual(rep.Warnings, want) {
+			t.Fatalf("告警顺序应「按请求键排序 + 每键内部保序」，\n got=%v\nwant=%v", rep.Warnings, want)
+		}
+	})
 }
 
 // TestReconcileUnobservedProducesNoConclusion 断言「未观测 ⇒ 回到今天」。
@@ -328,5 +428,66 @@ func TestNewSuccessResultWithInjection(t *testing.T) {
 	// 全新构造的 Result 默认是「未自报」（零值），不是「一个都没注入」。
 	if NewSuccessResult().Injected.Reported {
 		t.Fatal("未显式自报的结果不得被当成「自报了空清单」")
+	}
+}
+
+// ---- 协议字段守卫（P1a-fix1）----
+
+// TestParamEvidenceFieldSetIsFrozen 冻结 ParamEvidence 的字段集，并要求每个字段
+// 在类型注释的字段表里写出**消费点**（写法对齐 worker/failure_facts_test.go）。
+//
+// # 为什么需要它
+//
+// `StaticWarnings` 是本轮新增的透传字段（文案的所有权从 Core 挪到领域 Adapter）。
+// 这类「只透传」的字段最容易长出「有生产者、无消费者」的死字段 —— 本项目在 N36
+// 已经栽过两次（Facts.Warnings / InsufficientWindows）。静态分析分不清「读」与「写」，
+// 所以这里只做两件真能拦住人的事：
+//
+//  1. 字段集**冻结**：加字段必须先改本文件（改的时候就会读到上面这段）；
+//  2. 每个字段名必须在 `param_reconcile.go` 的字段表里有一行 `名称 → 消费点：…`。
+//
+// # 守卫自己也要被变异证明
+//
+//   - 新增一个字段而不加消费点 ⇒ ① 字段数不匹配红；② 逐行断言红（补进 want 之后）；
+//   - 删掉某个字段的 `→ 消费点：` 那一行 ⇒ 逐行断言红；
+//   - 把标注**挪到相邻字段那一行** ⇒ 逐行断言红（窗口式匹配在这里会过关 —— 见 failure_facts_test.go 的 MN17）。
+func TestParamEvidenceFieldSetIsFrozen(t *testing.T) {
+	typ := reflect.TypeOf(ParamEvidence{})
+	want := []string{
+		"Requested", "Present", "Catalog", "Observed", "ObservedScope", "Source",
+		"StaticAtStart", "StaticWarnings",
+	}
+	if typ.NumField() != len(want) {
+		t.Fatalf("ParamEvidence 现有 %d 个字段，期望 %d 个：**加字段前请先回答「它的消费点在哪」**，\n"+
+			"并在 param_reconcile.go 的字段表里写出 `名称 → 消费点：…`（写不出就不许加 —— N36 的两次事故都源于此）；"+
+			"同时把本测试的表补上", typ.NumField(), len(want))
+	}
+	blob, err := os.ReadFile("param_reconcile.go")
+	if err != nil {
+		t.Fatalf("读取 param_reconcile.go 失败: %v", err)
+	}
+	src := string(blob)
+	for _, name := range want {
+		if _, ok := typ.FieldByName(name); !ok {
+			t.Fatalf("字段 %s 不见了（字段集应与本测试一致）", name)
+		}
+		// ★ 只看**这一行**：字段表在类型注释里（每行以 `//` 开头），而结构体里的
+		// 声明行也以字段名开头 —— 必须要求「这一行同时有 → 消费点：」，
+		// 否则声明行会被当成字段表（failure_facts_test.go 第一版正是这样误判的）。
+		found := false
+		for _, candidate := range strings.Split(src, "\n") {
+			line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(candidate), "//"))
+			if !strings.HasPrefix(line, name) {
+				continue
+			}
+			if strings.Contains(line, "→ 消费点：") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("字段 %s 在类型注释的字段表里没有 `名称 → 消费点：…` 这一行：\n"+
+				"写不出消费点的字段不许加（N36 里 Facts.Warnings 与 InsufficientWindows 都栽在这里）", name)
+		}
 	}
 }

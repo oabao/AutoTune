@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -362,8 +363,9 @@ func TestBEVarzIsFullTable(t *testing.T) {
 //
 // ⇒ 实验前静态**不是**拒绝理由（拒绝会静默杀掉一个会成功的合法候选），
 // 但它带来两处「这份数据能不能当证据」的问题，必须以告警透出：
-//   ① 取值可能未在运行时生效 ⇒ 指标等于基线时不能判「这个参数没用」；
-//   ② IsMutable 被永久翻成 true，回滚恢复不了，而核验只比取值 ⇒ 核验看不见的漂移。
+//
+//	① 取值可能未在运行时生效 ⇒ 指标等于基线时不能判「这个参数没用」；
+//	② IsMutable 被永久翻成 true，回滚恢复不了，而核验只比取值 ⇒ 核验看不见的漂移。
 func TestFECatalog_StaticParamWarnsOnly(t *testing.T) {
 	f := newCatalogFE(map[string]feParamEntry{"audit_log_json_format": {Value: "false", Static: true}})
 	a := newCatalogAdapter(t, f, true)
@@ -384,15 +386,25 @@ func TestFECatalog_StaticParamWarnsOnly(t *testing.T) {
 	if len(f.sets) != 1 || f.sets[0] != "audit_log_json_format=true" {
 		t.Fatalf("应真的下发一次 set，实际 %v", f.sets)
 	}
-	// ③ 两条告警。
+	// ③ 两条告警，**逐字**比对。
+	//
+	// ★ 预期文本在这里**独立写出**，不调用 staticParamWarnings 生成：
+	// 调生成函数就是自我实现的断言 —— 改坏生成函数（改一个字、丢一条）它照样绿。
+	// 这段文案解释的是本产品的静态参数语义（是否需重启、能否回滚），
+	// 所以所有者是本 Adapter；任何措辞改动都必须同步改这里的预期，改不动就说明改错了。
+	wantWarnings := []string{
+		"参数 audit_log_json_format 在实验前是静态参数（IsMutable=false）：`admin set` 成功只说明配置表里的值变了，" +
+			"**不说明运行时行为已生效**（静态参数通常需要重启）；若该候选的指标与基线相同，" +
+			"不能据此判定「这个参数没用」（N45-i）",
+		"本次变更把参数 audit_log_json_format 从静态提升为动态（IsMutable 由 false 变 true），这个副作用**不可回滚**：" +
+			"取值可以写回原值，动态能力状态恢复不了，而回滚核验只比对取值 ⇒ 这是一处核验看不见的环境漂移（N45-i）",
+	}
 	if len(res.Warnings) != 2 {
-		t.Fatalf("必须带两条告警，实际 %d 条：%v", len(res.Warnings), res.Warnings)
+		t.Fatalf("必须带两条告警（未生效风险 + 状态不可回滚），实际 %d 条：%v", len(res.Warnings), res.Warnings)
 	}
-	if !strings.Contains(res.Warnings[0], "不能据此判定") {
-		t.Fatalf("第一条告警必须限定「指标等于基线时不能判这个参数没用」：%q", res.Warnings[0])
-	}
-	if !strings.Contains(res.Warnings[1], "不可回滚") {
-		t.Fatalf("第二条告警必须说明状态不可回滚 / 核验看不见：%q", res.Warnings[1])
+	if !reflect.DeepEqual(res.Warnings, wantWarnings) {
+		t.Fatalf("告警文案必须逐字一致（文案的所有者是这个 Adapter，Core 只透传）：\n got=%v\nwant=%v",
+			res.Warnings, wantWarnings)
 	}
 	// ④ 回滚目标仍在（告警不等于「不用回滚」）。
 	if snap := a.snapshotOfStarRocks(); len(snap) != 1 {
