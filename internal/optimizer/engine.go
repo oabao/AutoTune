@@ -721,6 +721,35 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			e.emit("experiment", "status", "EVALUATING", CandidateApplyFailed(cause, reason))
 			continue
 		}
+		// ★ N45-d：apply 报成功，但注入路径**不消费**候选的键 ⇒ 这个候选没有被真正应用。
+		//
+		// 今天这一格完全不可见：白名单放行、注入静默跳过、程序用默认值跑、apply 返回
+		// SUCCESS ⇒ 指标等于基线 ⇒ 平台把它读成「这个方向没用」。那正是 N46 的原始缺陷
+		// 形态，只是发生在键级。所以这里必须回滚 + 跳过，绝不能往下测。
+		//
+		// 适配器未自报时（今天的全部 8 个 Adapter）本格**不产生任何行为变化**。
+		if cause, detail, bad := ClassifyInjectionSkip(applied, adapter.SortedConfigKeys(cfg)); bad {
+			if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
+				return nil, e.abortByRollbackFailure(rerr)
+			}
+			skips = append(skips, SkipRecord{
+				CandidateID: c.ID,
+				Config:      cfg,
+				Stage:       SkipStageApply,
+				Cause:       cause,
+				Reason:      detail,
+			})
+			e.emit("experiment", "status", "EVALUATING", CandidateApplyFailed(cause, detail))
+			continue
+		}
+		// ★ N45-d §1.3：适配器在**成功**路径上报的告警（今天唯一来源：StarRocks FE 的
+		// 「实验前是静态参数」）。它们不影响放行，但限定「这份测量结果能不能当证据」：
+		// 静态参数改完可能没在运行时生效 ⇒ 指标等于基线时不能判「这个参数没用」。
+		// 静默丢弃等于让读者把「可能没生效」当成「已经生效」，所以必须进事件流。
+		if applied != nil && len(applied.Warnings) > 0 {
+			e.emitNotes("候选 "+shortID(c.ID)+" ", applied.Warnings)
+		}
+
 		// 候选依赖门禁（P1-3 T03）：apply 已成功、测量尚未开始 ⇒ 阻断能省下机器时间。
 		//
 		// 但**正确性**的理由比省时间更要紧：若判定要跳过这个候选，

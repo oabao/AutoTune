@@ -379,10 +379,20 @@ func (a *Adapter) prepareBrokerSnapshot(configuration map[string]interface{}) (m
 		return nil, adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotUnavailable,
 			adapter.ConfigSnapshotUnavailableReason(brokerConfigSource, a.snapshotAttempts, err))
 	}
-	if missing := adapter.MissingSnapshotKeys(need, snapshot); len(missing) > 0 {
-		// 键缺失 ≠ 读不到：重试无用，需要对账「声明 ↔ 真实支持的参数集」。
-		return nil, adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotKeyMissing,
-			adapter.ConfigSnapshotMissingReason(brokerConfigSource, missing))
+	// ★ N45-d：`/configuration/values` 只是**可动态变更集**（数据源性质，不随环境变化）
+	// ⇒ 一判：在集合里可应用；不在集合里既可能是写法错，也可能是只能改配置文件的参数，
+	// **判不到拼错**。所以这里落 PARAM_NOT_CHANGEABLE（处置=对账），而不是 PARAM_KEY_NOT_FOUND。
+	report := adapter.ReconcileDomainParams(adapter.ParamEvidence{
+		Requested:     need,
+		Present:       brokerPresence(need, snapshot),
+		Catalog:       adapter.ParamCatalogMutableSetOnly,
+		Observed:      true,
+		ObservedScope: true, // Pulsar 只有一个作用域，不存在「查错了表」这种不确定
+		Source:        brokerConfigSource,
+	})
+	if code, ok := report.Cause(); ok {
+		return nil, adapter.NewFailedResultWithCause(code,
+			adapter.ConfigParamReconcileReason(report))
 	}
 
 	a.mu.Lock()
@@ -448,4 +458,22 @@ func (a *Adapter) RollbackConfig(ctx *adapter.Context) (*adapter.Result, error) 
 		return adapter.NewFailedResult("部分配置回滚失败: " + strings.Join(failed, "; ")), nil
 	}
 	return &adapter.Result{Status: adapter.StatusSuccess, Data: map[string]interface{}{"rolled_back": rollback}}, nil
+}
+
+// brokerPresence 把 `/configuration/values` 读数映射成对账证据的逐键状态（N45-d）。
+//
+// 这个读数是**可动态变更集**：在集合里 ⇒ 可应用；不在 ⇒ 「不在可变集内」。
+// 注意「不在」不等于「不存在」—— 一个只能改 broker.conf 的参数同样不在这个集合里，
+// 而读数本身无法区分两者。所以 ABSENT 的结论由判据树按 Catalog 形态决定
+// （见 adapter.ReconcileDomainParams 的判据树），这里只如实记录读数里有没有。
+func brokerPresence(keys []string, values map[string]string) map[string]adapter.Presence {
+	out := make(map[string]adapter.Presence, len(keys))
+	for _, key := range keys {
+		if _, ok := values[key]; ok {
+			out[key] = adapter.PresenceMutable
+			continue
+		}
+		out[key] = adapter.PresenceAbsent
+	}
+	return out
 }

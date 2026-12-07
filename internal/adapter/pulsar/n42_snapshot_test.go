@@ -275,8 +275,10 @@ func TestN42_ApplyBrokerConfig_KeyMissingFromSnapshot_FailsBeforeMutation(t *tes
 	if !strings.Contains(res.Error, "typoKey") {
 		t.Errorf("失败文案应点名缺原值的参数，实际 %q", res.Error)
 	}
-	if !strings.Contains(res.Error, "参数名拼错") {
-		t.Errorf("失败文案应指向「参数名拼错/不允许动态变更」这一类原因，实际 %q", res.Error)
+	// N45-d：读数只是可变集 ⇒ 判不到「拼错」，只能判「不在可动态变更集内」。
+	// 文案必须说清这个不确定性（而不是二选一地断言「拼错了」）。
+	if !strings.Contains(res.Error, "可动态变更集") || !strings.Contains(res.Error, "无法区分") {
+		t.Errorf("失败文案应指向「不在可变集内 / 无法区分写法错与不可变更」这一类原因，实际 %q", res.Error)
 	}
 	if posts := f.postPaths(); len(posts) != 0 {
 		t.Errorf("缺原值时不得改动集群，实际发出 POST %v", posts)
@@ -284,9 +286,11 @@ func TestN42_ApplyBrokerConfig_KeyMissingFromSnapshot_FailsBeforeMutation(t *tes
 	if snap := a.snapshotOf(); len(snap) != 0 {
 		t.Errorf("缺原值时不得留下快照，实际 %v", snap)
 	}
-	// 原因码（N45）：读成功但缺键 ⇒ SNAPSHOT_KEY_MISSING（**可重试无效**，需要对账）。
-	if res.Cause != adapter.SkipCauseSnapshotKeyMissing {
-		t.Errorf("缺键的原因码应为 SNAPSHOT_KEY_MISSING，实际 %q", res.Cause)
+	// 原因码（N45 → N45-d 收窄）：`/configuration/values` 只是**可动态变更集**，
+	// 所以「不在里面」判不到拼错 ⇒ PARAM_NOT_IN_CHANGEABLE_SET（陈述观测事实，需对账）。
+	// 收窄之前这里是 SNAPSHOT_KEY_MISSING（不可判）—— 判定力增加了，语义没变。
+	if res.Cause != adapter.SkipCauseParamNotInChangeableSet {
+		t.Errorf("不在可变集内的原因码应为 PARAM_NOT_IN_CHANGEABLE_SET，实际 %q", res.Cause)
 	}
 }
 

@@ -111,17 +111,35 @@ func (a *Adapter) ApplyBEConfig(ctx *adapter.Context, configuration map[string]i
 
 	current := known
 	if len(need) > 0 {
+		var full map[string]string
 		snapshot, err := adapter.ReadConfigSnapshot(a.snapshotAttempts, a.snapshotBackoff,
-			func() (map[string]string, error) { return a.fetchBEConfigs(ctx) })
+			func() (map[string]string, error) {
+				read, readErr := a.fetchBEConfigs(ctx)
+				if readErr != nil {
+					return nil, readErr
+				}
+				full = read
+				return read, nil
+			})
 		if err != nil {
 			// 读不到 ⇒ 可重试（N45 原因码）；文案一字不改，只在结果上多一个码。
 			return adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotUnavailable,
 				adapter.ConfigSnapshotUnavailableReason(beConfigSource, a.snapshotAttempts, err)), nil
 		}
-		if missing := adapter.MissingSnapshotKeys(need, snapshot); len(missing) > 0 {
-			// 读成功但没这个键 ⇒ 重试无用，需要对账声明（与「读不到」处置相反）。
-			return adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotKeyMissing,
-				adapter.ConfigSnapshotMissingReason(beConfigSource, missing)), nil
+		// ★ N45-d：/varz 是**全量**配置表（数据源性质，不随环境变化）⇒ 两判：
+		// 存在（可变性未知，留给下发的真实结果）/ 不存在（PARAM_KEY_NOT_FOUND）。
+		// 作用域必须观测过：BE 参数集没读到过时不能断言「BE 里没有这个键」。
+		report := adapter.ReconcileDomainParams(adapter.ParamEvidence{
+			Requested:     need,
+			Present:       bePresence(need, full),
+			Catalog:       adapter.ParamCatalogFull,
+			Observed:      true,
+			ObservedScope: a.scopeObserved(paramScopeBE),
+			Source:        beConfigSource,
+		})
+		if code, ok := report.Cause(); ok {
+			return adapter.NewFailedResultWithCause(code,
+				adapter.ConfigParamReconcileReason(report)), nil
 		}
 		a.recordSnapshot(need, snapshot)
 		for _, key := range need {
@@ -428,4 +446,25 @@ func mergeCompactionMetrics(ctx *adapter.Context, dst map[string]adapter.MetricV
 // 统一走 beHTTPClient（带 15s 超时），避免 BE 无响应时请求永久挂死。
 func httpGet(url string) (string, error) {
 	return httpGetContext(context.Background(), url)
+}
+
+// bePresence 把 BE 的 /varz 读数映射成对账证据的逐键状态（N45-d）。
+//
+// BE 的读数**没有可变性列**，所以这里只会产出两种状态：
+//
+//	在读数里   ⇒ PresencePresent（存在即可应用；能不能改留给下发的真实结果 ——
+//	             不可变更时 BE 会拒绝，那时由 TARGET_REJECTED_VALUE 承接）
+//	不在读数里 ⇒ PresenceAbsent（/varz 是全量表，所以「没有」是可判的）
+//
+// 刻意不产出 PresenceMutable：那等于凭空断言「可动态变更」，而我们并不知道。
+func bePresence(keys []string, full map[string]string) map[string]adapter.Presence {
+	out := make(map[string]adapter.Presence, len(keys))
+	for _, key := range keys {
+		if _, ok := full[key]; ok {
+			out[key] = adapter.PresencePresent
+			continue
+		}
+		out[key] = adapter.PresenceAbsent
+	}
+	return out
 }

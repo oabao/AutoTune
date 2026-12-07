@@ -147,6 +147,51 @@ const (
 	// 需对账：目标是否存在「平台应当登记为已知限制」的取值约束，要人来判 ——
 	// 平台**不**自动从拒绝里反推 Min/Max（那正是 N45-g 拒绝的做法）。
 	SkipCauseTargetRejectedValue SkipCause = "TARGET_REJECTED_VALUE"
+
+	// SkipCauseParamKeyNotFound 表示**全量参数表里没有这个键**。
+	//
+	// 判据唯一来源：ParamReconcileReport 的 PARAM_KEY_NOT_FOUND（读数支持判定「不存在」：
+	// 全量表 + 作用域已观测）。这是 N45-d 之后**首次有依据**地把这类失败算在候选头上。
+	//
+	// 反例：读数只是「可动态变更集」（pulsar）⇒ 判不到拼写 ⇒ PARAM_NOT_CHANGEABLE；
+	// 作用域未观测（不知道这个键该去哪边找）⇒ 不可判 ⇒ SNAPSHOT_KEY_MISSING。
+	//
+	// 处置：改候选（拼写 / 版本不符）；**同一候选重试无意义**。
+	SkipCauseParamKeyNotFound SkipCause = "PARAM_KEY_NOT_FOUND"
+
+	// SkipCauseParamNotInChangeableSet 表示键**不在「可动态变更集」里**。
+	//
+	// 判据唯一来源：Catalog==MUTABLE_SET_ONLY && Presence==ABSENT —— 读数是
+	// 「可动态变更集」而不是全量参数表，而键不在其中。
+	//
+	// # 为什么码名陈述的是观测事实，不是推断的原因
+	//
+	// 「不在这个集合里」是读数的直接含义；「这个参数不可变更」是**推断**，而读数
+	// 支持不了它。同一句话在 StarRocks FE 上甚至是**错的**：真机实测（§1.3）
+	// `admin set` 对 IsMutable=false 的参数照样成功、值真的变，连 IsMutable 都被翻成
+	// true ⇒ 用实验前的 IsMutable 判「不可变更」会把合法候选静默拒掉。
+	// 所以这个码只留给「读数本身只是可变集」的那种形状（今天只有 pulsar），
+	// 并且只说它看到的事。
+	//
+	// 反例：
+	//   - 全量表缺键（FE/BE）⇒ PARAM_KEY_NOT_FOUND（读数支持判定「不存在」）；
+	//   - 存在但目标拒绝这个取值 ⇒ TARGET_REJECTED_VALUE（真机证明 set 会真的失败）。
+	//
+	// 处置：核对「该参数是否只能改配置文件」；**不判拼写**（读数不是全量表）。
+	SkipCauseParamNotInChangeableSet SkipCause = "PARAM_NOT_IN_CHANGEABLE_SET"
+
+	// SkipCauseParamAcceptedButIgnored 表示**声明说可以调，注入路径却不消费它**。
+	//
+	// 判据唯一来源：注入自报的差集（InjectionReport.Covers 非空）。
+	//
+	// 这一格在 N45-d 之前**完全不可见**：白名单放行、注入表里没有、程序用默认值跑、
+	// apply 报 SUCCESS ⇒ 指标等于基线 ⇒ 平台把它读成「这个方向没用」。
+	// 那正是 N46 的原始缺陷形态，只是发生在键级而不是拼写级。
+	//
+	// 反例：适配器未自报（Reported=false）⇒ 不可判，**不许**当成「一个都没注入」。
+	//
+	// 处置：改 Adapter 注入实现（声明了却不注入）；重试与换候选都无效。
+	SkipCauseParamAcceptedButIgnored SkipCause = "PARAM_ACCEPTED_BUT_IGNORED"
 )
 
 // AllSkipCauses 返回全部**非零值**取值（完备性断言用，顺序固定便于对账）。
@@ -163,6 +208,9 @@ func AllSkipCauses() []SkipCause {
 		SkipCauseSampleInsufficient,
 		SkipCausePlatformWiring,
 		SkipCauseTargetRejectedValue,
+		SkipCauseParamKeyNotFound,
+		SkipCauseParamNotInChangeableSet,
+		SkipCauseParamAcceptedButIgnored,
 	}
 }
 
@@ -208,7 +256,8 @@ func (c SkipCause) Retriable() bool {
 // 零值（不知道）不怪候选。
 func (c SkipCause) BlamesCandidate() bool {
 	switch c {
-	case SkipCauseCandidateParamRejected, SkipCauseCandidateDefect:
+	case SkipCauseCandidateParamRejected, SkipCauseCandidateDefect,
+		SkipCauseParamKeyNotFound:
 		return true
 	default:
 		return false
@@ -224,7 +273,8 @@ func (c SkipCause) BlamesCandidate() bool {
 // 要不要把它登记成「已知限制」是人的判断 —— 平台不从拒绝里反推边界（N45-g）。
 func (c SkipCause) NeedsDeclarationAudit() bool {
 	return c == SkipCauseSnapshotKeyMissing || c == SkipCausePlatformWiring ||
-		c == SkipCauseTargetRejectedValue
+		c == SkipCauseTargetRejectedValue || c == SkipCauseParamNotInChangeableSet ||
+		c == SkipCauseParamAcceptedButIgnored
 }
 
 // ============================================================

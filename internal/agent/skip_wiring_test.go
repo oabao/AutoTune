@@ -63,13 +63,17 @@ func TestSkipCallSitesAreCountedExactly(t *testing.T) {
 	engine := readCodeOnly(t, "../optimizer/engine.go")
 	source := readCodeOnly(t, "agent.go")
 
-	// 三个参数候选跳过点 + 两个源码候选跳过点（门禁 + 未计入打分）。
-	if n := strings.Count(engine, "SkipRecord{"); n != 3 {
-		t.Fatalf("engine.go 应有 3 个跳过记录点（apply / 门禁 / 测量），实际 %d 个："+
+	// 四个参数候选跳过点（apply 失败 / 注入差集 / 门禁 / 测量）+ 两个源码候选跳过点。
+	//
+	// 「注入差集」（N45-d）是第四个：apply 报成功、注入路径却不用候选的键 ——
+	// 那个候选没有被真正应用，必须跳过并记录，否则报告里又多一个「有数、有候选、
+	// 有结论，全是假的」。
+	if n := strings.Count(engine, "SkipRecord{"); n != 4 {
+		t.Fatalf("engine.go 应有 4 个跳过记录点（apply 失败 / 注入差集 / 门禁 / 测量），实际 %d 个："+
 			"新增跳过点时必须同步补记录，否则报告里会凭空少一个候选", n)
 	}
-	if n := strings.Count(source, "SkipRecord{"); n != 5 {
-		t.Fatalf("agent.go 应有 5 个跳过记录点（参数候选 3 + 源码候选 2），实际 %d 个", n)
+	if n := strings.Count(source, "SkipRecord{"); n != 6 {
+		t.Fatalf("agent.go 应有 6 个跳过记录点（参数候选 4 + 源码候选 2），实际 %d 个", n)
 	}
 	for name, src := range map[string]string{"engine.go": engine, "agent.go": source} {
 		if n := strings.Count(src, "AttachSkips("); n != 1 {
