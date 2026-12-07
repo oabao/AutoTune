@@ -57,6 +57,14 @@ var probeValues = map[string]interface{}{
 	paramModeFlag: "--probe-mode-flag",
 	paramRunArgs:  "--probe-run-arg=1",
 	paramBenchArgs: "--probe-bench-arg=1",
+	// ---- N45-k：需要工程上下文的键（场景见 injection_ctx.go）----
+	// 探针值的选取原则与上面相同：**一定要能触发**。例如 minify 的探针值必须是
+	// true（false 与「不设该键」同效），entry 必须是**另一个**文件（同值等于没设）。
+	paramEntry:    "src/probe_entry.js",
+	paramSource:   "src/probe_source.ts",
+	paramTSTarget: "ES2022",
+	paramBundle:   true,
+	paramMinify:   true,
 }
 
 // unprobeableKeys 是「会被消费、但探测拿不到现场」的键，必须显式列出并写理由。
@@ -81,18 +89,6 @@ var unprobeableKeys = []struct {
 	reason   string
 }{
 	{
-		key:      paramEntry,
-		inReport: true,
-		reason: "由 entryOf 解析入口文件：需要 detectProject 得到工程根，探测没有工程上下文。" +
-			"它**在搜索空间里**（parameterSchemas 声明了它），所以必须进自报 —— 否则候选改 entry 会被误判未注入",
-	},
-	{
-		key:      paramSource,
-		inReport: true,
-		reason: "源码路径配置：与 entry 同源（需工程上下文解析），属于声明过的可调键。" +
-			"同样靠显式声明补进自报",
-	},
-	{
 		key:      paramProgramTimeoutSeconds,
 		inReport: true,
 		reason: "影响的是**超时预算**（`run.go` 用它算程序超时），不写进 args/env ⇒ " +
@@ -104,21 +100,6 @@ var unprobeableKeys = []struct {
 	// 下面 5 个键由 `buildCommand` / `bundleCommand` / `ensureDependencies` 读取，
 	// 决定的是**编译与依赖安装**怎么做。它们不出现在程序的 args/env 里，
 	// 而且那几个构建器都需要 `*project`（工程上下文）—— 探测比不了。
-	{
-		key:      paramTSTarget,
-		inReport: true,
-		reason:   "构建期配置（`buildCommand`/`bundleCommand` 决定 tsc --target / esbuild --target）：不写进运行 args/env，且构建器需要工程上下文",
-	},
-	{
-		key:      paramBundle,
-		inReport: true,
-		reason:   "构建期配置（决定是否用 esbuild 打包）：同上",
-	},
-	{
-		key:      paramMinify,
-		inReport: true,
-		reason:   "构建期配置（esbuild --minify）：同上",
-	},
 	{
 		key:      paramPackageManager,
 		inReport: true,
@@ -171,6 +152,14 @@ func (a *Adapter) injectedKeysFrom(candidates []string) []string {
 
 // probeInjectedKeys 对给定的键逐个做「有 / 无对比」探测，返回**确实会改变注入内容**的键。
 //
+// 两类探测，走同一个入口（这样测试喂的诱饵键对两类都生效）：
+//
+//	注入内容（args/env）      : injectionDiffers —— 比较三个构建器的产出
+//	需要工程上下文的注入       : ctxProbes      —— 比较「配置 → 路径/命令」这一段的产出
+//
+// 第二类是 N45-k 新增：在此之前 entry/source/ts_target/bundle/minify 只能靠
+// `unprobeableKeys` 人手补进自报，而人写清单会漂移。
+//
 // 导出给测试用：测试需要喂一个「绝不会被注入」的键进来，验证探测**能区分**——
 // 否则「直接把 schema 全部键返回」的假实现也能通过。
 func probeInjectedKeys(keys []string) []string {
@@ -181,6 +170,13 @@ func probeInjectedKeys(keys []string) []string {
 			continue
 		}
 		if injectionDiffers(contextWith(probeContext(), key, value)) {
+			out = append(out, key)
+			continue
+		}
+		// 注入内容没变：交给「需要工程上下文」的场景再判一次。
+		// 两类都判不出来 ⇒ 这个键确实没被消费（或探针构造错误，
+		// 由 TestProbeValuesActuallyTriggerInjection 兜住）。
+		if probe, ok := ctxProbes[key]; ok && probe(key, value) {
 			out = append(out, key)
 		}
 	}
