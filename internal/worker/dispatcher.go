@@ -28,6 +28,22 @@ var (
 const DefaultDispatchTimeout = 30 * time.Second
 
 // Dispatcher 维护控制面内存态 Job 队列。
+//
+// ============================================================
+// ⚠️ 与 controlplane.WorkerExperimentDispatcher 同名不同物（N34）
+// ============================================================
+//
+//	本类型 —— **执行面**：Job 队列、租约、结果回写、幂等去重、过期重排。
+//	    输入是 JobSpec，输出是 BenchmarkResult。它**不认识** ExperimentRequest，
+//	    也**不产出** ExperimentResult（那一层转换在 controlplane 侧）。
+//
+//	controlplane.WorkerExperimentDispatcher —— **转换器**：ExperimentRequest →
+//	    JobSpec → 等结果 → ExperimentResult（含 Stage/Facts）。它不排队、不持租约，
+//	    底层调用的正是本类型（经 `workerDispatcherBackend` 接口）。
+//
+// 一句话：**本类型管「怎么跑到 worker 上」，那个类型管「实验请求怎么变成 job」**。
+// 读代码时若看到「Dispatcher」而不确定是哪一个，先看它有没有 jobs map ——
+// 有的就是本类型。
 type Dispatcher struct {
 	mgr             *Manager
 	mu              sync.Mutex

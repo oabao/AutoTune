@@ -365,7 +365,7 @@ func (n *noVerifyAdapter) RollbackConfig(_ *adapter.Context) (*adapter.Result, e
 // noopDeclaringAdapter 有回滚能力、无核验能力，但**显式声明**无状态变更。
 type noopDeclaringAdapter struct{ noVerifyAdapter }
 
-func (n *noopDeclaringAdapter) RollbackIsVerifiableNoop(_ context.Context) bool { return true }
+func (n *noopDeclaringAdapter) RollbackConfigIsVerifiableNoop(_ context.Context) bool { return true }
 
 // TestRollbackWithoutVerifyIsNotEvaluable 验证既无核验能力、也未声明无变更时
 // **不可评价**。
@@ -438,4 +438,4 @@ type verifyFailingNoopAdapter struct{ noVerifyAdapter }
 func (v *verifyFailingNoopAdapter) VerifyRolledBack(context.Context) error {
 	return errors.New("配置项 workers 仍为 16")
 }
-func (v *verifyFailingNoopAdapter) RollbackIsVerifiableNoop(context.Context) bool { return true }
+func (v *verifyFailingNoopAdapter) RollbackConfigIsVerifiableNoop(context.Context) bool { return true }

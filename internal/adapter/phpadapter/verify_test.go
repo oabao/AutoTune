@@ -1,6 +1,6 @@
 package phpadapter
 
-// 本文件覆盖 N41：PHP 适配器的 **RollbackIsVerifiableNoop 声明**。
+// 本文件覆盖 N41：PHP 适配器的 **RollbackConfigIsVerifiableNoop 声明**。
 //
 // # 为什么 PHP 可以声明「回滚可静态证明为无状态变更」
 //
@@ -39,15 +39,15 @@ import (
 	"rsi-platform/internal/adapter"
 )
 
-// TestRollbackIsVerifiableNoop_DeclaresCapability PHP 必须声明「回滚无状态变更」，
+// TestRollbackConfigIsVerifiableNoop_DeclaresCapability PHP 必须声明「回滚无状态变更」，
 // 且**不得**伪造一个 VerifyRolledBack 实现（那才是假证据）。
-func TestRollbackIsVerifiableNoop_DeclaresCapability(t *testing.T) {
+func TestRollbackConfigIsVerifiableNoop_DeclaresCapability(t *testing.T) {
 	a := New()
-	decl, ok := any(a).(adapter.RollbackNoopDeclarer)
+	decl, ok := any(a).(adapter.RollbackConfigNoopDeclarer)
 	if !ok {
-		t.Fatal("PHP 适配器必须实现 adapter.RollbackNoopDeclarer")
+		t.Fatal("PHP 适配器必须实现 adapter.RollbackConfigNoopDeclarer")
 	}
-	if !decl.RollbackIsVerifiableNoop(context.Background()) {
+	if !decl.RollbackConfigIsVerifiableNoop(context.Background()) {
 		t.Fatal("PHP 的配置回滚无外部状态变更，声明应为 true")
 	}
 	// 声明免核验 ≠ 伪造核验。若本适配器也实现了 RollbackVerifier，

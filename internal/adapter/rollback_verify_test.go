@@ -81,7 +81,7 @@ type noopDeclaringAdapter struct{ Adapter }
 func (n *noopDeclaringAdapter) RollbackConfig(*Context) (*Result, error) {
 	return NewSuccessResult(), nil
 }
-func (n *noopDeclaringAdapter) RollbackIsVerifiableNoop(context.Context) bool { return true }
+func (n *noopDeclaringAdapter) RollbackConfigIsVerifiableNoop(context.Context) bool { return true }
 
 // failedButCleanAdapter 回滚函数报错，但核验证明环境未被改动（设计表第 2 行）。
 type failedButCleanAdapter struct{ Adapter }
@@ -350,5 +350,42 @@ func TestAssessRollback_VerifyErrorOutranksSuccess(t *testing.T) {
 	}
 	if as.VerifyErr == "" {
 		t.Fatal("核验错误文本必须带出（排障需要知道期望什么、实际什么）")
+	}
+}
+
+// TestVerifiedNoopReasonStatesItsScope 钉住 N38：声明的**范围**必须出现在结论里。
+//
+// # 为什么这条必须存在
+//
+// `RollbackConfigNoopDeclarer` 只证明「配置这一格干净」，不证明 serve 临时文件
+// 与源码补丁的清理。若结论文案笼统写成「回滚无状态变更」，读者会以为整个环境
+// 都干净 —— 而 php 的真实情况是 `.rsi/` 可能残留、L3 可能改写源码。
+//
+// 断言方式：文案里必须同时出现「配置」与「不含 serve」这两层限定。
+// 只断言「包含 配置」不够：`"回滚已执行（配置无状态变更）"` 这种写法也能通过，
+// 但它同样没告诉读者**哪些不算**。所以两层都要，且必须是否定式的那一层。
+func TestVerifiedNoopReasonStatesItsScope(t *testing.T) {
+	var tr RollbackTracker
+	if err := tr.Rollback(&noopDeclaringAdapter{}, &Context{}); err != nil {
+		t.Fatalf("不应返回错误: %v", err)
+	}
+	as := tr.Last()
+	if as.Verdict != RollbackVerifiedNoop {
+		t.Fatalf("结论 = %s，期望 %s", as.Verdict, RollbackVerifiedNoop)
+	}
+	for _, want := range []string{"配置回滚", "不含"} {
+		if !strings.Contains(as.Reason, want) {
+			t.Fatalf("结论必须写明声明范围（缺 %q）：%q\n"+
+				"范围：只覆盖本次配置回滚，不含 serve 临时文件与源码补丁的清理", want, as.Reason)
+		}
+	}
+	// 对照：Verified 的文案**不该**出现「配置回滚」限定 ——
+	// 它是真核验（读了文件/配置比对），范围是整个被改动的状态，不是只有配置。
+	var tr2 RollbackTracker
+	if err := tr2.Rollback(&verifiedRollbackAdapter{}, &Context{}); err != nil {
+		t.Fatalf("不应返回错误: %v", err)
+	}
+	if r := tr2.Last().Reason; strings.Contains(r, "不含") {
+		t.Fatalf("核验通过的文案不该带「不含…」的免责限定（那是免核验声明才需要的）：%q", r)
 	}
 }

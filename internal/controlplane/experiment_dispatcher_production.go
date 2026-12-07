@@ -34,6 +34,27 @@ type workerDispatcherBackend interface {
 }
 
 // WorkerExperimentDispatcher 是 ExperimentDispatcher 的**生产实现**。
+//
+// ============================================================
+// ⚠️ 与 worker.Dispatcher 同名不同物（N34，全项目最易误读处）
+// ============================================================
+//
+//	worker.Dispatcher（internal/worker/dispatcher.go）—— **活着的**：Job 队列 +
+//	    租约连通 + 结果回写 + 幂等去重 + 过期重排。它不认识 ExperimentRequest，
+//	    也不产出 ExperimentResult；它是**执行面**。
+//
+//	WorkerExperimentDispatcher（本类型）—— ③→④ 的**转换器**：把 ExperimentRequest
+//	    变成 worker.JobSpec、等结果、再把结果转成 ExperimentResult（带 Stage/Facts）。
+//	    它**不排队、不持租约**，底层通过 `workerDispatcherBackend` 调 worker.Dispatcher。
+//
+// 名字里的 `Worker` 骗人：它不是「worker 的 Dispatcher」，而是「**面向 Worker 的
+// 实验派发器**」——派发的是*实验*，不是 job。
+//
+// # 为什么加这段（而不是改名）
+//
+// N32 的决策已经认定本类型不构成「第二执行路径」，改名会与既有文档/报告/PR 脱节；
+// 真正会害人的是「读代码的人以为它排队」。所以这里只做显式区分声明，并由
+// `TestTwoDispatchersAreDistinct` 机检两者职责不重叠（防止将来合并成一个）。
 type WorkerExperimentDispatcher struct {
 	backend workerDispatcherBackend
 
@@ -279,7 +300,7 @@ func FactsFromExecution(metrics map[string]float64, correctnessPassed bool, rb w
 //	猜错的两个方向都很糟：判可评价会把没跑过的实验放过去，
 //	判失败会把所有纯参数化程序拒掉。
 //
-//	所以能力必须由调用方**显式声明**（与 RollbackNoopDeclarer
+//	所以能力必须由调用方**显式声明**（与 RollbackConfigNoopDeclarer
 //	的设计一致：能力契约不能由控制面猜）。
 func FactsFromExecutionWithCapability(
 	metrics map[string]float64, correctnessPassed bool, rb worker.RollbackStatus, verified, rollbackCapable bool,

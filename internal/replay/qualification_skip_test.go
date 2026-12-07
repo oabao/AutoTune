@@ -28,7 +28,7 @@ import (
 
 // unverifiedRollbackAdapter 是「有能力回滚但无核验」的 Adapter（csharp/php/pulsar/starrocks 的形态）。
 //
-// 关键：它**不实现** `VerifyRolledBack`，也不声明 `RollbackIsVerifiableNoop`
+// 关键：它**不实现** `VerifyRolledBack`，也不声明 `RollbackConfigIsVerifiableNoop`
 // ⇒ 每个候选都会得到 `RollbackUnverified` ⇒ 全部失去资格。
 type unverifiedRollbackAdapter struct {
 	*fakeAdapter
@@ -44,7 +44,7 @@ func (a *unverifiedRollbackAdapter) RollbackConfig(_ *adapter.Context) (*adapter
 // halfNoopRollbackAdapter 是「一半候选可免核验、一半不可」的 Adapter。
 //
 // 用于构造**部分剥夺**：`AssessRollback` 在「无核验能力」分支下会问
-// `RollbackIsVerifiableNoop`，返回 true 的候选得到 `VerifiedNoop`（无码），
+// `RollbackConfigIsVerifiableNoop`，返回 true 的候选得到 `VerifiedNoop`（无码），
 // 其余的得到 `Unverified`（有码）。于是前沿由**无码**候选构成、同时存在有码候选。
 //
 // ⚠️ 这是「部分剥夺」唯一可构造的形态：一旦某候选带剥夺码，它就不进前沿 ——
@@ -59,8 +59,8 @@ func (a *halfNoopRollbackAdapter) RollbackConfig(_ *adapter.Context) (*adapter.R
 	return adapter.NewSuccessResult(), nil
 }
 
-// RollbackIsVerifiableNoop 交替返回 true/false（第 1 次 true ⇒ 该候选免核验）。
-func (a *halfNoopRollbackAdapter) RollbackIsVerifiableNoop(_ context.Context) bool {
+// RollbackConfigIsVerifiableNoop 交替返回 true/false（第 1 次 true ⇒ 该候选免核验）。
+func (a *halfNoopRollbackAdapter) RollbackConfigIsVerifiableNoop(_ context.Context) bool {
 	a.noopCalls++
 	return a.noopCalls%2 == 1
 }
