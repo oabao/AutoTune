@@ -15,7 +15,6 @@ classDiagram
         UNKNOWN
         apply
         measure
-        dispatch
     }
 
     class FailureFacts {
@@ -141,4 +140,4 @@ classDiagram
     note for FailureFacts "零值 == 旧 worker：<br/>Stage=&quot;&quot; / Cause=&quot;&quot; / WarmupKind=&quot;&quot;<br/>⇒ **不产生任何判定**，只退回看 Error 原文（§4.1）"
     note for RollbackStatus "反例（不要照抄）：字段无 json tag ⇒ 协议依赖 Go 标识符；<br/>Err error 上协议会编成 {}（§8.3）"
     note for Classifier "本项对分类器**零改动**：<br/>传输类型实现既有契约即可"
-    note for FailureStage "未知一律按 measure 处理 = 今天的行为，不猜（§6.4）"
+    note for FailureStage "★ 故意只有三格，**没有 dispatch**：<br/>SkipStage 无该取值（skip_report.go:32-37），<br/>硬加会让报告把装配期失败记成 apply（§3、§7-9）。<br/>未知一律按 measure 处理 = 今天的行为，不猜（§6.4）"
