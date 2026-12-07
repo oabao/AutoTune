@@ -27,6 +27,10 @@ import (
 // 等于基线，而平台把它读成「这个方向没用」。那正是 N46 的病（参数没生效但报成功）
 // 借 N45-g 的修复重演一次。
 //
+// 归因粒度：本用例的第一版断言的是「落到未归因」（当时领域适配器对「目标拒绝取值」
+// 没有码）。补上 TARGET_REJECTED_VALUE 之后改为断言具体码 —— 链没变，只是这句话
+// 从「需人工判断」变成了可执行的一句话。
+//
 // # 为什么用替身而不是真的 StarRocks
 //
 // 这里要验的是**平台侧的处置**（跳过记录、是否进测量、本轮是否失败），不需要真集群。
@@ -63,10 +67,12 @@ func (a *rejectingDomainAdapter) ApplyConfiguration(ctx *adapter.Context, cfg ma
 			return adapter.NewFailedResult(fmt.Sprintf("参数 %s 的取值 %v 不是整数", key, cfg[key])), nil
 		}
 		if int64(n) < 1 || int64(n) > a.maxAccepted {
-			// ★ 与 starrocks.go 的 BE 写失败同形：(StatusFailed, nil)，**不带原因码**。
-			// 目标拒绝取值这件事目前在领域适配器里没有对应的码（只有快照类失败有码，N42）。
-			return adapter.NewFailedResult(fmt.Sprintf(
-				"BE 参数变更失败: invalid value %d for %s (allowed 1..%d)", n, key, a.maxAccepted)), nil
+			// ★ 与 starrocks.go 的 BE 写失败同形：目标回了响应并拒绝。
+			// 生产实现（setBEConfig）用 adapter.NewTargetRejection 承载这个事实，
+			// 上层据此带上 TARGET_REJECTED_VALUE（N45-g 下游）。
+			msg := fmt.Sprintf("BE 参数变更失败: invalid value %d for %s (allowed 1..%d)", n, key, a.maxAccepted)
+			rej := adapter.NewTargetRejection(key, 400, msg, nil)
+			return adapter.NewFailedResultWithCause(adapter.SkipCauseTargetRejectedValue, rej.Error()), nil
 		}
 	}
 	if ctx.Configuration == nil {
@@ -148,20 +154,23 @@ func TestOutOfRangeValueIsSkippedAndNeverMeasured(t *testing.T) {
 		t.Fatalf("进入报告的应是合法候选（8），实际 %+v", report.Candidates[0].Candidate.Config)
 	}
 
-	// ⑤ 如实记录「今天这条链的归因粒度」。
+	// ⑤ 归因必须落到具体码（TARGET_REJECTED_VALUE），且方向正确。
 	//
-	// 目标拒绝取值目前**没有对应的原因码**：领域适配器的 apply 写失败返回
-	// (StatusFailed, nil)（starrocks.go 的 BE/FE 写失败路径），因此落到未归因。
-	// 这一行不是放松断言，而是把现状钉住：
-	//   - 若哪天领域适配器为「目标拒绝取值」补了码，这里会红，提醒同步 N45 的处置表；
-	//   - 它同时说明「有跳过记录」与「归因到具体码」是两件事，前者是本次的底线。
-	if skip.Cause != adapter.SkipCauseUnclassified {
-		t.Fatalf("现状：目标拒绝取值没有原因码，应落未归因（SkipCauseUnclassified）；"+
-			"若领域适配器已补码，请同步更新本断言与 N45 的处置表（Actual=%q）", skip.Cause)
+	// 这一格原本是 SkipCauseUnclassified（领域适配器的 apply 写失败不给码）。
+	// 现在 N45-g 的结论把「模型给出超范围值」变成**设计上允许的输入**，它的处置
+	// 就必须可读：换候选（改幅度），不重试、不怪候选（平台不知道目标的真实边界）。
+	if skip.Cause != adapter.SkipCauseTargetRejectedValue {
+		t.Fatalf("目标拒绝取值应带 TARGET_REJECTED_VALUE，实际 %q（Reason：%s）", skip.Cause, skip.Reason)
 	}
-	if skip.Cause.BlamesCandidate() || skip.Cause.Retriable() {
-		t.Fatalf("未归因的零值判据必须全部为 false（不重试、不怪候选），实际 %+v", skip.Cause)
+	if skip.Cause.Retriable() {
+		t.Fatalf("TARGET_REJECTED_VALUE 不得可重试：同一个值再下发一万次还是被拒，实际 %+v", skip.Cause)
 	}
-	t.Logf("交叉实测：Stage=%s Cause=%q（未归因，Reason 原文可读）SkipsTotal=%d Candidates=%d benchCalls=%d",
+	if skip.Cause.BlamesCandidate() {
+		t.Fatalf("TARGET_REJECTED_VALUE 不得怪候选：平台不知道目标的真实边界（N45-g），实际 %+v", skip.Cause)
+	}
+	if !skip.Cause.NeedsDeclarationAudit() {
+		t.Fatalf("TARGET_REJECTED_VALUE 需对账：目标是否有未登记的取值约束要人判，实际 %+v", skip.Cause)
+	}
+	t.Logf("交叉实测：Stage=%s Cause=%q（处置：需对账 Adapter 声明）SkipsTotal=%d Candidates=%d benchCalls=%d",
 		skip.Stage, skip.Cause, report.SkipsTotal, len(report.Candidates), ad.benchCalls)
 }
