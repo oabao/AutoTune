@@ -237,6 +237,11 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 		"rebuild_required": len(profile) > 0 || flags != "",
 	}
 
+	// 自报「本适配器会消费哪些键」（N45-j）。放在写 Cargo.toml 之前算好：
+	// 它是**静态事实**（哪些键会被读），与本次写入是否成功无关；但只在成功路径返回
+	// （失败时配置没落地，「哪些键被消费」没有意义 —— 与 go/cpp/js 一致）。
+	injected := a.injectedKeys()
+
 	if len(profile) > 0 {
 		manifest, err := readCargoManifest(buildDir(ctx))
 		if err != nil {
@@ -255,7 +260,9 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 		ctx.Configuration[cfgKeyCargoToml] = manifest.Path
 		data["cargo_toml"] = relPath(ctx.WorkDir, manifest.Path)
 	}
-	return &adapter.Result{Status: adapter.StatusSuccess, Data: data}, nil
+	res := &adapter.Result{Status: adapter.StatusSuccess, Data: data}
+	res.Injected = adapter.ReportedInjection(injected)
+	return res, nil
 }
 
 // RollbackConfig 回滚到最近一次 ApplyConfiguration 之前的配置与 Cargo.toml（幂等）。
