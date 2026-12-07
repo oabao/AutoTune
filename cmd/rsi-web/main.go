@@ -991,6 +991,10 @@ func main() {
 	codeIndexStore := codeindex.NewStore()
 	mountCodeIndexRoutes(api, codeIndexStore, reg.Exists)
 
+	// Core 卫生守卫（P7a）：现扫 internal/ 下的 Core 目录，按多重集比对基线。
+	// 不缓存 —— 面板的全部价值是「我刚改完，红没红」。扫描根可用 RSI_CORE_HYGIENE_ROOT 覆盖。
+	mountCoreHygieneRoutes(api)
+
 	// ---- 治理与管理工作台（组织/用户/角色/适配器/审计，docs ControlPlane §8/§16）----
 
 	// 组织列表。
