@@ -30,7 +30,7 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a 完成）
+> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a、P1a-fix1 完成）
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
@@ -39,8 +39,8 @@
 | P | **P1-env** Pulsar E2E 环境硬化 | ✅ 完成 | 假阳性已修；1000→500 避开僵死 |
 | P | **P1-fix** P4 e2e Pareto 为空（既有缺陷） | ⬜ 待做 | 与 P1a 无交集，可并行 |
 | P | **P1a** adapter 顶层去产品化 | ✅ 完成 | 154→0；接口已换；265/20 |
-| P | **P1a-fix1** Core 用户可见文案去产品化 | ⬜ **下一项** | 插在 P1b 前 |
-| P | **P1a-fix2** Core 语义耦合清理（守卫抓不到） | ⬜ 待做 | 插在 P1b 前 |
+| P | **P1a-fix1** Core 用户可见文案去产品化 | ✅ 完成 | StaticNotes + 契约错误 |
+| P | **P1a-fix2** Core 语义耦合清理（守卫抓不到） | ⬜ **下一项** | 见任务行 |
 | P | P1b controlplane 去产品化 | ⬜ 未开始 | 依赖 P1a |
 | P | P1c optimizer 去产品化 | ⬜ 未开始 | 依赖 P1b |
 | P | P1d benchmark 去产品化 | ⬜ 未开始 | 依赖 P1c |
@@ -135,7 +135,7 @@
 
 **P 阶段内部执行顺序**：
 
-P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 → P1a-fix2 → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
+P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 **〔✅ 2026-12-08〕** → P1a-fix2 → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
 
 **P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务 + P1-pre/P1-env 两个前置任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
 
@@ -171,7 +171,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 | **P1-env** | **Pulsar E2E 环境硬化** | 本表 P7a 遗留；AGENTS.md 规则 5 | `docs/governance/p1-env-pulsar-diagnosis.md`；修 `ValidateCorrectness` 的假阳性（唯一主题 + 唯一 token 校验身份）；批量 1000→500 避开僵死边界；新增 `dropTopic`；修 `runAdmin` 丢弃输出的既有缺陷 | ✅ **已完成**（2026-12-08，codex 两轮复核）。`TestP6PulsarEndToEnd` 稳定通过（115s，连跑 3 次）；`internal/adapter/pulsar` 全量绿；主题零残留。**未加任何 skip** |
 | **P1-fix** | **P4 e2e 的 Pareto Front 为空（既有缺陷）** | 本表 P1-env 发现 | `tests/p4_e2e_test.go:47` `front=0`，但 candidates=20、classes={PROMISING,REGRESSION}。定位：`engine.go:898` 的 `SelectFrontInputs` 要求 `Classification==ClassValid`，而候选是 PROMISING/REGRESSION ⇒ 全被筛掉 | ⬜ **待做**（不阻塞 P1a：与去产品化无交集）。**在未改动状态下同样失败**，非 P1-env 引入。需先判定「测试假设过时」还是「候选确实全不合格」 |
 | **P1a** | **Core 去产品化：`internal/adapter/` 顶层文件** | positioning §10.1 | `docs/governance/p1a-design.md`。删两个产品接口（方法集本身是产品结构），换 `DomainOperationInvoker`+`DomainStateRestorer`；op 名透传、能力由 manifest 自答；迁 7 个测试到 `tests/adapterwiring` | ✅ **已完成**（2026-12-08，经 QA 独立验证 + codex 结项审查）。**154→0 / 4 边→0 / 473→265 / 24→20**；canary `TestSupportsDomainOpDispatch` 零改动通过。⚠️ 数字上的 0 成立，**语义上的 0 不成立**（见 P1a-fix1/fix2） |
-| **P1a-fix1** | **Core 用户可见文案去产品化（`staticParamWarnings`）** | p1a-design §6.3.1 | `ParamEvidence` 加由 Adapter 填的 warning 字段，Core 只透传不再拼产品语义；**必须同 commit 改 `param_reconcile_test.go:128` 与 `starrocks/param_catalog_test.go:391`**；确认对外 JSON 契约影响 | ⬜ **待做**（插在 P1a 后、P1b 前）。现状：文案由 Core 拼装，解释的是单一产品的 `IsMutable` 语义 |
+| **P1a-fix1** | **Core 用户可见文案去产品化** | p1a-design §6.3.1 | 文案所有权下移到领域 Adapter；`ParamEvidence.StaticNotes` 单字段承载「静态判定 + 文案」（消除两表不一致）；`ReconcileDomainParams` 改 `(Report, error)`，门控内空列表/空白文案 ⇒ 契约错误并点名键、返回零值报告；3 调用点落 `SkipCausePlatformWiring` | ✅ **已完成**（2026-12-08，codex 两轮审查：首轮 BLOCKED → 返工后通过）。守卫保持 265/20；调用点判据=3；变异「去校验」⇒ 4 条子用例红 |
 | **P1a-fix2** | **Core 里守卫抓不到的语义耦合清理** | p1a-design §6.2 R2/R3；codex 结项 Q1 | `param_reconcile.go:25,61-66,142` 的 BE `/varz`、`admin set`、`audit_log_json_format`、IsMutable 翻转假设；`skip_cause.go:171`、`result.go:58` 的同一套产品专属解释。**守卫 token 只有 starrocks/pulsar，这些抓不到** | ⬜ **待做**（插在 P1a-fix1 后、P1b 前）。判据需另立：`grep -rn` 领域词表（BE/FE/broker/compaction/admin set/端口 9030/6650） |
 | **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | 覆盖该目录**递归批次**（18 文件 / 199 处）；清除产品接口、分支、字符串、注释和测试耦合。**S2：`component.go:45+` 的 BE/Broker 操作白名单与分发 case 须与 P1a 同步改为消费通用能力**；**S3：`programs.go:167,239,246` 的示例注册、构建命令、特征参数、默认镜像须外置声明并注入** | ⬜ 未开始（依赖 P1a）。现状 18 文件 / 199 条 |
 | **P1c** | **Core 去产品化：`internal/optimizer/`** | positioning §10.1 | 覆盖该目录递归批次（6 文件 / 22 处）；候选生成、预筛、策略及测试只依赖通用能力。**S5：迁移前必须先把 `fixedSearcher`（被 15 个测试文件消费）拆成通用辅助**，否则一带十四编译失败 | ⬜ 未开始（依赖 P1b）。现状 6 文件 / 22 条 |

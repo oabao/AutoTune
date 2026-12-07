@@ -111,6 +111,16 @@ const (
 // ApplyConfiguration 返回点），由 param_reconcile_static_test.go 的静态守卫扫字面量。
 // 理由：证据必须来自「本次操作已经在做的那个动作」；多一处构造点就多一条可能
 // 编造证据的路径，而编造的证据会产出看起来理直气壮的错归因。
+//
+// 字段表（每个字段都必须写消费点 —— AGENTS.md「不许无消费者字段」）：
+//
+//	Requested     → 消费点：ReconcileDomainParams 逐键判定（sortedCopy 保证输出稳定）
+//	Present       → 消费点：ReconcileDomainParams → domainFinding（单键状态判定）
+//	Catalog       → 消费点：domainFinding 的 ABSENT 分支（决定「不存在」能不能说出口）
+//	Observed      → 消费点：ReconcileDomainParams 首行的早退 + Report.Observed
+//	ObservedScope → 消费点：domainFinding 的 ABSENT 分支（作用域未观测 ⇒ 先收紧到不可判）
+//	Source        → 消费点：sourceName（只进文案，不参与判定）
+//	StaticNotes   → 消费点：ReconcileDomainParams 的告警门控 + 逐键透传（见下方字段注释）
 type ParamEvidence struct {
 	// Requested 是候选要改的键（构造函数会排序，输出稳定）。
 	Requested []string
@@ -135,18 +145,26 @@ type ParamEvidence struct {
 	// Source 是读数来源的人读名称（只进文案，不参与判定）。
 	Source string
 
-	// StaticAtStart 是「**实验前**是静态参数」的键（读数里 IsMutable=false 的那些）。
+	// StaticNotes 是「实验前是静态参数」的逐键告警文案，**由领域 Adapter 生成**，Core 只透传。
 	//
-	// ★ 只用于出告警，**绝不参与「能不能改」的判定**（§1.3 / §7-8）：
+	// 键存在 ⇒ 该参数实验前是静态的；值是该键的人读告警（**必须非空**）。
 	//
-	//	真机：这样的参数用「就地变更」命令（`admin set` 一族）照样成功，
-	//	值真的变了，连 IsMutable 都被翻成 true。
-	//	用它判「不可改」⇒ 把合法候选静默拒掉（比死码严重：它生产错误结论）。
+	// 为什么文案在 Adapter 侧：它解释的是该产品自己的「静态参数」语义（是否需重启、
+	// 能否回滚），Core 无从得知，也不该猜。给一个中立措辞同样是在 Core 里留
+	// 「某个产品的一套解释」，第二个产品套上去就是错的。
 	//
-	// 它支撑的两条告警是「这份测量结果能不能当证据」的限定，不是拒绝理由：
-	//   - 取值可能未在运行时生效 ⇒ 指标等于基线时不能判「这个参数没用」；
-	//   - IsMutable 翻转 rollback 恢复不了 ⇒ 核验看不见的环境漂移（N41 同族）。
-	StaticAtStart []string
+	// ★ 合并存放的理由：初稿用 StaticAtStart（判定）+ StaticWarnings（文案）两个字段，
+	// 于是「声明了静态键却没给文案」在类型上可表达 —— 一个产品漏填，静态告警就
+	// **静默消失**，没有任何东西报错。合并后该状态不可表达，只剩「值为空」一种
+	// 无效输入，由 ReconcileDomainParams 的契约校验统一拦下（返回 error，不静默）。
+	//
+	// ★ 这不参与「能不能改」的判定（§1.3 / §7-8）：键在不在本表里只决定
+	// 「要不要出这份告警」。真机证明这类参数改得动、值真的变，用它判「不可改」
+	// 会把合法候选静默拒掉（比死码严重：它生产错误结论）。
+	//
+	// 消费点：ReconcileDomainParams —— 按「已观测 + 属于请求键 + finding.Confirmed +
+	// 键在 StaticNotes 中」四条门控，把文案按请求键顺序追加到 ParamReconcileReport.Warnings。
+	StaticNotes map[string][]string
 }
 
 // ParamFinding 是一个键的对账结论。
@@ -253,7 +271,7 @@ func (r ParamReconcileReport) Details() string {
 // ReconcileDomainParams 按判据树判定领域侧的参数对账（顺序固定，不允许重排）。
 //
 //	!Observed                                  ⇒ 不产生结论
-//	PRESENT / MUTABLE                          ⇒ 放行、不下结论（实验前是静态参数时附两条告警）
+//	PRESENT / MUTABLE                          ⇒ 放行、不下结论（实验前是静态参数时附领域提供的告警）
 //	ABSENT && !ObservedScope                   ⇒ SNAPSHOT_KEY_MISSING（作用域未观测，不可判）
 //	ABSENT && 读数只是可变集                   ⇒ PARAM_NOT_IN_CHANGEABLE_SET（判不到拼错，不猜）
 //	ABSENT && 全量表                           ⇒ PARAM_KEY_NOT_FOUND（首次有依据怪候选）
@@ -264,17 +282,28 @@ func (r ParamReconcileReport) Details() string {
 //
 // 顺序理由：`dependency_reconcile.go` 的教训 —— 两个判定各自顺序固定，不要靠标志位
 // 互相覆盖。这里每个分支的判据互斥，顺序只决定「谁先说」，因此必须写死。
-func ReconcileDomainParams(ev ParamEvidence) ParamReconcileReport {
+//
+// # 证据契约（第二个返回值）
+//
+// 满足四条门控（已观测 + 属于请求键 + finding.Confirmed + 键在 StaticNotes 中）的
+// 静态键，**必须**带着非空、且每条非空白的告警文案；否则返回 error 并**点名缺哪个键**。
+//
+// 为什么是 error 而不是「静默跳过」：漏填的后果是「静态告警消失」，报告里只是少了两句
+// 话，没有任何东西看起来不对 —— 而这份告警恰恰是「这次成功可能不算数」的唯一提示。
+// 把缺陷变成异常，才能让第一个接入的产品自己先炸，而不是让测量的读者在错误的前提下
+// 下结论。
+//
+// ★ 契约错误时**不返回半份报告**（返回零值那份，Warnings 为空）：半份报告比没有更危险 ——
+// 它的 Findings 是全的，AllConfirmed() 可能为 true，调用方会当成完整结论用。
+//
+// ★ Core 不规定「必须几条」：条数与措辞都是产品的语义，由领域 Adapter 自己在测试里守。
+func ReconcileDomainParams(ev ParamEvidence) (ParamReconcileReport, error) {
 	rep := ParamReconcileReport{Observed: ev.Observed}
 	if !ev.Observed {
 		rep.Warnings = append(rep.Warnings,
 			fmt.Sprintf("本次读数（%s）不带全貌，无法判定这些参数是否可改：%s；按「不可判」处理",
 				sourceName(ev.Source), strings.Join(sortedCopy(ev.Requested), "、")))
-		return rep
-	}
-	static := make(map[string]struct{}, len(ev.StaticAtStart))
-	for _, key := range ev.StaticAtStart {
-		static[key] = struct{}{}
+		return rep, nil
 	}
 	for _, key := range sortedCopy(ev.Requested) {
 		presence, ok := ev.Present[key]
@@ -285,28 +314,52 @@ func ReconcileDomainParams(ev ParamEvidence) ParamReconcileReport {
 		rep.Findings = append(rep.Findings, finding)
 		// 告警只挂在**放行**的键上：判不通过时它根本不会被应用，告警没有意义，
 		// 反而会让读者以为「应用了但可能没生效」。
-		if finding.Confirmed {
-			if _, isStatic := static[key]; isStatic {
-				rep.Warnings = append(rep.Warnings, staticParamWarnings(key)...)
-			}
+		//
+		// ★ 四条门控缺一不可：已观测（上面已早退）+ 属于请求键（本循环的取值域）
+		// + finding.Confirmed（本行）+ 键在 StaticNotes 中（本行）。
+		// 文案来自 ev.StaticNotes —— Core 只透传，不生成、不兜底、不改写。
+		if !finding.Confirmed {
+			continue
 		}
+		notes, isStatic := ev.StaticNotes[key]
+		if !isStatic {
+			continue
+		}
+		if err := checkStaticNotes(ev.Source, key, notes); err != nil {
+			return ParamReconcileReport{}, err
+		}
+		rep.Warnings = append(rep.Warnings, notes...)
 	}
-	return rep
+	return rep, nil
 }
 
-// staticParamWarnings 返回「本次变更命中了一个实验前是静态的参数」的两条告警。
+// checkStaticNotes 校验领域提供的静态参数告警文案（证据契约的一部分）。
 //
-// ★ 两条都是**人读告警**，不是 SkipCause、不是 Qualification、不拒绝也不放行（§1.3）：
-// 真机证明这样的参数改得动、值真的变，所以拒绝合法候选是错的；
-// 但它确实带来两处「数据能不能当证据」的问题，必须让看报告的人知道。
-func staticParamWarnings(key string) []string {
-	return []string{
-		fmt.Sprintf("参数 %s 在实验前是静态参数（IsMutable=false）：`admin set` 成功只说明配置表里的值变了，"+
-			"**不说明运行时行为已生效**（静态参数通常需要重启）；若该候选的指标与基线相同，"+
-			"不能据此判定「这个参数没用」（N45-i）", key),
-		fmt.Sprintf("本次变更把参数 %s 从静态提升为动态（IsMutable 由 false 变 true），这个副作用**不可回滚**："+
-			"取值可以写回原值，动态能力状态恢复不了，而回滚核验只比对取值 ⇒ 这是一处核验看不见的环境漂移（N45-i）", key),
+// 两个判据都必要：空切片是「忘了填」，空白字符串是「填了但等于没填」——
+// 后者更难发现（报告里会出现一个空行），所以一并拦。
+func checkStaticNotes(source, key string, notes []string) error {
+	if len(notes) == 0 {
+		return fmt.Errorf("参数证据契约错误：%s 把参数 %s 记为「实验前是静态」，却没有提供任何告警文案（StaticNotes 的值必须非空）；"+
+			"静态告警不能静默消失 —— 请在该产品的 Adapter 里补文案", sourceName(source), key)
 	}
+	for i, note := range notes {
+		if strings.TrimSpace(note) == "" {
+			return fmt.Errorf("参数证据契约错误：%s 为参数 %s 提供的第 %d 条静态告警是空白（StaticNotes 的每一条都必须非空白）："+
+				"空白告警等于没有告警", sourceName(source), key, i+1)
+		}
+	}
+	return nil
+}
+
+// ParamEvidenceContractError 把证据契约错误翻译成**人读的失败文案**（领域 Adapter 调用点共用）。
+//
+// 为什么单独成型：各领域 Adapter 的每一处证据构造点都必须用同一句话，
+// 否则同一个缺陷在不同产品里听起来是三件不同的事。
+//
+// 处置：这是**平台自己的接线缺口**（Adapter 声明了事实却没给文案），不是候选的问题，
+// 调用方应挂 SkipCausePlatformWiring —— 重试与换候选都无效，只能改代码。
+func ParamEvidenceContractError(err error) string {
+	return fmt.Sprintf("参数对账的证据不完整，本次未应用任何变更（集群未改动）：%v", err)
 }
 
 // domainFinding 是判据树的单键实现（顺序即语义）。

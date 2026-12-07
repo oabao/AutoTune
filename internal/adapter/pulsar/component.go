@@ -382,14 +382,21 @@ func (a *Adapter) prepareBrokerSnapshot(configuration map[string]interface{}) (m
 	// ★ N45-d：`/configuration/values` 只是**可动态变更集**（数据源性质，不随环境变化）
 	// ⇒ 一判：在集合里可应用；不在集合里既可能是写法错，也可能是只能改配置文件的参数，
 	// **判不到拼错**。所以这里落 PARAM_NOT_CHANGEABLE（处置=对账），而不是 PARAM_KEY_NOT_FOUND。
-	report := adapter.ReconcileDomainParams(adapter.ParamEvidence{
+	ev := adapter.ParamEvidence{
 		Requested:     need,
 		Present:       brokerPresence(need, snapshot),
 		Catalog:       adapter.ParamCatalogMutableSetOnly,
 		Observed:      true,
 		ObservedScope: true, // Pulsar 只有一个作用域，不存在「查错了表」这种不确定
 		Source:        brokerConfigSource,
-	})
+	}
+	report, cerr := adapter.ReconcileDomainParams(ev)
+	if cerr != nil {
+		// `?dynamicOnly=true` 的读数不含可变性列 ⇒ 本通道不产生静态告警，契约错误在此
+		// **不应**发生。真发生了就是接线错了，必须显形，不许 `report, _ :=` 吞掉。
+		return nil, adapter.NewFailedResultWithCause(adapter.SkipCausePlatformWiring,
+			adapter.ParamEvidenceContractError(cerr))
+	}
 	if code, ok := report.Cause(); ok {
 		return nil, adapter.NewFailedResultWithCause(code,
 			adapter.ConfigParamReconcileReason(report))

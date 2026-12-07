@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -362,8 +363,9 @@ func TestBEVarzIsFullTable(t *testing.T) {
 //
 // ⇒ 实验前静态**不是**拒绝理由（拒绝会静默杀掉一个会成功的合法候选），
 // 但它带来两处「这份数据能不能当证据」的问题，必须以告警透出：
-//   ① 取值可能未在运行时生效 ⇒ 指标等于基线时不能判「这个参数没用」；
-//   ② IsMutable 被永久翻成 true，回滚恢复不了，而核验只比取值 ⇒ 核验看不见的漂移。
+//
+//	① 取值可能未在运行时生效 ⇒ 指标等于基线时不能判「这个参数没用」；
+//	② IsMutable 被永久翻成 true，回滚恢复不了，而核验只比取值 ⇒ 核验看不见的漂移。
 func TestFECatalog_StaticParamWarnsOnly(t *testing.T) {
 	f := newCatalogFE(map[string]feParamEntry{"audit_log_json_format": {Value: "false", Static: true}})
 	a := newCatalogAdapter(t, f, true)
@@ -384,19 +386,76 @@ func TestFECatalog_StaticParamWarnsOnly(t *testing.T) {
 	if len(f.sets) != 1 || f.sets[0] != "audit_log_json_format=true" {
 		t.Fatalf("应真的下发一次 set，实际 %v", f.sets)
 	}
-	// ③ 两条告警。
+	// ③ 两条告警，**逐字**比对。
+	//
+	// ★ 预期文本在这里**独立写出**，不调用 staticParamNotes 生成：
+	// 调生成函数就是自我实现的断言 —— 改坏生成函数（改一个字、丢一条）它照样绿。
+	// 这段文案解释的是本产品的静态参数语义（是否需重启、能否回滚），
+	// 所以所有者是本 Adapter；任何措辞改动都必须同步改这里的预期，改不动就说明改错了。
+	wantWarnings := []string{
+		"参数 audit_log_json_format 在实验前是静态参数（IsMutable=false）：`admin set` 成功只说明配置表里的值变了，" +
+			"**不说明运行时行为已生效**（静态参数通常需要重启）；若该候选的指标与基线相同，" +
+			"不能据此判定「这个参数没用」（N45-i）",
+		"本次变更把参数 audit_log_json_format 从静态提升为动态（IsMutable 由 false 变 true），这个副作用**不可回滚**：" +
+			"取值可以写回原值，动态能力状态恢复不了，而回滚核验只比对取值 ⇒ 这是一处核验看不见的环境漂移（N45-i）",
+	}
 	if len(res.Warnings) != 2 {
-		t.Fatalf("必须带两条告警，实际 %d 条：%v", len(res.Warnings), res.Warnings)
+		t.Fatalf("必须带两条告警（未生效风险 + 状态不可回滚），实际 %d 条：%v", len(res.Warnings), res.Warnings)
 	}
-	if !strings.Contains(res.Warnings[0], "不能据此判定") {
-		t.Fatalf("第一条告警必须限定「指标等于基线时不能判这个参数没用」：%q", res.Warnings[0])
-	}
-	if !strings.Contains(res.Warnings[1], "不可回滚") {
-		t.Fatalf("第二条告警必须说明状态不可回滚 / 核验看不见：%q", res.Warnings[1])
+	if !reflect.DeepEqual(res.Warnings, wantWarnings) {
+		t.Fatalf("告警文案必须逐字一致（文案的所有者是这个 Adapter，Core 只透传）：\n got=%v\nwant=%v",
+			res.Warnings, wantWarnings)
 	}
 	// ④ 回滚目标仍在（告警不等于「不用回滚」）。
 	if snap := a.snapshotOfStarRocks(); len(snap) != 1 {
 		t.Fatalf("仍必须记录回滚目标，实际 %v", snap)
+	}
+}
+
+// TestFECatalog_StaticParamNotesNeverEmpty 是**生产侧**的契约守门。
+//
+// Core 的契约是「键在 StaticNotes 里 ⇒ 值必须非空」，违反时 ReconcileDomainParams
+// 直接返回契约错误（调用点落 PLATFORM_WIRING）。本用例把这条契约钉在**产生点**上：
+// 漏填要在最近的测试里炸，而不是等到运行时把一次 apply 变成「平台接线缺口」。
+//
+// 同时钉住两条「不产条目」的判据：动态参数不产条目；读数里没有的键不产条目
+// （「没有读数」不许被当成「静态」）。catalog 为 nil 时整体为 nil。
+func TestFECatalog_StaticParamNotesNeverEmpty(t *testing.T) {
+	catalog := map[string]feParamEntry{
+		"static_a": {Value: "1", Static: true},
+		"static_b": {Value: "2", Static: true},
+		"dynamic":  {Value: "3", Static: false},
+	}
+	notes := staticParamNotes([]string{"static_a", "static_b", "dynamic", "missing"}, catalog)
+	if len(notes) != 2 {
+		t.Fatalf("只有两个静态键应产条目，实际 %d 个：%v", len(notes), notes)
+	}
+	for _, key := range []string{"static_a", "static_b"} {
+		list, ok := notes[key]
+		if !ok {
+			// 注意这里**不会**被 Core 的契约校验兜住：生成函数没产条目 ⇒ Core 收到的 map 里
+			// 根本没有这个键 ⇒ Core 认为是「该产品没有静态参数」，不报错、也不出告警。
+			// 也就是说这是**唯一一个「漏填不会被 Core 发现」的位置**，只能靠本测试在产生点炸。
+			t.Fatalf("静态键 %s 必须产条目（漏了 Core 无从发现：map 里没这个键 = 未声明，不会报契约错误），实际 notes=%v", key, notes)
+		}
+		if len(list) == 0 {
+			t.Fatalf("静态键 %s 的文案不得为空（Core 契约要求非空）", key)
+		}
+		for i, note := range list {
+			if strings.TrimSpace(note) == "" {
+				t.Fatalf("静态键 %s 的第 %d 条文案是空白（Core 契约要求每条非空白）", key, i+1)
+			}
+		}
+	}
+	// 动态参数与读数里没有的键都不得产条目。
+	for _, key := range []string{"dynamic", "missing"} {
+		if _, ok := notes[key]; ok {
+			t.Fatalf("%s 不该出现在静态告警里（它不是「实验前静态」）：%v", key, notes[key])
+		}
+	}
+	// 读数不带全貌 ⇒ 不知道谁是静态 ⇒ 一个条目都不产（不许猜）。
+	if got := staticParamNotes([]string{"static_a"}, nil); got != nil {
+		t.Fatalf("catalog 为 nil 时不得产条目（「没有读数」不是「静态」），实际 %v", got)
 	}
 }
 

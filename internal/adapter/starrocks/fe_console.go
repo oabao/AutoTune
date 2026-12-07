@@ -223,19 +223,6 @@ func fePresence(keys []string, catalog map[string]feParamEntry) map[string]adapt
 	return out
 }
 
-// staticKeys 返回 keys 里「实验前是静态参数」的那些（只用于出告警）。
-//
-// 独立成函数是为了让「IsMutable 只出现在这里」这件事可审计：它一旦出现在
-// fePresence / judgeFEParams 的判定分支里，就说明能力/状态又被混用了。
-func staticKeys(keys []string, catalog map[string]feParamEntry) []string {
-	if catalog == nil {
-		return nil
-	}
-	out := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if entry, ok := catalog[key]; ok && entry.Static {
-			out = append(out, key)
-		}
-	}
-	return out
-}
+// 「实验前是静态参数」的键与文案由 param_warnings.go 的 staticParamNotes 一并产出：
+// 键（=事实声明）与文案必须同源，否则会出现「声明了静态键却没给文案」的静默缺口。
+// 这里不再保留只出键列表的辅助函数 —— 它正是那个缺口的一半。
