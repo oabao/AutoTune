@@ -12,7 +12,7 @@ import (
 
 // 本文件测试 ContractHash v2 的字段组成与规范化。
 //
-// 依据：docs/design/phase-4-consensus.md §3
+// 依据：docs/archive/superseded/phase-4-consensus.md §3
 //
 // v2 要解决的问题——
 //

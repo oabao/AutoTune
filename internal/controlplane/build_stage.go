@@ -18,7 +18,7 @@ import (
 
 // 本文件实现 ④-4b：构建与产物登记。
 //
-// 依据：docs/design/phase-4-consensus.md §6.1（④-4b）
+// 依据：docs/archive/superseded/phase-4-consensus.md §6.1（④-4b）
 //
 // 职责边界**很窄**，刻意不扩张：
 //

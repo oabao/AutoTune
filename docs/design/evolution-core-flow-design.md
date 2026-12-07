@@ -28,7 +28,7 @@
 >
 > **§6 的现状**
 >
-> `docs/design/n32-dual-execution-layer-decision.md` 已判定：**23 节点执行路径废弃**，
+> `docs/decisions/n32-dual-execution-layer-decision.md` 已判定：**23 节点执行路径废弃**，
 > 执行体（`stage_nodes_*.go`、`pipeline.go`）**冻结并物理隔离**，真实执行改由 Runner 驱动。
 > 因此本文 §6 的**节点词表与判定规则仍然有效**（它们是数据契约与审计词表，
 > `StatusForNode` 的「节点→阶段」映射是唯一权威定义），但**不再作为生产执行路径**。

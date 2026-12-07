@@ -13,7 +13,7 @@ import (
 
 // 本文件测试 ④-4c：配置应用、串行锁、回滚与回滚核验。
 //
-// 依据：用户拍板（docs/design/phase-4-consensus.md §1.1）+ ④-4c
+// 依据：用户拍板（docs/archive/superseded/phase-4-consensus.md §1.1）+ ④-4c
 //
 // 用户拍板的核心：
 //

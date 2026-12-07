@@ -1171,7 +1171,7 @@ AI 必须检查：
 
 创建：
 
-`docs/acceptance/phase-Px-acceptance-report.md`
+`docs/archive/acceptance/phase-Px-acceptance-report.md`
 
 必须记录：
 

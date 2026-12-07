@@ -1,6 +1,6 @@
 # N45 决策：测量前跳过（Skip）的原因体系
 
-> 决议项：N45（`docs/acceptance/phase-4-backlog.md:173`）——「快照读不到 ⇒ 候选被 skip」
+> 决议项：N45（`docs/development/phase-4-backlog.md:173`）——「快照读不到 ⇒ 候选被 skip」
 > 与「参数非法 ⇒ 候选被 skip」在报告上是同一类。
 >
 > 本文只回答一件事：**「这个候选没有被测量」这件事，在报告里怎么说清、由谁来说、说几类。**
@@ -604,14 +604,14 @@ internal/controlplane/persist.go               修改  落库 + 历史重建（s
 internal/model/model.go                        修改  OptimizationTask.SkipRecords (jsonb)
 internal/controlplane/skip_visibility_test.go  新增  live/historical 两路可见性 + not_persisted
 internal/replay/executor.go                    修改  全跳过 ⇒ Skipped（不是退化）+ 文案
-docs/design/n45-skip-cause-decision.md         新增  本文
-docs/design/n45-skip-cause-class.mermaid       新增  类图
-docs/design/n45-skip-cause-sequence.mermaid    新增  时序图
+docs/decisions/n45-skip-cause-decision.md         新增  本文
+docs/decisions/n45-skip-cause-class.mermaid       新增  类图
+docs/decisions/n45-skip-cause-sequence.mermaid    新增  时序图
 ```
 
 ## A3. 数据结构与接口（类图）
 
-见 `docs/design/n45-skip-cause-class.mermaid`。要点：
+见 `docs/decisions/n45-skip-cause-class.mermaid`。要点：
 
 - `adapter.SkipCause` 是**唯一的**原因枚举，自带三个判据方法（生产者拥有语义，同 `RollbackVerdict.Eligible()`）；
 - `optimizer.SkipRecord` 引用它，不翻译；
@@ -620,7 +620,7 @@ docs/design/n45-skip-cause-sequence.mermaid    新增  时序图
 
 ## A4. 程序调用流程（时序图）
 
-见 `docs/design/n45-skip-cause-sequence.mermaid`。覆盖三个 skip 点 + 报告组装 + 落库 + 历史重建。
+见 `docs/decisions/n45-skip-cause-sequence.mermaid`。覆盖三个 skip 点 + 报告组装 + 落库 + 历史重建。
 
 ## A5. 不清晰点（已做假设；§1 已由 team-lead 拍板，其余待工程师遇到时回报）
 

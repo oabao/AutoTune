@@ -16,7 +16,7 @@ import (
 
 // 本文件实现 ContractHash v2 的字段组成与规范化。
 //
-// 依据：docs/design/phase-4-consensus.md §3；codex 评审（③/④ 共识）
+// 依据：docs/archive/superseded/phase-4-consensus.md §3；codex 评审（③/④ 共识）
 //
 // v1 只算「契约文件里写了什么」。但实验条件还包括：
 //

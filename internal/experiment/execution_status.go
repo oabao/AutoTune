@@ -3,7 +3,7 @@ package experiment
 // 本文件补充 ④ 执行状态机的可查询能力：状态全集、迁移判定、语义说明、
 // 以及「多种失败同时存在时判哪个状态」的唯一裁决。
 //
-// 依据：docs/design/phase-4-consensus.md §2.1
+// 依据：docs/archive/superseded/phase-4-consensus.md §2.1
 //
 // 为什么这些要从 experiment.go 里抽出来单独成文件：
 //

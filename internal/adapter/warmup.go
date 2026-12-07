@@ -2,7 +2,7 @@ package adapter
 
 // 本文件定义「预热失败如何处置」的**能力声明**（CapabilityProfile.Warmup）。
 //
-// 依据：docs/design/phase-4-consensus.md §1.2
+// 依据：docs/archive/superseded/phase-4-consensus.md §1.2
 //
 //	用户拍板：预热失败**按错误类型分流**，不一律阻断也不一律忽略。
 //

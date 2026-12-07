@@ -1,6 +1,6 @@
 // Package warmup 收敛「预热失败如何分流」的判定规则。
 //
-// 依据：docs/design/phase-4-consensus.md §1.2（用户拍板，不可再讨论）
+// 依据：docs/archive/superseded/phase-4-consensus.md §1.2（用户拍板，不可再讨论）
 //
 //	预热失败原因                                 处理
 //	程序未启动 / 依赖不可达 / 部署失败            阻断（INFRASTRUCTURE_INVALID）

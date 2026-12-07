@@ -1,29 +1,34 @@
 /**
- * 四阶段进度环 —— 如实回答「每个阶段做到了哪一步」。
+ * 四阶段进度环 —— 如实展示 ①②③④ 四个阶段「做到了哪一步」。
  *
- * 为什么需要独立于 EvolutionRing：
- *   EvolutionRing 画的是**单个任务**的 10 个运行态节点，数据源是 SSE 事件流；
- *   这里画的是**平台四个阶段**的计划与接线状态，数据源是只读 plan 接口。
- *   两者语义、数据源、粒度都不同，强行复用会让 EvolutionRing 变成两个模式的缝合体。
+ * # 视觉语言：复用产品已有的手法，不另起一套
  *
- * 诚实原则（本项目的硬规则，优先于「好看」）：
- *   1. `implemented`（节点有没有执行器）与 `wired`（流程有没有生产驱动）是**两个独立维度**。
- *      implemented=true + wired=false 表示「能力齐全但流程没跑」，绝不能用满环绿色表示。
- *   2. 拿不到进度数据时环上留空并标「—」，不用 0% 冒充（0% 会被读成「一点没做」，
- *      而事实往往是「没有这个指标」）。
+ *   · 发光弧     —— `<filter>` + `feGaussianBlur stdDeviation="3.2"` + `feMerge`
+ *                   （与 EvolutionRing.tsx:365-371 的 evo-glow 同参数）
+ *   · 流动光效   —— `stroke-dashoffset` 关键帧 1.4s linear infinite（同 .evo-flow-line）
+ *   · 呼吸脉冲   —— SVG `<animate attributeName="opacity">`（同 EvolutionRing 的脉冲光圈）
+ *   · 中心大字   —— 先画模糊副本、再盖清晰字，得到霓虹描边感
+ *   · 节点刻度   —— 沿极角分布的小圆点（同 EvolutionRing 的节点排布）
+ *   · 气泡       —— 深色半透明 + 左侧彩色竖条 + 标题 + 明细（同 EvolutionRing 的当前节点气泡）
+ *   · 面板       —— rgba(13,20,34,.72) + 1px #1a2540 + backdrop-blur（同 StarMap 的 PANEL_STYLE）
+ *
+ * # 诚实原则（本项目硬规则，优先于「好看」）
+ *
+ *   1. implemented 与 wired 是两个独立维度：implemented=true + wired=false 表示
+ *      「能力齐全但流程没跑」，绝不画成满环绿色。
+ *   2. 拿不到进度数据时环上留空并标「—」，不用 0% 冒充。
  *   3. 后端没有的接口就说没有，不造数据。
+ *   4. 空环**不画流动光效**（流动 = 正在推进，那是假的），只用呼吸脉冲表示「空转待建」。
  *
- * 四个阶段的真实数据情况（2026-12 实测，未做任何推测）：
- *   ① 接入  GET /api/v1/access/plan            有 24 节点 + implemented + wired
- *   ② 进化  GET /api/v1/evolution/plan         只有 6 个控制节点定义（无 implemented/wired）
- *          GET /api/v1/evolution/budget-plan    五级预算层级（静态定义，作 ② 的子项）
- *   ③ 调度  无阶段进度接口（规则分散在 hypothesis/* 与 candidate/* 共 13 个端点，均为规则描述）
- *   ④ 执行  GET /api/v1/experiment/pipeline-status 后端未注册（404）；原因是 23 节点流水线
- *          已按 N32 决策冻结隔离、不再是执行路径，故没有节点级进度可报
- *   ③④ 因此显示为「未提供」而不是编一个进度出来。
+ * 四阶段真实数据（2026-12 实测）：
+ *   ① 接入  /access/plan            24 节点 + implemented + wired
+ *   ② 进化  /evolution/plan         6 个控制节点定义（无 implemented/wired）+ /evolution/budget-plan 五级
+ *   ③ 调度  无阶段进度接口
+ *   ④ 执行  /experiment/pipeline-status 未注册（404）；N32 已废弃 23 节点执行路径
  */
 
-import { Card, Col, Row, Space, Tag, Tooltip, Typography } from 'antd';
+import { useEffect, useId, useState } from 'react';
+import { Col, Row, Tag, Typography } from 'antd';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { useQuery } from '@tanstack/react-query';
 import { api, probeEndpoint } from '../api/client';
@@ -36,16 +41,10 @@ import type {
 
 const { Text } = Typography;
 
-/**
- * 阶段状态。
- *
- * 分开定义而不是用一个布尔 `done`：这些状态的运维含义完全不同，
- * 「加载失败」和「未实现」需要不同的处理动作（重试 vs 立项）。
- */
+/** 阶段状态：这些状态的运维含义完全不同，不能用一个布尔 done 表达。 */
 export type StageStatus =
-  /** 请求进行中。 */
   | 'loading'
-  /** 有进度数据，且整条流程已接线。 */
+  /** 有进度数据且流程已接线。 */
   | 'ok'
   /** 有进度数据，但流程未被生产路径驱动（implemented 齐全、wired=false）。 */
   | 'unwired'
@@ -56,201 +55,441 @@ export type StageStatus =
   /** 接口存在但本次加载失败（可重试）。 */
   | 'error';
 
-/** 单个阶段环的完整展示模型。 */
+/** 单个阶段环的展示模型。 */
 export interface StageDatum {
-  /** 阶段序号，如 '①'。 */
   code: string;
-  /** 阶段名，如 '接入'。 */
   name: string;
   status: StageStatus;
-  /** 完成比分子；`null` 表示「没有可用的进度数据」，不可用 0 代替。 */
+  /** 完成比分子；null 表示「没有可用的进度数据」，不可用 0 代替。 */
   done: number | null;
-  /** 完成比分母；`null` 同上。 */
   total: number | null;
-  /** 有心数据时圆心下方的小字（如「已实现」）。 */
+  /** 有数据时圆心下方小字。 */
   ratioLabel: string;
-  /** 环下方一行事实描述（必须来自接口，不含推测）。 */
+  /** 环下方一行事实（必须来自接口）。 */
   headline: string;
-  /** 为什么是这个状态（一句话，允许换行）。 */
+  /** 为什么是这个状态。 */
   note: string;
-  /** 紧凑展示的补充事实（如「控制节点 6 个」）。 */
   facts: string[];
-  /** Tooltip 明细：逐条事实，供需要深究的人查看。 */
+  /** 气泡明细。 */
   details: string[];
+  /** 环上刻度总数（沿极角均分）。 */
+  tickTotal: number;
+  /** 点亮的刻度数。 */
+  tickLit: number;
+  /** 点亮刻度的颜色。 */
+  tickColor: string;
 }
 
-/** 状态 → 视觉色调 / 标签。 */
+/** 状态 → 色调 / 标签。 */
 const TONE: Record<StageStatus, { color: string; tagText: string; tagColor: string }> = {
   ok: { color: '#22c55e', tagText: '已接线', tagColor: 'green' },
   unwired: { color: '#f59e0b', tagText: '未接线', tagColor: 'orange' },
-  declared: { color: '#60a5fa', tagText: '仅定义', tagColor: 'blue' },
-  unsupported: { color: '#475569', tagText: '未提供', tagColor: 'default' },
+  declared: { color: '#22d3ee', tagText: '仅定义', tagColor: 'cyan' },
+  unsupported: { color: '#64748b', tagText: '未提供', tagColor: 'default' },
   error: { color: '#ef4444', tagText: '加载失败', tagColor: 'red' },
   loading: { color: '#334155', tagText: '加载中', tagColor: 'default' },
 };
 
-// ---- 环的几何参数（viewBox 坐标系）----
-const RING_SIZE = 128;
-const RING_R = 52;
-const RING_STROKE = 10;
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_R;
-const RING_CENTER = RING_SIZE / 2;
+/** 未点亮刻度（与底环同族，暗而不抢眼）。 */
+const TICK_DIM = '#2c3e63';
 
-/** 环形进度条。 */
-function ProgressRing({ datum }: { datum: StageDatum }) {
+// ---- 几何（viewBox 坐标系）----
+const VIEW = 190;
+const CX = VIEW / 2;
+const RING_R = 70;
+const RING_STROKE = 10;
+
+/** 极坐标 → 直角坐标（12 点方向为 -90°，顺时针为正）。 */
+function polar(deg: number, radius: number): { x: number; y: number } {
+  const rad = (deg * Math.PI) / 180;
+  return { x: CX + radius * Math.cos(rad), y: CX + radius * Math.sin(rad) };
+}
+
+/** 从 12 点顺时针扫过 ratio 圈的弧路径（满环由调用方改用 circle）。 */
+function arcPath(ratio: number): string {
+  const startDeg = -90;
+  const endDeg = startDeg + 360 * Math.max(0.0001, Math.min(0.9999, ratio));
+  const from = polar(startDeg, RING_R);
+  const to = polar(endDeg, RING_R);
+  const largeArc = ratio > 0.5 ? 1 : 0;
+  return `M ${from.x.toFixed(2)} ${from.y.toFixed(2)} A ${RING_R} ${RING_R} 0 ${largeArc} 1 ${to.x.toFixed(2)} ${to.y.toFixed(2)}`;
+}
+
+/** 尊重系统「减少动态效果」偏好。 */
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReduced(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => setReduced(event.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return reduced;
+}
+
+/** 环上刻度：沿极角均分，前 lit 个点亮。 */
+function RingTicks({ total, lit, color }: { total: number; lit: number; color: string }) {
+  if (total <= 0) return null;
+  const dots = [];
+  for (let i = 0; i < total; i += 1) {
+    const p = polar(-90 + (360 / total) * i, RING_R);
+    const on = i < lit;
+    dots.push(
+      <circle
+        key={`tick-${i}`}
+        cx={p.x}
+        cy={p.y}
+        r={on ? 2.7 : 2}
+        fill={on ? color : TICK_DIM}
+        opacity={on ? 0.95 : 0.8}
+      />,
+    );
+  }
+  return <g>{dots}</g>;
+}
+
+/** 发光进度环（纯 SVG，无第三方依赖）。 */
+function GlowRing({
+  datum,
+  animate,
+  reducedMotion,
+  uid,
+}: {
+  datum: StageDatum;
+  animate: boolean;
+  reducedMotion: boolean;
+  uid: string;
+}) {
   const tone = TONE[datum.status];
   const hasRatio = datum.done !== null && datum.total !== null && datum.total > 0;
-  const ratio = hasRatio ? Math.min(1, Math.max(0, (datum.done as number) / (datum.total as number))) : 0;
-  const dash = RING_CIRCUMFERENCE * ratio;
+  const ratio = hasRatio
+    ? Math.min(1, Math.max(0, (datum.done as number) / (datum.total as number)))
+    : 0;
+  const isFull = ratio >= 0.999;
+  const motion = animate && !reducedMotion;
 
-  const centerTop = hasRatio ? `${datum.done as number}/${datum.total as number}` : '—';
-  const centerBottom = hasRatio ? datum.ratioLabel : '无进度数据';
+  // 四个环各自的 defs id 必须唯一，否则同页多实例会互相覆盖滤镜
+  const glowId = `stage-glow-${uid}`;
+  const flowId = `stage-flow-${uid}`;
+  const haloId = `stage-halo-${uid}`;
 
   return (
     <svg
-      width={RING_SIZE}
-      height={RING_SIZE}
-      viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
-      style={{ display: 'block' }}
+      width={VIEW}
+      height={VIEW}
+      viewBox={`0 0 ${VIEW} ${VIEW}`}
+      style={{ display: 'block', overflow: 'visible' }}
       role="img"
-      aria-label={`${datum.code} ${datum.name}：${centerTop}，${TONE[datum.status].tagText}`}
+      aria-label={`${datum.code} ${datum.name}：${
+        hasRatio ? `${datum.done}/${datum.total}` : '无进度数据'
+      }，${tone.tagText}`}
     >
-      {/* 轨道：无数据时用虚线，视觉上就是「这里没有量化的东西」 */}
-      <circle
-        cx={RING_CENTER}
-        cy={RING_CENTER}
-        r={RING_R}
-        fill="none"
-        stroke="#16203a"
-        strokeWidth={RING_STROKE}
-        strokeDasharray={hasRatio ? undefined : '3 7'}
-      />
+      <defs>
+        {/* 中心光晕：让环「悬」在面板上 */}
+        <radialGradient id={haloId} cx="50%" cy="50%" r="50%">
+          <stop offset="45%" stopColor="#0b1120" stopOpacity="0" />
+          <stop offset="100%" stopColor={tone.color} stopOpacity="0.18" />
+        </radialGradient>
 
-      {/* 进度弧：没有数据就整段不画 —— 画 0% 与画 100% 都是错的 */}
-      {hasRatio && (
+        {/* 与 evo-flow 同形：本色 → 青 的流动渐变 */}
+        <linearGradient id={flowId} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor={tone.color} />
+          <stop offset="100%" stopColor="#22d3ee" />
+        </linearGradient>
+
+        {/* 与 evo-glow 同参数：stdDeviation 3.2 + feMerge */}
+        <filter id={glowId} x="-60%" y="-60%" width="220%" height="220%">
+          <feGaussianBlur stdDeviation="3.2" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+
+      {/* 背景光晕 */}
+      <circle cx={CX} cy={CX} r={RING_R + 24} fill={`url(#${haloId})`} />
+
+      {/* 轨道底环 */}
+      <circle cx={CX} cy={CX} r={RING_R} fill="none" stroke="#2c3e63" strokeWidth={RING_STROKE} opacity={0.55} />
+
+      {/* 进度弧（有心数据才有）*/}
+      {hasRatio &&
+        (isFull ? (
+          <circle
+            cx={CX}
+            cy={CX}
+            r={RING_R}
+            fill="none"
+            stroke={tone.color}
+            strokeWidth={RING_STROKE}
+            strokeLinecap="round"
+            filter={`url(#${glowId})`}
+          />
+        ) : (
+          <path
+            d={arcPath(ratio)}
+            fill="none"
+            stroke={tone.color}
+            strokeWidth={RING_STROKE}
+            strokeLinecap="round"
+            filter={`url(#${glowId})`}
+          />
+        ))}
+
+      {/* 流动光效：只给有心数据的环。空环流动 = 假装在推进，是造假 */}
+      {motion &&
+        hasRatio &&
+        (isFull ? (
+          <circle
+            className="stage-flow-line"
+            cx={CX}
+            cy={CX}
+            r={RING_R}
+            fill="none"
+            stroke={`url(#${flowId})`}
+            strokeWidth={RING_STROKE - 3}
+            strokeLinecap="round"
+            strokeDasharray="14 22"
+            opacity={0.95}
+          />
+        ) : (
+          <path
+            className="stage-flow-line"
+            d={arcPath(ratio)}
+            fill="none"
+            stroke={`url(#${flowId})`}
+            strokeWidth={RING_STROKE - 3}
+            strokeLinecap="round"
+            strokeDasharray="10 18"
+            opacity={0.95}
+          />
+        ))}
+
+      {/* 空环：虚光 + 呼吸脉冲。发光但不流动，因为没有任何推进 */}
+      {!hasRatio && (
         <circle
-          cx={RING_CENTER}
-          cy={RING_CENTER}
+          cx={CX}
+          cy={CX}
           r={RING_R}
           fill="none"
           stroke={tone.color}
-          strokeWidth={RING_STROKE}
+          strokeWidth={2.4}
+          strokeDasharray="2 9"
           strokeLinecap="round"
-          strokeDasharray={`${dash} ${RING_CIRCUMFERENCE}`}
-          transform={`rotate(-90 ${RING_CENTER} ${RING_CENTER})`}
-        />
+          filter={`url(#${glowId})`}
+          opacity={0.42}
+        >
+          {motion && (
+            <animate
+              attributeName="opacity"
+              values="0.25;0.55;0.25"
+              dur="3s"
+              repeatCount="indefinite"
+            />
+          )}
+        </circle>
       )}
 
-      {/* 圆心：完成比 / 占位符 */}
+      {/* 节点刻度 */}
+      <RingTicks total={datum.tickTotal} lit={datum.tickLit} color={datum.tickColor} />
+
+      {/* 中心大字：模糊副本 ⇒ 霓虹描边 */}
       <text
-        x={RING_CENTER}
-        y={RING_CENTER - 2}
+        x={CX}
+        y={CX - 4}
         textAnchor="middle"
         dominantBaseline="middle"
-        fontSize={hasRatio ? 21 : 26}
+        fontSize={hasRatio ? 33 : 40}
         fontWeight={700}
-        fill={hasRatio ? tone.color : '#475569'}
+        letterSpacing={0.5}
+        fill={hasRatio ? tone.color : '#93a3bd'}
+        filter={`url(#${glowId})`}
+        opacity={0.9}
       >
-        {centerTop}
+        {hasRatio ? `${datum.done}/${datum.total}` : '—'}
       </text>
       <text
-        x={RING_CENTER}
-        y={RING_CENTER + 20}
+        x={CX}
+        y={CX - 4}
         textAnchor="middle"
         dominantBaseline="middle"
-        fontSize={9.5}
-        fill="#64748b"
+        fontSize={hasRatio ? 33 : 40}
+        fontWeight={700}
+        letterSpacing={0.5}
+        fill="#e6edf7"
       >
-        {centerBottom}
+        {hasRatio ? `${datum.done}/${datum.total}` : '—'}
+      </text>
+
+      {/* 圆心下方小字 */}
+      <text x={CX} y={CX + 22} textAnchor="middle" fontSize={10} letterSpacing={1.4} fill="#93a3bd">
+        {hasRatio ? datum.ratioLabel : '无进度数据'}
       </text>
     </svg>
   );
 }
 
-/** 单个阶段卡片。 */
-function StageCard({ datum }: { datum: StageDatum }) {
+/** 明细气泡：深色半透明 + 左侧彩色竖条（同 EvolutionRing 的当前节点气泡）。 */
+function DetailBubble({ datum, visible }: { datum: StageDatum; visible: boolean }) {
   const tone = TONE[datum.status];
-
-  const detailNode = (
-    <div style={{ maxWidth: 380, maxHeight: 320, overflow: 'auto', fontSize: 11.5, lineHeight: 1.7 }}>
-      {datum.details.length === 0 ? (
-        <div>无更多明细</div>
-      ) : (
-        datum.details.map((line, index) => <div key={`${datum.code}-d-${index}`}>{line}</div>)
-      )}
-    </div>
-  );
+  if (!visible) return null;
 
   return (
-    <Card size="small" style={{ height: '100%' }}>
+    <div
+      style={{
+        position: 'absolute',
+        left: '50%',
+        top: '100%',
+        transform: 'translate(-50%, 8px)',
+        width: 272,
+        maxHeight: 260,
+        overflow: 'auto',
+        zIndex: 40,
+        padding: '9px 11px 10px',
+        background: 'rgba(13, 20, 34, 0.96)',
+        border: '1px solid #22304d',
+        borderLeft: `3px solid ${tone.color}`,
+        borderRadius: 8,
+        boxShadow: '0 14px 34px rgba(2, 8, 20, 0.72)',
+        backdropFilter: 'blur(8px)',
+        textAlign: 'left',
+        pointerEvents: 'none',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 }}>
+        <span style={{ color: tone.color, fontSize: 11.5, fontWeight: 600, letterSpacing: 0.4 }}>
+          {datum.code} {datum.name}
+        </span>
+        <span style={{ color: '#64748b', fontSize: 10.5 }}>{tone.tagText}</span>
+      </div>
+      <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 3 }}>
+        {datum.details.length === 0 ? (
+          <div style={{ color: '#93a3bd', fontSize: 11.5 }}>无更多明细</div>
+        ) : (
+          datum.details.map((line, index) => (
+            <div
+              key={`${datum.code}-d-${index}`}
+              style={{ display: 'flex', gap: 5, fontSize: 11.5, lineHeight: 1.5, color: '#cbd5e1' }}
+            >
+              <span style={{ color: tone.color, flex: '0 0 auto' }}>•</span>
+              <span style={{ wordBreak: 'break-word' }}>{line}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 单个阶段面板。 */
+function StagePanel({
+  datum,
+  animate,
+  reducedMotion,
+  pinned,
+  onPin,
+}: {
+  datum: StageDatum;
+  animate: boolean;
+  reducedMotion: boolean;
+  pinned: string | null;
+  onPin: (key: string | null) => void;
+}) {
+  const tone = TONE[datum.status];
+  const uid = useId().replace(/:/g, '');
+  const [hovered, setHovered] = useState(false);
+  const visible = hovered || pinned === datum.code;
+
+  return (
+    <div
+      style={{ position: 'relative', height: '100%' }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onClick={() => onPin(pinned === datum.code ? null : datum.code)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onPin(pinned === datum.code ? null : datum.code);
+        }
+      }}
+      aria-label={`${datum.code} ${datum.name} 明细`}
+    >
       <div
         style={{
+          padding: '10px 12px 10px',
+          background: 'rgba(13, 20, 34, 0.72)',
+          border: `1px solid ${visible ? tone.color : '#1a2540'}`,
+          borderRadius: 12,
+          backdropFilter: 'blur(6px)',
+          boxShadow: visible ? `0 0 0 1px ${tone.color}33, 0 10px 28px rgba(2,8,20,.55)` : 'none',
+          transition: 'border-color .2s, box-shadow .2s',
+          cursor: 'pointer',
+          height: '100%',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          gap: 8,
-          minHeight: 234,
+          gap: 4,
         }}
       >
-        {/* 阶段标题：序号 + 名称 + 状态标签 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', justifyContent: 'center' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'center' }}>
           <Text style={{ color: tone.color, fontSize: 14, fontWeight: 700 }}>{datum.code}</Text>
-          <Text strong style={{ fontSize: 13.5 }}>
+          <Text strong style={{ fontSize: 13, color: '#e6edf7' }}>
             {datum.name}
           </Text>
-          <Tag color={tone.tagColor} style={{ marginInlineEnd: 0 }}>
+          <Tag color={tone.tagColor} style={{ marginInlineEnd: 0, fontSize: 10.5, lineHeight: '16px' }}>
             {tone.tagText}
           </Tag>
         </div>
 
-        <Tooltip title={detailNode} placement="bottom" styles={{ root: { maxWidth: 400 } }}>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, cursor: 'help' }}>
-            <ProgressRing datum={datum} />
-            <Text style={{ fontSize: 12, color: tone.color, textAlign: 'center' }}>{datum.headline}</Text>
+        <GlowRing datum={datum} animate={animate} reducedMotion={reducedMotion} uid={uid} />
+
+        <div style={{ textAlign: 'center', lineHeight: 1.45, width: '100%' }}>
+          <div style={{ fontSize: 11.5, color: tone.color }}>{datum.headline}</div>
+          <div
+            style={{
+              marginTop: 2,
+              fontSize: 10.5,
+              color: '#93a3bd',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+              wordBreak: 'break-word',
+              minHeight: 30,
+            }}
+          >
+            {datum.note}
           </div>
-        </Tooltip>
-
-        {/* 状态说明：必须解释「为什么」，否则橙色环会被当成故障 */}
-        <Text
-          type="secondary"
-          style={{
-            fontSize: 11,
-            lineHeight: 1.5,
-            textAlign: 'center',
-            minHeight: 33,
-            overflow: 'hidden',
-            display: '-webkit-box',
-            WebkitLineClamp: 2,
-            WebkitBoxOrient: 'vertical',
-            wordBreak: 'break-word',
-          }}
-        >
-          {datum.note}
-        </Text>
-
-        {/* 补充事实 */}
-        {datum.facts.length > 0 && (
-          <Space direction="vertical" size={1} style={{ width: '100%' }}>
-            {datum.facts.map((fact) => (
-              <Text
-                key={`${datum.code}-${fact}`}
-                className="mono"
-                type="secondary"
-                style={{ fontSize: 10.5, display: 'block', textAlign: 'center' }}
-              >
-                {fact}
-              </Text>
-            ))}
-          </Space>
-        )}
+          {datum.facts.map((fact) => (
+            <div key={fact} className="mono" style={{ fontSize: 9.5, color: '#64748b' }}>
+              {fact}
+            </div>
+          ))}
+        </div>
       </div>
-    </Card>
+
+      <DetailBubble datum={datum} visible={visible} />
+    </div>
   );
 }
 
 /** ① 接入：24 节点计划 + 流程级接线状态。 */
 function buildAccessStage(q: UseQueryResult<AccessPlanResponse>): StageDatum {
-  const base = { code: '①', name: '接入', ratioLabel: '已实现' };
+  const base: Omit<StageDatum, 'status' | 'done' | 'total' | 'headline' | 'note' | 'facts' | 'details'> = {
+    code: '①',
+    name: '接入',
+    ratioLabel: '节点已实现',
+    tickTotal: 0,
+    tickLit: 0,
+    tickColor: '#22c55e',
+  };
 
   if (q.isPending) {
     return {
@@ -274,7 +513,7 @@ function buildAccessStage(q: UseQueryResult<AccessPlanResponse>): StageDatum {
       headline: '接口加载失败',
       note: (q.error as Error)?.message || '未知错误',
       facts: [],
-      details: [`GET /api/v1/access/plan 失败`, (q.error as Error)?.message || '未知错误'],
+      details: ['GET /api/v1/access/plan 失败', (q.error as Error)?.message || '未知错误'],
     };
   }
 
@@ -283,7 +522,7 @@ function buildAccessStage(q: UseQueryResult<AccessPlanResponse>): StageDatum {
   const optionalCount = plan.nodes.filter((node) => node.optional).length;
   const unwired = !plan.wired;
 
-  // 未接线时把「全部实现」这件事说出来，但用橙色 + 明确措辞，避免被读成「流程可用」
+  // 未接线时把「全部实现」说出来，但用橙色 + 明确措辞，避免被读成「流程可用」
   const headline = unwired
     ? `已实现 ${implemented}/${plan.total} · 无生产驱动`
     : `已实现 ${implemented}/${plan.total}`;
@@ -299,10 +538,9 @@ function buildAccessStage(q: UseQueryResult<AccessPlanResponse>): StageDatum {
     total: plan.total,
     headline,
     note,
-    facts: [
-      `分组 ${plan.groups.length} 类`,
-      `可选节点 ${optionalCount} 个`,
-    ],
+    tickTotal: plan.total,
+    tickLit: implemented,
+    facts: [`分组 ${plan.groups.length} 类`, `可选节点 ${optionalCount} 个`],
     details: [
       `节点总数 ${plan.total}，已实现 ${implemented}`,
       `流程接线 wired = ${String(plan.wired)}`,
@@ -321,13 +559,20 @@ function buildAccessStage(q: UseQueryResult<AccessPlanResponse>): StageDatum {
  * ② 进化：6 个控制节点 + 五级预算层级。
  *
  * evolution/plan 只给节点定义，没有 implemented / wired，
- * 所以这里**不能**算完成度 —— 用 `declared` 状态如实说「只定义了结构」。
+ * 所以**不能**算完成度 —— 用 declared 状态如实说「只定义了结构」。
  */
 function buildEvolutionStage(
   plan: UseQueryResult<EvolutionPlanResponse>,
   budget: UseQueryResult<EvolutionBudgetPlan>,
 ): StageDatum {
-  const base = { code: '②', name: '进化', ratioLabel: '仅定义' };
+  const base: Omit<StageDatum, 'status' | 'done' | 'total' | 'headline' | 'note' | 'facts' | 'details'> = {
+    code: '②',
+    name: '进化',
+    ratioLabel: '仅定义',
+    tickTotal: 0,
+    tickLit: 0,
+    tickColor: '#22d3ee',
+  };
 
   if (plan.isPending) {
     return {
@@ -363,7 +608,7 @@ function buildEvolutionStage(
     details.push(`${node.order}. ${node.id} — ${node.purpose}`);
   }
 
-  // 预算层级作为子项展示：它是静态层级定义，不是运行进度
+  // 预算层级作为子项展示：静态层级定义，不是运行进度
   if (budget.data) {
     facts.push(`预算层级 ${budget.data.depth} 级`);
     details.push(`预算层级 ${budget.data.depth} 级（静态定义，非运行进度）：`);
@@ -372,7 +617,9 @@ function buildEvolutionStage(
     }
   } else if (budget.isError) {
     facts.push('预算层级读取失败');
-    details.push(`GET /api/v1/evolution/budget-plan 失败：${(budget.error as Error)?.message || '未知错误'}`);
+    details.push(
+      `GET /api/v1/evolution/budget-plan 失败：${(budget.error as Error)?.message || '未知错误'}`,
+    );
   }
 
   details.push('说明：该接口只透出节点定义，不含 implemented / wired，故不计算完成度。');
@@ -384,6 +631,9 @@ function buildEvolutionStage(
     total: data.total,
     headline: `已定义 ${data.total} 个控制节点`,
     note: '接口只给节点定义，未透出实现/接线状态 —— 无法计算完成度',
+    // 6 个控制节点确实都有定义，故刻度点亮；但它们不是「已实现」，中心不给百分比
+    tickTotal: data.total,
+    tickLit: data.total,
     facts,
     details,
   };
@@ -392,10 +642,8 @@ function buildEvolutionStage(
 /**
  * ③ 调度：后端没有阶段进度接口。
  *
- * 不 probe 具体端点：这一层根本没有聚合的「阶段计划」出口。
  * 它确实有 13 个 plan 端点（hypothesis/* 5 个、candidate/* 8 个），
- * 但返回的是规则/协议描述（operations / states / rules），没有进度计数，
- * 拿它们拼一个环出来就是造假。
+ * 但返回的是规则/协议描述（operations / states / rules），没有进度计数。
  */
 function buildDispatchStage(): StageDatum {
   return {
@@ -408,6 +656,10 @@ function buildDispatchStage(): StageDatum {
     headline: '接口未提供',
     note: '后端没有该阶段的进度接口，规则分散在 13 个 plan 端点（均为规则描述）',
     facts: ['不虚构完成度'],
+    // 12 个空刻度：只是「空表盘」，一个都不点亮 —— 这一层没有可量化的节点
+    tickTotal: 12,
+    tickLit: 0,
+    tickColor: '#22d3ee',
     details: [
       '未提供类似 /access/plan 的阶段级进度接口。',
       '③ 层现有端点（均为规则/协议描述，不含进度计数）：',
@@ -422,11 +674,18 @@ function buildDispatchStage(): StageDatum {
 /**
  * ④ 执行：探测 pipeline-status 是否真的存在。
  *
- * 用 probe 而不是直接请求：需要把「后端没这个路由（404）」和
- * 「路由在但这次失败」分开显示 —— 前者是能力缺失，后者是故障。
+ * 用 probe 而非直接请求：需要把「后端没这个路由（404）」与「路由在但这次失败」
+ * 分开显示 —— 前者是能力缺失，后者是故障。
  */
 function buildExecutionStage(q: UseQueryResult<ProbeResult<unknown>>): StageDatum {
-  const base = { code: '④', name: '执行', ratioLabel: '' };
+  const base: Omit<StageDatum, 'status' | 'done' | 'total' | 'headline' | 'note' | 'facts' | 'details'> = {
+    code: '④',
+    name: '执行',
+    ratioLabel: '',
+    tickTotal: 12,
+    tickLit: 0,
+    tickColor: '#3b82f6',
+  };
 
   if (q.isPending) {
     return {
@@ -443,7 +702,8 @@ function buildExecutionStage(q: UseQueryResult<ProbeResult<unknown>>): StageDatu
 
   const result = q.data;
   if (!result || result.status === 'error') {
-    const message = result && result.status === 'error' ? result.message : (q.error as Error)?.message || '未知错误';
+    const message =
+      result && result.status === 'error' ? result.message : (q.error as Error)?.message || '未知错误';
     return {
       ...base,
       status: 'error',
@@ -466,8 +726,8 @@ function buildExecutionStage(q: UseQueryResult<ProbeResult<unknown>>): StageDatu
       note: '后端未注册该路由；N32 已废弃 23 节点作为执行路径，该层无进度可报',
       facts: ['N32：已废弃执行路径', '不虚构完成度'],
       details: [
-        'GET /api/v1/experiment/pipeline-status → 404，后端路由表中没有该路径（cmd/rsi-web/main.go 未注册）。',
-        '原因不是漏做：docs/design/n32-dual-execution-layer-decision.md 的结论是',
+        'GET /api/v1/experiment/pipeline-status → 404，路由表没有该路径（cmd/rsi-web/main.go 未注册）。',
+        '原因不是漏做：docs/decisions/n32-dual-execution-layer-decision.md 的结论是',
         '「选 c：废弃 23 节点作为执行路径」，把执行体物理隔离、判定规则下沉进 Runner，',
         '并明确要求「立即更正把它标为『已实现/待办』的状态记录」。',
         '所以这里不能写成「待实现」——那是 N32 已经纠正掉的旧状态。',
@@ -485,7 +745,10 @@ function buildExecutionStage(q: UseQueryResult<ProbeResult<unknown>>): StageDatu
     headline: '接口已存在',
     note: '返回结构尚未适配，暂不展示具体数字以避免误读',
     facts: [],
-    details: ['GET /api/v1/experiment/pipeline-status 返回 200', '前端尚未适配该接口的字段结构。'],
+    details: [
+      'GET /api/v1/experiment/pipeline-status 返回 200',
+      '前端尚未适配该接口的字段结构。',
+    ],
   };
 }
 
@@ -532,7 +795,7 @@ function useStageData(): StageDatum[] {
   ];
 }
 
-/** 图例：说明 ring 的四种颜色各自代表什么。 */
+/** 图例：说明颜色各自代表什么。 */
 const LEGEND: Array<{ status: StageStatus; text: string }> = [
   { status: 'ok', text: '流程已接线' },
   { status: 'unwired', text: '已实现但未接线' },
@@ -541,26 +804,47 @@ const LEGEND: Array<{ status: StageStatus; text: string }> = [
   { status: 'error', text: '加载失败' },
 ];
 
-/** 四阶段进度环。 */
+/** 四阶段进度环的属性。 */
 export interface StageRingsProps {
-  /** 预留：紧凑模式（小屏/窄容器时降低高度）。 */
-  compact?: boolean;
+  /** 是否开启动效（流动光效 / 呼吸脉冲）。关闭后只保留静态发光。 */
+  animate?: boolean;
 }
 
 /**
  * 四阶段进度环：① 接入 / ② 进化 / ③ 调度 / ④ 执行。
  *
- * 自带数据加载，可在任意页面复用（总览页与任务详情页共用同一份 query 缓存）。
+ * 自带数据加载，可在任意页面复用（总览页与任务页共用同一份 query 缓存）。
+ * 一行四个紧凑发光环，刻意不和星图抢视觉焦点。
  */
-export default function StageRings({ compact = false }: StageRingsProps) {
+export default function StageRings({ animate = true }: StageRingsProps) {
   const stages = useStageData();
+  const reducedMotion = usePrefersReducedMotion();
+  const [pinned, setPinned] = useState<string | null>(null);
 
   return (
     <div>
-      <Row gutter={[16, 16]}>
+      {/* 流动光效关键帧：与 EvolutionRing 的 evo-flow-move 同节奏（1.4s linear） */}
+      <style>{`
+        @keyframes stage-flow-move {
+          from { stroke-dashoffset: 52; }
+          to { stroke-dashoffset: 0; }
+        }
+        .stage-flow-line { animation: stage-flow-move 1.4s linear infinite; }
+        @media (prefers-reduced-motion: reduce) {
+          .stage-flow-line { animation: none; }
+        }
+      `}</style>
+
+      <Row gutter={[14, 14]}>
         {stages.map((datum) => (
           <Col key={datum.code} xs={24} sm={12} xl={6}>
-            <StageCard datum={compact ? { ...datum, facts: [] } : datum} />
+            <StagePanel
+              datum={datum}
+              animate={animate}
+              reducedMotion={reducedMotion}
+              pinned={pinned}
+              onPin={setPinned}
+            />
           </Col>
         ))}
       </Row>
@@ -585,6 +869,7 @@ export default function StageRings({ compact = false }: StageRingsProps) {
                 height: 8,
                 borderRadius: 4,
                 background: TONE[item.status].color,
+                boxShadow: `0 0 6px ${TONE[item.status].color}`,
                 display: 'inline-block',
               }}
             />
@@ -593,6 +878,7 @@ export default function StageRings({ compact = false }: StageRingsProps) {
         ))}
         <span style={{ flex: 1, minWidth: 240 }}>
           完成比 = 已实现节点数 / 计划节点数；「未接线」表示执行器齐全但没有任何生产代码驱动该流程。
+          悬停或点击任一环查看明细。
         </span>
       </div>
     </div>

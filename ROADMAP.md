@@ -18,7 +18,7 @@
 
 ## 深度补强（MVP 已跑通，但仍有欠深度项）
 
-> P0~P9 均已达成「MVP 可运行」的 ACCEPTED 标准（核心链路端到端跑通）。但下列项是「逻辑已齐、待做深/做真」，按 feature 分支逐个补齐（详见 `docs/develop/branch-and-pr-workflow.md`）。
+> P0~P9 均已达成「MVP 可运行」的 ACCEPTED 标准（核心链路端到端跑通）。但下列项是「逻辑已齐、待做深/做真」，按 feature 分支逐个补齐（详见 `docs/development/branch-and-pr-workflow.md`）。
 
 | 待办项 | 所属阶段 | 现状 | 分支 |
 |---|---|---|---|

@@ -143,9 +143,9 @@
 
 | 位置 | 现状 | 应改为 |
 |------|------|--------|
-| `docs/acceptance/phase-4-backlog.md:164`（N32 行） | "⏳（待办）" | "❌ **BLOCKED**：23 节点既未接线，**也不可在当前 Adapter 上完成**（节点 21 必 BLOCKED）；已决策废弃执行路径（见 `docs/design/n32-dual-execution-layer-decision.md`）" |
+| `docs/development/phase-4-backlog.md:164`（N32 行） | "⏳（待办）" | "❌ **BLOCKED**：23 节点既未接线，**也不可在当前 Adapter 上完成**（节点 21 必 BLOCKED）；已决策废弃执行路径（见 `docs/decisions/n32-dual-execution-layer-decision.md`）" |
 | 同文件 N21/N22/N24 的 ✅ | 完成标记 | "✅ 代码存在 / ⚠️ 装配入口 `ConnectProduction` 零调用（未接线）"。注意 N26 的 `RegistryJobSpecSource.BuildJobSpecForRun` **是活的**（`runner.go:812`），只有 `ExperimentDispatcher` 那一半是死的，必须分开写 |
-| `docs/acceptance/phase-4-stage-report-08.md` §8.2 | "没有任何一个内置 Adapter 实现 `DependencyObserver`" | **该结论已过期/错误**：go/cpp/java/js/py/csharp/php/rust/pulsar/starrocks 均有 `dependency.go` + 编译期断言（如 `goadapter/dependency.go:32`）。真实情况反转为："已实现但**从未被调用**" |
+| `docs/archive/acceptance/phase-4-stage-report-08.md` §8.2 | "没有任何一个内置 Adapter 实现 `DependencyObserver`" | **该结论已过期/错误**：go/cpp/java/js/py/csharp/php/rust/pulsar/starrocks 均有 `dependency.go` + 编译期断言（如 `goadapter/dependency.go:32`）。真实情况反转为："已实现但**从未被调用**" |
 
 ---
 
@@ -231,7 +231,7 @@
 
 ## 6. 与 consensus 的冲突处置（2026-12-07 补记）
 
-本决策（2026-12-03）做出后两天，`docs/design/phase-4-consensus.md`（**2026-12-05**）另行达成，
+本决策（2026-12-03）做出后两天，`docs/archive/superseded/phase-4-consensus.md`（**2026-12-05**）另行达成，
 其 `:125` / `:310` / `:343` 仍把 23 节点当执行路径并要求「全部落库」，
 且全文 0 次提及本决策；本文当时也 0 次提及它。**两份决策互不知情，冲突一直未处置。**
 

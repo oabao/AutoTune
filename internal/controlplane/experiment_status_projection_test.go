@@ -10,7 +10,7 @@ import (
 
 // 本文件覆盖 backlog F9：④ 的 18 态投影到 ③ 的 6 态。
 //
-// 设计依据 docs/design/phase-4-consensus.md §2.2，「禁止用 default 兜底」。
+// 设计依据 docs/archive/superseded/phase-4-consensus.md §2.2，「禁止用 default 兜底」。
 // 这条禁令不是风格偏好：
 //
 //	default 兜底会让**新增状态时自动获得某个投影**。而投影决定

@@ -42,9 +42,7 @@
 | `prd/` | ✅ 可以 | 需求文档 + 验收标准 |
 | `decisions/` | ✅ 可以，且**优先于 design/** | ADR。编号 `adr-NNN-*.md` |
 | `gap-analysis/` | ✅ 可以 | 需求 ↔ 代码的差距清单（哪些没做、为什么） |
-| `development/` | ✅ 可以 | 开发规范、分阶段实施记录（`phase-P0`…`phase-P5`） |
-| `develop/` | ✅ 可以 | 分支与 PR 工作流（`branch-and-pr-workflow.md`） |
-| `acceptance/` | ⚠️ 参考 | 验收报告与 backlog。**是历史结论，不是当前规格** |
+| `development/` | ✅ 可以 | 开发规范、**活跃**排期与 backlog（`conventions.md`、`branch-and-pr-workflow.md`、`phase-4-backlog.md`、`p4-f10-f7-tasks.md`） |
 | `handoff/` | ⚠️ 仅追溯 | 与 codex 的会话记录。**不是设计文档**，只用于取原始讨论 |
 | `assets/` | — | 图片、Demo HTML（`demo/`）、UI 稿（`ui-mockups/`） |
 | **`archive/`** | ❌ **不可以** | 已被取代/废弃的设计、旧 handoff、旧验收、旧开发记录 |
@@ -107,23 +105,39 @@
 docs/
 ├── README.md                        ← 你在这里
 ├── RSI程序自动接入与契约驱动自进化需求文档.md    ← 需求基准 V2.0
-├── architecture/                   架构基线
-├── decisions/                      ADR（优先于 design/）
-├── gap-analysis/                   需求 ↔ 代码差距
-├── design/                         详细设计（含 evolution-core-flow-design.md）
+├── architecture/                   架构基线 + design-principles.md（五条设计原则，唯一来源）
+├── decisions/                      ADR（优先于 design/）：adr-001 + n32/n36/n45/n45c/n45d 决策 + 配套 mermaid
+├── gap-analysis/                   需求 ↔ 代码差距（requirements-gap-analysis.md、design-docs-landed-status.md）
+├── design/                         详细设计
+│   ├── evolution-core-flow-design.md   ★ 四层嵌套主流程唯一权威来源
 │   ├── optimization/               Optimization 域设计
-│   └── frontend/                   前端设计
-├── prd/                            需求与验收标准
-├── development/                    开发规范 + 分阶段记录
-├── develop/                        分支与 PR 工作流
-├── acceptance/                     验收报告（历史结论）
-├── handoff/                        codex 会话记录（仅追溯）
+│   └── frontend/                   前端设计（web-visual-baseline.md）
+├── prd/                            需求与验收标准（含 p4-f10-f7-prd.md）
+├── development/                    开发规范 + 活跃排期（conventions / branch-and-pr / phase-4-backlog / p4-f10-f7-tasks）
+├── handoff/                        codex 会话记录（仅追溯；亦为 evolution-core-flow-design.md 的恢复来源）
 ├── assets/
 │   ├── demo/                       可交互 Demo（html）
 │   └── ui-mockups/                 UI 高保真截图
 └── archive/                        ❌ 不可驱动开发
-    ├── superseded/                 被取代的设计
-    ├── handoff/                    旧会话记录
-    ├── acceptance/                 旧验收
-    └── development/                旧开发记录
+    ├── superseded/                 被取代的设计（phase-4-consensus / RSI 平台总体架构 V1.0 / OptimizationSearchEngine V1.4 / 数据库 Schema V1.3）
+    ├── handoff/                    handoff 副本（带 ARCHIVED_MIXED 标记）
+    ├── acceptance/                 旧验收报告（21 份）
+    └── development/                旧分阶段开发记录（phase-P0…P9）
 ```
+
+### 本轮迁移对照（2026-12-07）
+
+| 原位置 | 新位置 |
+|---|---|
+| `design/n32|n36|n45|n45c|n45d-*-decision.md` + 配套 mermaid | `decisions/` |
+| `design/phase-4-consensus.md`、根目录 `RSI 平台总体架构设计.md`、`OptimizationSearchEngine…md`、`数据库 Schema…md` | `archive/superseded/` |
+| `acceptance/*`（21 份历史报告） | `archive/acceptance/` |
+| `development/phase-P*` | `archive/development/` |
+| `develop/branch-and-pr-workflow.md` | `development/`（`develop/` 已删除） |
+| `acceptance/phase-4-backlog.md` | `development/` |
+| `acceptance/{requirements-gap-analysis,design-docs-landed-status}.md` | `gap-analysis/` |
+| `design/p4-f10-f7-prd.md` | `prd/` |
+| `design/p4-f10-f7-tasks.md` | `development/` |
+| `design/web-visual-baseline.md` | `design/frontend/` |
+| `handoff/*.md` | `archive/handoff/`（**复制**，原位置保留） |
+| `RSI 平台总体架构设计.md` §2 | 抽取为 `architecture/design-principles.md` 后归档原文 |

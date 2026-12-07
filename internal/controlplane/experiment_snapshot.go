@@ -13,7 +13,7 @@ import (
 
 // 本文件实现 ④-4a：实验快照的物化与 SnapshotHash 校验。
 //
-// 依据：docs/design/phase-4-consensus.md §4、§6.1（④-4a）
+// 依据：docs/archive/superseded/phase-4-consensus.md §4、§6.1（④-4a）
 //
 // 核心原则（用户 + codex 共识）：
 //

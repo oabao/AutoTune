@@ -7,7 +7,7 @@ import (
 
 // 本文件测试 ④ 的执行状态机：18 态、迁移表、以及「回滚失败」这条新分支。
 //
-// 依据：docs/design/phase-4-consensus.md §2.1
+// 依据：docs/archive/superseded/phase-4-consensus.md §2.1
 //
 // 从 17 态变为 18 态的算式：
 //
