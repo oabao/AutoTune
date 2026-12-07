@@ -1,0 +1,61 @@
+%% N45-d：领域 Adapter 的执行期参数对账（时序图）
+%%
+%% 场景：候选要求改 {compaction_threads: 8, typo_key: 1}，其中
+%%   - compaction_threads 是真实存在且可动态变更的 FE 参数
+%%   - typo_key 在 FE 全量表里不存在 ⇒ EVIDENCE 足够判「键不存在」⇒ 怪候选（首次有依据）
+%%
+%% 关键约束（与正文 §4 / §9.1 对应）：
+%%   ① 对账**不新增任何外部读**：证据来自 apply 本来就要做的那次快照读（Catalog/Snapshot）。
+%%   ② 对账**不改变是否应用**：两个键都在 prepare 阶段被拦下（N42 语义），只是归因不同。
+%%   ③ Observed=false（读数不带全貌 / 作用域未观测）⇒ 结论退回 SNAPSHOT_KEY_MISSING。
+
+sequenceDiagram
+    autonumber
+    participant Runner as agent.Runner / optimizer.Engine
+    participant Ad as starrocks.Adapter
+    participant FC as feConsole(mysqlFEConsole)
+    participant FE as StarRocks FE (MySQL 9030)
+    participant RF as adapter.ReconcileParamSet
+    participant SC as adapter.SkipCause
+    participant Rep as optimizer.AttachSkips
+
+    Note over Ad: 前置：DiscoverParameters 已跑过<br/>记录 feObserved=true / beObserved=true<br/>paramScopes[compaction_threads -> fe, ...]
+
+    Runner->>Ad: ApplyConfiguration(ctx, {compaction_threads:8, typo_key:1})
+    Ad->>Ad: paramScope(k) 路由（starrocks.go:200-210）<br/>两个键都未知 ⇒ 默认 fe
+
+    Ad->>Ad: prepareFESnapshot(feCfg)（starrocks.go:303）
+    Ad->>FC: Catalog()（新增可选接口；fe_console.go）
+    FC->>FE: admin show frontend config
+    FE-->>FC: rows(Key, Value, IsMutable) —— 全量
+    FC-->>Ad: 每键 [Value, Static]
+
+    Note over FC: 生产实现到此**不再丢弃 Static 位**<br/>（今天 fe_console.go:56-61 把它压掉了）<br/>★ 它只用于出告警，不用于判「能不能改」
+
+    Ad->>RF: NewParamEvidence(source="FE 的 admin show frontend config", observed=true)<br/>ObservedScope = feObserved && beObserved<br/>Present = [compaction_threads: MUTABLE]
+
+    RF->>RF: 判据树（顺序固定）
+    Note over RF: compaction_threads ∈ Present ⇒ 放行、不下结论（若 Static=true 另出告警）<br/>typo_key ∉ Present 且 ObservedScope ⇒ ABSENT ⇒ PARAM_KEY_NOT_FOUND
+
+    RF-->>Ad: ParamReconcileReport(Observed=true, Findings=[typo_key: PARAM_KEY_NOT_FOUND])
+
+    alt Findings 非空（有键不可用）
+        Ad->>SC: NewFailedResultWithCause(PARAM_KEY_NOT_FOUND,<br/>"以下参数在 FE 全量配置表里不存在（可能是拼写错误或该版本不支持）：typo_key；<br/>没有可信的回滚目标，故未应用任何变更（集群未改动）")
+        Note over Ad: 一个键不可用 ⇒ 整批不下发（N42 语义不变）<br/>**集群一个字节都没改**
+        Ad-->>Runner: Result(Status=FAILED, Cause=PARAM_KEY_NOT_FOUND)
+        Runner->>SC: ClassifyApplySkip(err, res)  ← 只取码，不改分类逻辑（skip_classify.go:46-57）
+        SC-->>Runner: PARAM_KEY_NOT_FOUND<br/>BlamesCandidate=true / Retriable=false
+        Runner->>Rep: SkipRecord(CandidateID, Config, Stage=apply, Cause, Reason)
+        Rep-->>Runner: 报告 SkipCounts["PARAM_KEY_NOT_FOUND"]=1<br/>「需换候选（拼写/版本）」
+    else Findings 为空
+        Ad->>FE: admin set frontend config（逐键，与今天一致）
+        Ad-->>Runner: Result(Status=SUCCESS, Injected.Reported=false)
+    end
+
+    rect rgb(245, 245, 245)
+        Note over Ad,RF: 退化路径（同一份代码，不分支）<br/>读数不带全貌（注入缝未实现 Catalog）或 ObservedScope=false<br/>⇒ Observed=false ⇒ ReconcileParamSet 返回空 Findings<br/>⇒ 沿用 MissingSnapshotKeys 的判定 ⇒ SNAPSHOT_KEY_MISSING（今天的行为与断言一字不变）
+    end
+
+    rect rgb(245, 245, 245)
+        Note over Ad,RF: 为什么这不是死路径<br/>① 证据来自**已经在执行的**那次读数（未新增 RPC）<br/>② 判定函数是纯函数，不读环境 ⇒ 判定力不由机器决定<br/>③ 「读数带不带全貌」是数据源性质，同一 Adapter 在所有环境一致<br/>④ 能力由编译期断言 var _ feParamCatalog = mysqlFEConsole{} 钉住
+    end

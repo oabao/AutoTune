@@ -1,0 +1,186 @@
+%% N45-d：Adapter 参数声明 ↔ 真实参数集的对账（类图）
+%%
+%% 设计要点（与正文对应）：
+%%   1. ParamEvidence 是**纯数据**：只有产生方能构造它，且只允许在「已经在做的动作」里构造
+%%      （领域：三个快照读函数；语言：ApplyConfiguration 返回点）——见正文 §9.1 防线①。
+%%   2. ReconcileParamSet / ReconcileInjection 是**纯函数**：不读时钟、不读环境、不发起 I/O。
+%%      这条是「不死路径」的结构保证：判定本身不可能依赖某个环境。
+%%   3. Observed=false ⇒ 不产生新结论（沿用 SNAPSHOT_KEY_MISSING / 与今天完全一致）。
+%%   4. feParamCatalog 是**新增可选接口**，Snapshot() 签名不动 ⇒ 现有测试 fake 不受影响。
+
+classDiagram
+    direction LR
+
+    class ParamPresence {
+        <<enumeration>>
+        ABSENT
+        PRESENT
+        MUTABLE
+        UNKNOWN
+    }
+
+    class ParamEvidence {
+        +Requested []string
+        +Present map~string,ParamPresence~
+        +Observed bool
+        +ObservedScope bool
+        +Source string
+    }
+
+    class ParamFinding {
+        +Key string
+        +Code SkipCause
+        +Detail string
+    }
+
+    class ParamReconcileReport {
+        +Observed bool
+        +Source string
+        +Findings []ParamFinding
+        +Warnings []string
+        +Worst() ParamFinding
+        +KeysWithCode(c SkipCause) []string
+    }
+
+    class InjectionReport {
+        +Reported bool
+        +Keys []string
+        +Covers(requested []string) []string
+    }
+
+    class ParamInjectionEvidence {
+        +Requested []string
+        +Injected InjectionReport
+        +Subject string
+    }
+
+    class ReconcileFunctions {
+        <<package adapter>>
+        +ReconcileParamSet(ev ParamEvidence) ParamReconcileReport
+        +ReconcileInjection(ev ParamInjectionEvidence) ParamReconcileReport
+        +NewParamEvidence(source string, observed bool) ParamEvidence
+    }
+
+    class SkipCause {
+        <<enumeration>>
+        SkipCauseUnclassified
+        SkipCauseCandidateParamRejected
+        SkipCauseCandidateDefect
+        SkipCauseSnapshotUnavailable
+        SkipCauseSnapshotKeyMissing
+        SkipCauseDependencyBlocked
+        SkipCauseEnvironmentNotReady
+        SkipCauseSampleInsufficient
+        SkipCausePlatformWiring
+        SkipCauseParamKeyNotFound
+        SkipCauseParamNotInChangeableSet
+        SkipCauseParamAcceptedButIgnored
+        +Retriable() bool
+        +BlamesCandidate() bool
+        +NeedsDeclarationAudit() bool
+        +Known() bool
+    }
+
+    class Result {
+        +Status string
+        +Error string
+        +Cause SkipCause
+        +Injected InjectionReport
+    }
+
+    class feConsole {
+        <<interface>>
+        +Snapshot() map~string,string~
+        +Set(key string, value string) error
+    }
+
+    class feParamCatalog {
+        <<interface>>
+        +Catalog() map~string,feParamEntry~
+    }
+
+    class mysqlFEConsole {
+        +Snapshot() map~string,string~
+        +Catalog() map~string,feParamEntry~
+        +Set(key string, value string) error
+    }
+
+    class feParamEntry {
+        +Value string
+        +Static bool
+    }
+
+    class StarRocksAdapter {
+        -paramScopes map~string,string~
+        -feObserved bool
+        -beObserved bool
+        -feAPI feConsole
+        +DiscoverParameters(ctx) Result
+        +ApplyConfiguration(ctx, cfg) Result
+        -prepareFESnapshot(feCfg) Result
+        +ApplyBEConfig(ctx, cfg) Result
+        -paramScope(key) string
+    }
+
+    class PulsarAdapter {
+        -lastApplied map~string,string~
+        +DiscoverParameters(ctx) Result
+        +ApplyConfiguration(ctx, cfg) Result
+        -prepareBrokerSnapshot(cfg) (map~string,string~, Result)
+        -readBrokerConfigValues() map~string,string~
+    }
+
+    class LanguageAdapter {
+        <<interface>>
+        +Describe() Manifest
+        +ApplyConfiguration(ctx, cfg) Result
+    }
+
+    class GoAdapter {
+        +ApplyConfiguration(ctx, cfg) Result
+    }
+    class GoInjection {
+        <<package-level>>
+        -paramEnvMapping map~string,string~
+        +envOf(ctx) []string
+        +injectedKeys() []string
+    }
+
+    class ParamValidator {
+        +ValidateConfiguration(cfg) error
+        +Knows(name) bool
+    }
+
+    %% ---- 关系 ----
+    ParamEvidence --> ParamPresence : 每键一态
+    ParamReconcileReport --> ParamFinding : 逐键一条
+    ParamFinding --> SkipCause : Code
+    ReconcileFunctions ..> ParamEvidence : 输入
+    ReconcileFunctions ..> ParamInjectionEvidence : 输入
+    ReconcileFunctions ..> ParamReconcileReport : 产出（唯一实现）
+
+    Result --> SkipCause : Cause
+    Result --> InjectionReport : Injected
+
+    ParamInjectionEvidence --> InjectionReport
+    InjectionReport --> ParamFinding : 差集 ⇒ PARAM_ACCEPTED_BUT_IGNORED
+
+    mysqlFEConsole ..|> feConsole
+    mysqlFEConsole ..|> feParamCatalog : var _ feParamCatalog
+    feParamCatalog --> feParamEntry
+
+    StarRocksAdapter --> feConsole : feAPI（注入缝）
+    StarRocksAdapter ..> ReconcileFunctions : prepareFESnapshot / ApplyBEConfig 里构造证据
+    StarRocksAdapter --> ParamEvidence
+
+    PulsarAdapter ..> ReconcileFunctions : prepareBrokerSnapshot 里构造证据
+    PulsarAdapter --> ParamEvidence
+
+    GoAdapter ..|> LanguageAdapter
+    GoAdapter --> GoInjection : 注入与自报共用同一份表
+    GoAdapter --> ParamValidator : 先校验（N46）
+    GoAdapter ..> InjectionReport : ApplyConfiguration 返回时填
+
+    note for feParamCatalog "新增可选接口：实现它 ⇒ Observed=true（全量表 ⇒ 可判「不存在」）<br/>未实现（现有测试 fake）⇒ Observed=false ⇒ 沿用 SNAPSHOT_KEY_MISSING<br/>★ Static 位只用来出「静态参数」告警，**不参与「能不能改」的判定**（真机实测 IsMutable 是状态不是能力）"
+    note for ParamEvidence "只允许在 4 处构造：<br/>prepareFESnapshot / ApplyBEConfig / prepareBrokerSnapshot / ApplyConfiguration 返回点<br/>（静态守卫测试扫字面量）"
+    note for ReconcileFunctions "纯函数：无 I/O、无时钟、无环境读取<br/>⇒ 判定力不由运行环境决定"
