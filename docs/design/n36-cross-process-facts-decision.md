@@ -99,9 +99,23 @@ const (
 	FailureStageApply FailureStage = "apply"
 	// FailureStageMeasure 表示配置已应用、测量没产出可比数据。
 	FailureStageMeasure FailureStage = "measure"
-	// FailureStageDispatch 表示连 worker 都没跑到（解析 adapter / 执行器装配失败）。
-	FailureStageDispatch FailureStage = "dispatch"
 )
+
+// ★ 本枚举**故意只有三个取值**（含零值），**没有** dispatch 阶段。
+//
+// 初稿曾定义 `FailureStageDispatch = "dispatch"` 并在 §6.4 给它一条 case，
+// 与 §7-9「三个基础设施出口不填 Facts」直接矛盾 ⇒ 会造出
+// **一个没有生产者的常量 + 一条永远进不去的 case**（实施方复核指出）。
+// 不引入它的理由有两条，都是结构性的：
+//
+//	① `optimizer.SkipStage` 只有 APPLY / PRECHECK / MEASURE 三个取值
+//	   （skip_report.go:32-37），没有 dispatch。给装配期失败填 dispatch
+//	   再路由到 apply 分类器，会让报告把阶段记成 apply —— 一个错的阶段。
+//	② 想在传输层直接判 ENVIRONMENT_NOT_READY 就得改 ClassifyMeasureSkip 的映射，
+//	   违反 §7-3「不改分类器映射」，且等于**在搬运层做分类**。
+//
+// ⇒ 装配期失败（executor.go:134/139/143）**填 Facts 零值**，被当作 measure 分类，
+//   落到 UNCLASSIFIED。这不是图省事，是「认不出就说认不出」（skip_cause.go 原则 3）。
 
 // FailureFacts 是「worker 侧知道、控制面必须知道」的结构化失败事实。
 //
@@ -293,14 +307,19 @@ control plane: NewRemoteFailure → WarmupFailureKind() = CANDIDATE_DEFECT
 
 ```go
 switch facts.Stage {
-case worker.FailureStageApply:    cause = optimizer.ClassifyApplySkip(err, nil) // 码在 err 里
-case worker.FailureStageMeasure:  cause = optimizer.ClassifyMeasureSkip(err)
-case worker.FailureStageDispatch: cause = optimizer.ClassifyApplySkip(err, nil)  // 装配/解析失败
-default: /* 旧 worker：沿用今天（measure） */        cause = optimizer.ClassifyMeasureSkip(err)
+case worker.FailureStageApply:   cause = optimizer.ClassifyApplySkip(err, nil) // 码在 err 里
+case worker.FailureStageMeasure: cause = optimizer.ClassifyMeasureSkip(err)
+default: /* 零值：旧 worker 与装配期失败，沿用今天（measure） */
+	cause = optimizer.ClassifyMeasureSkip(err)
 }
 ```
 
 `Stage` 未知一律走 `ClassifyMeasureSkip` —— **与今天完全一致**，不猜。
+
+**只有两条 case**：apply 与 measure。没有 dispatch（理由见 §3 枚举后的注释）。
+装配期失败（`executor.go:134/139/143`）走 `default`，与旧 worker 同一条路 —— 二者在
+控制面看来确实不可区分（都是「这个 Job 失败了，原因不明」），把它们分开需要
+`SkipStage` 多一个取值，那是另一个决策。
 
 ---
 
@@ -365,7 +384,7 @@ wire    ："rollback":{"Attempted":true,...,"Err":{}}          ← Err 编成 {}
 
 | 动作 | 细节 |
 |---|---|
-| `Err error` → `ErrText string`，tag `json:"ErrText"` | 消费点只有两处：`executor.go:235`（赋值）、`dispatcher.go:270-275` `rollbackReason`（读取）。`st.Err != nil` → `st.ErrText != ""` |
+| `Err error` → `ErrText string`，tag `json:"ErrText,omitempty"`（实施方改用 omitempty：空原因不占位，缺失 key 反解仍是 `""`，兼容性无差别） | 消费点只有两处：`executor.go:235`（赋值）、`dispatcher.go:270-275` `rollbackReason`（读取）。`st.Err != nil` → `st.ErrText != ""` |
 | **`Attempted` / `Succeeded` / `Verified` / `Verdict` 的 wire key 一个字不改** | 显式写成 `json:"Attempted"` 等，把「协议 key 就是这个名字」钉成代码。⚠️ 绝不能顺手改成 `attempted`：旧控制面会读不到 `Attempted` ⇒ 判成「没尝试回滚」⇒ **隔离门禁静默失效**（`dispatcher.go:205` 的 `Attempted && !Succeeded`） |
 | 为什么这一改同时修好两个方向 | 旧 worker 发 `Err:{}` ⇒ 新控制面无此字段 ⇒ 忽略；新 worker 发 `ErrText` ⇒ 旧控制面 `Err` 得零值 ⇒ 不报错。**双向都不再 400** |
 
@@ -373,6 +392,12 @@ wire    ："rollback":{"Attempted":true,...,"Err":{}}          ← Err 编成 {}
 1. `ResultReport` 的 round-trip：`ErrText` 非空 → marshal → unmarshal → 值相等（钉住「协议层不出现 error 类型」）；
 2. 端到端：回滚失败的 worker 报告经真 `bindJSON` 能被 `Complete` 接收，且 `job.Status=FAILED`、`Rollback.Verdict` 保留；
 3. 回归：`Attempted` 等四个 key 的 JSON 名字逐字不变（防「看起来是重构」的破坏）。
+
+**实施方已落地的对应用例**（本项验收以此为准）：`TestRollbackWireKeysAreFrozen`（MN10：把 `Attempted`
+改小写 ⇒ 红）、`TestOldWorkerFactsZeroKeepsTodaysBehaviour`（`Facts` 零值 ⇒ **两个**分类器都给
+`Unclassified`）、`TestInfraFailureExitsCarryNoFacts`（三个基础设施出口 ⇒ `Facts` 零值 + `Unclassified`；
+MN11 给它塞 `Stage=apply` ⇒ 红）、`TestRemoteFailureDoesNotShadowWarmupKind`（MN1：无条件实现
+`SkipCauser` ⇒ `ClassifyApplySkip` 与 `ClassifyMeasureSkip` 两侧同时红）。
 
 > 这条同时印证了初稿的判断但加强了它：**协议层不出现 `error` 类型**不是洁癖，是这个 bug 的直接根因。
 
@@ -428,3 +453,19 @@ wire    ："rollback":{"Attempted":true,...,"Err":{}}          ← Err 编成 {}
 配套图：
 - 类图 `docs/design/n36-cross-process-facts-class.mermaid`
 - 时序图 `docs/design/n36-cross-process-facts-sequence.mermaid`
+
+---
+
+## 11. 修订记录（本文被真机/实测推翻过的判断）
+
+本文是实施的唯一依据，所以**每一次推翻都留痕**——留着原判断会变成下一个人的规格。
+
+| 版本 | 原判断（错） | 实测结论 | 谁发现 |
+|---|---|---|---|
+| v2 | 拍平点 P1 在 `executor.go:211` | 实际 **192**；且 `Execute` 共 **5 个**失败出口（134/139/143/192/207） | 实施方复核 |
+| v2 | 遮蔽陷阱只影响 `ClassifyMeasureSkip` | **两个**分类器都受影响（`ClassifyApplySkip` 同样是「码 → 预热 → 未知」） | 实施方复核 |
+| v2 | `RollbackStatus.Err` 上协议只是「字段失真」 | **整份 ResultReport 被 400 拒收**（回滚真失败时），见 §8.3 | 实施方实跑 |
+| v3 | 定义了 `FailureStageDispatch` 并给它一条 case | 与 §7-9 矛盾 ⇒ 无生产者的常量 + 不可达 case；且 `SkipStage` 无该取值 ⇒ **删除**（§3 注释、§6.4） | 实施方复核 |
+
+**当前状态**：`FailureStage` 只有 `""` / `apply` / `measure` 三格；`Execute` 的
+134/139/143 三个出口填零值（有测试钉住，防「顺手补全」）。
