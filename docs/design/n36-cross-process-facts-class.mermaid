@@ -1,0 +1,144 @@
+%% N36：跨进程结构化事实（Worker → 控制面）—— 类图
+%%
+%% 设计要点（与正文对应）：
+%%   1. 传输类型 RemoteFailure **实现现有两个契约**（adapter.SkipCauser / warmup.Coder），
+%%      因此 Classify*Skip 一行都不用改 —— 绝不新增第二条分类路径（§6.1）。
+%%   2. 「无码」不许伪装成「有码但未知」：用**条件实现**绕开遮蔽陷阱（§6.2）。
+%%   3. 所有协议字段显式 json tag，且协议层不出现 error 类型（§8.3 —— 不照抄 RollbackStatus 的缺陷）。
+%%   4. FailureFacts 零值 == 旧 worker：不含强制字段，任何空值都不产生判定（§4.1）。
+
+classDiagram
+    direction TB
+
+    class FailureStage {
+        <<enumeration>>
+        UNKNOWN
+        apply
+        measure
+        dispatch
+    }
+
+    class FailureFacts {
+        +Stage FailureStage
+        +Cause string
+        +WarmupKind string
+        +InsufficientWindows bool
+        +Warnings []string
+        +HasCause() bool
+    }
+
+    class ResultReport {
+        +WorkerID string
+        +JobID string
+        +LeaseID string
+        +Attempt int
+        +IdempotencyKey string
+        +Result *benchmark.BenchmarkResult
+        +Error string
+        +Facts FailureFacts
+        +Rollback RollbackStatus
+    }
+
+    class ExecuteResult {
+        +Benchmark *benchmark.BenchmarkResult
+        +Rollback RollbackStatus
+        +Failure FailureFacts
+        -err error
+        +Err() error
+    }
+
+    class RollbackStatus {
+        +Attempted bool
+        +Succeeded bool
+        +Verified bool
+        +Verdict string
+        +Err error
+        +Dirty() bool
+    }
+
+    class RemoteFailure {
+        +JobID string
+        +Text string
+        +Facts FailureFacts
+        +Error() string
+        +Unwrap() error
+        +WarmupFailureKind() warmup.Kind
+        +FailureStage() FailureStage
+    }
+
+    class remoteFailureWithCause {
+        +SkipCause() adapter.SkipCause
+    }
+
+    class SkipCauser {
+        <<interface>>
+        +SkipCause() adapter.SkipCause
+    }
+
+    class Coder {
+        <<interface>>
+        +WarmupFailureKind() warmup.Kind
+    }
+
+    class AdapterResult {
+        +Status string
+        +Error string
+        +Cause adapter.SkipCause
+        +Warnings []string
+    }
+
+    class Executor {
+        +Execute(spec JobSpec) ExecuteResult
+        -rollback(a, actx, expID) RollbackStatus
+    }
+
+    class Agent {
+        +executeAndReport(spec, lease)
+        +buildResultReport(...) ResultReport
+    }
+
+    class Dispatcher {
+        +Complete(rep ResultReport) ResultAck
+        +DispatchAndWait(ctx, spec) (*BenchmarkResult, error)
+    }
+
+    class Job {
+        +Spec JobSpec
+        +Status JobStatus
+        +Err string
+        +Facts FailureFacts
+        +Rollback RollbackStatus
+    }
+
+    class Classifier {
+        <<package optimizer>>
+        +ClassifyApplySkip(err, res) adapter.SkipCause
+        +ClassifyMeasureSkip(err) adapter.SkipCause
+        +skipCauseOfWarmup(err) (adapter.SkipCause, bool)
+    }
+
+    %% ---- 关系 ----
+    ResultReport --> FailureFacts
+    ResultReport --> RollbackStatus
+    ExecuteResult --> FailureFacts
+    ExecuteResult --> RollbackStatus
+    Executor ..> ExecuteResult : 产出（三个失败出口填 Facts）
+    Agent ..> ResultReport : buildResultReport 搬字段
+    ResultReport ..> Job : Dispatcher.Complete
+    Job --> FailureFacts
+    Dispatcher ..> RemoteFailure : DispatchAndWait 失败时构造
+    RemoteFailure --> FailureFacts
+    RemoteFailure <|-- remoteFailureWithCause
+    remoteFailureWithCause ..|> SkipCauser
+    RemoteFailure ..|> Coder
+    Coder --> FailureStage
+    Classifier ..> SkipCauser : 通过 adapter.CauseOfError
+    Classifier ..> Coder : 通过 warmup.KindOfError
+    Executor ..> AdapterResult : ApplyConfiguration 返回 Cause/Warnings
+    Dispatcher ..> Classifier : 消费侧只在 Stage 路由处调用
+
+    note for remoteFailureWithCause "★ 条件实现：只有 Facts.Cause 非空时才返回这个类型。<br/>否则 SkipCause() 会返回 UNCLASSIFIED 且 ok=true，<br/>把后面的 warmup 码遮蔽掉 —— CANDIDATE_DEFECT 又变回未归因（§6.2）"
+    note for FailureFacts "零值 == 旧 worker：<br/>Stage=&quot;&quot; / Cause=&quot;&quot; / WarmupKind=&quot;&quot;<br/>⇒ **不产生任何判定**，只退回看 Error 原文（§4.1）"
+    note for RollbackStatus "反例（不要照抄）：字段无 json tag ⇒ 协议依赖 Go 标识符；<br/>Err error 上协议会编成 {}（§8.3）"
+    note for Classifier "本项对分类器**零改动**：<br/>传输类型实现既有契约即可"
+    note for FailureStage "未知一律按 measure 处理 = 今天的行为，不猜（§6.4）"

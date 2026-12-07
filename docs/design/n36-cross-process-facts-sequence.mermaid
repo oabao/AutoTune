@@ -1,0 +1,69 @@
+%% N36：远端 apply 失败的结构化事实如何活着回到控制面（时序图）
+%%
+%% 场景：候选配置在远端 worker 上被适配器拒绝（例如 starrocks 参数对账未通过，
+%%       adapter 返回 (StatusFailed, Cause=PARAM_KEY_NOT_FOUND)）。
+%%
+%% 关键（与正文 §1 对应）：一共有**三个**拍平点，本图逐个标出。
+%%   只修 P3 而不修 P1/P2 ⇒ Facts 永远是零值 ⇒ 报告上永远「未归因」，
+%%   而症状看起来像「远端就是不支持归因」，不是「我们没接上」（§8.1）。
+
+sequenceDiagram
+    autonumber
+    participant CP as agent.Runner（控制面）
+    participant D as worker.Dispatcher
+    participant W as worker(远端进程)
+    participant Ex as worker.Executor
+    participant Ad as Adapter(starrocks)
+    participant RF as worker.RemoteFailure
+    participant CL as optimizer.Classifier
+
+    CP->>D: DispatchAndWait(ctx, spec)
+    D->>W: claim（HTTP /api/v1/workers/{id}/claim）
+    W->>Ex: Execute(spec)
+    Ex->>Ad: ApplyConfiguration(actx, cfg)
+    Note over Ad: 参数对账未通过（N45-d）<br/>返回 Result[Status=FAILED, Cause=PARAM_KEY_NOT_FOUND]<br/>且 Warnings 可能非空（N45-d 静态参数告警）
+    Ad-->>Ex: applied{Status=FAILED, Cause=PARAM_KEY_NOT_FOUND}
+
+    rect rgb(255, 244, 244)
+        Note over Ex: ★ 拍平点 P1（executor.go:211）<br/>今天：out.err = fmt.Errorf("应用配置失败: %s", ...)<br/>⇒ applied.Cause 与 Warnings 在这里就没了<br/>改后：out.Failure = Facts{Stage:apply, Cause:...}
+    end
+
+    Ex->>Ex: rollback(a, actx, expID)
+    Ex-->>W: ExecuteResult{Benchmark=nil, Rollback, Failure}
+    W->>W: buildResultReport
+
+    rect rgb(255, 244, 244)
+        Note over W: ★ 拍平点 P2（agent.go:139）<br/>今天：rep.Error = err.Error()（只剩字符串）<br/>改后：rep.Error = 原文 + rep.Facts = Failure
+    end
+
+    W->>D: ReportResult(ResultReport{Facts, Error, Rollback})（HTTP POST /result）
+    Note over D: gin ShouldBindJSON 非严格<br/>⇒ 新 worker 打旧控制面：多余字段被忽略（§4.1）
+    D->>D: Complete(rep)：job.Err = rep.Error<br/>job.Facts = rep.Facts（新增承载）
+
+    rect rgb(255, 244, 244)
+        Note over D: ★ 拍平点 P3（dispatcher.go:416）<br/>今天：fmt.Errorf("远端执行失败: %s", job.Err)<br/>改后：NewRemoteFailure(jobID, job.Err, job.Facts)
+    end
+
+    D->>RF: NewRemoteFailure(jobID, text, facts)
+    Note over RF: 有码 ⇒ *remoteFailureWithCause（实现 SkipCauser）<br/>无码 ⇒ *RemoteFailure（**不**实现 SkipCauser）<br/>★ 条件实现，绕开遮蔽陷阱（§6.2）
+    RF-->>CP: error(*remoteFailureWithCause)
+
+    CP->>CL: 按 Facts.Stage 选择分类器（§6.4）
+    alt Stage == apply
+        CP->>CL: ClassifyApplySkip(err, nil)
+    else Stage == measure 或空（旧 worker）
+        CP->>CL: ClassifyMeasureSkip(err)
+    end
+
+    CL->>CL: ① 哨兵？ ② CauseOfError(err) ③ KindOfError(err) ④ 未知
+    Note over CL: 分类器**一行未改**：<br/>传输类型实现既有契约即可<br/>⇒ 远端 panic 终于得到 CANDIDATE_DEFECT
+    CL-->>CP: SkipCause = PARAM_KEY_NOT_FOUND
+    CP->>CP: SkipRecord{CandidateID, Config, Stage, Cause, Reason}
+
+    rect rgb(245, 245, 245)
+        Note over D,RF: 旧 worker（Facts 零值）<br/>⇒ NewRemoteFailure 返回不带 SkipCauser 的类型<br/>⇒ 分类器落到第 ④ 段 = UNCLASSIFIED<br/>⇒ 与今天逐字一致（§4.1 的硬约束，由 T04 的零值测试钉住）
+    end
+
+    rect rgb(245, 245, 245)
+        Note over W,CL: 防「永远是零值的字段」（§8.1）<br/>① 端到端契约测试：假适配器给码 → 真 HTTP → 真 Dispatcher → 断言码活着<br/>② applyFailureReason 不再返回单个 string，改为 (text, Facts)，让拍平写不出来<br/>③ 零值等价性测试
+    end
