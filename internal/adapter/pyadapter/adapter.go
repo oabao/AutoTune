@@ -115,7 +115,8 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	// 合并进**新 map**（不原地改 ctx.Configuration）：配置在整轮任务里被多个环节共享，
 	// 原地改会让后面的候选 / 源码优化继承前面的值。理由详见 adapter.ApplyConfig。
 	adapter.ApplyConfig(ctx, normalized)
-	return adapter.NewSuccessResult(), nil
+	// ★ N45-j：成功时自报「本适配器真正会消费的键」（workers / size，均在 runPyDemo 里拼进命令行）。
+	return adapter.NewSuccessResultWithInjection(a.injectedKeys()...), nil
 }
 
 // Start/Stop/HealthCheck：py-demo 为一次性 CLI，无常驻进程。
