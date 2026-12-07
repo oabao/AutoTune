@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"rsi-platform/internal/model"
 )
 
@@ -13,6 +15,10 @@ func newTestRepo(t *testing.T) *Repository {
 	if err != nil {
 		t.Skipf("PostgreSQL 未就绪，跳过: %v", err)
 	}
+	// N29 的教训：用例打开的连接池必须归还。
+	// 只开不关时，每跑一条用例就多一个池连到 rsi_test；与其它包并行压库时
+	// 表现为随机失败（现象是「隔离清单不符: 有两条记录」这类伪业务故障）。
+	closeTestDB(t, db)
 	if err := Migrate(db); err != nil {
 		t.Fatalf("Migrate 失败: %v", err)
 	}
@@ -20,6 +26,27 @@ func newTestRepo(t *testing.T) *Repository {
 		t.Fatalf("ResetDB 失败: %v", err)
 	}
 	return NewRepository(db)
+}
+
+// closeTestDB 注册「用例结束时归还连接池」。
+//
+// 用 t.Cleanup 而不是 defer：辅助函数返回后用例体还要继续查库，
+// 只能在**用例结束时**关。拿不到底层池不算失败（清理问题不该让有效用例变红）。
+func closeTestDB(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	if db == nil {
+		return
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Logf("N29：取底层连接池失败，跳过关闭：%v", err)
+		return
+	}
+	t.Cleanup(func() {
+		if cerr := sqlDB.Close(); cerr != nil {
+			t.Logf("N29：关闭测试连接池失败：%v", cerr)
+		}
+	})
 }
 
 func TestRepositoryCreateAndGet(t *testing.T) {
