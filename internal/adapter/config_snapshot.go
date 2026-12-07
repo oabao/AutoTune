@@ -114,6 +114,24 @@ func ConfigSnapshotMissingReason(source string, missing []string) string {
 		source, strings.Join(missing, ", "))
 }
 
+// ConfigParamReconcileReason 组装「参数对账不通过」的统一失败文案（N45-d）。
+//
+// 与 ConfigSnapshotMissingReason 的关系：后者是**不可判**时（读数不带全貌）仍在使用
+// 的原文，一个字都不改；本函数是**判得出来**之后的话术 —— 逐键说清「为什么不能改」，
+// 因为此时我们已经知道原因（不存在 / 不可动态变更 / 不在可变集内），
+// 再让读者去猜就是浪费已经拿到的证据。
+//
+// 两个领域适配器共用本函数（与 ConfigSnapshot*Reason 同一约定）：同一类问题
+// 在两个适配器里必须听起来是同一类问题。
+func ConfigParamReconcileReason(rep ParamReconcileReport) string {
+	// 逐键明细里已经写明「在哪个读数里、为什么」，所以这里不再重复来源：
+	// 同一句话里点名两次同一个读数会让读者以为有两处证据。
+	if detail := rep.Details(); detail != "" {
+		return "参数对账未通过：" + detail + "；本次未应用任何变更（集群未改动）"
+	}
+	return "参数对账未通过；本次未应用任何变更（集群未改动）"
+}
+
 // SortedConfigKeys 返回候选配置的键（字典序）。
 //
 // 用于让「读快照 / 校验 / 下发 / 文案」四处遍历顺序确定：map 遍历顺序随机，

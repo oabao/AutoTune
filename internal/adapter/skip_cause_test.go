@@ -23,8 +23,8 @@ import (
 // TestSkipCauseCompleteness 断言枚举完备性与唯一性。
 func TestSkipCauseCompleteness(t *testing.T) {
 	all := AllSkipCauses()
-	if len(all) != 9 {
-		t.Fatalf("登记的原因码应为 9 个（零值之外的 9 类），实际 %d 个：%v", len(all), all)
+	if len(all) != 12 {
+		t.Fatalf("登记的原因码应为 12 个（零值之外的 12 类），实际 %d 个：%v", len(all), all)
 	}
 	seen := make(map[SkipCause]bool, len(all))
 	for _, c := range all {
@@ -82,6 +82,12 @@ func TestSkipCausePredicateTable(t *testing.T) {
 		{SkipCauseTargetRejectedValue, false, false, true,
 			"目标明确拒绝取值：同一个值重试无用；不怪候选（平台不知道目标的真实边界，N45-g）；" +
 				"目标是否有未登记的取值约束需人判"},
+		{SkipCauseParamKeyNotFound, false, true, false,
+			"全量参数表里没有这个键（N45-d 之后首次有依据怪候选）：改候选（拼写/版本），重试无用"},
+		{SkipCauseParamNotInChangeableSet, false, false, true,
+			"键不在可动态变更集里（读数本身只是可变集，判不到拼写）：核对「是否只能改配置文件」"},
+		{SkipCauseParamAcceptedButIgnored, false, false, true,
+			"声明说可调、注入路径不消费：改 Adapter 注入实现（N46 缺陷的键级形态）"},
 	}
 	for _, tc := range cases {
 		if got := tc.cause.Retriable(); got != tc.retriable {

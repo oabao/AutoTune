@@ -46,6 +46,39 @@ type Result struct {
 	// 零值（空串）不是「没失败」，而是「这次失败没有码」：消费方必须把它当成
 	// 「不知道」处理（看 Error 原文），**不许**就近归到任何已知类别。
 	Cause SkipCause `json:"cause,omitempty"`
+
+	// Warnings 是「这次成功可能不算数」的人读限定（N45-d §1.3）。
+	//
+	// # 与 Cause 的分工（两者不是一件事）
+	//
+	//	Cause     —— 这次操作**失败了**，原因是它；会影响「要不要测」
+	//	Warnings  —— 这次操作**成功了**，但产出的数据有前提；不影响放行，只影响「能不能当证据」
+	//
+	// 今天唯一的产生方：StarRocks FE 的「实验前是静态参数」。真机实测（§1.3）
+	// `admin set` 对这类参数照样成功、值真的变，所以拒掉它是错的（那会静默杀掉合法候选）；
+	// 但它带两个真实问题：① 取值可能未在运行时生效 ⇒ 指标等于基线时不能判「这个参数没用」；
+	// ② IsMutable 被永久翻成 true，回滚恢复不了，而回滚核验只比取值 ⇒ 核验看不见的漂移。
+	//
+	// 消费方必须把它们作为**事件**透出（静默丢弃等于让读者把「可能没生效」当成「已经生效」）。
+	Warnings []string `json:"warnings,omitempty"`
+
+	// Injected 报告「本次 apply 之后，本适配器在运行路径上真正会消费哪些配置键」（N45-d）。
+	//
+	// Reported=false（零值）表示适配器**没有自报能力**：调用方不许把它当成
+	// 「一个都没注入」。这个区分是必须的——把一个 []string 直接当字段用，
+	// 「没报」与「报了但是空」都会退化成 len==0，而那两种结论完全不同。
+	//
+	// 生产者纪律：Keys 必须由**注入路径同一份表/同一段代码**枚举出来，
+	// 不许另写一份手写字面量（否则就是第四份会漂移的清单，见 param_reconcile.go 的文件注释）。
+	Injected InjectionReport `json:"injected,omitempty"`
+}
+
+// NewSuccessResultWithInjection 构造「成功且自报了注入清单」的结果。
+//
+// 适配器在 ApplyConfiguration 成功返回时用它，把「这次实际会注入哪些键」告诉平台；
+// 平台据此判定 requested ⊆ injected（差集 ⇒ PARAM_ACCEPTED_BUT_IGNORED）。
+func NewSuccessResultWithInjection(keys ...string) *Result {
+	return &Result{Status: StatusSuccess, Injected: ReportedInjection(keys)}
 }
 
 // NewSuccessResult 构造一个成功结果。

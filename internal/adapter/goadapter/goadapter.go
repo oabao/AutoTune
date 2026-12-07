@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -127,7 +128,9 @@ func (g *GoAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]inte
 	}
 	// 合并进**新 map**（不原地改 ctx.Configuration，理由见 adapter.ApplyConfig）。
 	adapter.ApplyConfig(ctx, normalized)
-	return adapter.NewSuccessResult(), nil
+	// ★ N45-d：成功返回时自报「本次会注入哪些键」，让平台能断言 requested ⊆ injected。
+	// 不自报的话，「声明说可调、注入时被静默跳过」这一格在平台上永远不可见。
+	return adapter.NewSuccessResultWithInjection(g.injectedKeys()...), nil
 }
 
 // Start 启动目标程序（serve 模式）。
@@ -276,21 +279,54 @@ func commandOf(ctx *adapter.Context) string {
 	return "go-demo"
 }
 
-// envOf 将 ctx 中的配置映射为目标程序可识别的环境变量。
+// envMapping 是「配置键 → 目标程序环境变量」的**唯一**映射表（N45-d）。
 //
-// 映射表只覆盖 paramValidator 白名单内的键：表里没有的键在 ApplyConfiguration
-// 阶段就已经被拒绝，不会走到这里形成「写进配置但什么都不发生」的状态。
+// # 为什么提成包级变量（而不是留在 envOf 里）
+//
+// 它现在有两个读者：`envOf`（真正注入）与 `injectedKeys`（自报「本次会注入哪些键」）。
+// 两份清单必然漂移，而漂移的方向是最坏的：自报说会注入、代码其实不注入 ⇒ 平台把
+// 「键没生效」测成「这个方向没用」（N46 的病根）。共用同一份表是唯一的结构保证。
+//
+// 映射表只覆盖 paramValidator 白名单内的键，外加只作负载维度的 `size`
+// （它不在 ParameterSchemas 里，但**确实**会被注入 —— 「能不能注入」是注入路径的
+// 事实，不是搜索空间的事）。
+var envMapping = map[string]string{
+	paramWorkers:    "GODEMO_WORKERS",
+	paramBufferSize: "GODEMO_BUFFER",
+	paramSize:       "GODEMO_SIZE",
+}
+
+// injectedKeys 返回本适配器在运行路径上**真正会消费**的配置键（N45-d 注入自报）。
+//
+// # 为什么必须有它
+//
+// 平台能判定「键通过了声明校验」（N46 白名单），但判定不了「注入路径会不会读它」。
+// 这一格今天完全不可见：白名单放行、注入静默跳过、程序用默认值跑、apply 报 SUCCESS
+// ⇒ 指标等于基线 ⇒ 平台读成「这个方向没用」。有了自报，平台可以断言
+// requested ⊆ injected，差集就是那处空缝（PARAM_ACCEPTED_BUT_IGNORED）。
+//
+// # 与注入路径同源
+//
+// 键集 = envMapping 的键 + cfgKeyCommand（由 commandOf 读取）。**不许**另写一份字面量：
+// 那会立刻变成第四份会漂移的清单（结构守卫见 injection_same_source_test.go）。
+func (g *GoAdapter) injectedKeys() []string {
+	keys := make([]string, 0, len(envMapping)+1)
+	for key := range envMapping {
+		keys = append(keys, key)
+	}
+	// command 不是可调参数（Reserved），但运行路径确实读它，所以它「会被注入」。
+	keys = append(keys, cfgKeyCommand)
+	sort.Strings(keys)
+	return keys
+}
+
+// envOf 将 ctx 中的配置映射为目标程序可识别的环境变量（表见 envMapping）。
 func envOf(ctx *adapter.Context) []string {
 	env := os.Environ()
 	if ctx == nil || ctx.Configuration == nil {
 		return env
 	}
-	mapping := map[string]string{
-		paramWorkers:    "GODEMO_WORKERS",
-		paramBufferSize: "GODEMO_BUFFER",
-		paramSize:       "GODEMO_SIZE",
-	}
-	for key, envKey := range mapping {
+	for key, envKey := range envMapping {
 		if v, ok := ctx.Configuration[key]; ok {
 			env = append(env, fmt.Sprintf("%s=%v", envKey, v))
 		}

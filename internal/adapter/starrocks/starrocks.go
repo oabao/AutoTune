@@ -30,6 +30,17 @@ type Adapter struct {
 	lastApplied map[string]string // ApplyBEConfig 记录的旧值，供 RollbackConfig 回滚
 	paramScopes map[string]string // 参数名 → fe/be（DiscoverParameters 时填充）
 
+	// ★ 作用域记账（N45-d）：这两张参数表**有没有被观测过**。
+	//
+	// 为什么必须记账：paramScope 对未知键默认判 fe，所以「一个 BE 参数被路由到 FE」
+	// 在今天无论如何都「找不到」。若不加这两个布尔就去判「键不存在（PARAM_KEY_NOT_FOUND）」，
+	// **必然冤死候选** —— 那正是本项最怕的错方向（把环境问题算成候选的错）。
+	//
+	// BE 发现失败那条被吞掉的错误（`if beParams, err := ...; err == nil`）正好在这里被记账：
+	// 读不到 BE 参数集 ⇒ beObserved=false ⇒ 不下「BE 里没有这个键」的结论。
+	feObserved bool
+	beObserved bool
+
 	// rollbackExpect 是回滚时交接的**核验基准**（实验前读到的原值 + 作用域）。
 	//
 	// 为什么不复用 lastApplied：lastApplied 的语义是「还有待恢复的快照」，
@@ -155,12 +166,31 @@ func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, err
 	if err != nil {
 		return adapter.NewFailedResult("连接失败: " + err.Error()), nil
 	}
+	// 两个读数在这里发生（FE 走 MySQL、BE 走 HTTP）；**记账与装配**在下面那个函数里，
+	// 与测试共用同一条代码 —— 否则「生产路径能两判」就只是一句没有证据的声明。
+	feParams, feErr := queryFrontendConfig(db)
+	beParams, beErr := a.queryBackendConfig(ctx)
+	return a.assembleDiscoveredParams(feParams, feErr, beParams, beErr), nil
+}
+
+// assembleDiscoveredParams 把「两处读数」装配成发现结果，并**记账作用域是否观测过**（N45-d）。
+//
+// 抽成独立函数只有一个理由：作用域记账是两判（PARAM_KEY_NOT_FOUND）的**唯一前提**，
+// 而它只发生在这里。把它留在 DiscoverParameters 里，这条生产路径在 CI 里就是死的
+// （连 FE 要真 MySQL），于是「生产路径能判缺键」永远无法被验证。
+// 抽取后，测试可以喂两个读数结果，走的是**同一个函数**、同一段记账、同一份返回。
+func (a *Adapter) assembleDiscoveredParams(feParams []feConfig, feErr error,
+	beParams []kv, beErr error) *adapter.Result {
 	var params []adapter.ParameterSchema
 	scopes := make(map[string]string)
-	feParams, err := queryFrontendConfig(db)
-	if err == nil {
+
+	// 记账：FE 参数集读到了 ⇒ 之后可以判「FE 里没有这个键」。
+	a.mu.Lock()
+	a.feObserved = feErr == nil
+	a.mu.Unlock()
+	if feErr == nil {
 		for _, p := range feParams {
-			scopes[p.Key] = "fe"
+			scopes[p.Key] = paramScopeFE
 			params = append(params, adapter.ParameterSchema{
 				Name:            p.Key,
 				Type:            inferType(p.Value),
@@ -173,10 +203,14 @@ func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, err
 			})
 		}
 	}
-	// BE 参数（经 HTTP /varz）。
-	if beParams, err := a.queryBackendConfig(ctx); err == nil {
+	// 记账：BE 参数集读到了 ⇒ 之后可以判「BE 里没有这个键」。
+	// 读失败时 beObserved=false ⇒ 不判「键不存在」（保守方向，不会有假结论）。
+	a.mu.Lock()
+	a.beObserved = beErr == nil
+	a.mu.Unlock()
+	if beErr == nil {
 		for _, kv := range beParams {
-			scopes[kv.key] = "be"
+			scopes[kv.key] = paramScopeBE
 			params = append(params, adapter.ParameterSchema{
 				Name:        kv.key,
 				Type:        inferType(kv.value),
@@ -188,13 +222,35 @@ func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, err
 		}
 	}
 	if len(params) == 0 {
-		return adapter.NewFailedResult("未发现可调参数"), nil
+		return adapter.NewFailedResult("未发现可调参数")
 	}
 	// 缓存参数 scope（供 ApplyConfiguration 路由 FE/BE 变更路径）。
 	a.mu.Lock()
 	a.paramScopes = scopes
 	a.mu.Unlock()
-	return &adapter.Result{Status: adapter.StatusSuccess, Parameters: params}, nil
+	return &adapter.Result{Status: adapter.StatusSuccess, Parameters: params}
+}
+
+// 参数作用域取值（DiscoverParameters 记账与路由共用，避免两处写字面量漂移）。
+const (
+	paramScopeFE = "fe"
+	paramScopeBE = "be"
+)
+
+// scopeObserved 报告某个作用域的参数集**有没有被观测过**（N45-d）。
+//
+// 只有观测过的表才能用来判「这个键不存在」。未观测 ⇒ 不可判（SNAPSHOT_KEY_MISSING）。
+func (a *Adapter) scopeObserved(scope string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch scope {
+	case paramScopeFE:
+		return a.feObserved
+	case paramScopeBE:
+		return a.beObserved
+	default:
+		return false
+	}
 }
 
 // paramScope 返回参数所属作用域（fe/be），未知默认 fe。
@@ -206,7 +262,7 @@ func (a *Adapter) paramScope(key string) string {
 			return s
 		}
 	}
-	return "fe"
+	return paramScopeFE
 }
 
 // ApplyConfiguration 应用候选配置。
@@ -225,6 +281,10 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 		}
 	}
 
+	// 本次 apply 的告警（N45-d §1.3）：成功路径也要带出去 —— 它们说的正是
+	// 「这次成功可能不算数」。清空起点在函数开头，不跨调用残留。
+	var feWarnings []string
+
 	// BE 参数：走 BE HTTP（经 ApplyBEConfig，记录旧值快照供任务结束后回滚）。
 	if len(beCfg) > 0 {
 		if res, err := a.ApplyBEConfig(ctx, beCfg); err != nil || res == nil || res.Status != adapter.StatusSuccess {
@@ -237,9 +297,11 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	// FE 参数：走 admin set frontend config（记录旧值快照供任务结束后回滚）。
 	if len(feCfg) > 0 {
 		// N42：先拿到可信的「实验前原值」，拿不到就一个键都不改（见 prepareFESnapshot）。
-		if failedRes := a.prepareFESnapshot(feCfg); failedRes != nil {
+		warnings, failedRes := a.prepareFESnapshot(feCfg)
+		if failedRes != nil {
 			return failedRes, nil
 		}
+		feWarnings = warnings
 		console := a.feConsoleOrDefault()
 		for _, key := range adapter.SortedConfigKeys(feCfg) {
 			if err := console.Set(key, fmt.Sprintf("%v", feCfg[key])); err != nil {
@@ -255,7 +317,10 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 			}
 		}
 	}
-	return adapter.NewSuccessResult(), nil
+	// 成功路径也要把告警带出去：它们说的正是「这次成功可能不算数」（§1.3）。
+	res := adapter.NewSuccessResult()
+	res.Warnings = feWarnings
+	return res, nil
 }
 
 // feConfigSource / beConfigSource 是失败文案里对两个读数的称呼。
@@ -306,26 +371,76 @@ func (a *Adapter) recordSnapshot(need []string, snapshot map[string]string) {
 // prepareFESnapshot 为 FE 侧要改的每个键取得可信原值；拿不到就返回失败结果。
 //
 // 返回非 nil ⇒ **一项都没改**、快照也没动（不留半截状态）。
-func (a *Adapter) prepareFESnapshot(feCfg map[string]interface{}) *adapter.Result {
+func (a *Adapter) prepareFESnapshot(feCfg map[string]interface{}) ([]string, *adapter.Result) {
 	need, _ := a.keysNeedingSnapshot(adapter.SortedConfigKeys(feCfg))
 	if len(need) == 0 {
-		return nil
+		return nil, nil
 	}
 	console := a.feConsoleOrDefault()
-	snapshot, err := adapter.ReadConfigSnapshot(a.snapshotAttempts, a.snapshotBackoff, console.Snapshot)
+	var reading feReading
+	snapshot, err := adapter.ReadConfigSnapshot(a.snapshotAttempts, a.snapshotBackoff, func() (map[string]string, error) {
+		r, readErr := readFEParams(console)
+		if readErr != nil {
+			return nil, readErr
+		}
+		reading = r
+		return r.snapshot, nil
+	})
 	if err != nil {
 		// 读不到 ⇒ 可重试（N45 原因码）；文案一字不改，只在结果上多一个码。
-		return adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotUnavailable,
+		return nil, adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotUnavailable,
 			adapter.ConfigSnapshotUnavailableReason(feConfigSource, a.snapshotAttempts, err))
 	}
-	if missing := adapter.MissingSnapshotKeys(need, snapshot); len(missing) > 0 {
-		// 读成功但没这个键 ⇒ 重试无用，需要对账声明（与「读不到」处置相反）。
-		return adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotKeyMissing,
-			adapter.ConfigSnapshotMissingReason(feConfigSource, missing))
+	// ★ N45-d：读数带全貌时才判「为什么这个键没生效」；读数不带全貌时
+	// observed=false ⇒ 下面是**今天一字不差**的行为。
+	warnings, failed := a.judgeFEParams(need, reading)
+	if failed != nil {
+		return nil, failed
 	}
 	a.recordSnapshot(need, snapshot)
-	return nil
+	return warnings, nil
 }
+
+// judgeFEParams 按 FE 读数判定「这些要改的键能不能改」（N45-d）。
+//
+// 判据树在 adapter.ReconcileDomainParams（纯函数）。这里只负责把**现场读数**
+// 变成证据，并把结论翻译成一次失败结果：
+//
+//	读数带全貌（Catalog）    ⇒ 三判：可变 / 不可变 / 不存在
+//	读数不带全貌（只有值）   ⇒ Observed=false ⇒ 回到今天：缺键即 SNAPSHOT_KEY_MISSING
+//
+// 「作用域是否观测」来自 DiscoverParameters 的记账：FE 的参数集没读到过，
+// 就不能断言「这个键在 FE 里不存在」。
+func (a *Adapter) judgeFEParams(need []string, reading feReading) ([]string, *adapter.Result) {
+	if reading.catalog == nil {
+		// 不可判：走今天的路径（缺键 ⇒ SNAPSHOT_KEY_MISSING）。文案与码都不变。
+		if missing := adapter.MissingSnapshotKeys(need, reading.snapshot); len(missing) > 0 {
+			return nil, adapter.NewFailedResultWithCause(adapter.SkipCauseSnapshotKeyMissing,
+				adapter.ConfigSnapshotMissingReason(feConfigSource, missing))
+		}
+		return nil, nil
+	}
+	report := adapter.ReconcileDomainParams(adapter.ParamEvidence{
+		Requested:     need,
+		Present:       fePresence(need, reading.catalog),
+		Catalog:       adapter.ParamCatalogFull,
+		Observed:      true,
+		ObservedScope: a.scopeObserved(paramScopeFE),
+		Source:        feConfigSource,
+		// ★ 只用于出告警，不参与判定（§1.3）：真机证明这类参数改得动、值真的变。
+		StaticAtStart: staticKeys(need, reading.catalog),
+	})
+	if code, ok := report.Cause(); ok {
+		return nil, adapter.NewFailedResultWithCause(code, adapter.ConfigParamReconcileReason(report))
+	}
+	// 判不通过的路径已经在上面返回；这里只剩「放行」的告警（可能为空）。
+	// 告警不拒绝、不放行、不进码表 —— 它限定的是「这份测量结果能不能当证据」。
+	return report.Warnings, nil
+}
+
+// 判据分叉：judgeFEParams 现在还会带出告警，用 Adapter 上的一个短生命周期槽位
+// 把它交给 ApplyConfiguration 的成功结果。放在 Adapter 上是不得已：prepareFESnapshot
+// 的签名被既有测试与调用点依赖，返回值只能表达「失败」。槽位在每次 apply 开始时清空。
 
 // Start / Stop：StarRocks 由外部（集群/容器）管理，MVP 返回结构化「外部管理」结果。
 func (a *Adapter) Start(ctx *adapter.Context) (*adapter.Result, error) {

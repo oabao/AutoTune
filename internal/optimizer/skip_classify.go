@@ -149,3 +149,46 @@ func skipCauseOfWarmup(err error) (adapter.SkipCause, bool) {
 		return adapter.SkipCauseUnclassified, false
 	}
 }
+
+// ClassifyInjectionSkip 判定「声明说可调、注入路径却不消费」的键（N45-d）。
+//
+// 返回的 detail 直接进 SkipRecord.Reason；ok=false 表示**没有结论**
+// （适配器未自报，或请求的键全部被注入）。
+//
+// # 这一格为什么必须存在
+//
+// 今天的 apply 只回答「配到 ctx 里了吗」，不回答「运行路径会读它吗」。两者之间有一格
+// 完全空的缝：
+//
+//	键通过了声明校验（白名单）
+//	  ⇒ 注入表里没有它
+//	  ⇒ 程序用默认值跑
+//	  ⇒ 指标等于基线
+//	  ⇒ 但 apply 返回 SUCCESS，平台把这次测量当成「这个方向没用」
+//
+// 这正是 N46 的原始缺陷形态，只是发生在**键级**而不是拼写级：有数、有候选、有结论，
+// 全是假的。所以这里不是「顺手多加一条校验」，而是把 N46 没覆盖到的那一格补上。
+//
+// # 为什么判据来自适配器自报，而不是平台自己列一份注入表
+//
+// 平台不可能知道每个适配器注入了什么（8 个 Adapter 有 4 种注入形态：inline 表、
+// 拼 CLI flag、改 Cargo.toml、改 runtimeconfig.json）。自己列一份就是第四份会漂移的
+// 清单，而「声明说会注入、代码其实不注入」恰恰是最危险的方向（给人虚假的安心）。
+// 所以判据是**行为自报**：注入路径那段代码自己枚举。
+//
+// # 两层 Reported 检查是刻意的（不是冗余）
+//
+// 本函数与 adapter.ReconcileInjectedParams 各自都判一次「未自报 ⇒ 不做结论」：
+// 前者是本调用点的短路（不产生任何差集计算），后者是纯函数层的纪律（任何调用者都成立）。
+// 任一层被削弱，行为都仍然正确 —— 这是纵深防御，不是重复。
+func ClassifyInjectionSkip(res *adapter.Result, requested []string) (adapter.SkipCause, string, bool) {
+	if res == nil || !res.Injected.Reported {
+		// 未自报 ⇒ 不产生结论（与今天完全一致）。绝不当成「一个都没注入」。
+		return adapter.SkipCauseUnclassified, "", false
+	}
+	report := adapter.ReconcileInjectedParams(requested, res.Injected, "本 Adapter")
+	if code, ok := report.Cause(); ok {
+		return code, report.Details(), true
+	}
+	return adapter.SkipCauseUnclassified, "", false
+}

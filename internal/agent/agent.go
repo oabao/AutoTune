@@ -624,6 +624,34 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				continue
 			}
 
+			// ★ N45-d：apply 报成功但注入路径不消费候选的键 ⇒ 没有被真正应用。
+			// 与规则引擎同一判据（ClassifyInjectionSkip），处置也一致：回滚 + 跳过。
+			// 为什么必须跳过而不是继续测：候选的键没生效 ⇒ 指标等于基线 ⇒
+			// 平台会把「什么都没改」读成「这个方向没用」（N46 的键级形态）。
+			if cause, detail, bad := optimizer.ClassifyInjectionSkip(applied, adapter.SortedConfigKeys(cfg)); bad {
+				if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
+					return nil, r.abortByRollbackFailure(round, rerr)
+				}
+				memo.Untest(cfg)
+				gate.cancelAttempt(attemptID)
+				skips = append(skips, optimizer.SkipRecord{
+					CandidateID: c.ID,
+					Config:      cfg,
+					Stage:       optimizer.SkipStageApply,
+					Cause:       cause,
+					Reason:      detail,
+				})
+				r.emit("experiment", "error", "EXPERIMENTING", round,
+					optimizer.CandidateApplyFailed(cause, detail))
+				continue
+			}
+
+			// ★ N45-d §1.3：成功路径上的告警（静态参数可能未在运行时生效 / 状态不可回滚）。
+			// 与规则引擎同一处置：不影响放行，但必须进事件流。
+			if applied != nil && len(applied.Warnings) > 0 {
+				r.emitNotes(round, "候选 "+shortID(c.ID)+" ", applied.Warnings)
+			}
+
 			// 候选依赖门禁（P1-3 T03）：apply 成功、测量未开始 ⇒ 阻断能省机器时间；
 			// 但**正确性**的要求是回滚必须先于 continue，否则下一个候选跑在脏配置上，
 			// 指标被污染且看不出来。两者冲突时永远选回滚（与 optimizer.Engine 同）。
