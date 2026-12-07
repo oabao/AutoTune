@@ -227,11 +227,15 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 	// 记录本轮的写入面（configProperties 键并集）：核验据此判断「候选新增的键有没有残留」。
 	// 放在 actual 写入之前记录，宁可多记（保守）也不能漏记。
 	a.noteWrittenRuntimeProps(runtimeConfigProperties(ctx.Configuration))
+	// 自报「本适配器会消费哪些键」（N45-j）：静态事实，写在成功结果上；
+	// 失败路径不带（配置没落地时「哪些键被消费」没有意义，与 go/cpp/js/rust 一致）。
+	injected := a.injectedKeys()
 	if target, err := writeRuntimeConfig(outputDirOf(ctx), ctx.Configuration); err != nil {
 		return adapter.NewFailedResult("固化 runtimeconfig.json 失败: " + err.Error()), nil
 	} else if target != "" {
 		return &adapter.Result{
 			Status: adapter.StatusSuccess,
+			Injected: adapter.ReportedInjection(injected),
 			Data: map[string]interface{}{
 				"runtime_config": target,
 				"environment":    runtimeEnvironment(ctx.Configuration),
@@ -239,7 +243,8 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 		}, nil
 	}
 	return &adapter.Result{
-		Status: adapter.StatusSuccess,
+		Status:   adapter.StatusSuccess,
+		Injected: adapter.ReportedInjection(injected),
 		Data: map[string]interface{}{
 			"environment": runtimeEnvironment(ctx.Configuration),
 		},
