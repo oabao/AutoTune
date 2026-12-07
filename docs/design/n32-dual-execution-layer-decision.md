@@ -226,3 +226,39 @@
 ## 5. 一句话结论
 
 > **23 节点不是"未接线的第二执行路径"，而是一层没有驱动器的判定规格：它自己不跑负载、不采集、填不出回滚事实，在当前 Adapter 上必经节点 21 失败。因此不迁移（排除 a）、不称其为路径（排除 b），而是把执行体物理隔离、把它的判定规则按 P0→P3 逐条下沉进正在工作的 Runner，并立即更正把它标为"已实现/待办"的状态记录（选 c）。**
+
+---
+
+## 6. 与 consensus 的冲突处置（2026-12-07 补记）
+
+本决策（2026-12-03）做出后两天，`docs/design/phase-4-consensus.md`（**2026-12-05**）另行达成，
+其 `:125` / `:310` / `:343` 仍把 23 节点当执行路径并要求「全部落库」，
+且全文 0 次提及本决策；本文当时也 0 次提及它。**两份决策互不知情，冲突一直未处置。**
+
+已由 **`docs/decisions/adr-001-④执行层以n32为准.md`** 裁决：
+
+| 项 | 裁决 |
+|---|---|
+| 谁优先 | **本决策（n32）** |
+| 依据 | `RunPipeline` 生产调用点 = 0（53 处在 `_test.go`，其余 11 处是定义与注释）；23 个 `NodeCode` 常量无编排器；`stage_nodes_sampling.go:40-56` 的 `nodeRunWorkload` 只做两次校验就 `NodePassed`，**不跑负载** ⇒ 23 节点是判定层，无执行能力 |
+| 失效范围 | consensus `:125` / `:310` / `:343` + §6 的 14 个 PR 清单 |
+| 仍有效范围 | consensus §1.1（回滚失败处置）、§1.2（预热分流）、§2.1/§2.2（18 态与投影）、§3（ContractHash）、§5.2、§7（失败映射规格）、§8.1（依赖对账，已生效） |
+| 归档 | consensus → `docs/archive/superseded/`（**不是 rejected**：它被更晚的裁决取代，非被判错） |
+
+**23 节点的最终定位**（本决策与 ADR-001 一致）：
+保留为**契约状态机与审计规格**（节点词表、判定规则、失败分类、回滚核验要求、审计投影）；
+`Runner` / `Worker` 是唯一真实执行引擎；不再作为生产执行路径，也不要求当前阶段全部落库。
+
+### 6.1 本文 §4.1 风险表 R3 已被事实推翻（不改原表，在此更正）
+
+R3 主张「`VerifyRolledBack` / `RollbackIsVerifiableNoop` 全库零实现，涉及 4 个 Adapter」。
+**该结论现在不成立**：4 个 Adapter 都已实现 `VerifyRolledBack` ——
+`rustadapter/verify.go:65`、`csharpadapter/verify.go:148`、`pulsar/verify.go:47`、`starrocks/verify.go:55`；
+接口在 `adapter/rollback_verify.go:45`。php 走 `RollbackConfigNoopDeclarer`（`rollback_verify.go:90`，
+编译期断言 `phpadapter/verify.go:59`），同属合法路径。
+
+R3 当年测出「零命中」是因为 grep 的是**改名前的符号** —— 见 `rollback_verify.go:70`
+「为什么名字从 `RollbackNoopDeclarer` 改成 `RollbackConfigNoopDeclarer`（N38）」。
+
+**此更正不影响本文结论**：本文结论的依据是 §3 的三条（零调用 / 无编排器 / 不跑负载），与回滚核验能力无关。
+按项目规则不改写原文，故在原表处保留原表述，更正只记在本节。

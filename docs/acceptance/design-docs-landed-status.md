@@ -49,7 +49,7 @@ Plan 里构造的对象 ID 直接写成 `"plan"` / `"plan-rec"` / `"plan-sample"
 | Optimization Engine：通用优化搜索与多目标自适应 | 统一优化问题、搜索空间、多目标、硬约束、自适应 | 🟡 部分 | `optimizer/engine.go:197-210,529` 被 Runner 调用 | 优化/正确性/统计/Evaluator |
 | OptimizationSearchEngine 优化搜索引擎详细设计 | 细化搜索变量、候选生成、策略选择 | 🟡 部分（**早期版**） | `engine.go:529-660` 被调用 | 同上 |
 | Benchmark & Evaluation Engine | 真实 Benchmark、正确性、指标、统计评价、可信度 | 🟡 部分 | `serve_benchmark.go:288,547,972`；`runner.go:48-68` 创建，`:128/:160` 执行 | 基线/正确性/重复实验/统计 |
-| **ExperimentPlane与分布式实验执行平台** | 23 节点 Pipeline 编排 | **🗑️ 应废弃** | `pipeline.go:124,343` 存在但**零生产调用**（53 处引用全在 `_test.go`）；`n32-decision.md:113-125` 判定废弃 | 原对应依赖/优化/回滚，现不作验收路径 |
+| **ExperimentPlane与分布式实验执行平台** | 23 节点 Pipeline 编排 | **🗑️ 应废弃** | `pipeline.go:124,343` 存在但**零生产调用**（总引用 64：53 处在 `_test.go`、11 处为定义与注释）；`n32-decision.md:113-125` 判定废弃 | 原对应依赖/优化/回滚，现不作验收路径 |
 | AdapterSDKAndExperimentWorker | Adapter SDK、Worker 沙箱、负载运行、回滚、结果回传 | 🟡 部分 | `worker/executor.go:135-145`；`runner.go:192-204` 注入；`:772-811` 构造 JobSpec | 安全/正确性/回滚/审计 |
 | ControlPlane之控制平面与产品化交互 | 控制面、任务/审批/治理、页面交互 | 🟡 部分 | `internal/controlplane` 214 个 Go 文件；`web/src/pages` 28 个 TSX；**§12 的 10 页只做了 4 页** | 接入/审批/审计 |
 | Knowledge&Data Plane | 程序知识、性能知识、实验事实、可复现产物 | 🟡 部分 | `internal/knowledge` 8 个文件；`runner.go:817-849` 调用 `persistKnowledgeAndArtifacts` | 证据可重放/审计/沉淀 |
@@ -71,7 +71,7 @@ Plan 里构造的对象 ID 直接写成 `"plan"` / `"plan-rec"` / `"plan-sample"
 | container-serve-design | 4 语言适配器 Start/Stop/HealthCheck 在 docker 真可用 | `adapter/serve_target.go:36,51,62,82`；`serve_lease.go`；真机测试 `serve_network_real_test.go` |
 | cpp-java-ast-design | C++/Java 用 gotreesitter 精确 AST | `go.mod:7`；`sourceutil/ast_java.go:7,8,28`；`ast_cpp.go`；`ast_regression_test.go` |
 | frontend-login-design | 真实登录→签名 token→路由守卫 | `controlplane/auth.go:11,71`；`main.go:688` `RequireAuth`；前端 `AuthContext.tsx`/`RequireAuth.tsx` |
-| n32-dual-execution-layer-decision | 废止 23 节点执行路径，执行体物理隔离 | ✅ **决策已执行**：`RunPipeline` 53 处引用全在 `_test.go` |
+| n32-dual-execution-layer-decision | 废止 23 节点执行路径，执行体物理隔离 | ✅ **决策已执行**：`RunPipeline` 生产调用点 = 0（总 64：53 处测试、11 处定义与注释） |
 | n36-cross-process-facts-decision | 失败事实跨进程存活（`failure_kind` 通道） | `worker/failure_facts_test.go:37` 字段集冻结守卫；`benchmark/warmup.go:43-44`；`warmup_stage.go:107-118` |
 | n45-skip-cause-decision | 跳过原因体系 | `optimizer/skip_classify.go:46,67`；`candidate_events.go:35,62,74` |
 | n45c-all-skipped-decision | 一个候选都没测成 ⇒ 中止不产报告 | `replay/executor.go:228,259,357,460` |
@@ -152,7 +152,7 @@ Plan 里构造的对象 ID 直接写成 `"plan"` / `"plan-rec"` / `"plan-sample"
 | 3 | **层间接口两头都空** | 高 | ② 的输出 `HypothesisGroupResult` 从未被生产构造；③ 的入口正是它；③ 的「回传假设层」也无消费者 |
 | 4 | **「已完成」的措辞误导** | 高 | ② 称「①-B 8 个 PR 已完成」、③ 称「② 14 节点 / 5 PR 已完成」 —— **代码写完了、有测试、plan 出口通了，但零生产调用者**。「完成」= 代码提交完成，≠ 功能可用 |
 | 5 | **两个组级决策入口** | 中 | `DecideGroupFromRounds`(`evaluator_gate.go:221`) 与 `DecideGroup`(`group_decision.go:94`) 职责重叠，无文档区分 |
-| 6 | **④ 节点数量口径不一致** | 低 | 设计称 23 节点，`experiment/orchestration.go` 实际 **22 个** `NodeCode` 常量 |
+| 6 | ~~④ 节点数量口径不一致~~ | **已撤回** | **此条错误**。实测 `grep -c 'NodeCode = "' internal/experiment/orchestration.go` = **23**，与设计完全对齐。此前判 22 是统计方法被截断所致（2026-12-07 更正） |
 | 7 | **疑似早期版重复文档** | 低 | 两份 Optimization、两份数据库、两份总体架构；`RSI 平台总体架构` 被 `总体技术架构` 取代 |
 
 ---
