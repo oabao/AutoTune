@@ -25,7 +25,7 @@ sequenceDiagram
     Ad-->>Ex: applied{Status=FAILED, Cause=PARAM_KEY_NOT_FOUND}
 
     rect rgb(255, 244, 244)
-        Note over Ex: ★ 拍平点 P1（executor.go:211）<br/>今天：out.err = fmt.Errorf("应用配置失败: %s", ...)<br/>⇒ applied.Cause 与 Warnings 在这里就没了<br/>改后：out.Failure = Facts{Stage:apply, Cause:...}
+        Note over Ex: ★ 拍平点 P1（executor.go:192，5 个失败出口里的 apply 出口）<br/>今天：out.err = fmt.Errorf("应用配置失败: %s", ...)<br/>⇒ applied.Cause 与 Warnings 在这里就没了<br/>改后：out.Failure = Facts{Stage:apply, Cause:...}
     end
 
     Ex->>Ex: rollback(a, actx, expID)
@@ -36,7 +36,10 @@ sequenceDiagram
         Note over W: ★ 拍平点 P2（agent.go:139）<br/>今天：rep.Error = err.Error()（只剩字符串）<br/>改后：rep.Error = 原文 + rep.Facts = Failure
     end
 
-    W->>D: ReportResult(ResultReport{Facts, Error, Rollback})（HTTP POST /result）
+    W->>D: ReportResult(ResultReport{Error, Facts, Rollback})（HTTP POST /result）
+    rect rgb(255, 244, 244)
+        Note over W,D: ★ 已实测的协议损坏（T00 先修）<br/>RollbackStatus 五个字段都无 json tag，且 Err 是 error<br/>回滚真失败时 Err 编成 {} ⇒ 控制面 bindJSON 失败 ⇒ **400，整份报告被丢**<br/>⇒ 指标 + Verdict 一起没了（executor.go:235、dispatcher.go:270-275）
+    end
     Note over D: gin ShouldBindJSON 非严格<br/>⇒ 新 worker 打旧控制面：多余字段被忽略（§4.1）
     D->>D: Complete(rep)：job.Err = rep.Error<br/>job.Facts = rep.Facts（新增承载）
 
