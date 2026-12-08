@@ -44,7 +44,22 @@ func TestP4EndToEndOptimization(t *testing.T) {
 		t.Errorf("应生成并评价候选")
 	}
 	if len(report.ParetoFront) == 0 {
-		t.Errorf("应有 Pareto Front")
+		// 空前沿是合法结果（没有候选取得统计定论），但必须可归因。
+		promising := report.ClassificationCount[optimizer.ClassPromising]
+		if promising == 0 && report.QualificationsDisqualified == 0 {
+			t.Fatalf("前沿为空但报告给不出理由（PROMISING=%d，资格剥夺=%d）："+
+				"这正是 replay 把「无法评价」读成「退化」的那个洞", promising, report.QualificationsDisqualified)
+		}
+		// 空前沿却声称有改善 ⇒ 自相矛盾。
+		for m, v := range report.Improvement {
+			if v != 0 {
+				t.Errorf("前沿为空时 %s 的改善率应为 0，实际 %v", m, v)
+			}
+		}
+		// 有候选已达统计定论（VALID/PARETO_OPTIMAL）却没进前沿 ⇒ 漏筛，是真 bug。
+		if promising == 0 {
+			t.Errorf("前沿为空且有候选已达统计定论 ⇒ 前沿筛选漏了候选")
+		}
 	}
 	for _, m := range goal.Minimize {
 		if _, ok := report.Improvement[m]; !ok {
