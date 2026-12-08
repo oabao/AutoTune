@@ -1,4 +1,4 @@
-package benchmark
+package benchmarkwiring
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/jsadapter"
+	"rsi-platform/internal/benchmark"
 )
 
 // 本文件是 T05 的**真机**验证矩阵：serve 评测端到端 + 网络可达三格 + 失败路径。
@@ -150,10 +151,10 @@ func realServeContext(taskID, runtimeKind, clientKind string) *adapter.Context {
 }
 
 // serveRunSpecFor 组装一次 serve 采样输入（ClientEnv / NetworkName 由用例决定）。
-func serveRunSpecFor(t *testing.T, taskID string, clientEnv *adapter.Environment, networkName string) ServeRunSpec {
+func serveRunSpecFor(t *testing.T, taskID string, clientEnv *adapter.Environment, networkName string) benchmark.ServeRunSpec {
 	t.Helper()
-	return ServeRunSpec{
-		RunSpec: RunSpec{
+	return benchmark.ServeRunSpec{
+		RunSpec: benchmark.RunSpec{
 			ExperimentID: taskID + "-exp",
 			CandidateID:  taskID + "-cand",
 			TaskID:       taskID,
@@ -174,7 +175,7 @@ func serveRunSpecFor(t *testing.T, taskID string, clientEnv *adapter.Environment
 // 判据刻意用**serve 口径**的名字（latency_p99_ms / cpu_seconds）：用 once 的名字
 // （latency_ms / memory_bytes）断言会永远查不到值，而那种「查不到就跳过」的写法
 // 正是设计 B5 警告的「报告看起来无回归，实际没判」。
-func assertServeMetrics(t *testing.T, summary *ServeRunSummary, runErr error) {
+func assertServeMetrics(t *testing.T, summary *benchmark.ServeRunSummary, runErr error) {
 	t.Helper()
 	if runErr != nil {
 		t.Fatalf("RunServe 必须成功（错误：%v）", runErr)
@@ -192,7 +193,7 @@ func assertServeMetrics(t *testing.T, summary *ServeRunSummary, runErr error) {
 	if res.Rounds < realServeRounds {
 		t.Fatalf("BenchmarkResult.Rounds=%d < %d（窗口不足会让 evaluator 判 PROMISING）", res.Rounds, realServeRounds)
 	}
-	for _, name := range []string{"latency_p99_ms", MetricCPUSeconds} {
+	for _, name := range []string{"latency_p99_ms", benchmark.MetricCPUSeconds} {
 		stats, ok := res.Metrics[name]
 		if !ok || stats == nil {
 			t.Fatalf("缺少指标 %s（serve 口径），实际指标：%v", name, metricNames(res.Metrics))
@@ -206,14 +207,14 @@ func assertServeMetrics(t *testing.T, summary *ServeRunSummary, runErr error) {
 	}
 	t.Logf("指标：latency_p99_ms=%.2fms cpu_seconds=%.3fs throughput=%.1f/s error_rate=%.4f 窗口=%d 资源来源=%q",
 		res.Metrics["latency_p99_ms"].Mean,
-		res.Metrics[MetricCPUSeconds].Mean,
+		res.Metrics[benchmark.MetricCPUSeconds].Mean,
 		metricMean(res.Metrics, "throughput"),
 		metricMean(res.Metrics, "error_rate"),
 		summary.Windows, summary.ResourceSrc)
 }
 
 // metricMean 返回指标的均值（不存在时返回 0，仅供日志展示）。
-func metricMean(m map[string]*MetricStats, name string) float64 {
+func metricMean(m map[string]*benchmark.MetricStats, name string) float64 {
 	if stats, ok := m[name]; ok && stats != nil {
 		return stats.Mean
 	}
@@ -368,7 +369,7 @@ func TestRealServeNetworkMatrixDockerToDocker(t *testing.T) {
 	t.Logf("[docker×docker] 压测目标: mode=%s url=%s", target.Mode, target.BaseURL)
 
 	spec := serveRunSpecFor(t, taskID, ctx.ClientEnvironment(), net.Name)
-	summary, runErr := NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
+	summary, runErr := benchmark.NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
 	assertServeMetrics(t, summary, runErr)
 	t.Logf("[docker×docker] PASS：任务网络 %s 内按容器名可达并产出指标", net.Name)
 
@@ -413,7 +414,7 @@ func TestRealServeNetworkMatrixDockerToLocal(t *testing.T) {
 	t.Logf("[docker×local] 压测目标: mode=%s url=%s（HostPort=%d）", target.Mode, target.BaseURL, handle.Container.HostPort)
 
 	spec := serveRunSpecFor(t, taskID, nil, "")
-	summary, runErr := NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
+	summary, runErr := benchmark.NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
 	assertServeMetrics(t, summary, runErr)
 	t.Log("[docker×local] PASS：宿主客户端经 127.0.0.1:<HostPort> 可达并产出指标")
 
@@ -491,7 +492,7 @@ func TestRealServeNetworkMatrixLocalToDockerIsRejected(t *testing.T) {
 	}
 
 	spec := serveRunSpecFor(t, taskID, ctx.ClientEnvironment(), "")
-	summary, runErr := NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
+	summary, runErr := benchmark.NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
 	if runErr == nil {
 		t.Fatalf("容器客户端打宿主 serve 时 RunServe 必须返回 error，实际成功（summary=%+v）", summary)
 	}
@@ -575,7 +576,7 @@ func TestRealServeAbortsWhenServeDiesDuringSampling(t *testing.T) {
 	}
 
 	spec := serveRunSpecFor(t, taskID, nil, "")
-	summary, runErr := NewServeEngine().RunServe(context.Background(), wrap, ctx, handle, spec)
+	summary, runErr := benchmark.NewServeEngine().RunServe(context.Background(), wrap, ctx, handle, spec)
 	windows := 0
 	if summary != nil {
 		windows = summary.Windows
@@ -606,7 +607,7 @@ func TestRealServeAbortsWhenServeDiesDuringSampling(t *testing.T) {
 // （客户端的问题不该污染被测程序）。
 //
 // ★ 名字里刻意**不写** ErrInsufficientWindows：真机上那个哨兵在这个场景下**不可达**。
-// 因为 serveMaxConsecutiveWindowFailures(3) ≤ minServeRounds(3)：客户端完全不可达时
+// 因为连续失败上限 3（生产侧 serveMaxConsecutiveWindowFailures，未导出）≤ minServeRounds(3)：客户端完全不可达时
 // 前 3 个窗口必然连续失败，`consecutive` 先撞上「连续 3 个失败」的中止分支，
 // 轮不到「窗口跑满但有效窗口 < 3」那条路。ErrInsufficientWindows 只在**失败不连续**
 // （时好时坏）时可达，那由 TestRunServeReturnsSentinelWhenWindowsAreInsufficient 覆盖。
@@ -623,7 +624,7 @@ func TestRealServeClientUnreachableAbortsSampling(t *testing.T) {
 	handle := startServeForReal(t, ctx, "", a)
 
 	spec := serveRunSpecFor(t, taskID, ctx.ClientEnvironment(), "")
-	summary, runErr := NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
+	summary, runErr := benchmark.NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
 	t.Logf("[客户端不可达] RunServe err=%v", runErr)
 	if runErr == nil {
 		t.Fatalf("客户端不可达时 RunServe 必须失败，实际成功（summary=%+v）", summary)
@@ -637,17 +638,33 @@ func TestRealServeClientUnreachableAbortsSampling(t *testing.T) {
 	if !strings.Contains(runErr.Error(), "全部失败") {
 		t.Fatalf("中止原因应说明「请求全部失败」（客户端连不通），实际: %v", runErr)
 	}
-	if errors.Is(runErr, ErrInsufficientWindows) {
+	if errors.Is(runErr, benchmark.ErrInsufficientWindows) {
 		t.Fatalf("全失败场景应先撞上连续失败上限（该哨兵只在失败不连续时可达），实际: %v", runErr)
 	}
 	// Windows 的语义边界（别改回 `< realServeRounds`）：
-	//   连续失败上限是 serveMaxConsecutiveWindowFailures(3)，Rounds 也是 3 ⇒ 引擎必须**跑满
+	//   连续失败上限是 3（同上，未导出），Rounds 也是 3 ⇒ 引擎必须**跑满
 	//   3 个窗口**才可能知道「连续失败了 3 次」。因此 Windows == 3 是**正确行为**，
-	//   不是「没中止」。断言改成「不超过连续失败上限」，并显式允许取等号。
+	//   不是「没中止」。断言改成「不超过 Rounds（= 调用方自己的采样窗口数）」，并显式允许取等号。
 	//   若将来把上限调到小于 Rounds，这条判据依然成立（那时 Windows 会小于 Rounds）。
-	if summary != nil && summary.Windows > serveMaxConsecutiveWindowFailures {
+	if summary != nil && summary.Windows > realServeRounds {
 		t.Fatalf("中止应恰好发生在连续失败上限处（%d 个窗口），实际 %d（不应继续采样）",
-			serveMaxConsecutiveWindowFailures, summary.Windows)
+			realServeRounds, summary.Windows)
+	}
+
+	// ★ 连续失败上限值的**可观测口径**（P1d）。
+	//
+	// serveMaxConsecutiveWindowFailures 是 internal/benchmark 的未导出生产常量，
+	// 迁出本包后不可访问；而它的消费点只有本测试文件 ⇒ 为它导出/加访问器
+	// 违反 AGENTS.md「不得只为测试导出生产 API」（判据同 P1c 对 pinnedPracticalEffects 的否决）。
+	//
+	// 它的值可以从**包外**观测：生产代码在中止时把计数写进了错误文案
+	// （internal/benchmark/serve_benchmark.go 的 fmt.Errorf("连续 %d 个采样窗口失败…")），
+	// 而那个 %d 在到达上限的那一刻恰等于上限本身。日志/事件里用户看到的也是这句。
+	//
+	// 注意：本断言把上限值钉死 —— 生产把 3 调成别的值时它会红，这是**期望**：
+	// 口径变了就必须有人重审这条用例（而不是让它静默跟着变）。
+	if !strings.Contains(runErr.Error(), "连续 3 个采样窗口失败") {
+		t.Fatalf("中止应产生「连续 3 个采样窗口失败」（连续失败上限的可观测口径），实际: %v", runErr)
 	}
 	// 无论走哪条分支，都不能产出可比指标（这是「不可比数据不进 Pareto」的直接判据）。
 	if summary != nil && summary.Benchmark != nil && len(summary.Benchmark.Metrics) > 0 {
@@ -660,7 +677,7 @@ func TestRealServeClientUnreachableAbortsSampling(t *testing.T) {
 	// 日志必须与上面的断言一致：本场景走的是「连续窗口失败」中止分支，
 	// **不是** ErrInsufficientWindows（后者在「窗口全部失败」时会被连续失败上限抢在前头）。
 	t.Logf("[客户端不可达] PASS：连续 %d 个窗口失败后中止（跳过候选，非 ErrInsufficientWindows 分支），windows=%d，serve 仍 HEALTHY",
-		serveMaxConsecutiveWindowFailures, summary.Windows)
+		realServeRounds, summary.Windows)
 
 	if _, stopErr := a.Stop(ctx); stopErr != nil {
 		t.Fatalf("Stop 失败: %v", stopErr)
@@ -698,7 +715,7 @@ func TestRealServeOnLinuxHost(t *testing.T) {
 	a := jsadapter.New()
 	handle := startServeForReal(t, ctx, net.Name, a)
 	spec := serveRunSpecFor(t, taskID, ctx.ClientEnvironment(), net.Name)
-	summary, runErr := NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
+	summary, runErr := benchmark.NewServeEngine().RunServe(context.Background(), a, ctx, handle, spec)
 	assertServeMetrics(t, summary, runErr)
 	if _, stopErr := a.Stop(ctx); stopErr != nil {
 		t.Fatalf("Stop 失败: %v", stopErr)
