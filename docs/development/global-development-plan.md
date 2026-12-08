@@ -30,7 +30,7 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a、P1a-fix1、P1a-fix2、P1b、P1-fix、P5-fix、P1c、P1d、P1e、P1f 完成；**P7b-spec 规格完成 #241 + 勘误；P7b-impl 完成 #244（merge commit `24dd8f5`）**；下一项 P2）
+> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a、P1a-fix1、P1a-fix2、P1b、P1-fix、P5-fix、P1c、P1d、P1e、P1f 完成；**P7b-spec #241 + 勘误；P7b-impl #244（merge `24dd8f5`）**；**P2 进行中：规格 #246 待评审**；已插入 P2-fix1 / P2-fix2）
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
@@ -48,7 +48,9 @@
 | P | **P1f** worker + knowledge(含 domain) + meta + global | ✅ 完成（#230/#235） | 违规 **90→0**；边 **4→2**；meta 本就 0 |
 | P | **P7b-spec** fail 模式可实现规格 | ✅ 完成（#241，含勘误） | `docs/governance/p7b-design.md` 645 行 + `docs/governance/p7b-design-errata.md`（7 条勘误）。codex 第二轮复核：§6 实为 **0 松 / 7 强 / 11 平**（原文 8/10 有误），且漏列前端明细兜底判据；补第 19 行后 **0 松 / 7 强 / 12 平** |
 | P | **P7b-impl** fail 模式施工（绝对零 + 删基线） | ✅ 完成（**#244 已合入**，merge commit `24dd8f5`，2026-12-08） | 分支 `feat/p7b-fail-mode`（9 个 commit，已并入 main），**代码基线 `e576cc3`**（其后 `630c788`/`82d0303`/`25b156b`/`ce7dcc9` 均为纯文档 commit，不改代码；用 `git show e576cc3:<path>` 核对）。实现序列 `04f3d3f`→`93f747f`→`515f602`→`1b9e7a6`→`e576cc3`。判定链 ①0文件 ②缺目录 ③解析失败 ④a口径指纹 ④b空壳目录 ⑤依赖图 ⑥**违规或边非零 ⇒ FAIL**，6 sentinel 全 ERROR。删 `baseline.go`/`baseline_update_test.go`/`core-hygiene-baseline.json`/2 sentinel；**两个结构合计删 10 项字段、增 2 项**（顶层 `Report` 20→14、`EdgeReport` 3→1，勘误 E5）。**N5 口径**：`grep -rn "RSI_COREHYGIENE_UPDATE" --include=*.go --include=*.tsx --include=*.md . \| wc -l` 在 `a60f784` 得 18（含存档 md），代码层仅 5（`git grep -n RSI_COREHYGIENE_UPDATE a60f784 -- '*.go' '*.tsx' \| wc -l`）；本分支 `grep -rnE "RSI_COREHYGIENE_UPDATE\|ErrBaselineMissing\|ErrBaselineInvalid\|statusNoBaseline\|NO-BASELINE" --include=*.go --include=*.tsx . \| wc -l` → 0。五层口径钉死：运行期 `pinnedCoreDirDigest="9917e827358cac4f"` + 逐目录非空；测试层字面量清单/递归活性/词表活性 + **生产词表接线 `TestProductionConfigWiresBothProductTokens`**（V15 曾实测四包全绿漏检）。CLI 四码 `0 PASS / 3 FAIL / 1 无法判定 / 2 用法`；脚本改为 build 到 `mktemp -d` 后**直接执行并透传退出码**（不用 `exec`，需保留 trap；`go run` 会把 3 塌成 1），正式入口缺失 ⇒ `exit 1` fail closed（原回退原型会假绿）。前端四态 `PASS\|FAIL\|INVALID\|UNKNOWN`、`BaselineCard`→`ScopeCard`、纯模块 `coreHygieneVerdict.ts` + 29 例可执行函数测试 + `kpiCounts`；Chrome for Testing 151 **有头**实拍四态、`bannedHits=none`。**实测**：`go build ./...` exit 0；`go test ./internal/governance/corehygiene/... -count=1 -v` → **76 RUN / 76 PASS / 0 FAIL / 0 SKIP**；`npm run test:core-hygiene-verdict` → `RUN=29 PASS=29 FAIL=0`；`bash scripts/core-product-names.test.sh` → `RUN=6 PASS=6 FAIL=0`；`CGO_ENABLED=0 … go run ./internal/governance/corehygiene/cmd/corehygiene` → `文件 476 违规 0 依赖边 0` / `status=PASS` / `口径指纹 9917e827358cac4f（钉死 9917e827358cac4f）`。QA V1–V14 + V10a/V10b/V15 + 变异 X + 前端 M1/M2/M3/M4a/M4b + kpiCounts 变异全部 `-count=1` 有活性。**codex 第二轮判定返工，7 条「必须改」已闭合**（详见 `docs/acceptance/phase-p-stage-report-01.md` §5.2/§5.4 与 `docs/governance/p7b-design-errata.md`） |
-| P | P2 Manifest 层级天花板 + 三处门禁 | ⬜ 未开始 | — |
+| P | P2 Manifest 层级天花板 + 三处门禁 | 🟡 进行中（**规格 #246 待评审**） | 规格 `docs/governance/p2-design.md`。七问唯一结论：契约放**程序**（`programDef` + `model.Program` 新列）不放 Manifest；`EvolutionLevel`(L1–L5) 与 `CapabilityLevel`(L0–L4) **不建映射**，改「可实现性检查」（`CapabilityProfile` nil ⇒ UNVERIFIED）；声明为权威、`DetermineChangeType` 降级为契约自检；三处门禁共用 `AdmitCandidate` 且全部落生产可达路径；未声明 ⇒ **L1 最小权限**（不复制 fail-open 先例）。**现状实测**：预筛/假设校验/变更类型判定三者今天**生产零调用**（N32 式死代码），故硬约束①=不许造第三例 |
+| P | **P2-fix1** 为 10 个内置 Adapter 补 `CapabilityProfile` | ⬜ 未开始 | **插在 P2 之后、P3 之前**（依赖关系：P2 的「契约可实现性检查」因 Profile 全 nil 只能返回 UNVERIFIED；P3 的候选协议要绑定层级，层级可实现性未校验会让 P3 验收也不可信）。清掉后 R2 从「未校验」变「可判定」 |
+| P | **P2-fix2** worker 协议版本协商 / 强制最低版本 | ⬜ 未开始 | 插在 P2 之后。R4 已核实协议向后兼容（无 `DisallowUnknownFields`），但**存量老 worker 不执行执行前复校** ⇒ 第三个门禁对它们永远不生效。若 P2 施工期间确认可接受，则降级为部署治理条款并从本表删除 |
 | P | P3 候选协议骨架 | ⬜ 未开始 | — |
 | P | P4 优化对象抽象（全链路 6 类型） | ⬜ 未开始 | — |
 | P | P5 知识库扩展 + 真实消费点 | ⬜ 未开始 | — |
@@ -136,7 +138,7 @@
 
 **P 阶段内部执行顺序**：
 
-P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 **〔✅ 2026-12-08〕** → P1a-fix2 **〔✅ 2026-12-08〕** → P1b **〔✅ 2026-12-08〕** → P1-fix **〔✅ 2026-12-08〕** → P1c **〔✅ 2026-12-08〕** → P1d **〔✅ 2026-12-08〕** → P1e-A **〔✅ 2026-12-08〕** → P1f-1 **〔✅ 2026-12-08〕** → P1f-2 **〔✅ 2026-12-08〕** → P1e-B **〔✅ 2026-12-08〕** → P7b-spec **〔✅ 2026-12-08，#241〕** → P7b-impl **〔✅ 2026-12-08，#244〕** → P2 → P3 → P4 → P5 → P6
+P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 **〔✅ 2026-12-08〕** → P1a-fix2 **〔✅ 2026-12-08〕** → P1b **〔✅ 2026-12-08〕** → P1-fix **〔✅ 2026-12-08〕** → P1c **〔✅ 2026-12-08〕** → P1d **〔✅ 2026-12-08〕** → P1e-A **〔✅ 2026-12-08〕** → P1f-1 **〔✅ 2026-12-08〕** → P1f-2 **〔✅ 2026-12-08〕** → P1e-B **〔✅ 2026-12-08〕** → P7b-spec **〔✅ 2026-12-08，#241〕** → P7b-impl **〔✅ 2026-12-08，#244〕** → P2 **〔🟡 规格 #246〕** → P2-fix1 → P2-fix2 → P3 → P4 → P5 → P6
 
 **P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务 + P1-pre/P1-env 两个前置任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
 **P7b 内部再拆两步**（2026-12-08 插入，按依赖关系排序）：`P7b-spec`（规格）是 `P7b-impl`（施工）的**前提**，故排在其前，不追加到计划末尾。插入理由：P7b 是最后一批、最容易「看起来做完其实削弱了守卫」，必须先有逐条判据对照的规格再动代码。规格本身已核出两条「照做会做错」的假绿通道（CLI exit 0 分裂 / digest 是唯一口径守卫），若直接施工会踩中。
@@ -188,7 +190,9 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 
 **本批目标（决策乙）**：违规 **31→0**、边 **4→2**（worker 两条清零；**agent 两条留给 P1e-B**，因它要改 `agent.go` 生产方法签名）。**不写成「边 4→0」**。**`knowledge/domain` 迁出后仍无消费方 ⇒ 属 P5-04 缺口（P6-03 已交付并降级），不是本批成果** |
 | **P7b** | **产品名静态检查守卫（fail 模式）** | positioning §10.2；**唯一施工依据 `docs/governance/p7b-design.md`（#241）** | **拆两个子任务**：`P7b-spec`（规格，✅ #241）/ `P7b-impl`（施工，✅ #244）。施工 = 判定链改成**绝对零**（任何违规或边非零即 FAIL）+ **删除基线文件与整套基线机制**（`baseline.go` / `baseline_update_test.go` / 2 个 sentinel / 10 个 Report 字段 / `RSI_COREHYGIENE_UPDATE` 代码层 5 处）+ **五层口径钉死** + CLI `FAIL exit 3` + 前端六态→四态 | ✅ **完成（#241 规格 + 勘误；#244 施工，merge commit `24dd8f5`，2026-12-08）**，代码基线 `e576cc3`，codex 第二轮 7 条返工已闭合（第三轮因额度耗尽未跑完，见 `docs/acceptance/phase-p-stage-report-01.md` §5.4 与遗留 #9）。**三条硬约束**：不许让任何判据变松 / 不许只删基线 / 数字带 base。**两条必须堵的假绿通道**：① CLI 把缺基线吞成 `NO-BASELINE` + exit 0 而门禁红 ⇒「CLI 绿、门禁红」分裂；② `core_dir_digest` 是唯一能发现「从 `checkedPackages` 删目录」的判据，基线删掉后无人发现，**文件数总数下限挡不住等量替换**。§6 对照表逐条核实（勘误 E1/E1b 修正后）**19 条判据 0 松 / 7 强 / 12 平**。**不得只删基线**（`check.go` 缺基线曾报 ERROR；`main.go` 会降级成 exit 0） |
-| **P2** | **Manifest 声明层级天花板** | positioning §5、§10.6 | 声明：最高层/作用域/允许变更类型/禁止边界/验证契约/先验与审批等级。**三处门禁**：候选生成拒绝、预筛校验、执行前复校；**UI/API 必须展示拒绝原因**；天花板变更走契约+审批 | ⬜ 未开始 |
+| **P2** | **Manifest 声明层级天花板** | positioning §5、§10.6 | 声明：最高层/作用域/允许变更类型/禁止边界/验证契约/先验与审批等级。**三处门禁**：候选生成拒绝、预筛校验、执行前复校；**UI/API 必须展示拒绝原因**；天花板变更走契约+审批 | 🟡 进行中（**规格 #246 待评审**）。规格 `docs/governance/p2-design.md`（照 P7b 体例，§4 七问唯一结论）。**门禁三个落点已定并核实生产可达**：`agent` 分支入口（生成）/ `agent.go:574` 循环内 `beginAttempt` 前（预筛）/ `worker/executor.go:164 Execute` 开头（执行前），共用 `adapter.AdmitCandidate`。**现状实测**：`ValidateCandidateConstraints` 唯一调用点在 N32 判死的流水线、`ValidateHypothesis` 零调用、`PrefilterDependencies` 零调用 ⇒ 预筛/假设校验/变更类型判定今天**生产上一次都不跑**，硬约束①=不许造第三例。**两条勘误**见 §「阶段 P 交付物」表下方（Manifest→程序级契约、创建候选→准入校验，均附不放松理由）。**codex 本轮额度耗尽未评审**，由架构师 + QA 对抗式评审替代并如实标注 |
+| **P2-fix1** | **为 10 个内置 Adapter 补 `CapabilityProfile`** | positioning §10.6；`docs/governance/p2-design.md` §10 R2 | 填 `Build`/`Lifecycle`/`Params`/`Config`/`Source`/`Workload`/`Correctness`/`Rollback`/`Reconciliation`/`Warmup` 十项分级（`capability_profile.go:143-163`）。**为什么必须插在 P3 前**：P2 的「契约可实现性检查」因 Profile 全 nil 只能返回 `UNVERIFIED`（`manifest_capability.go:29-37` 明确 nil=兼容放行），而 P3 的候选协议要**绑定层级**，层级可实现性未校验会让 P3 的验收也不可信。**判据**：10 个内置程序的可实现性检查返回 `VERIFIED` 而非 `UNVERIFIED`，且每项分级有独立变异用例 | ⬜ 未开始 |
+| **P2-fix2** | **worker 协议版本协商 / 强制最低 worker 版本** | `docs/governance/p2-design.md` §10 R4 | 已核实协议**向后兼容**（`git grep -n "DisallowUnknownFields" internal/worker/*.go internal/controlplane/worker_handler.go` → 无输出；`client.go:97-103` 用标准 `json` 解码）。但**存量老 worker 不执行执行前复校** ⇒ 第三个门禁对它们**永远不生效**。两条出路：① claim 时拒绝低于 `min_worker_version` 的 worker；② 降级为部署治理条款并**从本表删除 + 写明理由**。不许沉默挂着 | ⬜ 未开始 |
 | **P3** | **候选协议骨架**（**只做骨架，不做具体变更类型**） | positioning §9、§10.5 | 定义 `CandidateChange` **外层协议**：绑定冻结契约版本+Hash+Evaluator ID+回滚协议版本+层级+作用域+目标 Object 集合+依赖前置。**具体变更类型的 DSL 归 C0** | ⬜ 未开始。`agent.go:961-967` 只有 `Config map[string]interface{}` |
 | **P4** | **优化对象抽象（全链路）** | positioning §7.5、§10.7 | `Program` 上提为 Object；**同时改** `Workload`/`Goal`/`Task`/`RunSpec`/`BenchmarkResult`/指标聚合 全部改为引用 Object（`model.go:109-118,148-157`、`benchmark.go:61-85`）。**只改引用关系，不实现系统级能力** | ⬜ 未开始。全部硬绑单 `ProgramID` |
 | **P5** | **知识库扩展（先验六字段 + 真实消费点）** | positioning §3.2、§10.3 | 六字段 + 来源可信度 + 已验证/未验证隔离；**验收必须证明「一条已验证知识被候选生成或预筛实际读取，并限制适用版本/条件/失效状态」** | ⬜ 未开始。`internal/knowledge` 仅 8 个文件；无消费点 |
@@ -442,10 +446,19 @@ interface DiffViewerProps {
 
 | 项 | 内容 |
 |---|---|
-| 后端交付 | P7a/P7b 静态守卫、通用 Manifest 能力声明、候选层级门禁；API 返回拒绝原因 |
-| 前端交付 | 现有 27 个页面功能不回归（e2e 冒烟）；程序详情页新增“能力声明”区块，读取 Manifest 的层级天花板 |
-| 端到端验证案例 | 1. 打开程序详情；2. 查看能力声明；3. 提交超过天花板的候选；4. 页面显示具体拒绝原因，原页面功能仍可操作 |
-| 用户验收方式 | 浏览器点“程序”→程序详情→“能力声明”；再点“创建候选”，看到天花板与拒绝信息即通过 |
+| 后端交付 | P7a/P7b 静态守卫、通用**能力契约**声明（`EvolutionContract` 六项，按**程序**声明）、候选层级门禁（生成/预筛/执行**三处**）；API 返回拒绝原因（`verdict + code + reason`） |
+| 前端交付 | 现有 27 个页面功能不回归（e2e 冒烟）；程序详情页新增“能力声明”区块，读取 `evolution_contract` 的层级天花板 |
+| 端到端验证案例 | 1. 打开程序详情；2. 查看能力声明（六项 + 未声明标记）；3. 在「候选准入校验」表单提交一条层级超天花板的候选；4. 页面显示具体拒绝原因（含层级数字），原页面功能仍可操作 |
+| 用户验收方式 | 浏览器点“程序”→程序详情→“能力声明”；再提交一条超天花板候选做准入校验，看到天花板与拒绝信息即通过 |
+
+> **P2 对上述措辞的两条勘误**（2026-12-08，逐条说明为什么**不放松**判据）：
+> 1. “读取 Manifest 的层级天花板” → “读取 `evolution_contract`”。原因：`platform-positioning.md` §5.3 明确**不同程序**天花板不同，
+>    而它们可能共用同一个语言 Adapter，放在 Adapter 的 `Manifest` 上会强制同 Adapter 的程序共享天花板（详见 `docs/governance/p2-design.md` Q1）。
+>    §5.1 说“放在 Manifest / 能力契约中”，本方案取后者，且结构仍在 `internal/adapter`（Core 顶层、无产品名）。
+> 2. “再点『创建候选』” → “提交一条候选做准入校验”。原因：实测 `controlplane.SetupRouter` 只有 10 个端点、**没有任何 `/candidates`**，
+>    前端 `git grep -rn "创建候选" web/src` 零命中；而 `CandidateChange` 外层协议本身是 **P3** 的交付物。
+>    P2 若自建“创建候选”就是抢跑 P3 协议、P3 必然重做。**判据未放松**：准入校验走的是**同一个** `AdmitCandidate`
+>    判定函数，“提交 → 页面显示具体拒绝原因”两件事都在，只是入口名不叫“创建”。真正的候选创建 + 持久化转 P3，已在 P3 行注明。
 
 #### 阶段 A 交付物（阶段交付物）
 
