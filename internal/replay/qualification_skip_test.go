@@ -166,7 +166,7 @@ func TestReplayUnaffectedWhenNoQualificationCodes(t *testing.T) {
 	}
 }
 
-// worseAfterBaselineAdapter 让**所有**候选都比基线差（cost 恒为 100，基线约 7）。
+// worseAfterBaselineAdapter 让**所有**候选都比基线差（候选 cost 恒为 100，基线 cost = 7）。
 //
 // 用来构造「`front` 为空但**没有**任何资格剥夺」——那是**真的退化**，
 // 必须照常判为 Regression，**不许**被 T06 的 Skipped 分支吞掉。
@@ -174,12 +174,38 @@ func TestReplayUnaffectedWhenNoQualificationCodes(t *testing.T) {
 // 这条用例是判据的**唯一可区分场景**（与 §4.3.1 里「全部 apply 失败」那条同理）：
 // 若判据写成「front 空就 Skipped」，它立刻红 —— 那会把「策略真的退化」
 // 谎报成「无法评价」，方向比原缺陷更糟（原缺陷是多报退化，改错是漏报退化）。
+//
+// # ⚠️ P1-fix review 修掉的夹具缺陷：这个夹具以前是假的
+//
+// 旧版只覆写 `Benchmark` 让它**恒定**返回 cost=100，注释却写「基线约 7」——
+// 但基线那一轮走的也是 `a.Benchmark`（`benchmark.go:178`），于是**基线也成了 100**。
+// 实测（P1-fix 复核）：`baseline=map[cost:100] front=3 classes=map[PARETO_OPTIMAL:3]`
+// ⇒ 候选与基线相等 ⇒ 零方差 +「差异无实际意义」⇒ VALID ⇒ **进前沿**。
+// 也就是说，用它写的两条用例（本文件与 `skip_not_measured_test.go` 各一条）
+// 断言 `Regression==true` 是**碰巧**成立的（improvement=0 ⇒ Regression=true），
+// 而它们声称的「front 空 + 全 REGRESSION」场景**一次都没被构造出来** ——
+// 于是「去掉 PROMISING 条件后谁红」这个方向长期以来**无人看守**。
+//
+// 修法：用 `applied` 标志区分基线轮与候选轮（理由同 `undecidedMetricsAdapter`）：
+// 基线在第一次 `ApplyConfiguration` 之前采集 ⇒ 走内层夹具（cost = 8 - workers = 7）；
+// 候选轮先 apply ⇒ 恒返回 100 ⇒ 统计显著且效应量巨大 ⇒ REGRESSION，且不进前沿。
 type worseAfterBaselineAdapter struct {
 	*fakeAdapter
+	applied bool
 }
 
-// Benchmark 恒定返回比基线更差的 cost（基线是 workers=1 ⇒ cost=7）。
-func (a *worseAfterBaselineAdapter) Benchmark(_ *adapter.Context) (*adapter.Result, error) {
+// ApplyConfiguration 记下「候选阶段已开始」，配置写入仍交给内层夹具。
+func (a *worseAfterBaselineAdapter) ApplyConfiguration(ctx *adapter.Context,
+	cfg map[string]interface{}) (*adapter.Result, error) {
+	a.applied = true
+	return a.fakeAdapter.ApplyConfiguration(ctx, cfg)
+}
+
+// Benchmark 候选阶段恒定返回比基线更差的 cost（100），基线阶段照常（cost=7）。
+func (a *worseAfterBaselineAdapter) Benchmark(ctx *adapter.Context) (*adapter.Result, error) {
+	if !a.applied {
+		return a.fakeAdapter.Benchmark(ctx)
+	}
 	return &adapter.Result{
 		Status:  adapter.StatusSuccess,
 		Metrics: map[string]adapter.MetricValue{"cost": {Value: 100, Unit: "u"}},

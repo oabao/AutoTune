@@ -26,6 +26,10 @@ package replay
 //	④ 真退化（候选都测完且都判 REGRESSION）⇒ 仍然判退化（本门不得吞掉，见
 //	   `qualification_skip_test.go` 的 `TestReplayJudgesRegressionWhenFrontEmptyWithoutDisqualification`）
 //
+// ⑤ 部分跳过 + 其余**全判 REGRESSION** ⇒ 仍然判退化，不许被 R2 吞成 Skipped
+//    （`TestReplayStillJudgesRegressionWhenPartiallySkipped`；这是 P1-fix review
+//    补 R2 的 ④ 之后堵掉的**漏报退化**洞）
+//
 // ④ 不在本文件里重写：那一格与 R3 的判据差异只体现在 `PROMISING` 这一个计数上，
 // 而那条既有用例已经守着它（去掉 `ClassificationCount[PROMISING] > 0` 后它立刻红）。
 
@@ -75,22 +79,21 @@ func (a *undecidedMetricsAdapter) Benchmark(ctx *adapter.Context) (*adapter.Resu
 	}, nil
 }
 
-// CollectMetrics 必须一起覆写，否则形同虚设。
+// CollectMetrics **不必**覆写（P1-fix review 修正了这里的错误说法）。
 //
-// 原因：`fakeAdapter.CollectMetrics` 的接收者是 `*fakeAdapter`，里面调的是
-// `f.Benchmark(ctx)` —— 那是**内层**的方法，Go 的嵌入不做虚分派，
-// 于是候选测出来的仍是 cost（本夹具的覆写被绕过，用例假绿）。
-// 这是 Go 嵌入复用的固有陷阱，写在这里以免下一个改夹具的人重踩。
-func (a *undecidedMetricsAdapter) CollectMetrics(ctx *adapter.Context) (*adapter.Result, error) {
-	return a.Benchmark(ctx)
-}
+// 原本我写了「必须一起覆写，否则 fakeAdapter 内层调用绕过虚分派」—— 那是错的：
+// benchmark 引擎走的是 `adapter.Adapter` 接口，调 `a.Benchmark(actx)`
+// （`benchmark.go:178`、`warmup.go:108`），是**接口动态分派**，覆写直接生效。
+// `CollectMetrics` 在本仓库的非测试代码里没有任何引擎侧调用方（只有各 Adapter 自己实现），
+// 所以覆写它既是死代码、又会给下一个人一个错的因果解释。
+// （实测佐证：本例的夹具只覆写 `Benchmark`，候选就如实拿不到 `cost`。）
 
 // partialSkipThenUndecidedAdapter 让**第一个**候选在 apply 阶段被拒（计入 SkipsTotal），
 // 其余候选照常测量但都判 PROMISING。
 //
 // 用来构造「部分跳过 + 其余未决」那一格：R3 的条件里 `SkipsTotal == 0` 因此不成立，
 // 必须由 R2 出面。**这一格是 `SkipsTotal == 0` 这个条件的唯一可区分场景** ——
-// 少了它，R3 会抢在 R2 前面用一句「候选已测量完成」盖掉「有候选根本没执行」这条事实，
+// 少了它，R3 会用一句「候选已测量完成」盖掉「有候选根本没执行」这条事实，
 // 用户会去查「为什么统计没定论」而不是「那个候选为什么没跑起来」。
 type partialSkipThenUndecidedAdapter struct {
 	*undecidedMetricsAdapter
@@ -105,6 +108,30 @@ func (a *partialSkipThenUndecidedAdapter) ApplyConfiguration(ctx *adapter.Contex
 			"夹具：第一个候选被参数校验拒绝"), nil
 	}
 	return a.undecidedMetricsAdapter.ApplyConfiguration(ctx, cfg)
+}
+
+// firstApplyFailsWorseAdapter 让**第一个**候选 apply 被拒（计入 SkipsTotal），其余候选
+// 照常测量且**全部显著退化**。
+//
+// 用来构造「部分跳过 + 其余全判 REGRESSION」那一格 —— P1-fix review 补 R2 的 ④ 之前，
+// 这一格会被 R2 判成 Skipped，也就是**把一份已经测出来的完整差结论丢掉**（漏报退化）。
+//
+// ⚠️ 委托的是 `worseAfterBaselineAdapter.ApplyConfiguration`（**外层**），
+// 不是 `….fakeAdapter.ApplyConfiguration`（内层）：内层那次不会置 `applied`，
+// 于是候选仍按 `8 - workers` 算，用例会变成「有改善」——同一个坑上一版刚踩过。
+type firstApplyFailsWorseAdapter struct {
+	*worseAfterBaselineAdapter
+	applies int
+}
+
+func (a *firstApplyFailsWorseAdapter) ApplyConfiguration(ctx *adapter.Context,
+	cfg map[string]interface{}) (*adapter.Result, error) {
+	a.applies++
+	if a.applies == 1 {
+		return adapter.NewFailedResultWithCause(adapter.SkipCauseCandidateParamRejected,
+			"夹具：第一个候选被参数校验拒绝"), nil
+	}
+	return a.worseAfterBaselineAdapter.ApplyConfiguration(ctx, cfg)
 }
 
 // TestReplaySkipsWhenAllCandidatesUndecided 是 ①：全未决 ⇒ Skipped，不判退化。
@@ -178,8 +205,8 @@ func TestReplaySkipsWhenAllCandidatesUndecided(t *testing.T) {
 // TestReplayPrefersSkipGateWhenPartiallySkipped 是 ②：`SkipsTotal > 0` 时走 R2 那道门。
 //
 // 变异守点（V2）：把 R3 条件里的 `SkipsTotal == 0` 去掉后本用例必须红 ——
-// 那时 R3 排在 R2 之前命中，文案变成「候选已测量完成」，而事实是有一个候选
-// **根本没被执行**。两句文案指向两个完全不同的排障方向。
+// 那时 R3 命中，文案变成「候选已测量完成」，而事实是有一个候选**根本没被执行**。
+// 两句文案指向两个完全不同的排障方向。
 func TestReplayPrefersSkipGateWhenPartiallySkipped(t *testing.T) {
 	art := newTestArtifact("task-p1fix-partial-skip")
 	art.PracticalEffects = map[string]float64{"cost": 0.01}
@@ -206,13 +233,86 @@ func TestReplayPrefersSkipGateWhenPartiallySkipped(t *testing.T) {
 	if strings.Contains(res.Error, "已测量完成") {
 		t.Fatalf("有候选被跳过时不得由「全未决」那道门给原因（事实是有候选没执行）: %q", res.Error)
 	}
-	if !strings.Contains(res.Error, "什么都没测成") {
-		t.Fatalf("应由 R2（全跳过门）给出原因，实际 %q", res.Error)
+	if !strings.Contains(res.Error, "在测量前被跳过") {
+		t.Fatalf("应由 R2（有跳过门）给出原因，实际 %q", res.Error)
 	}
-	// 顺序即语义：R2 的判据里 `SkipsTotal > 0` 只说明「有跳过」，文案说「全部」——
-	// 这一格的文案近似已记账（见 executor.go 里 R2 的注释），但**归因方向**仍比
-	// 「跑完了但没定论」更接近事实：确实有候选一个结果都没产出。
+	// ★ R2 文案必须说实话（P1-fix review 修的假话）：不能说「全部」「什么都没测成」——
+	// 本门唯一可命中形态下必然有候选测完了（`engine.go` 在 `len(evals)==0` 时就中止了）。
+	if strings.Contains(res.Error, "全部") || strings.Contains(res.Error, "什么都没测成") {
+		t.Fatalf("R2 文案不得声称「全部被跳过 / 什么都没测成」（实际有候选测完了）: %q", res.Error)
+	}
+	// 也不得退化成 R3 的说法：其余候选确实没拿到定论，但不能说「没有候选没测成」。
+	if !strings.Contains(res.Error, "已完成测量") {
+		t.Fatalf("R2 文案必须说清「其余 N 个已完成测量」（否则读者以为一个都没跑）: %q", res.Error)
+	}
 	t.Logf("回放读法（R2 门）：%s", res.Error)
+}
+
+// TestReplayStillJudgesRegressionWhenPartiallySkipped 是 ⑤：部分跳过 + 其余全退化 ⇒
+// **仍然判退化**，不许被 R2 吞成 Skipped。
+//
+// 变异守点（V4）：把 R2 的 ④（`PROMISING > 0`）去掉后本用例必须红 ——
+// 那时 R2 命中、判 Skipped，于是一份**已经测出来的完整差结论被丢掉**（漏报退化）。
+// 方向与原缺陷相反（原缺陷多报退化），同样不能接受：影子评估会少算一次真退化。
+func TestReplayStillJudgesRegressionWhenPartiallySkipped(t *testing.T) {
+	art := newTestArtifact("task-p1fix-partial-skip-regression")
+	art.PracticalEffects = map[string]float64{"cost": 0.01}
+	ex := NewReplayExecutor(ExecutorOpts{})
+
+	ad := &firstApplyFailsWorseAdapter{worseAfterBaselineAdapter: &worseAfterBaselineAdapter{
+		fakeAdapter: &fakeAdapter{}}}
+	res, err := ex.Execute(art, newTestScope("grid"), ad)
+	if err != nil {
+		t.Fatalf("Execute 返回错误: %v", err)
+	}
+	// 其余候选都测完且都显著退化 ⇒ 有定论，必须如实判退化（不是「无法评价」）。
+	if res.Error != "" {
+		t.Fatalf("其余候选都已测出退化结论，不得判 Skipped（否则漏报退化）: %s", res.Error)
+	}
+	if !res.Regression {
+		t.Fatalf("其余候选全比基线差 ⇒ 应判退化，实际 %+v", res)
+	}
+	if res.Improved {
+		t.Fatal("都退化时不该判为改善")
+	}
+	// 没有剥夺、也没有「未定论」→ 不该有这几类说明（R2/R3 都不该出面）。
+	for _, n := range res.Notices {
+		if strings.Contains(n, "在测量前被跳过") || strings.Contains(n, "已测量完成") {
+			t.Fatalf("有定论时不该出 Skipped 说明: %q", n)
+		}
+	}
+}
+
+// TestReplayJudgesRegressionWhenAllCandidatesRegressed 守 R3 的 ④（`PROMISING > 0`）。
+//
+// 变异守点（V4）：去掉 R3 的 ④ 后本用例必须红 —— 那时「front 空 + 无跳过 + 无剥夺」
+// 一律判 Skipped，于是一份**测完且全判 REGRESSION** 的报告被读成「无法评价」（漏报退化）。
+//
+// # 为什么必须新写这一条（既有用例并没有守住它）
+//
+// `qualification_skip_test.go` 里那条 `TestReplayJudgesRegressionWhenFrontEmptyWithoutDisqualification`
+// 声称构造的正是本格，但它用的旧夹具实际产出 `baseline=100 / front=3 / 全 PARETO_OPTIMAL`
+// —— 它断言 `Regression==true` 只是碰巧（improvement=0），**从未**真的出现过空前沿。
+// 夹具已在本轮修好，但本条仍单独存在：它把「skips==0 的退化格」与
+// 「skips>0 的退化格」（下一条）分开钉，两格的守卫条件不是同一个。
+func TestReplayJudgesRegressionWhenAllCandidatesRegressed(t *testing.T) {
+	art := newTestArtifact("task-p1fix-all-regressed")
+	art.PracticalEffects = map[string]float64{"cost": 0.01}
+	ex := NewReplayExecutor(ExecutorOpts{})
+
+	res, err := ex.Execute(art, newTestScope("grid"), &worseAfterBaselineAdapter{fakeAdapter: &fakeAdapter{}})
+	if err != nil {
+		t.Fatalf("Execute 返回错误: %v", err)
+	}
+	if res.Error != "" {
+		t.Fatalf("候选全都测出退化结论，不得判 Skipped（否则漏报退化）: %s", res.Error)
+	}
+	if !res.Regression {
+		t.Fatalf("候选全比基线差 ⇒ 应判退化，实际 %+v", res)
+	}
+	if res.Improved {
+		t.Fatal("都退化时不该判为改善")
+	}
 }
 
 // TestReplayJudgesNormallyWhenFrontNonEmpty 是 ③：前沿非空 ⇒ R3 不命中，照常判定。

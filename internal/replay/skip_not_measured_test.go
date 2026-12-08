@@ -3,6 +3,18 @@ package replay
 // 本文件是 T05-R2（N45）的验收：**全部候选都在测量前被跳过**时，
 // 回放不得把「什么都没测成」读成「策略退化」。
 //
+// # ⚠️ P1-fix 之后的走向（读本文件前先看这段）
+//
+// N45-c 起，「全部候选都被跳过」**不再走 R2 门**：`engine.Run` 在 `len(evals)==0` 时
+// 直接返回 `NoMeasurementError`，replay 走 `engine.Run` 返回 err 的失败分支。
+// 所以本文件里那条「全跳过」用例断言的是**引擎文案**（见下方 `TestReplaySkipsWhenAllCandidatesSkippedBeforeMeasuring`
+// 的注释），R2 在今天的**唯一可命中形态**是「跳过一部分、其余也没拿到定论」——
+// 那一格由 `undecided_skip_test.go` 的 `TestReplayPrefersSkipGateWhenPartiallySkipped`
+// 与 `TestReplayStillJudgesRegressionWhenPartiallySkipped` 守着。
+//
+// 这里保留原文件名与用例名：它们记录的是当初的缺陷形态（跳过之后前沿为空），
+// 改名会让历史决策记录失去锚点。但**判据归属已变**，别照文件名去 executor 里找「全跳过」。
+//
 // # 要修的缺陷
 //
 // 与 T06 是同一个病，只是走过另一条门：T06 堵的是「资格剥夺后前沿为空」，
@@ -11,7 +23,7 @@ package replay
 //
 // # 三条纪律
 //
-//	① 全跳过 + front 空 + 无剥夺 ⇒ Skipped（Error 非空），不判退化
+//	① 有跳过 + front 空 + 无剥夺 + 有未决 ⇒ Skipped（Error 非空），不判退化
 //	② 原因必须进 Notices（controlplane.replayNoticesOf 只读 Notices，不读 Error）
 //	③ 判据不得放宽：真有候选被测且都退化时，仍然必须判退化（不得被本分支吞掉）
 
@@ -195,12 +207,14 @@ func TestReplayPrefersDisqualificationWhenBothSkipAndDisqualificationPresent(t *
 	if len(res.Notices) == 0 {
 		t.Fatal("Skipped 的原因必须进 Notices")
 	}
-	// 命中两格时，原因必须是「资格」那条（更具体），不是「全跳过」那条。
+	// 命中两格时，原因必须是「资格」那条（更具体），不是「有跳过」那条。
 	if !strings.Contains(res.Notices[0], "资格") {
 		t.Fatalf("既有跳过又有剥夺时应由资格剥夺给出原因，实际 %q", res.Notices[0])
 	}
-	if strings.Contains(res.Notices[0], "什么都没测成") {
-		t.Fatalf("不得把「数据不可用」说成「全被跳过」（处置方向完全不同）: %q", res.Notices[0])
+	// ★ P1-fix 之后 R2 的文案不再写「全部被跳过 / 什么都没测成」（那对它的可命中形态
+	// 是假话），所以这里改钉「不许出现 R2 的那句特征」——断言强度不变，锚点跟着文案走。
+	if strings.Contains(res.Notices[0], "在测量前被跳过") {
+		t.Fatalf("不得把「数据不可用」说成「有候选被跳过」（处置方向完全不同）: %q", res.Notices[0])
 	}
 }
 
