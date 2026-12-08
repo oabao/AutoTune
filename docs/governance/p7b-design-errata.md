@@ -128,7 +128,10 @@ git grep -nE 'RSI_COREHYGIENE_UPDATE|ErrBaselineMissing|ErrBaselineInvalid|statu
 
 存档设计文档（p1a~p7a-design）按规格 §5 Q5 **不改、由 §0 声明其失效**；
 `p7b-design.md` 自身 4 处是描述删除动作的自述。
-当前工作树按 N5 原命令得 19，全部是文档自述（含本勘误文件与开发计划）。
+当前工作树按 N5 原命令得 **25**（`grep -rn "RSI_COREHYGIENE_UPDATE" --include=*.go --include=*.tsx --include=*.md . | wc -l`），
+全部是文档自述：本勘误文件 3 处 / `p7b-design.md` 4 处 / 开发计划 2 处 /
+阶段报告 3 处 / p1a~p7a 存档设计文档 13 处。代码层仍为 0。
+**该数会随文档增删变化，不是代码指标**；要判断「机制有没有删干净」只能用上面那条只含 `*.go`/`*.tsx` 的命令。
 **修订**：写「代码层 5 处 → 0；N5 的 18 是含存档 md 的全量口径」。
 
 ---
