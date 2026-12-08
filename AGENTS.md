@@ -255,18 +255,41 @@ notice / 告警文案里必须写出**自己触发的数量**，且这些数字�
 
 `Makefile:12` 的 `test: CGO_ENABLED=0 go test ./...` 在干净检出上**必然红**。三条原因，**性质不同，修法也不同**：
 
-| 包 / 用例 | 性质 | 正确修法 |
-|---|---|---|
-| `internal/adapter/pulsar` `TestPulsarValidateCorrectness` | **确定性**：卡在 `exec.wait4` 等子进程，180s 零进展 | 加 `RSI_REAL_DOCKER` 类门禁 |
-| `internal/adapter/jsadapter` `TestCollectEvidenceOnWorkerProgram` | **并行争用**（单独 **0.65s 绿** / 全量满并行 300s 超时，差约 460 倍）；报错说「evidence 未落盘」是**错位**，真因是被 `defaultProgramTimeoutSeconds = 300` 砍了 | **`-p 1` 或串行标注**。❌ **绝不可加 `t.Skip`** —— 会把一个 3.2 秒能跑完的真机测试永久废掉 |
-| `internal/agent` `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` | **~11% flake**（QA 9 次重复：1 挂 / 8 过），冷缓存与负载更易触发 | `-p 1` 或降低环境敏感性 |
+**只有两类根因**（不是三、四个独立缺陷）：
 
-**必须分开修**：
-- 前两条加 `-p 1` **不解决**（只会慢慢失败）
-- 第三条加门禁是**错的方向**
+### ① 真集群缺失 —— 主阻塞
 
-> ⚠️ **即使把 agent 那条 flake 修好，`make test` 仍然是红的** ——
-> 结论的**主体是 pulsar**（缺真容器，串行也红），不是 agent。
+| 用例 | 观测 |
+|---|---|
+| `internal/adapter/pulsar` `TestPulsarValidateCorrectness` | 串行 **FAIL 317.6s**，卡 `exec.wait4 → pulsar.runTool`（`tool.go:34`）180s 零进展 |
+| `tests` `TestP6PulsarEndToEnd` | 同类 |
+
+**确定性红，加 `-p 1` 也治不好。** 只能加 `RSI_REAL_DOCKER` 类门禁。
+
+### ② 300s node program timeout —— 争用敏感
+
+**同一个常量解释多个包**：
+
+```
+internal/adapter/jsadapter/tool.go:24
+    defaultProgramTimeoutSeconds = 300
+```
+
+受它约束的两个包（**都跑真 node 程序**）：
+- `internal/adapter/jsadapter` `TestCollectEvidenceOnWorkerProgram` —— 单独 **0.65s 绿** / 全量 **300.66s 超时**
+- `internal/agent` `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` —— 内嵌 `*jsadapter.Adapter` + `requireNodeBinary` + 真 js-demo，单独 ~11% 概率 **300.29s**（QA 9 次：1 挂 8 过）
+
+**⇒ 「一个常量，三个数字」**：300.29s / 300.66s / 4m43s 都是同一个机制，不是三个缺陷。
+
+**修法：`-p 1` 或串行标注。**
+❌ **绝不可加 `t.Skip`** —— 会把一个 3.2 秒能跑完的真机测试永久废掉。
+
+> ⚠️ `internal/agent` 那条**不能**从问题清单里删掉。删了会丢一个事实：
+> 它跑的时候会触发 300s。下一个加好 pulsar 门禁的人以为绿了，
+> `./...` 还是会在满载机器上被 ② 打红 —— 又是一轮「单独绿、全量红」。
+
+> ⚠️ jsadapter 的报错**说「evidence 文件未落盘」是错位**，真因是被 300s 砍了没跑完。
+> 查这个问题的人会误入 evidence 逻辑白查半天。
 
 ### `-p 1` 实测：救不了 pulsar，但能救 jsadapter
 
