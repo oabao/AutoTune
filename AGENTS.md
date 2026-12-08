@@ -857,7 +857,7 @@ grep -icE 'starrocks|pulsar'  合并后的 AGENTS.md      →  9
 > 「基线里写着 31」≠「守卫算出来 31」）。
 >
 > 本轮真实案例：本表 ⑥ 行曾写成
-> `grep -cE 'starrocks|pulsar' docs/governance/p1e-design.md @291762e` ——
+> `grep -cE 'starrocks|pulsar' docs/governance/p1e-design.md @291762e`（**错误写法，勿照抄**）——
 > `@291762e` 不是文件参数写法，grep 把它当第二个文件名 ⇒ **报错退出 2，
 > 但仍打印 `26`**（那是当前工作树的行数，不是 `291762e` 的 23）。
 > 只看数字的人不会发现报错。**这是 7l 那句「五种失效全都表现为一个合理的答案」
