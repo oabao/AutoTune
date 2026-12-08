@@ -30,7 +30,7 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a、P1a-fix1、P1a-fix2 完成）
+> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a、P1a-fix1、P1a-fix2、P1b 完成）
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
@@ -41,8 +41,8 @@
 | P | **P1a** adapter 顶层去产品化 | ✅ 完成 | 154→0；接口已换；265/20 |
 | P | **P1a-fix1** Core 用户可见文案去产品化 | ✅ 完成 | StaticNotes + 契约错误 |
 | P | **P1a-fix2** Core 语义耦合清理（守卫抓不到） | ✅ 完成 | 判据成对：黑名单空 + 证据在 |
-| P | P1b controlplane 去产品化 | ⬜ **下一项** | 依赖 P1a（已完成） |
-| P | P1c optimizer 去产品化 | ⬜ 未开始 | 依赖 P1b |
+| P | **P1b** controlplane 去产品化 | ✅ 完成 | 145→0；ProgramDecl 注入；120/9 |
+| P | P1c optimizer 去产品化 | ⬜ **下一项** | 依赖 P1b（已完成） |
 | P | P1d benchmark 去产品化 | ⬜ 未开始 | 依赖 P1c |
 | P | P1e model + agent + codingagent | ⬜ 未开始 | 依赖 P1d |
 | P | P1f worker + knowledge(含 domain) + meta + global | ⬜ 未开始 | 依赖 P1e |
@@ -135,7 +135,7 @@
 
 **P 阶段内部执行顺序**：
 
-P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 **〔✅ 2026-12-08〕** → P1a-fix2 **〔✅ 2026-12-08〕** → P1b → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
+P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 **〔✅ 2026-12-08〕** → P1a-fix2 **〔✅ 2026-12-08〕** → P1b **〔✅ 2026-12-08〕** → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
 
 **P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务 + P1-pre/P1-env 两个前置任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
 
@@ -173,7 +173,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 | **P1a** | **Core 去产品化：`internal/adapter/` 顶层文件** | positioning §10.1 | `docs/governance/p1a-design.md`。删两个产品接口（方法集本身是产品结构），换 `DomainOperationInvoker`+`DomainStateRestorer`；op 名透传、能力由 manifest 自答；迁 7 个测试到 `tests/adapterwiring` | ✅ **已完成**（2026-12-08，经 QA 独立验证 + codex 结项审查）。**154→0 / 4 边→0 / 473→265 / 24→20**；canary `TestSupportsDomainOpDispatch` 零改动通过。⚠️ 数字上的 0 成立，**语义上的 0 不成立**（见 P1a-fix1/fix2） |
 | **P1a-fix1** | **Core 用户可见文案去产品化** | p1a-design §6.3.1 | 文案所有权下移到领域 Adapter；`ParamEvidence.StaticNotes` 单字段承载「静态判定 + 文案」（消除两表不一致）；`ReconcileDomainParams` 改 `(Report, error)`，门控内空列表/空白文案 ⇒ 契约错误并点名键、返回零值报告；3 调用点落 `SkipCausePlatformWiring` | ✅ **已完成**（2026-12-08，codex 两轮审查：首轮 BLOCKED → 返工后通过）。守卫保持 265/20；调用点判据=3；变异「去校验」⇒ 4 条子用例红 |
 | **P1a-fix2** | **Core 里守卫抓不到的语义耦合清理** | p1a-design §6.2 R2/R3 | 删产品实例、保留论证：`param_reconcile.go` 的 `PresenceImmutable` 段与 `:25/:100/:278`、`skip_cause.go:170`、`result.go:57`；证据精确指向 `docs/decisions/n45d-param-reconcile-decision.md §1.3`。**判据成对**：① Core 无 `IsMutable/admin set//varz/audit_log_json_format` ② 产品侧证据仍在（`fe_console.go`=7、`param_catalog_test.go`=8） | ✅ **已完成**（2026-12-08，codex 两轮：首轮 BLOCKED → 返工后通过）。**保留不改**：`svc-be`（任意 ID 透传示例）、`Compaction`/`Broker`（跨产品领域概念）、`controlplane/component_test.go`（属 P1b） |
-| **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | 覆盖该目录**递归批次**（18 文件 / 199 处）；清除产品接口、分支、字符串、注释和测试耦合。**S2：`component.go:45+` 的 BE/Broker 操作白名单与分发 case 须与 P1a 同步改为消费通用能力**；**S3：`programs.go:167,239,246` 的示例注册、构建命令、特征参数、默认镜像须外置声明并注入** | ⬜ 未开始（依赖 P1a）。现状 18 文件 / 199 条 |
+| **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | `docs/governance/p1b-design.md`。中性 `adapter.ProgramDecl`（8 字段）+ 产品包 `DefaultProgram()` + `bootstrap.Programs()` + 变参注入；22 个测试文件迁 7 / 拆 4 / 留改桩 7；删 `programMeta` 改用 `reg.ProgramType/SourceType`；`SyncPrograms` 改 `reg.builtinDefs()` | ✅ **已完成**（2026-12-08，codex 四轮审查：BLOCKED×3 → 通过）。**145→0 / 边 11→0 / 265→120 / 20→9**；`/api/v1/programs` 前后 **sha256 相同**；真机 serve 用例亲自跑通 |
 | **P1c** | **Core 去产品化：`internal/optimizer/`** | positioning §10.1 | 覆盖该目录递归批次（6 文件 / 22 处）；候选生成、预筛、策略及测试只依赖通用能力。**S5：迁移前必须先把 `fixedSearcher`（被 15 个测试文件消费）拆成通用辅助**，否则一带十四编译失败 | ⬜ 未开始（依赖 P1b）。现状 6 文件 / 22 条 |
 | **P1d** | **Core 去产品化：`internal/benchmark/`** | positioning §10.1 | **文本违规 0 条，但仍有 1 条依赖边 + 产品载体**：`serve_benchmark_real_test.go` 固定 Node 镜像 / `js-serve-demo` / `index.js` / `uv_threadpool_size`；迁出后私有常量 `serveMaxConsecutiveWindowFailures`、`metricNames` 不可访问，须一并处理。**生产逻辑不用改** | ⬜ 未开始（依赖 P1c）。**不是「搬一个文件」** |
 | **P1e** | **Core 去产品化：`internal/model/` + `internal/agent/` + `internal/codingagent/`** | positioning §10.1 | **`codingagent` 已被守卫扫描，必须纳入**；清理 Schema、提示、候选协议及测试中的产品耦合 | ⬜ 未开始（依赖 P1d）。现状 model 2 条 / agent 6 条 / codingagent 0 条 |
