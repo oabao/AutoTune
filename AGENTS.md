@@ -183,6 +183,21 @@ git worktree add /tmp/mut --detach <commit>
 # 在 /tmp/mut 里变异；结束 git worktree remove --force /tmp/mut
 ```
 
+**共享工作区（仓库根目录）的 HEAD 可以被任何人 `git checkout` 切走** —— 这是本轮踩到的第二个并发问题：
+
+> P1d 施工期间，一位 teammate 在仓库根目录 `git checkout` 切分支，
+> 导致另一位 teammate 的 commit 落在了错误的分支（`main`）上，
+> 而第三位 teammate 以为自己的工作丢了。
+
+**规矩：任何人不得在仓库根目录 `git checkout` 切分支。**
+- 自己的活 ⇒ `git worktree add /tmp/<你的名字>-<任务> --detach <ref>`，在自己的 worktree 里做
+- 仓库根目录只留给主理人做「拉取 / 合并 / 更新计划」
+- 报告里写清「我在哪个目录做的」（`pwd` 实测值）
+
+**判断方法**：任何时刻 `git -C <工作目录> rev-parse --abbrev-ref HEAD` 必须是**你自己预期的分支**；
+若不是，说明被别人切走了，**先停下报告，不要自己切回来**（切回来会掀掉别人的上下文）。
+
+
 ### 规则 5：文案要带实测数字，让错误的触发条件自己露馅
 
 notice / 告警文案里必须写出**自己触发的数量**，且这些数字要与门条件互相印证。
@@ -238,12 +253,22 @@ notice / 告警文案里必须写出**自己触发的数量**，且这些数字�
 
 ### `make test` 不是可用的门禁
 
-`Makefile:12` 的 `test: CGO_ENABLED=0 go test ./...` 在干净检出上**必然红**：
+`Makefile:12` 的 `test: CGO_ENABLED=0 go test ./...` 在干净检出上**必然红**。三条原因，**性质不同，修法也不同**：
 
-- `internal/adapter/pulsar` 的 `TestPulsarValidateCorrectness` —— 依赖真实 Pulsar 集群
-- `internal/agent` 的 `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` —— 依赖真 node + JS demo
+| 包 / 用例 | 性质 | 正确修法 |
+|---|---|---|
+| `internal/adapter/pulsar` `TestPulsarValidateCorrectness` | **确定性**：卡在 `exec.wait4` 等子进程，180s 零进展 | 加 `RSI_REAL_DOCKER` 类门禁 |
+| `internal/adapter/jsadapter` `TestCollectEvidenceOnWorkerProgram` | **确定性**：evidence 文件未落盘，被 `defaultProgramTimeoutSeconds = 300` 杀掉 | 补 worker 证据或加门禁 |
+| `internal/agent` `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` | **~11% flake**（QA 9 次重复：1 挂 / 8 过），冷缓存与负载更易触发 | `-p 1` 或降低环境敏感性 |
 
-这两条都是**真实依赖用例，不是 flaky**。所以本仓库「Tier A 全绿」一直是**手挑包**，不是 `make test`。
+**必须分开修**：
+- 前两条加 `-p 1` **不解决**（只会慢慢失败）
+- 第三条加门禁是**错的方向**
+
+> ⚠️ **即使把 agent 那条 flake 修好，`make test` 仍然是红的** ——
+> 结论的支撑是 pulsar / jsadapter 两条**确定性**失败，不是 agent。归因写错会让后人修错地方后以为能绿。
+
+所以本仓库「Tier A 全绿」一直是**手挑包**，不是 `make test`。
 
 ### 判据
 
