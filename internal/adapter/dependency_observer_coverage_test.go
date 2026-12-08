@@ -64,10 +64,30 @@ var dependencyObserverDirExceptions = map[string]string{
 var dependencyObserverAssertRe = regexp.MustCompile(
 	`(?:^|\s)(?:var\s+)?_\s+adapter\.DependencyObserver\s*=\s*\(\*[A-Za-z0-9_.]+\)\(nil\)`)
 
+// blockCommentRe 匹配块注释 `/* … */`（含跨行，`(?s)` 让 `.` 匹配换行）。
+//
+// 为什么必须单独处理：本函数只剔「行首 `//` 的整行」，而块注释里的示例声明
+// 在压平空白后照样能被断言正则匹配上 ⇒ 一个只有块注释示例的目录会被判「已声明」（假绿）。
+// 实测反例（不要删掉这个说明，它是这条处理存在的理由）：
+//
+//	package x
+//	/*
+//	var _ adapter.DependencyObserver = (*BlockAdapter)(nil)
+//	*/
+//
+// 上例没有任何真断言，但它曾是 GREEN。
+var blockCommentRe = regexp.MustCompile(`(?s)/\*.*?\*/`)
+
 // hasDependencyObserverAssert 判断一段 Go 源码里是否有编译期断言。
 //
-// 分两步：剔注释行 → 压平空白 → 整段匹配。见 dependencyObserverAssertRe 的说明。
+// 三步：剔块注释 → 剔行首 `//` 整行 → 压平空白 → 整段匹配。
+// 见 dependencyObserverAssertRe 与 blockCommentRe 的说明。
+//
+// 边界：本函数不做词法分析，因此**不识别字符串字面量里形如断言的内容**
+// （如 `s := "var _ adapter.DependencyObserver = (*T)(nil)"`）。这类写法在真实
+// 代码里不出现；若将来出现，本判据会误判为「已声明」—— 属已知上界，不是漏洞。
 func hasDependencyObserverAssert(src string) bool {
+	src = blockCommentRe.ReplaceAllString(src, " ") // 先剔块注释，否则压平后它会冒充真断言
 	var code strings.Builder
 	for _, line := range strings.Split(src, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "//") {
