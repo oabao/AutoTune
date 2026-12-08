@@ -6,14 +6,14 @@ func TestTopologyColocatedPrograms(t *testing.T) {
 	top := NewTopology()
 	top.AddNode(&Node{ID: "node-1", CPUCores: 16, MemoryGB: 64, CPUAllocatable: 16, MemoryAllocatable: 64})
 	top.AddNode(&Node{ID: "node-2", CPUCores: 16, MemoryGB: 64, CPUAllocatable: 16, MemoryAllocatable: 64})
-	top.AddProgram(&Program{ID: "pulsar", NodeID: "node-1", Priority: P1})
-	top.AddProgram(&Program{ID: "starrocks", NodeID: "node-1", Priority: P1})
+	top.AddProgram(&Program{ID: "prog-a", NodeID: "node-1", Priority: P1})
+	top.AddProgram(&Program{ID: "prog-b", NodeID: "node-1", Priority: P1})
 	top.AddProgram(&Program{ID: "gateway", NodeID: "node-2", Priority: P2})
 
 	// 同节点程序（潜在干扰）。
-	colocated := top.ColocatedPrograms("pulsar")
-	if len(colocated) != 1 || colocated[0].ID != "starrocks" {
-		t.Fatalf("pulsar 的同节点程序应为 starrocks，实际 %d 个", len(colocated))
+	colocated := top.ColocatedPrograms("prog-a")
+	if len(colocated) != 1 || colocated[0].ID != "prog-b" {
+		t.Fatalf("prog-a 的同节点程序应为 prog-b，实际 %d 个", len(colocated))
 	}
 	// 至少 3 个程序。
 	if len(top.Programs) != 3 {
@@ -24,8 +24,8 @@ func TestTopologyColocatedPrograms(t *testing.T) {
 func TestTopologyInterferencePairs(t *testing.T) {
 	top := NewTopology()
 	top.AddNode(&Node{ID: "node-1", CPUCores: 16, MemoryGB: 64, CPUAllocatable: 16, MemoryAllocatable: 64})
-	top.AddProgram(&Program{ID: "pulsar", NodeID: "node-1"})
-	top.AddProgram(&Program{ID: "starrocks", NodeID: "node-1"})
+	top.AddProgram(&Program{ID: "prog-a", NodeID: "node-1"})
+	top.AddProgram(&Program{ID: "prog-b", NodeID: "node-1"})
 	top.AddProgram(&Program{ID: "gateway", NodeID: "node-1"})
 
 	pairs := top.InterferencePairs()
@@ -36,12 +36,12 @@ func TestTopologyInterferencePairs(t *testing.T) {
 }
 
 func TestDetectInterference(t *testing.T) {
-	// 干扰矩阵：pulsar 对 starrocks 的 disk 干扰 0.8。
+	// 干扰矩阵：prog-a 对 prog-b 的 disk 干扰 0.8。
 	matrix := InterferenceMatrix{
-		{"pulsar", "starrocks", DimCPU}:     0.3,
-		{"pulsar", "starrocks", DimDisk}:    0.8,
-		{"starrocks", "pulsar", DimCPU}:     0.5,
-		{"starrocks", "pulsar", DimNetwork}: 0.7,
+		{"prog-a", "prog-b", DimCPU}:     0.3,
+		{"prog-a", "prog-b", DimDisk}:    0.8,
+		{"prog-b", "prog-a", DimCPU}:     0.5,
+		{"prog-b", "prog-a", DimNetwork}: 0.7,
 	}
 	det := DetectInterference(matrix, 0.5)
 	// 识别出 ≥2 种干扰。
@@ -57,14 +57,14 @@ func TestDetectInterference(t *testing.T) {
 func TestAllocateWithinCapacity(t *testing.T) {
 	top := NewTopology()
 	top.AddNode(&Node{ID: "node-1", CPUCores: 16, MemoryGB: 64, CPUAllocatable: 16, MemoryAllocatable: 64})
-	top.AddProgram(&Program{ID: "pulsar", NodeID: "node-1", Priority: P1})
-	top.AddProgram(&Program{ID: "starrocks", NodeID: "node-1", Priority: P1})
+	top.AddProgram(&Program{ID: "prog-a", NodeID: "node-1", Priority: P1})
+	top.AddProgram(&Program{ID: "prog-b", NodeID: "node-1", Priority: P1})
 	top.AddProgram(&Program{ID: "gateway", NodeID: "node-1", Priority: P2})
 
 	budgets := map[string]ResourceBudget{
-		"pulsar":    {CPU: Range{4, 8, 12}, MemoryGB: Range{8, 16, 24}},
-		"starrocks": {CPU: Range{4, 6, 12}, MemoryGB: Range{8, 12, 24}},
-		"gateway":   {CPU: Range{1, 2, 4}, MemoryGB: Range{2, 4, 8}},
+		"prog-a":  {CPU: Range{4, 8, 12}, MemoryGB: Range{8, 16, 24}},
+		"prog-b":  {CPU: Range{4, 6, 12}, MemoryGB: Range{8, 12, 24}},
+		"gateway": {CPU: Range{1, 2, 4}, MemoryGB: Range{2, 4, 8}},
 	}
 	alloc, err := Allocate(top, budgets)
 	if err != nil {
@@ -86,19 +86,19 @@ func TestAllocateWithinCapacity(t *testing.T) {
 func TestProcessRequestConflict(t *testing.T) {
 	top := NewTopology()
 	top.AddNode(&Node{ID: "node-1", CPUCores: 16, MemoryGB: 64, CPUAllocatable: 16, MemoryAllocatable: 64})
-	top.AddProgram(&Program{ID: "pulsar", NodeID: "node-1", Priority: P1})
-	top.AddProgram(&Program{ID: "starrocks", NodeID: "node-1", Priority: P1})
+	top.AddProgram(&Program{ID: "prog-a", NodeID: "node-1", Priority: P1})
+	top.AddProgram(&Program{ID: "prog-b", NodeID: "node-1", Priority: P1})
 	top.AddProgram(&Program{ID: "gateway", NodeID: "node-1", Priority: P2})
 
 	alloc, _ := Allocate(top, map[string]ResourceBudget{
-		"pulsar":    {CPU: Range{4, 8, 12}},
-		"starrocks": {CPU: Range{4, 6, 12}},
-		"gateway":   {CPU: Range{1, 2, 4}},
+		"prog-a":  {CPU: Range{4, 8, 12}},
+		"prog-b":  {CPU: Range{4, 6, 12}},
+		"gateway": {CPU: Range{1, 2, 4}},
 	})
 
 	c := NewController(top, alloc)
 	// 超出容量的请求应被拒绝/缩减。
-	req := ResourceRequest{RequestID: "r-1", ProgramID: "starrocks", RequestedCPU: 10}
+	req := ResourceRequest{RequestID: "r-1", ProgramID: "prog-b", RequestedCPU: 10}
 	decision, err := c.ProcessRequest(req)
 	if err != nil {
 		t.Fatalf("处理请求失败: %v", err)
