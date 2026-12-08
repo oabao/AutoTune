@@ -333,9 +333,23 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 
 > **一个必须记下的边界（否则这句话将来会被推翻）**：`internal/adapter/remote` **没有静态声明 Type** ——
 > 它用 `adapter.AdapterType(em.Type)`（`external_manifest.go:57`）/ `row.Type`（`manager.go:462`）
-> **从运行期 manifest 动态取得类型**。所以远程代理**在运行期可能冒充任意类型（含 `language`）却不实现观察器**。
+> **从运行期 manifest 动态取得类型**。所以远程代理**在运行期可以自称任意类型（含 `language`）却不实现观察器**。
 > ⇒ 「语言类适配器都实现了」在**包内静态声明**的意义上为真；对**远程动态类型**不成立。
-> 该边界不影响本句的用途（它解释的是「本包内的桩为什么必须像语言类适配器」），但登记在此以免后人误当成全称。
+
+**★ 这是「结构性可能」，不是「理论边角」—— 两道关卡都拦不住（工程师 software-engineer-8 补验，我复核）**：
+
+| 关卡 | 实际行为 | 拦得住吗 |
+|---|---|:---:|
+| **manifest 校验** `registry.go` | `switch m.Type` 接受 `generic` / `language` / `domain` 三者；`Type == language` 时**只要求 `Language` 非空** | ❌ **拦不住** —— 外部 manifest 填 `Type=language` + `Language=xxx` 即通过 |
+| **接口约束** `sdk.go` 的 `Adapter` | `ObserveDependencies` **不在 `Adapter` 的接口方法集里**（它是可选的 `DependencyObserver`，`dependency.go:133`） | ❌ **拦不住** —— 校验通过 ≠ 实现了观察器 |
+
+⇒ **一个 `Type=language` 却不实现 `DependencyObserver` 的适配器可以合法存在。** 这条边界因此必须留档。
+
+> **★ 定位：这是 `remote` 的设计使然，不是缺陷，不要「修」它。**
+> `remote` 的类型本来就由**外部 manifest** 决定（本包不校验外部 manifest，`remote/` 内无 `ValidateManifest` 调用），
+> 这正是「远程代理」的意义。**本句的主语是「包内静态声明的语言类适配器」**（即 8 个内置的），
+> 远程代理运行期自称 `language` 属于**另一个层面**的问题。
+> ⚠️ 若有人把这条边界当成待修缺陷去改 `remote` 或给注释加限定，会把本句原有论证削弱 —— **不要那样做**。
 
 **为什么不用「列举 8 个 + 都实现了」**：那个句式会被读成「真实适配器的全集就是这 8 个」，
 而 `internal/adapter/remote` **也是真实适配器**且**不实现** `ObserveDependencies`
@@ -350,9 +364,27 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 `语言类适配器` 是 `manifest.go:18` 的**枚举值 `AdapterTypeLanguage`**，不是一份名单；
 新增语言类 adapter 必然要声明该类型，只要它按约定实现 `DependencyObserver`，这句话照旧成立。
 
-> ⚠️ **另有一条既有缺陷（不在本批范围）**：`internal/adapter/dependency_reconcile.go:66` 写
-> 「现有 Rust/C++ Adapter 都没实现 DependencyObserver」，而 `rustadapter/dependency.go` 与
-> `cppadapter/dependency.go` **现在都实现了**。同属「陈述漂移」，已登记为遗留（`internal/adapter` 属 P1a，已 merge；不含产品词故守卫不报）。
+> ⚠️ **同类既有缺陷（不在本批范围）—— 共 3 处，全部已登记为遗留**：
+>
+> | # | 位置 | 原文 | 为什么现在是假的 |
+> |---|---|---|---|
+> | 1 | `internal/adapter/dependency_reconcile.go:66` | 「现有 Rust/C++ Adapter 都没实现 DependencyObserver」 | `rustadapter/dependency.go` 与 `cppadapter/dependency.go` **现在都实现了** |
+> | 2 | `internal/controlplane/reconcile_stage_test.go:303` | 「无法观测（codex B1：真实 Adapter 都没实现 DependencyObserver）」 | 同上，所有 adapter 都实现了 |
+> | 3 | `internal/controlplane/reconcile_stage_test.go:325-327` | 「为什么不一律 BLOCKED：现有 Rust/C++ Adapter 都没实现…」 | 同上 |
+>
+> **★ 第 3 处不是「改字」能解决的 —— 它是一个设计决策的理由，必须先重定理由。**
+> 它论证的是「宽松模式为什么不一律 `BLOCKED`」。现在所有 adapter 都实现了 `DependencyObserver`，
+> **这个前提没了**。但「宽松模式该不该保留」是另一个问题 —— 可能仍然该保留
+> （外部 / remote / 第三方接入可能不实现），只是**理由必须换掉**。
+> ⇒ 若有人只把「都没实现」改成「部分未实现」，会把真问题掩盖过去。**这条必须先定设计理由，再改文本。**
+>
+> **共性是：这 3 处都不含产品词 ⇒ `corehygiene` 全绿。** 这正是 §6.0.3「c 存在的唯一理由」——
+> **「陈述漂移」是一类不会触发任何机械判据的缺陷**，只能靠 c（事实保真）+ 人工查证发现。
+> 本轮 c 抓到 3 处（① ② ③ 三处修正）+ 遗留 3 处 = **6 处，全部未触发任何守卫**。
+>
+> **另一处判为不需要改**：`tests/controlplanewiring/dependency_observer_e2e_test.go:7` 的
+> 「本任务的核心缺陷正是『8 个 Adapter 全都没实现接口』」是**历史陈述**（该缺陷是这条测试存在的原因），
+> 不是「现在仍如此」，读作历史背景自洽。**改了反而丢掉「为什么必须用真 Adapter」这个理由。**
 
 #### 3.2 `internal/agent/domain_unknown_test.go:29`
 
@@ -606,7 +638,17 @@ git diff -U0 <base> -- internal/model internal/agent internal/codingagent \
 1. **块注释 `/* */` 不在此过滤内** ⇒ 改块注释会被**误报为违规**。本批 8 处**全是 `//`**（§0.3 已逐条核），不触发。
 2. **字符串字面量不在此过滤内** ⇒ 改字符串会**被报出**。这正是我们要的（本批禁止改字符串）。
 
-#### 6.0.3 判据 c：论证结构保留 —— **人工 + 证据，不做机械判据**（team-lead 决策 1 的 c）
+#### 6.0.3 判据 c：**事实保真** —— **人工 + 证据，不做机械判据**
+
+> **定名 `c 事实保真`**（原叫「论证结构保留」，已更名）。更名理由：它的作用域**不止 P1e** ——
+> 任何改动注释的批次都需要 c，因为它守的是「**注释还说真话**」，不是「产品名已清除」。
+> **守卫（corehygiene）只查产品词 ⇒ 产品词删掉后守卫就绿，而注释可能已经变成一句假话** ⇒
+> 这才是 c 存在的唯一理由。
+
+**本批实证（c 抓到的 3 处全是「陈述漂移」，没有一处是产品名残留）**：
+1. `rollback_qualification_test.go` 原文说「php/csharp/pulsar/starrocks 的形态」，实际只有 php 符合
+2. `candidate_skip_test.go` 原文只举例 4 个，而「都实现了」的范围是 8 个语言类
+3. `dependency_reconcile.go:66` 说「Rust/C++ 都没实现 DependencyObserver」，实际都已实现（**守卫一次都没报**）
 
 机械判据分不出「语义等价改写」与「掏空论证」：
 
@@ -620,6 +662,45 @@ git diff -U0 <base> -- internal/model internal/agent internal/codingagent \
 2. **替换后如何仍完整表达同一根因**。
 
 **对照表本身是交付物**，进 PR 描述。缺对照表 ⇒ c 未通过。
+
+**★ 输出格式要求（team-lead 新增，源自本批「行号差一」连错两次）**：
+对照表里引用位置时，**必须「行号 + 该行原文」一起贴**，不许只给数字。
+
+> 理由与守卫的 `fingerprint` **不含行号**（`scan.go:562-573`）是同一个道理：
+> **行号是「位置」，原文是「身份」** —— 位置会漂，身份不会。
+> 本批实证：team-lead 两次凭记忆报行号（「第 39 行」「第 42 行」），一次对一次错（实为第 40 行）。
+
+**★ 用「候选措辞判定表」留痕**：凡一个位置讨论过 ≥2 个候选说法，最终定稿处必须附一张表，
+逐个候选标 ✅ 采用 / ❌ 否决 **并写明理由**。
+> 本批 ② 讨论过 5 个版本；没有这张表，第 6 个人会提第 6 个版本。
+> 详见 §3.3 的表（含我自己的被否决版本）。
+
+#### 6.0.3b 保留：`TestUnverifiedRollbackYieldsCandidateQualification` 是**防御断言**（QA + 工程师共同发现）
+
+**全量普查结果（5 个有 `RollbackConfig` 的适配器，逐个查 Verdict 落点）**：
+
+| 适配器 | `VerifyRolledBack` | 声明 `Noop()=true` | 实际 Verdict |
+|---|:---:|:---:|---|
+| csharpadapter | 有 | — | `RollbackVerified / Failed` |
+| phpadapter | 无 | 有 | **`RollbackVerifiedNoop`** ← 按设计免核验 |
+| pulsar | 有 | — | `RollbackVerified / Failed` |
+| rustadapter | 有 | — | `RollbackVerified / Failed` |
+| starrocks | 有 | — | `RollbackVerified / Failed` |
+
+`rollback_verify.go` 的 `default:` 分支（→ `RollbackUnverified`）**只有「既无 `VerifyRolledBack`、又未声明 `RollbackConfigIsVerifiableNoop`」的适配器才会进**。
+
+⇒ **生产里 0 个，只有测试桩 `flakyAdapter` 走这条路。**
+
+**因此这条测试的定位是「防御断言」，不是「现有行为回归」**：它能证明的是
+「**如果将来**有适配器加了 `RollbackConfig` 但既不实现核验、也不声明免核验，平台会如实标
+`ROLLBACK_UNVERIFIED` 并剥夺评价资格」。
+
+> ⚠️ **将来重构时「这个分支生产里没人走」不能成为删除它的理由** ——
+> 它恰恰是防「以后有人加了回滚却忘了声明」的护栏。
+> 按 `AGENTS.md` 规则 2，这属于「生产不可达、函数可达」的**防御断言**，活性由手搓输入（`flakyAdapter`）证明。
+
+**这不影响 ② 的措辞合格性**：② 说的是「支持配置回滚的适配器的一种形态」，php 确实属于
+「实现 `RollbackConfig` + 声明免核验」这一类 —— 字面为真。
 
 #### 6.0.4 引用 commit 前当场核（team-lead 新增纪律，将写进 AGENTS.md 规则 7）
 
