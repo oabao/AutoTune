@@ -172,6 +172,22 @@ func TestP5KnowledgeInvariantTable(t *testing.T) {
 			want:        nil,
 		},
 		{
+			// 常驻探针（防「DOMINATED 按对称美学加进 decided」）：
+			// 这是一份**自相矛盾**的报告 —— 零前沿却带着 DOMINATED、知识库里还有 K4。
+			// 生产路径推不出它，所以它只能手搓；它的用途不是描述现实，而是把
+			// 「decided 一旦虚高，污染检查就会失效」这件事变成机器可验的。
+			//
+			// ★ 失效形态是**漏报**，不是错报：decided 一旦 >0，函数就在 `return nil`
+			// 处提前返回，下面 else 里的污染检查根本到不了 ⇒ 被污染的 K4 **一条都不报**
+			// （变异实测 got []，不是 [MISSING_VALIDATED_PATTERN]）。
+			// 「错报成沉淀链路断了」只在 k4==0 时才会出现，别把两者混为一谈。
+			name:        "不一致报告：无前沿 + DOMINATED:3 + 有 K4（污染不许被 decided 虚高掩盖）",
+			report:      p5ReportWith(map[string]int{optimizer.ClassDominated: 3}, 0),
+			store:       p5StoreWith(t, optimizer.ClassParetoOptimal),
+			wantDecided: 0,
+			want:        []p5InvariantCode{p5PollutedValidatedPattern},
+		},
+		{
 			name:        "无定论却产出 K4（知识库被污染）",
 			report:      p5ReportWith(map[string]int{optimizer.ClassPromising: 1}, 0),
 			store:       p5StoreWith(t, optimizer.ClassParetoOptimal),
@@ -343,6 +359,12 @@ func p5DecidedCount(report *optimizer.Report) int {
 	if report == nil {
 		return 0
 	}
+	// ⚠️ 只能取 PARETO_OPTIMAL。别「顺手」把 ClassValid / ClassDominated 加进来：
+	//   + ClassValid   ⇒ 「全候选 VALID 但全被资格剥夺」轮误报「沉淀链路断了」
+	//                    （现场见 p5DisqualifiedOnlyReport 造的夹具）；
+	//   + ClassDominated ⇒ 污染检查整段失效（decided>0 直接 return nil），
+	//                    现场见表驱动的「不一致报告」探针。
+	// 完整论证在本函数上方的注释里；动这一行之前先读那两处夹具。
 	// nil map 索引返回零值，无需额外判空。
 	return report.ClassificationCount[optimizer.ClassParetoOptimal]
 }
