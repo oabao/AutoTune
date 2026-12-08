@@ -1,28 +1,33 @@
 package corehygiene
 
-// 本文件是守卫自己的变异测试（docs/governance/p7a-design.md §7 的 MN01–MN15 + MN-exempt
+// 本文件是守卫自己的变异测试（docs/governance/p7b-design.md §7 的 MN01–MN14 + MN-exempt
 // + MN-self + MN-frozen）。每一条都对应一种「守卫看起来在守、其实漏了」的失败方式：
 //
 //	MN01 只扫标识符 ⇒ 144 条 C3 全部隐形
 //	MN02 漏 *ast.BasicLit ⇒ positioning §10.2 点名的 "starrocks-be" 那行检查等于没写
 //	MN03 只扫引用不扫声明 ⇒ 接口名/类型名/字段名全部漏
-//	MN04 判定退化成「总数 ≤ 基线」⇒ 删旧增新永远合法（codex Q2 的一号绕过）
+//	MN04 判定退化成「总数不变就算过」⇒ 同数互换永远合法
 //	MN05 按文件白名单判定 ⇒ 新增文件被静默放过
 //	MN06 只查文本不查依赖边 ⇒ 零文本违规的耦合全部隐形
 //	MN07 空扫描当 PASS ⇒ 改错 root / 删目录就全绿（最致命的假绿）
-//	MN08 缺基线当「无违规可对照」
+//	MN08 信息不足当「无违规可对照」（P7b：拆成 TestInsufficientEvidenceNeverPasses 等 6 条）
 //	MN09 偷偷删掉一个 Core 目录来变绿
-//	MN10 反向：行号混进指纹 ⇒ 每次无关提交假红 ⇒ 逼人无脑 regenerate
-//	MN11 用 set 而不是 multiset ⇒ 复制一条违规静默通过
+//	MN10 反向：行号混进指纹 ⇒ 每次无关提交假红
+//	MN11 计数退化成 set ⇒ 复制一条违规静默通过
 //	MN12 按 CommentGroup 判断 ⇒ 4 行文档组算 1 条且不可定位
 //	MN13 只查直接 import ⇒ 中性包装包形成的传递依赖隐形
 //	MN14 指纹不含 text ⇒ 改措辞就能绕过
-//	MN15 行号 / via 文件进基线 ⇒ 每次 P1 提交都是无意义 diff
 //
-// 所有 fixture 都造在 t.TempDir() 里：仓库里不允许出现违规样本，否则基线与测试互相污染。
+// ★ P7b 起判定是**绝对零**（Core 产品名违规 0 条且禁止依赖边 0 条），基线机制整体删除：
+// 因此 MN04/MN05/MN11/MN13/MN14 的断言从「added/removed 增量」改成
+// violation_total / violations / dependency_edges.current / status —— 测试意图不变，
+// 判据反而更强（任何非零都 FAIL，不再有「合法存量额度」）。MN10/MN18 这类**反向**用例
+// 不再断言 PASS（绝对零下 fixture 自带违规 ⇒ 恒 FAIL），改成断言「指纹多重集不变 + 判定
+// 结果不变」，它守的仍然是「无关改动不得改变违规身份」。
+//
+// 所有 fixture 都造在 t.TempDir() 里：仓库里不允许出现违规样本，否则 fixture 与真实仓库互相污染。
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -30,7 +35,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 )
 
 // repoRoot 定位仓库根（tests 需要读真实文件做 MN10 的「真实内容」）。
@@ -55,12 +59,17 @@ func repoRoot(t *testing.T) string {
 }
 
 // fixtureConfig 造一个只扫 fixture 目录的口径（词表仍用真实产品词）。
+//
+// Digest 是**声明**的期望口径指纹：fixture 的目录清单必然不等于生产口径，
+// 所以这里自算（coreDirDigest 是纯函数）。生产路径走 defaultConfig()
+// （Digest = pinnedCoreDirDigest 字面量），两者强度不同源、互不影响。
 func fixtureConfig(packages ...string) scanConfig {
 	return scanConfig{
 		Packages:   packages,
 		FlatDirs:   nil,
 		Tokens:     append([]string(nil), productTokens...),
 		ExemptDirs: append([]string(nil), exemptDirs...),
+		Digest:     coreDirDigest(packages, nil),
 	}
 }
 
@@ -74,34 +83,6 @@ func writeFixture(t *testing.T, root, rel, content string) {
 	if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
 		t.Fatalf("写 %s 失败: %v", rel, err)
 	}
-}
-
-// baselineFromScan 用**当前 fixture 状态**生成基线并落盘（测试侧的写盘入口）。
-//
-// 生产代码里没有导出任何写入 API：写盘只发生在 _test.go，天然共享包内函数，
-// 不会出现「无消费者的导出函数」。
-func baselineFromScan(t *testing.T, root string, cfg scanConfig) Baseline {
-	t.Helper()
-	res, err := scan(root, cfg)
-	if err != nil {
-		t.Fatalf("扫描 fixture 失败: %v", err)
-	}
-	edges, err := scanDeps(root, cfg)
-	if err != nil {
-		t.Fatalf("扫描 fixture 依赖边失败: %v", err)
-	}
-	b := Baseline{
-		SchemaVersion:   baselineSchemaVersion,
-		CoreDirDigest:   coreDirDigest(cfg.Packages, cfg.FlatDirs),
-		GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
-		FilesScanned:    res.FilesScanned,
-		Violations:      res.Violations,
-		DependencyEdges: edges,
-	}
-	if err := writeBaseline(root, b); err != nil {
-		t.Fatalf("写 fixture 基线失败: %v", err)
-	}
-	return b
 }
 
 // scanFixture 对 fixture 跑一次扫描。
@@ -190,6 +171,10 @@ type StarRocksFoo struct{}
 // ---- MN04 / MN14：同文件删旧增新必须被拒 ----
 
 // TestSameCountCoreHygieneSwapIsRejected 是 MN04：总数不变（1→1）也必须 FAIL。
+//
+// ★ P7b 保留测试意图、换断言方式：绝对零判据下「同数互换」比 P7a 的「总数 ≤ 基线」
+// 更直接地红（任何一条违规都 FAIL）。同时仍然断言**指纹随内容变** —— 否则
+// 「把一条违规改写成另一条」会被读成「没有变化」。
 func TestSameCountCoreHygieneSwapIsRejected(t *testing.T) {
 	root := t.TempDir()
 	cfg := fixtureConfig("internal/core")
@@ -197,7 +182,10 @@ func TestSameCountCoreHygieneSwapIsRejected(t *testing.T) {
 
 type StarRocksBar struct{}
 `)
-	baselineFromScan(t, root, cfg) // 基线承认 StarRocksBar
+	before := scanFixture(t, root, cfg)
+	if len(before.Violations) != 1 {
+		t.Fatalf("fixture 自检：期望恰 1 条违规，实得 %d 条：%+v", len(before.Violations), before.Violations)
+	}
 
 	writeFixture(t, root, "internal/core/f.go", `package core
 
@@ -208,12 +196,14 @@ type StarRocksBaz struct{}
 	if err != nil {
 		t.Fatalf("判定不应返回 error（应 PASS/FAIL）：%v", err)
 	}
-	if len(rep.Added) != 1 || len(rep.Removed) != 1 {
-		t.Fatalf("期望 added=1 removed=1（MN04），实得 added=%d removed=%d\n"+
-			"若两者都为 0 ⇒ 判定退化成了「总数 ≤ 基线」", len(rep.Added), len(rep.Removed))
+	if rep.ViolationTotal != 1 {
+		t.Fatalf("期望 violation_total=1（同数互换），实得 %d\n若为 0 ⇒ 判定退化成「总数不变就算过」", rep.ViolationTotal)
 	}
 	if rep.Status != statusFail {
-		t.Fatalf("期望 status=FAIL，实得 %s", rep.Status)
+		t.Fatalf("期望 status=FAIL（绝对零：任何一条违规都不通过），实得 %s", rep.Status)
+	}
+	if reflect.DeepEqual(sortedFingerprints(before.Violations), sortedFingerprints(rep.Violations)) {
+		t.Fatalf("互换后指纹没变：StarRocksBar 与 StarRocksBaz 必须是两个不同身份（指纹含 anchor/normText）")
 	}
 }
 
@@ -226,7 +216,13 @@ func TestRewordCoreHygieneKeepsViolationVisible(t *testing.T) {
 // StarRocks 是数据库
 func A() {}
 `)
-	baselineFromScan(t, root, cfg)
+	before, err := checkWith(root, cfg)
+	if err != nil {
+		t.Fatalf("判定不应返回 error: %v", err)
+	}
+	if before.Status != statusFail || before.ViolationTotal != 1 {
+		t.Fatalf("fixture 自检：期望 FAIL + 1 条违规，实得 %s + %d 条", before.Status, before.ViolationTotal)
+	}
 
 	writeFixture(t, root, "internal/core/a.go", `package core
 
@@ -237,15 +233,20 @@ func A() {}
 	if err != nil {
 		t.Fatalf("判定不应返回 error: %v", err)
 	}
-	if len(rep.Added) != 1 || len(rep.Removed) != 1 || rep.Status != statusFail {
-		t.Fatalf("期望 added=1 removed=1 status=FAIL（MN14），实得 added=%d removed=%d status=%s\n"+
-			"若变绿 ⇒ 指纹里没把 text 计入，「改写一下」就能绕过", len(rep.Added), len(rep.Removed), rep.Status)
+	if rep.Status != statusFail || rep.ViolationTotal != 1 {
+		t.Fatalf("期望 FAIL + 1 条（改写措辞不得让违规消失），实得 %s + %d", rep.Status, rep.ViolationTotal)
+	}
+	if reflect.DeepEqual(sortedFingerprints(before.Violations), sortedFingerprints(rep.Violations)) {
+		t.Fatalf("改写措辞后指纹没变 ⇒ 指纹里没把 text 计入，「改写一下」就能绕过（MN14）")
 	}
 }
 
 // ---- MN05：新增文件必须被拒 ----
 
-// TestNewFileCoreHygieneIsRejected 是 MN05：基线没覆盖的新文件带违规 ⇒ FAIL。
+// TestNewFileCoreHygieneIsRejected 是 MN05：新文件带违规 ⇒ FAIL（不存在「基线没覆盖」这回事）。
+//
+// ★ P7b：断言从 added 改成 violation_total + 明细路径 —— 绝对零下新增文件与存量文件
+// 一样被逐条计数，不依赖任何「文件白名单」。
 func TestNewFileCoreHygieneIsRejected(t *testing.T) {
 	root := t.TempDir()
 	cfg := fixtureConfig("internal/core")
@@ -253,7 +254,6 @@ func TestNewFileCoreHygieneIsRejected(t *testing.T) {
 
 type StarRocksA struct{}
 `)
-	baselineFromScan(t, root, cfg)
 
 	writeFixture(t, root, "internal/core/b.go", `package core
 
@@ -263,12 +263,18 @@ type PulsarB struct{}
 	if err != nil {
 		t.Fatalf("判定不应返回 error: %v", err)
 	}
-	if len(rep.Added) == 0 {
-		t.Fatalf("期望 added 非空（MN05），实得 0\n" +
+	if rep.ViolationTotal == 0 {
+		t.Fatalf("期望 violation_total 非空（MN05），实得 0\n" +
 			"若为 0 ⇒ 判定按「文件白名单」而不是逐项身份，新增文件被静默放过")
 	}
-	if rep.Added[0].Path != "internal/core/b.go" {
-		t.Fatalf("期望新增项指向 internal/core/b.go，实得 %s", rep.Added[0].Path)
+	foundNewFile := false
+	for _, v := range rep.Violations {
+		if v.Path == "internal/core/b.go" {
+			foundNewFile = true
+		}
+	}
+	if !foundNewFile {
+		t.Fatalf("期望违规明细里出现 internal/core/b.go，实得：%+v", rep.Violations)
 	}
 	if rep.Status != statusFail {
 		t.Fatalf("期望 status=FAIL，实得 %s", rep.Status)
@@ -278,6 +284,9 @@ type PulsarB struct{}
 // ---- MN06 / MN13：依赖边 ----
 
 // TestBootstrapCoreHygieneDependencyIsRejected 是 MN06：bootstrap 自身豁免 ≠ Core 可依赖它。
+//
+// ★ P7b：断言从 dependency_edges.added 改成 dependency_edges.current —— 绝对零下
+// 任何一条禁止边都 FAIL，`current` 就是 FAIL 的全部证据。
 func TestBootstrapCoreHygieneDependencyIsRejected(t *testing.T) {
 	root := t.TempDir()
 	cfg := fixtureConfig("internal/pkgx")
@@ -285,7 +294,6 @@ func TestBootstrapCoreHygieneDependencyIsRejected(t *testing.T) {
 
 func A() {}
 `)
-	baselineFromScan(t, root, cfg)
 
 	writeFixture(t, root, "internal/pkgx/a.go", `package pkgx
 
@@ -297,11 +305,11 @@ func A() {}
 	if err != nil {
 		t.Fatalf("判定不应返回 error: %v", err)
 	}
-	if len(rep.DependencyEdges.Added) == 0 {
-		t.Fatalf("期望 dependency_edges.added 非空（MN06），实得 0\n" +
+	if len(rep.DependencyEdges.Current) == 0 {
+		t.Fatalf("期望 dependency_edges.current 非空（MN06），实得 0\n" +
 			"只查文本不查依赖边时，零文本违规的耦合会全部隐形")
 	}
-	edge := rep.DependencyEdges.Added[0]
+	edge := rep.DependencyEdges.Current[0]
 	if edge.From != "internal/pkgx" || edge.To != "internal/adapter/bootstrap" {
 		t.Fatalf("期望边 internal/pkgx → internal/adapter/bootstrap，实得 %s → %s", edge.From, edge.To)
 	}
@@ -321,7 +329,6 @@ func TestTransitiveCoreHygieneDependencyIsReported(t *testing.T) {
 
 func A() {}
 `)
-	baselineFromScan(t, root, cfg)
 
 	// pkga → neutral → bootstrap：pkga 自己**不**直接 import bootstrap。
 	writeFixture(t, root, "internal/pkga/a.go", `package pkga
@@ -339,10 +346,10 @@ import _ "rsi-platform/internal/adapter/bootstrap"
 	if err != nil {
 		t.Fatalf("判定不应返回 error: %v", err)
 	}
-	if len(rep.DependencyEdges.Added) != 1 {
-		t.Fatalf("期望恰 1 条新增边（MN13），实得 %d 条：%+v", len(rep.DependencyEdges.Added), rep.DependencyEdges.Added)
+	if len(rep.DependencyEdges.Current) != 1 {
+		t.Fatalf("期望恰 1 条禁止边（MN13），实得 %d 条：%+v", len(rep.DependencyEdges.Current), rep.DependencyEdges.Current)
 	}
-	edge := rep.DependencyEdges.Added[0]
+	edge := rep.DependencyEdges.Current[0]
 	if edge.From != "internal/pkga" || edge.To != "internal/adapter/bootstrap" {
 		t.Fatalf("期望边 internal/pkga → internal/adapter/bootstrap，实得 %s → %s", edge.From, edge.To)
 	}
@@ -368,42 +375,300 @@ func TestEmptyRootCoreHygieneIsNotPass(t *testing.T) {
 	}
 }
 
-// TestMissingBaselineCoreHygieneIsNotPass 是 MN08：缺基线不得当作「无违规可对照」。
-func TestMissingBaselineCoreHygieneIsNotPass(t *testing.T) {
-	root := t.TempDir()
-	cfg := fixtureConfig("internal/core")
-	writeFixture(t, root, "internal/core/a.go", `package core
+// ---- MN08 家族（§4 Q2）：每种「信息不足 / 口径被改小」形态都不得 PASS ----
+//
+// 原 MN08 断言的是「缺基线不得当作无违规可对照」。基线机制在 P7b 整体删除，
+// 但它守护的**不是那个错误码**，而是 check.go 的不变式：
+// 「信息不足 / 扫描口径被改小」永远不等于「零违规」。
+//
+// 迁移成 6 个独立用例 + 1 个表驱动汇总。每个 builder 只造该形态**唯一**的坏条件，
+// 其余一律干净 —— 这样每个独立用例都能断言自己的可观测差异（信息源不同），
+// 而不是 6 个用例断言同一句「status=ERROR」。
+// 判据活性：删掉判定链的对应一环，对应用例立刻红（规格 §7 的 V1–V6）。
 
-func A() {}
-`)
-	// 故意不生成基线。
+// cleanGoBody 是 fixture 里的干净 Go 源（每个登记目录至少一个，否则 EmptyCoreDirs 会 ERROR）。
+const cleanGoBody = "package probe\n\nfunc Probe() {}\n"
+
+// fixtureZeroFiles 造「登记目录存在但一个 .go 都没有」（① 的形态）。
+func fixtureZeroFiles(t *testing.T) (string, scanConfig) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "internal", "core"), 0o755); err != nil {
+		t.Fatalf("建目录失败: %v", err)
+	}
+	return root, fixtureConfig("internal/core")
+}
+
+// fixtureMissingCoreDir 造「登记的 Core 目录根本不存在」（② 的形态）。
+func fixtureMissingCoreDir(t *testing.T) (string, scanConfig) {
+	t.Helper()
+	root := t.TempDir()
+	writeFixture(t, root, "internal/core/a.go", cleanGoBody)
+	return root, fixtureConfig("internal/core", "internal/optimizer")
+}
+
+// fixtureParseFailure 造「有文件解析不了」（③ 的形态）。
+func fixtureParseFailure(t *testing.T) (string, scanConfig) {
+	t.Helper()
+	root := t.TempDir()
+	writeFixture(t, root, "internal/core/a.go", cleanGoBody)
+	writeFixture(t, root, "internal/core/broken.go", "package core\n\nfunc Broken( {\n")
+	return root, fixtureConfig("internal/core")
+}
+
+// fixtureDepScanFailure 造「依赖图遍历失败」（⑤ 的形态）。
+//
+// 刻意**不**用「权限 000 目录」：以 root 跑测试时权限位不生效，那条 fixture 只能 t.Skip ——
+// 而「覆盖被静默跳过」正是本组测试要防的病。改用确定性路线：非 Core 包的 import 段
+// 解析失败 ⇒ 依赖图无法证明它干净 ⇒ fail closed。
+func fixtureDepScanFailure(t *testing.T) (string, scanConfig) {
+	t.Helper()
+	root := t.TempDir()
+	writeFixture(t, root, "internal/core/a.go", cleanGoBody)
+	// internal/notcore 不在 Core 列表里（文本扫描看不见它），但依赖图要证明它没有禁止依赖。
+	writeFixture(t, root, "internal/notcore/bad.go", "package notcore\n\nimport \"unclosed\n")
+	return root, fixtureConfig("internal/core")
+}
+
+// fixtureScopeDrift 造「声明口径与运行时口径不符」（④a 的形态）。
+//
+// 手法：清单不变、Digest 故意写错一个字符 —— 等价于「有人改了 checkedPackages
+// 却没同步改 pinnedCoreDirDigest」。
+func fixtureScopeDrift(t *testing.T) (string, scanConfig) {
+	t.Helper()
+	root := t.TempDir()
+	writeFixture(t, root, "internal/core/a.go", cleanGoBody)
+	cfg := fixtureConfig("internal/core")
+	cfg.Digest = "0000000000000000"
+	return root, cfg
+}
+
+// fixtureEmptyCoreDir 造「登记目录存在但 0 个 .go」（④b 的形态）。
+//
+// 与 fixtureMissingCoreDir 的区别：目录**在**（os.Stat 成功），只是里面没有 Go 文件。
+// 它是「把某个 Core 目录的 .go 全删掉」这种攻击的唯一防线（层 1/层 3 都拦不住）。
+func fixtureEmptyCoreDir(t *testing.T) (string, scanConfig) {
+	t.Helper()
+	root := t.TempDir()
+	writeFixture(t, root, "internal/core/a.go", cleanGoBody)
+	if err := os.MkdirAll(filepath.Join(root, "internal", "worker"), 0o755); err != nil {
+		t.Fatalf("建空壳目录失败: %v", err)
+	}
+	return root, fixtureConfig("internal/core", "internal/worker")
+}
+
+// TestZeroFilesNeverPasses：0 文件 ⇒ ErrNoCoreFiles + ERROR。
+//
+// 可观测差异：files_scanned == 0（这是「判定毫无意义」的唯一证据）。
+func TestZeroFilesNeverPasses(t *testing.T) {
+	root, cfg := fixtureZeroFiles(t)
 	rep, err := checkWith(root, cfg)
-	if !errors.Is(err, ErrBaselineMissing) {
-		t.Fatalf("期望 ErrBaselineMissing（MN08），实得 err=%v", err)
+	if !errors.Is(err, ErrNoCoreFiles) {
+		t.Fatalf("期望 ErrNoCoreFiles（①），实得 err=%v（status=%s）", err, rep.Status)
+	}
+	if rep.Status != statusError {
+		t.Fatalf("期望 status=ERROR，实得 %s —— 0 文件时「零违规」毫无意义", rep.Status)
+	}
+	if rep.FilesScanned != 0 {
+		t.Fatalf("期望 files_scanned=0（它是「判定无效」的证据），实得 %d", rep.FilesScanned)
+	}
+	if len(rep.Errors) == 0 {
+		t.Fatalf("期望 errors 非空：无法判定的原因必须可见")
+	}
+}
+
+// TestMissingCoreDirNeverPasses：登记的 Core 目录不存在 ⇒ ErrCoreDirMissing + ERROR。
+//
+// 可观测差异：错误文案点出**缺失的目录名**（不是「空壳」那句，两句必须明显不同）。
+func TestMissingCoreDirNeverPasses(t *testing.T) {
+	root, cfg := fixtureMissingCoreDir(t)
+	rep, err := checkWith(root, cfg)
+	if !errors.Is(err, ErrCoreDirMissing) {
+		t.Fatalf("期望 ErrCoreDirMissing（②），实得 err=%v", err)
 	}
 	if rep.Status != statusError {
 		t.Fatalf("期望 status=ERROR，实得 %s", rep.Status)
 	}
-	if rep.BaselinePresent {
-		t.Fatalf("基线没读到，BaselinePresent 不应为 true")
+	joined := strings.Join(rep.Errors, "；")
+	if !strings.Contains(joined, "Core 目录缺失") || !strings.Contains(joined, "internal/optimizer") {
+		t.Fatalf("errors 必须点明缺失的目录（internal/optimizer），实得 %v", rep.Errors)
+	}
+	if strings.Contains(joined, "存在但未扫到任何 .go 文件") {
+		t.Fatalf("目录不存在不该报成「空壳」：%v", rep.Errors)
+	}
+	if rep.FilesScanned == 0 {
+		t.Fatalf("fixture 自检：这条路径的文件数应 >0（否则走的是 ① 而不是 ②）")
 	}
 }
 
-// TestDigestMismatchCoreHygieneIsNotPass 是 MN09：口径漂移必须是 ERROR。
-func TestDigestMismatchCoreHygieneIsNotPass(t *testing.T) {
-	root := t.TempDir()
-	cfg := fixtureConfig("internal/core")
-	writeFixture(t, root, "internal/core/a.go", `package core
+// TestParseFailureNeverPasses：有文件解析失败 ⇒ ErrParseFailed + ERROR。
+//
+// 可观测差异：错误文案列出解析失败的文件。
+func TestParseFailureNeverPasses(t *testing.T) {
+	root, cfg := fixtureParseFailure(t)
+	rep, err := checkWith(root, cfg)
+	if !errors.Is(err, ErrParseFailed) {
+		t.Fatalf("期望 ErrParseFailed（③），实得 err=%v", err)
+	}
+	if rep.Status != statusError {
+		t.Fatalf("期望 status=ERROR，实得 %s", rep.Status)
+	}
+	joined := strings.Join(rep.Errors, "；")
+	if !strings.Contains(joined, "解析失败") || !strings.Contains(joined, "broken.go") {
+		t.Fatalf("errors 必须点明解析失败的文件，实得 %v", rep.Errors)
+	}
+}
 
-func A() {}
-`)
-	b := baselineFromScan(t, root, cfg)
-	b.CoreDirDigest = "0000000000000000" // 任意别的值
-	if err := writeBaseline(root, b); err != nil {
-		t.Fatalf("改写基线失败: %v", err)
+// TestDepScanFailureNeverPasses：依赖图遍历失败 ⇒ ErrScanIOFailed + ERROR。
+//
+// 可观测差异：文本扫描成功（files_scanned>0、0 违规），只有依赖边这一步失败。
+func TestDepScanFailureNeverPasses(t *testing.T) {
+	root, cfg := fixtureDepScanFailure(t)
+	rep, err := checkWith(root, cfg)
+	if !errors.Is(err, ErrScanIOFailed) {
+		t.Fatalf("期望 ErrScanIOFailed（⑤），实得 err=%v", err)
+	}
+	if rep.Status != statusError {
+		t.Fatalf("期望 status=ERROR，实得 %s", rep.Status)
+	}
+	if rep.FilesScanned == 0 {
+		t.Fatalf("fixture 自检：文本扫描应当成功（files_scanned>0），实得 0")
+	}
+	if len(rep.DependencyEdges.Current) != 0 {
+		t.Fatalf("依赖图失败时 current 必须是空（「没扫」），实得 %d 条", len(rep.DependencyEdges.Current))
+	}
+}
+
+// TestScopeDriftNeverPasses：声明口径与运行时口径不符 ⇒ ErrDirDigestMismatch + ERROR。
+//
+// 可观测差异：core_dir_digest != scope_digest_pinned。
+func TestScopeDriftNeverPasses(t *testing.T) {
+	root, cfg := fixtureScopeDrift(t)
+	rep, err := checkWith(root, cfg)
+	if !errors.Is(err, ErrDirDigestMismatch) {
+		t.Fatalf("期望 ErrDirDigestMismatch（④a），实得 err=%v", err)
+	}
+	if rep.Status != statusError {
+		t.Fatalf("期望 status=ERROR，实得 %s —— 口径不符必须可见，否则改小清单就能变绿", rep.Status)
+	}
+	if rep.CoreDirDigest == rep.ScopeDigestPinned {
+		t.Fatalf("fixture 自检：漂移态下 core_dir_digest 不应等于 scope_digest_pinned")
+	}
+	joined := strings.Join(rep.Errors, "；")
+	if !strings.Contains(joined, "口径") || !strings.Contains(joined, shortDigest(cfg.Digest)) {
+		t.Fatalf("errors 必须点明口径不符并显示期望指纹短码，实得 %v", rep.Errors)
+	}
+}
+
+// TestEmptyCoreDirNeverPasses：登记目录存在但 0 个 .go ⇒ ErrCoreDirMissing + ERROR。
+//
+// 可观测差异：文案「Core 目录存在但未扫到任何 .go 文件：…」—— 与 ② 的「Core 目录缺失：…」
+// **明显不同**（同一 sentinel 承载两种语义，文案是唯一区分手段）。
+func TestEmptyCoreDirNeverPasses(t *testing.T) {
+	root, cfg := fixtureEmptyCoreDir(t)
+	rep, err := checkWith(root, cfg)
+	if !errors.Is(err, ErrCoreDirMissing) {
+		t.Fatalf("期望 ErrCoreDirMissing（④b），实得 err=%v", err)
+	}
+	if rep.Status != statusError {
+		t.Fatalf("期望 status=ERROR，实得 %s", rep.Status)
+	}
+	joined := strings.Join(rep.Errors, "；")
+	if !strings.Contains(joined, "存在但未扫到任何 .go 文件") || !strings.Contains(joined, "internal/worker") {
+		t.Fatalf("errors 必须用「空壳」文案并点明目录，实得 %v", rep.Errors)
+	}
+	if strings.Contains(joined, "Core 目录缺失：") {
+		t.Fatalf("目录存在却报成「缺失」，两句话必须明显不同：%v", rep.Errors)
+	}
+	if rep.FilesScanned == 0 {
+		t.Fatalf("fixture 自检：这条路径总文件数应 >0（否则走的是 ①）")
+	}
+	// scope_files_by_dir 必须覆盖**全部登记目录**（含 0 的那一项）：前端靠它渲染完整口径清单，
+	// 只列有文件的目录会让「某个目录其实一个文件都没扫到」在 UI 上完全隐形。
+	if got := rep.ScopeFilesByDir["internal/worker"]; got != 0 {
+		t.Fatalf("scope_files_by_dir[internal/worker] 期望 0（空壳目录也必须出现在清单里），实得 %d", got)
+	}
+	if got := rep.ScopeFilesByDir["internal/core"]; got != 1 {
+		t.Fatalf("scope_files_by_dir[internal/core] 期望 1，实得 %d", got)
+	}
+}
+
+// fixtureMissingRoot 造「仓库根不存在」（入参校验，① 之前的最后一道）。
+//
+// 它是「信息不足」里最基础的一种：连扫描面都没有，任何「0 违规」都毫无意义。
+func fixtureMissingRoot(t *testing.T) (string, scanConfig) {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "not-a-real-root"), fixtureConfig("internal/core")
+}
+
+// TestInsufficientEvidenceNeverPasses 是 MN08 的表驱动汇总：每种形态逐条证过，
+// 并断言 6 条 sentinel 集合**恰好**被覆盖（少一条就红，不靠人记得）。
+func TestInsufficientEvidenceNeverPasses(t *testing.T) {
+	cases := []struct {
+		name   string
+		want   error
+		reason string // errors 里必须出现的片段（各形态的可观测差异）
+		build  func(*testing.T) (string, scanConfig)
+	}{
+		{"仓库根不存在", ErrRootMissing, "仓库根不存在", fixtureMissingRoot},
+		{"0 文件", ErrNoCoreFiles, "0 个 .go 文件", fixtureZeroFiles},
+		{"登记目录不存在", ErrCoreDirMissing, "Core 目录缺失", fixtureMissingCoreDir},
+		{"有文件解析失败", ErrParseFailed, "解析失败", fixtureParseFailure},
+		{"依赖图遍历失败", ErrScanIOFailed, "依赖边扫描失败", fixtureDepScanFailure},
+		{"口径指纹不符", ErrDirDigestMismatch, "口径", fixtureScopeDrift},
+		{"登记目录是空壳", ErrCoreDirMissing, "存在但未扫到任何 .go 文件", fixtureEmptyCoreDir},
 	}
 
-	rep, err := checkWith(root, cfg)
+	seen := make(map[error]bool, len(cases))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, cfg := tc.build(t)
+			rep, err := checkWith(root, cfg)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("期望 sentinel %v，实得 err=%v（status=%s）", tc.want, err, rep.Status)
+			}
+			if rep.Status != statusError {
+				t.Fatalf("期望 status=ERROR，实得 %s\n「信息不足」必须是 ERROR，不是 PASS/FAIL", rep.Status)
+			}
+			if len(rep.Errors) == 0 {
+				t.Fatalf("期望 errors 非空：原因列不出来，面板就退化成只报红不报因的红灯")
+			}
+			if joined := strings.Join(rep.Errors, "；"); !strings.Contains(joined, tc.reason) {
+				t.Fatalf("errors 应包含 %q（本形态的可观测差异），实得 %v", tc.reason, rep.Errors)
+			}
+			seen[tc.want] = true
+		})
+	}
+
+	// 6 条 sentinel 必须全部被覆盖（两个基线 sentinel 已随基线机制删除）。
+	all := []error{
+		ErrRootMissing, ErrCoreDirMissing, ErrNoCoreFiles, ErrScanIOFailed,
+		ErrParseFailed, ErrDirDigestMismatch,
+	}
+	if len(all) != 6 {
+		t.Fatalf("「无法判定」的 sentinel 应当恰 6 条（基线机制已删除），实得 %d 条", len(all))
+	}
+	for _, want := range all {
+		if !seen[want] {
+			t.Fatalf("sentinel %v 没有任何 fixture（6 条「信息不足」路径必须逐条证过）", want)
+		}
+	}
+}
+
+// TestDigestMismatchCoreHygieneIsNotPass 是 MN09：口径被改小必须是 ERROR。
+//
+// 造法与 TestScopeDriftNeverPasses 不同：这里**真的把清单改小**（cfg.Packages 少一项），
+// 而声明的 Digest 仍是改小之前的值 —— 正是「偷偷删掉一个 Core 目录来变绿」的攻击形态。
+func TestDigestMismatchCoreHygieneIsNotPass(t *testing.T) {
+	root := t.TempDir()
+	full := fixtureConfig("internal/core", "internal/worker")
+	writeFixture(t, root, "internal/core/a.go", cleanGoBody)
+	writeFixture(t, root, "internal/worker/w.go", "package worker\n\nfunc W() {}\n")
+
+	shrunk := fixtureConfig("internal/core") // 清单被改小
+	shrunk.Digest = full.Digest              // 声明值没跟着改
+
+	rep, err := checkWith(root, shrunk)
 	if !errors.Is(err, ErrDirDigestMismatch) {
 		t.Fatalf("期望 ErrDirDigestMismatch（MN09），实得 err=%v", err)
 	}
@@ -412,54 +677,48 @@ func A() {}
 	}
 }
 
-// ---- MN10：反向用例，行号漂移必须仍然 PASS ----
+// ---- MN10：反向用例 —— 行号漂移不得改变任何结论 ----
 
-// TestFingerprintIgnoresCoreHygieneLineDrift 是 MN10（反向：必须绿）。
+// TestFingerprintIgnoresCoreHygieneLineDrift 是 MN10（反向：指纹与判定结果都必须不变）。
 //
-// 用**注入违规的合成内容**做 fixture（不修改仓库里的文件）：只插入 20 个空行，
-// 指纹必须逐字节不变、判定必须仍然 PASS。
+// ★ P7b 起**不再断言 PASS**：绝对零判据下 fixture 自带的这条违规必然 FAIL，
+// 「插入空行后仍 PASS」在绝对零下永远不可能成立（PASS 只允许 0 违规 0 边）。
+// 改成两条等价且更强的性质：
 //
-// ★ fixture 的两次换代，都是「前置断言显式报错」逼出来的，不是沉默跳过：
+//	① 指纹多重集逐字节不变 ⇒ 行号没有进指纹；
+//	② 判定结果不变（Status 与 ViolationTotal 前后相同）⇒ 无关改动不改变结论。
 //
-//	P1a：原 fixture 源 controlplane/component.go 被 P1a 清零 ⇒ 换成 controlplane/programs.go
-//	     （同包、同属当时范围、仍含违规）。当时就写明：「若哪天连它也清零了……
-//	     那时应把 fixture 指向任意仍含违规的真实 Core 文件，或改成注入违规的合成内容」。
-//	P1b：programs.go 也被清零（本批目标）。于是按那句话的后半句执行 ——
-//	     **换成合成内容**，而不是再挑一个「暂时还没被清」的真实文件：
-//	     挑真实文件会把本变异偷偷绑到别的批次的进度上（P1c–P1f 每清一批就再红一次），
-//	     而本变异要测的是「行号不进指纹」，它只需要「一份能被扫出违规的 Go 源码」。
-//
-// 断言与变异逻辑一字未改；下面的前置断言仍然保留 —— 它守的是「fixture 真的含违规，
-// 否则本变异测不到东西」，换成合成内容后这条守卫反而更强（内容就在本文件里，
-// 谁把它改成合规内容，立刻红）。
+// fixture 用**注入违规的合成内容**（不修改仓库里的文件）：本变异要测的是「行号不进指纹」，
+// 它只需要「一份能被扫出违规的 Go 源码」，不必绑到某个真实文件的清理进度上
+// （绑上去会让本变异每清一批就假红一次）。
 func TestFingerprintIgnoresCoreHygieneLineDrift(t *testing.T) {
-	// 合成 fixture：必须含至少一条**当前口径**下的违规（一个产品 token 的字符串字面量）。
-	// 保持最小：一个 package 声明 + 一条含 token 的常量，避免与其它变异用例的期望耦合。
-	blob := []byte("package core\n\n// 合成 fixture（P1b）：用于「行号不进指纹」的反向变异。\nconst violationFixtureToken = \"starrocks\"\n")
+	// 合成 fixture：必须是**当前口径**下的违规（一个产品 token 的字符串字面量）。
+	blob := []byte("package core\n\n// 合成 fixture：用于「行号不进指纹」的反向变异。\nconst violationFixtureToken = \"starrocks\"\n")
 
 	root := t.TempDir()
 	cfg := fixtureConfig("internal/core")
 	writeFixture(t, root, "internal/core/component.go", string(blob))
-	before := scanFixture(t, root, cfg)
-	if len(before.Violations) == 0 {
+	before, beforeErr := checkWith(root, cfg)
+	if beforeErr != nil {
+		t.Fatalf("判定不应返回 error: %v", beforeErr)
+	}
+	if before.ViolationTotal == 0 {
 		t.Fatalf("fixture 里的内容应当含违规（否则本变异测不到东西）—— 检查 violationFixtureToken 是否还是产品 token")
 	}
-	baselineFromScan(t, root, cfg)
 
 	// 顶部插入 20 个空行：不改任何内容，只改行号。
 	writeFixture(t, root, "internal/core/component.go", strings.Repeat("\n", 20)+string(blob))
 
-	rep, err := checkWith(root, cfg)
-	if err != nil {
-		t.Fatalf("插入空行后判定不应返回 error: %v", err)
+	after, afterErr := checkWith(root, cfg)
+	if afterErr != nil {
+		t.Fatalf("插入空行后判定不应返回 error: %v", afterErr)
 	}
-	if rep.Status != statusPass {
-		t.Fatalf("期望 status=PASS（MN10 反向），实得 %s：added=%d removed=%d\n"+
-			"若变红 ⇒ 行号混进了指纹，每次无关提交都会假红，最终逼人无脑 regenerate",
-			rep.Status, len(rep.Added), len(rep.Removed))
+	if !reflect.DeepEqual(sortedFingerprints(before.Violations), sortedFingerprints(after.Violations)) {
+		t.Fatalf("插入空行后指纹多重集变了：行号绝不能进指纹（否则每次无关提交都会假红）")
 	}
-	if !reflect.DeepEqual(sortedFingerprints(before.Violations), sortedFingerprints(rep.Violations)) {
-		t.Fatalf("插入空行后指纹集合发生了变化：行号绝不能进指纹")
+	if after.Status != before.Status || after.ViolationTotal != before.ViolationTotal {
+		t.Fatalf("插入空行改变了判定结果：%s/%d 条 → %s/%d 条（无关改动不得影响结论）",
+			before.Status, before.ViolationTotal, after.Status, after.ViolationTotal)
 	}
 }
 
@@ -473,9 +732,12 @@ func sortedFingerprints(vs []Violation) []string {
 	return out
 }
 
-// ---- MN11：多重集，不是集合 ----
+// ---- MN11：计数必须是「逐条」，不是「集合里有就算一条」 ----
 
-// TestDuplicateWithinCoreHygieneAnchorCounts 是 MN11：同一 anchor 内复制一份违规 ⇒ FAIL。
+// TestDuplicateWithinCoreHygieneAnchorCounts 是 MN11：同一 anchor 内复制一份违规 ⇒ 条数必须 +1。
+//
+// ★ P7b：断言从 added 改成 violation_total。绝对零下**条数**就是判定输入，
+// 计数退化成 set（同一指纹只算一条）会让「复制一份违规」在数据上完全隐形。
 func TestDuplicateWithinCoreHygieneAnchorCounts(t *testing.T) {
 	root := t.TempDir()
 	cfg := fixtureConfig("internal/core")
@@ -485,7 +747,13 @@ func F() {
 	// StarRocks 是数据库
 }
 `)
-	baselineFromScan(t, root, cfg)
+	before, err := checkWith(root, cfg)
+	if err != nil {
+		t.Fatalf("判定不应返回 error: %v", err)
+	}
+	if before.ViolationTotal != 1 {
+		t.Fatalf("fixture 自检：期望 1 条违规，实得 %d 条", before.ViolationTotal)
+	}
 
 	writeFixture(t, root, "internal/core/a.go", `package core
 
@@ -498,9 +766,12 @@ func F() {
 	if err != nil {
 		t.Fatalf("判定不应返回 error: %v", err)
 	}
-	if len(rep.Added) == 0 {
-		t.Fatalf("期望 added 非空（MN11），实得 0\n" +
-			"用 set 而不是 multiset 时，复制一份违规不改变集合 ⇒ 静默通过")
+	if rep.ViolationTotal != 2 {
+		t.Fatalf("期望 violation_total=2（MN11），实得 %d\n"+
+			"计数退化成 set 时，复制一份违规不改变条数 ⇒ 静默通过", rep.ViolationTotal)
+	}
+	if got := len(rep.Violations); got != 2 {
+		t.Fatalf("期望 violations 明细 2 条（含重数），实得 %d 条", got)
 	}
 	if rep.Status != statusFail {
 		t.Fatalf("期望 status=FAIL，实得 %s", rep.Status)
@@ -537,49 +808,6 @@ func Foo() {}
 	}
 }
 
-// ---- MN15：基线不得含易漂移字段 ----
-
-// TestBaselineHasNoCoreHygieneVolatileFields 是 MN15：基线里不许出现 line / via_files。
-func TestBaselineHasNoCoreHygieneVolatileFields(t *testing.T) {
-	root := t.TempDir()
-	cfg := fixtureConfig("internal/core", "internal/pkgx")
-	writeFixture(t, root, "internal/core/a.go", `package core
-
-// StarRocks 是数据库
-func A() {}
-`)
-	writeFixture(t, root, "internal/pkgx/x.go", `package pkgx
-
-import _ "rsi-platform/internal/adapter/bootstrap"
-
-func X() {}
-`)
-	b := baselineFromScan(t, root, cfg)
-	if len(b.Violations) == 0 || len(b.DependencyEdges) == 0 {
-		t.Fatalf("fixture 必须同时含违规与依赖边，否则本变异测不到两条路径")
-	}
-
-	blob, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(BaselinePath)))
-	if err != nil {
-		t.Fatalf("读取基线失败: %v", err)
-	}
-	text := string(blob)
-	if strings.Contains(text, `"line":`) {
-		t.Fatalf("基线里出现了 line 字段（MN15）\n行号会漂移 ⇒ 每次 P1 提交都产生无意义 diff ⇒ 逼人无脑 regenerate")
-	}
-	if strings.Contains(text, "via_files") {
-		t.Fatalf("基线里出现了 via_files 字段（MN15）")
-	}
-
-	var decoded map[string]interface{}
-	if err := json.Unmarshal(blob, &decoded); err != nil {
-		t.Fatalf("基线不是合法 JSON: %v", err)
-	}
-	if v, _ := decoded["schema_version"].(float64); int(v) != baselineSchemaVersion {
-		t.Fatalf("基线 schema_version=%v，期望 %d", decoded["schema_version"], baselineSchemaVersion)
-	}
-}
-
 // ---- MN-exempt / MN-self：豁免与自扫描 ----
 
 // TestExemptDirsCoreHygieneAreActuallyExempt 遍历 exemptDirs，断言每条豁免真的没被扫到。
@@ -603,7 +831,7 @@ func TestExemptDirsCoreHygieneAreActuallyExempt(t *testing.T) {
 
 // TestScannerCoreHygieneDoesNotScanItself 断言守卫没把自己扫进去。
 //
-// 扫到自己 ⇒ 词表命中自己 ⇒ 基线与自身循环依赖，永远无法收敛。
+// 扫到自己 ⇒ 词表命中自己 ⇒ 扫描器与自身循环依赖，永远无法收敛。
 func TestScannerCoreHygieneDoesNotScanItself(t *testing.T) {
 	root := repoRoot(t)
 	res := scanFixture(t, root, defaultConfig())
@@ -630,11 +858,9 @@ func TestFieldSetCoreHygieneIsFrozen(t *testing.T) {
 		fields []string
 	}{
 		{"Report", reflect.TypeOf(Report{}), []string{
-			"Status", "Root", "BaselinePath", "BaselinePresent", "BaselineSchemaVersion",
-			"BaselineGeneratedAt", "BaselineViolationTotal", "BaselineEdgeTotal",
-			"CoreDirDigest", "FilesScanned", "DurationMS", "ViolationTotal",
-			"ByClass", "ByToken", "ByPackage", "Violations", "Added", "Removed",
-			"DependencyEdges", "Errors",
+			"Status", "Root", "CoreDirDigest", "ScopeDigestPinned", "FilesScanned",
+			"ScopeFilesByDir", "DurationMS", "ViolationTotal", "ByClass", "ByToken",
+			"ByPackage", "Violations", "DependencyEdges", "Errors",
 		}},
 		{"Violation", reflect.TypeOf(Violation{}), []string{
 			"Fingerprint", "Path", "Class", "Token", "AnchorKind", "Anchor", "Text", "Line",
@@ -646,15 +872,11 @@ func TestFieldSetCoreHygieneIsFrozen(t *testing.T) {
 			"Fingerprint", "From", "To", "Kind", "Chain", "ViaFiles",
 		}},
 		{"EdgeReport", reflect.TypeOf(EdgeReport{}), []string{
-			"Current", "Added", "Removed",
-		}},
-		{"Baseline", reflect.TypeOf(Baseline{}), []string{
-			"SchemaVersion", "CoreDirDigest", "GeneratedAt", "FilesScanned",
-			"Violations", "DependencyEdges",
+			"Current",
 		}},
 	}
 
-	source := readPackageSources(t, "check.go", "baseline.go")
+	source := readPackageSources(t, "check.go")
 
 	for _, tc := range cases {
 		if tc.typ.NumField() != len(tc.fields) {
@@ -808,7 +1030,7 @@ func F() StarRocksThing {
 	}
 }
 
-// TestScanCoreHygieneSortsOutput 验证输出顺序确定（基线与面板 diff 才能稳定）。
+// TestScanCoreHygieneSortsOutput 验证输出顺序确定（面板表格与测试断言才能稳定）。
 func TestScanCoreHygieneSortsOutput(t *testing.T) {
 	root := t.TempDir()
 	cfg := fixtureConfig("internal/core")
@@ -837,13 +1059,16 @@ type StarRocksA struct{}
 	}
 }
 
-// ---- MN18：anchor 必须是 spec 级，不是 GenDecl 块级（反向：必须绿） ----
+// ---- MN18：anchor 必须是 spec 级，不是 GenDecl 块级（反向：结论必须不变） ----
 
-// TestAnchorCoreHygieneIsSpecLevelNotBlockLevel 是 MN18（反向用例：插入后必须仍然绿）。
+// TestAnchorCoreHygieneIsSpecLevelNotBlockLevel 是 MN18（反向用例：插入后结论必须不变）。
 //
 // 失败方式：若 anchor 只到 GenDecl（= 块首 spec 名），在块首插入 `Z = 0` 会让块内所有违规的
-// anchor 一起从 `B` 变成 `Z` ⇒ 同时「删旧 + 增新」⇒ 凭空假红 ⇒ 有人去 regenerate 基线。
+// anchor 一起从 `B` 变成 `Z` ⇒ 违规身份无故漂移 ⇒ 假红。
 // 实测 Core 里有 5 个这类多 spec 块（skip_cause.go 一个块就有 138 个 spec、内含 3 条违规）。
+//
+// ★ P7b 起不再断言 PASS（绝对零下 fixture 自带违规必然 FAIL），改成断言
+// 「指纹多重集不变 + Status/ViolationTotal 不变」—— 它守的仍然是「无关改动不得改变违规身份」。
 //
 // 与 MN10 是一对：MN10 守「指纹不含行号」，MN18 守「指纹不含块内相对位置」。
 func TestAnchorCoreHygieneIsSpecLevelNotBlockLevel(t *testing.T) {
@@ -866,7 +1091,6 @@ const (
 	if got := before.Violations[0].Anchor; got != "B" {
 		t.Fatalf("期望 anchor=B（spec 级），实得 %q\n若为 A ⇒ 锚在了块首 spec 上，MN18 的失败方式", got)
 	}
-	baselineFromScan(t, root, cfg)
 
 	// 块首插入一个新 spec：不改任何违规内容，只改块内相对位置。
 	writeFixture(t, root, "internal/core/a.go", `package core
@@ -885,18 +1109,20 @@ const (
 	}
 	if !reflect.DeepEqual(sortedFingerprints(before.Violations), sortedFingerprints(after.Violations)) {
 		t.Fatalf("插入 spec 后指纹变了（MN18）：before=%v after=%v\n"+
-			"anchor 退化成了 GenDecl 级 —— 块首加一个常量就让块内所有违规「删旧增新」",
+			"anchor 退化成了 GenDecl 级 —— 块首加一个常量就让块内所有违规身份漂移",
 			sortedFingerprints(before.Violations), sortedFingerprints(after.Violations))
 	}
 
-	// 判定层面必须仍然 PASS（基线是插入前生成的）。
+	// 判定层面结论必须不变：Status 与 ViolationTotal 前后一致。
 	rep, err := checkWith(root, cfg)
 	if err != nil {
 		t.Fatalf("判定不应返回 error: %v", err)
 	}
-	if rep.Status != statusPass {
-		t.Fatalf("期望 PASS（MN18 反向），实得 %s：added=%d removed=%d",
-			rep.Status, len(rep.Added), len(rep.Removed))
+	if rep.ViolationTotal != len(before.Violations) {
+		t.Fatalf("插入 spec 后判定条数变了：%d → %d（MN18）", len(before.Violations), rep.ViolationTotal)
+	}
+	if rep.Status != statusFail {
+		t.Fatalf("期望 FAIL（绝对零下 fixture 自带 1 条违规），实得 %s", rep.Status)
 	}
 }
 
@@ -967,7 +1193,6 @@ func D1() {}
 
 type PulsarX struct{}
 `)
-	baselineFromScan(t, root, cfg)
 
 	rep, err := checkWith(root, cfg)
 	if err != nil {
@@ -1036,8 +1261,15 @@ func Other() {}
 			"若为 A ⇒ 锚到了块名（= 块首 spec 名），块首插入一个变量就会让这条违规假红", v.Anchor)
 	}
 
-	// 反向：块首插入一个 spec，指纹必须不变。
-	baselineFromScan(t, root, cfg)
+	// 反向：块首插入一个 spec ⇒ 指纹多重集与判定结果都必须不变。
+	//
+	// ★ P7b 起不再断言 PASS（绝对零下 fixture 自带 1 条违规必然 FAIL），
+	// 改成断言「身份稳定 + Status/ViolationTotal 前后相同」—— 它守的仍然是
+	// 「无关改动不得改变违规身份，也不得改变结论」。
+	beforeRep, beforeErr := checkWith(root, cfg)
+	if beforeErr != nil {
+		t.Fatalf("判定不应返回 error: %v", beforeErr)
+	}
 	writeFixture(t, root, "internal/core/a.go", `package core
 
 var (
@@ -1053,6 +1285,14 @@ func Other() {}
 	after := scanFixture(t, root, cfg)
 	if !reflect.DeepEqual(sortedFingerprints(res.Violations), sortedFingerprints(after.Violations)) {
 		t.Fatalf("块首插入 spec 后指纹变了：after 分支锚在了不稳定的块名上")
+	}
+	afterRep, afterErr := checkWith(root, cfg)
+	if afterErr != nil {
+		t.Fatalf("插入 spec 后判定不应返回 error: %v", afterErr)
+	}
+	if afterRep.Status != beforeRep.Status || afterRep.ViolationTotal != beforeRep.ViolationTotal {
+		t.Fatalf("插入 spec 改变了判定结果：%s/%d 条 → %s/%d 条（无关改动不得影响结论）",
+			beforeRep.Status, beforeRep.ViolationTotal, afterRep.Status, afterRep.ViolationTotal)
 	}
 }
 
@@ -1102,40 +1342,40 @@ const (
 	}
 }
 
-// ---- 前端六态判定（§6.3.1）所依赖的**后端不变量** ----
+// ---- 前端四态判定（p7b-design §4 Q6）所依赖的**后端不变量** ----
 
 // TestVerdictCoreHygieneContractForFrontend 把「前端 decideVerdict 依赖的后端承诺」变成断言。
 //
-// 为什么放在后端：§6.3.1 的六态里有两档是**矛盾兜底**（`INVALID`：PASS 却有增量、
-// FAIL 却无增量）。这两档只该在「后端违反自己承诺」时出现 —— 如果它们真的亮了，前端会渲染
-// 红色「无效：状态与增量矛盾」，那时最该被查的是后端而不是 UI。所以这里把四条承诺钉死：
+// 为什么放在后端：四态里的 `INVALID` 是**矛盾兜底**（PASS 却有违规、FAIL 却皆 0）。
+// 它只该在「后端违反自己承诺」时出现 —— 如果它真的亮了，前端会渲染红色
+// 「无效：状态与数据矛盾」，那时最该被查的是后端而不是 UI。所以这里把五条承诺钉死：
 //
 //	P① ViolationTotal == len(Violations)（不截断、不分页）
-//	P② status==PASS ⇒ added / removed（含依赖边）+ errors 全空
-//	P③ status==FAIL ⇒ added 或 removed（含依赖边）至少一侧非空  ⇒ 永不落到 INVALID
+//	P② status==PASS ⇒ 违规 0 条 + 依赖边 0 条 + errors 空
+//	P③ status==FAIL ⇒ 违规或依赖边至少一侧非零   ⇒ 永不落到 INVALID
 //	P④ status==ERROR ⇒ errors 非空，且状态不是 PASS/FAIL
 //	P⑤ err==nil ⇒ status ∈ {PASS, FAIL} 且 files_scanned > 0（「0 文件 + 通过」必须不可能）
 //
-// 四档真实场景各跑一遍：绿（零违规）、青（基线内）、红（新增）、橙（待扣）、灰红（无法判定）。
+// 三档真实场景各跑一遍：绿（0 违规 0 边）、红（只违规 / 只依赖边）、灰红（无法判定）。
 func TestVerdictCoreHygieneContractForFrontend(t *testing.T) {
-	// ① 绿档：PASS 且零违规（唯一允许绿色的状态）。
-	t.Run("PASS+0条", func(t *testing.T) {
+	// ① 绿档：PASS 且 0 违规 0 边（绝对零模式下唯一允许的状态）。
+	t.Run("PASS+0违规0边", func(t *testing.T) {
 		root := t.TempDir()
 		cfg := fixtureConfig("internal/core")
-		writeFixture(t, root, "internal/core/a.go", "package core\n\nfunc A() {}\n")
-		baselineFromScan(t, root, cfg)
+		writeFixture(t, root, "internal/core/a.go", cleanGoBody)
 		rep, err := checkWith(root, cfg)
 		if err != nil {
 			t.Fatalf("判定不应返回 error: %v", err)
 		}
 		assertFrontendInvariants(t, rep, err)
-		if rep.Status != statusPass || rep.ViolationTotal != 0 {
-			t.Fatalf("期望 PASS + 0 条（绿色档），实得 %s + %d 条", rep.Status, rep.ViolationTotal)
+		if rep.Status != statusPass || rep.ViolationTotal != 0 || len(rep.DependencyEdges.Current) != 0 {
+			t.Fatalf("期望 PASS + 0 违规 0 边（绿档），实得 %s + %d 条 + %d 条边",
+				rep.Status, rep.ViolationTotal, len(rep.DependencyEdges.Current))
 		}
 	})
 
-	// ② 青档：PASS 但存量 > 0（P1 迁移期的正常状态，绝不允许变绿）。
-	t.Run("BASELINE_OK", func(t *testing.T) {
+	// ② 红档（只违规）：任何一条产品名违规都 FAIL。
+	t.Run("FAIL+违规", func(t *testing.T) {
 		root := t.TempDir()
 		cfg := fixtureConfig("internal/core")
 		writeFixture(t, root, "internal/core/a.go", `package core
@@ -1143,68 +1383,43 @@ func TestVerdictCoreHygieneContractForFrontend(t *testing.T) {
 // StarRocks 是数据库
 func A() {}
 `)
-		baselineFromScan(t, root, cfg)
 		rep, err := checkWith(root, cfg)
 		if err != nil {
 			t.Fatalf("判定不应返回 error: %v", err)
 		}
 		assertFrontendInvariants(t, rep, err)
-		if rep.Status != statusPass || rep.ViolationTotal == 0 {
-			t.Fatalf("期望 PASS + 存量>0（青档），实得 %s + %d 条", rep.Status, rep.ViolationTotal)
+		if rep.Status != statusFail || rep.ViolationTotal == 0 {
+			t.Fatalf("期望 FAIL + 违规非空（红档），实得 %s + %d 条", rep.Status, rep.ViolationTotal)
 		}
 	})
 
-	// ③ 红档：新增债。
-	t.Run("FAIL_ADDED", func(t *testing.T) {
-		root := t.TempDir()
-		cfg := fixtureConfig("internal/core")
-		writeFixture(t, root, "internal/core/a.go", "package core\n\nfunc A() {}\n")
-		baselineFromScan(t, root, cfg)
-		writeFixture(t, root, "internal/core/b.go", `package core
-
-type PulsarB struct{}
-`)
-		rep, err := checkWith(root, cfg)
-		if err != nil {
-			t.Fatalf("判定不应返回 error: %v", err)
-		}
-		assertFrontendInvariants(t, rep, err)
-		if rep.Status != statusFail || len(rep.Added) == 0 {
-			t.Fatalf("期望 FAIL + added 非空（红档），实得 %s + added=%d", rep.Status, len(rep.Added))
-		}
-	})
-
-	// ④ 橙档：只消除了、基线没扣账。
-	t.Run("FAIL_PENDING", func(t *testing.T) {
+	// ③ 红档（只依赖边）：零文本违规的耦合同样 FAIL。
+	t.Run("FAIL+依赖边", func(t *testing.T) {
 		root := t.TempDir()
 		cfg := fixtureConfig("internal/core")
 		writeFixture(t, root, "internal/core/a.go", `package core
 
-// StarRocks 是数据库
+import _ "rsi-platform/internal/adapter/bootstrap"
+
 func A() {}
 `)
-		baselineFromScan(t, root, cfg)
-		writeFixture(t, root, "internal/core/a.go", "package core\n\nfunc A() {}\n")
 		rep, err := checkWith(root, cfg)
 		if err != nil {
 			t.Fatalf("判定不应返回 error: %v", err)
 		}
 		assertFrontendInvariants(t, rep, err)
-		if rep.Status != statusFail || len(rep.Added) != 0 || len(rep.Removed) == 0 {
-			t.Fatalf("期望 FAIL + added=0 + removed>0（橙档），实得 %s + added=%d removed=%d",
-				rep.Status, len(rep.Added), len(rep.Removed))
+		if rep.Status != statusFail || len(rep.DependencyEdges.Current) == 0 || rep.ViolationTotal != 0 {
+			t.Fatalf("期望 FAIL + 只有依赖边（红档），实得 %s + %d 违规 + %d 边",
+				rep.Status, rep.ViolationTotal, len(rep.DependencyEdges.Current))
 		}
 	})
 
-	// ⑤ 灰红档：无法判定。
-	t.Run("UNKNOWN", func(t *testing.T) {
-		root := t.TempDir()
-		cfg := fixtureConfig("internal/core")
-		writeFixture(t, root, "internal/core/a.go", "package core\n\nfunc A() {}\n")
-		// 故意不生成基线。
+	// ④ 灰红档：无法判定（解析失败）。
+	t.Run("ERROR+解析失败", func(t *testing.T) {
+		root, cfg := fixtureParseFailure(t)
 		rep, err := checkWith(root, cfg)
-		if !errors.Is(err, ErrBaselineMissing) {
-			t.Fatalf("期望 ErrBaselineMissing，实得 %v", err)
+		if !errors.Is(err, ErrParseFailed) {
+			t.Fatalf("期望 ErrParseFailed，实得 %v", err)
 		}
 		assertFrontendInvariants(t, rep, err)
 		if rep.Status != statusError || len(rep.Errors) == 0 {
@@ -1213,47 +1428,29 @@ func A() {}
 	})
 }
 
-// assertFrontendInvariants 断言 §6.3.1 六态判定所依赖的五条后端承诺（P①–P⑤）。
+// assertFrontendInvariants 断言四态判定所依赖的五条后端承诺（P①–P⑤）。
 //
 // 消费点：TestVerdictCoreHygieneContractForFrontend；web/src/pages/governance/CoreHygienePage.tsx 的 decideVerdict。
 func assertFrontendInvariants(t *testing.T, rep Report, err error) {
 	t.Helper()
 
-	// P⑤ 成功返回的前提：err==nil ⇒ 只可能是 PASS/FAIL，且一定扫到了文件。
-	//
-	// 为什么单列一条：`0 文件 + PASS` 是这个守卫**最坏的可能输出** —— 删掉目录 / 传错 root
-	// 就能造成，而且看起来完美。它现在被 ErrNoCoreFiles 间接挡住，但没有任何断言咬住
-	// 「err==nil 时 FilesScanned 必 >0」。P①–P④ 都是字段之间的一致性，P⑤ 是唯一一条
-	// 「成功」本身的前提，防的是有人给 Check 加一条 early-return。
-	if err == nil {
-		if rep.Status != statusPass && rep.Status != statusFail {
-			t.Fatalf("P⑤ 破了：err==nil 但 status=%s（成功返回只允许 PASS/FAIL）", rep.Status)
-		}
-		if rep.FilesScanned <= 0 {
-			t.Fatalf("P⑤ 破了：err==nil 但 files_scanned=%d —— 0 文件却给出了判定，这是最坏的假通过", rep.FilesScanned)
-		}
-	}
-
-	// P① 不截断、不分页。
+	// P① 不截断、不分页（任何一态都成立）。
 	if rep.ViolationTotal != len(rep.Violations) {
 		t.Fatalf("P① 破了：violation_total=%d 但 violations 有 %d 条（分页/截断会让前端的兜底断言失效）",
 			rep.ViolationTotal, len(rep.Violations))
 	}
 
-	edgeAdded := len(rep.DependencyEdges.Added)
-	edgeRemoved := len(rep.DependencyEdges.Removed)
-
 	switch rep.Status {
 	case statusPass:
-		// P② PASS ⇒ 增量与 errors 全空（否则前端会判 INVALID 红）。
-		if len(rep.Added) != 0 || len(rep.Removed) != 0 || edgeAdded != 0 || edgeRemoved != 0 || len(rep.Errors) != 0 {
-			t.Fatalf("P② 破了：PASS 但 added=%d removed=%d edgeAdded=%d edgeRemoved=%d errors=%d",
-				len(rep.Added), len(rep.Removed), edgeAdded, edgeRemoved, len(rep.Errors))
+		// P② PASS ⇒ 违规 0 条 + 依赖边 0 条 + errors 空（否则前端会判 INVALID 红）。
+		if rep.ViolationTotal != 0 || len(rep.DependencyEdges.Current) != 0 || len(rep.Errors) != 0 {
+			t.Fatalf("P② 破了：PASS 但违规=%d 边=%d errors=%d —— 出现「通过了却仍有问题」的矛盾数据",
+				rep.ViolationTotal, len(rep.DependencyEdges.Current), len(rep.Errors))
 		}
 	case statusFail:
-		// P③ FAIL ⇒ 至少一侧增量非空（均为空则前端会判 INVALID 红）。
-		if len(rep.Added)+len(rep.Removed)+edgeAdded+edgeRemoved == 0 {
-			t.Fatalf("P③ 破了：FAIL 但 added/removed/边增量全空 —— 前端会渲染「无效：状态与增量矛盾」")
+		// P③ FAIL ⇒ 违规或边至少一侧非零（皆 0 则前端会判 INVALID 红）。
+		if rep.ViolationTotal+len(rep.DependencyEdges.Current) == 0 {
+			t.Fatalf("P③ 破了：FAIL 但违规与依赖边皆 0 —— 前端会渲染「无效：状态与数据矛盾」")
 		}
 	case statusError:
 		// P④ ERROR ⇒ errors 非空（前端的「无法判定」必须有原因可列）。
@@ -1261,15 +1458,15 @@ func assertFrontendInvariants(t *testing.T, rep Report, err error) {
 			t.Fatalf("P④ 破了：ERROR 但 errors 为空，前端只能显示一句没有信息量的「无法判定」")
 		}
 	default:
-		t.Fatalf("出现了三态之外的 status=%q —— 前端六态判定的 ⑥ 分支会兜底成 UNKNOWN", rep.Status)
+		t.Fatalf("出现了三态之外的 status=%q —— 前端四态判定的兜底分支会渲染成 UNKNOWN", rep.Status)
 	}
 
 	// P⑤ err==nil ⇒ 判定真的完成了：Status ∈ {PASS, FAIL} 且 files_scanned > 0。
 	//
 	// 为什么要单列这一条：「0 文件 + PASS」是这个守卫**最坏的可能输出** —— 传错 root、
 	// 把某个 Core 目录清空、或扫描器枚举逻辑坏掉，都会让「违规 0 条」看起来完美通过。
-	// 前端的 decideVerdict 只看 status/added/removed/errors，看不到 files_scanned，
-	// 所以这条不变量只能由后端钉住；它一旦破了，面板会显示一片绿，而没有任何人会发现。
+	// 前端 decideVerdict 看不到 files_scanned，所以这条不变量只能由后端钉住；
+	// 它一旦破了，面板会显示一片绿，而没有任何人会发现。
 	if err == nil {
 		if rep.Status != statusPass && rep.Status != statusFail {
 			t.Fatalf("P⑤ 破了：err==nil 但 status=%q —— err 与 status 自相矛盾（判定没完成却回了成功）", rep.Status)
@@ -1285,7 +1482,7 @@ func assertFrontendInvariants(t *testing.T, rep Report, err error) {
 
 // TestCoreDirDigestCoreHygieneProperties 钉住 digest 的四条性质（§3.4 精确定义）。
 //
-// 这些不是「算出来是多少」的断言（那是基线的活），而是**语义性质**：
+// 这些不是「算出来是多少」的断言，而是**语义性质**：
 // 它们正是 §10.1「新增目录必须先登记」能被机械执法、而不是靠人记得的原因。
 func TestCoreDirDigestCoreHygieneProperties(t *testing.T) {
 	base := coreDirDigest([]string{"internal/controlplane", "internal/adapter"}, []string{"internal/adapter"})
@@ -1336,21 +1533,21 @@ func TestCoreDirDigestCoreHygieneProperties(t *testing.T) {
 	}
 }
 
-// ---- §7.1 补充覆盖：8 个 sentinel 各自的 fixture ----
+// ---- §7.1 补充覆盖：6 个 sentinel 各自的 fixture ----
 
-// TestCoreHygieneSentinelCoverage 为 8 条「无法判定」返回路径各造一个 fixture。
+// TestCoreHygieneSentinelCoverage 为 6 条「无法判定」返回路径各造一个 fixture。
 //
-// 为什么必须有它（架构师在 P7a 验收时指出的覆盖洞）：8 个 sentinel 里有 5 个
-// **没有任何 errors.Is 消费点** —— ErrRootMissing / ErrCoreDirMissing / ErrScanIOFailed /
-// ErrParseFailed / ErrBaselineInvalid。只声明 sentinel 不等于那 8 条路径被证过，
-// 那只是「照读代码想象出来的覆盖面」。其中 ErrCoreDirMissing 最危险：
-// 它是「删掉一个 Core 目录就能悄悄缩小扫描面」的唯一防线。
+// 为什么必须有它（P7a 验收时指出的覆盖洞）：sentinel 声明了不等于那几条路径被证过，
+// 只读代码想象出来的覆盖面不是覆盖面。其中 ErrCoreDirMissing 最危险：
+// 它是「删掉一个 Core 目录 / 把目录清空就能悄悄缩小扫描面」的唯一防线。
+//
+// ★ P7b 起 sentinel 从 8 条收敛成 6 条（两个「基线」sentinel 随基线机制整体删除，
+// 已无生产者）；空出来的位置补上 ④b 的「目录被清空」case ——
+// 它与「目录不存在」共用 ErrCoreDirMissing，但走的是判定链的另一环，必须单独证过。
 //
 // 每行断言同一个三元组：errors.Is(err, want) && Status=="ERROR" && len(Errors)>0。
-// 缺 Errors 的检查会让「无法判定」退化成一句没有信息量的红灯（§6.3 UI 约束）。
+// 缺 Errors 的检查会让「无法判定」退化成一句没有信息量的红灯。
 func TestCoreHygieneSentinelCoverage(t *testing.T) {
-	cleanCore := "package core\n\nfunc A() {}\n"
-
 	cases := []struct {
 		name  string
 		want  error
@@ -1364,92 +1561,39 @@ func TestCoreHygieneSentinelCoverage(t *testing.T) {
 			},
 		},
 		{
-			name: "ErrCoreDirMissing_少了一个登记的 Core 目录",
-			want: ErrCoreDirMissing,
-			setup: func(t *testing.T) (string, scanConfig) {
-				root := t.TempDir()
-				// 口径登记两个 Core 目录，但只造一个：删目录不能变绿。
-				cfg := fixtureConfig("internal/core", "internal/optimizer")
-				writeFixture(t, root, "internal/core/a.go", cleanCore)
-				return root, cfg
-			},
+			name:  "ErrCoreDirMissing_少了一个登记的 Core 目录",
+			want:  ErrCoreDirMissing,
+			setup: fixtureMissingCoreDir,
 		},
 		{
-			name: "ErrNoCoreFiles_核心目录存在但零个 go 文件",
-			want: ErrNoCoreFiles,
-			setup: func(t *testing.T) (string, scanConfig) {
-				root := t.TempDir()
-				if err := os.MkdirAll(filepath.Join(root, "internal", "core"), 0o755); err != nil {
-					t.Fatalf("建目录失败: %v", err)
-				}
-				return root, fixtureConfig("internal/core")
-			},
+			// ★ 目录**在**但一个 .go 都没有：与上一条同一个 sentinel，另一条判定链路径。
+			name:  "ErrEmptyCoreDir_目录被清空",
+			want:  ErrCoreDirMissing,
+			setup: fixtureEmptyCoreDir,
 		},
 		{
-			// ★ 这条刻意**不**用「权限 000 目录」造 I/O 失败：以 root 跑测试时权限位不生效，
-			// 那条 fixture 只能 t.Skip —— 而「覆盖被静默跳过」正是本测试要防的病本身。
-			// 改成确定性路线：非 Core 包的 import 段解析失败 ⇒ 依赖图无法证明它干净 ⇒ fail closed。
-			name: "ErrScanIOFailed_非 Core 包解析失败，依赖图无法证明干净",
-			want: ErrScanIOFailed,
-			setup: func(t *testing.T) (string, scanConfig) {
-				root := t.TempDir()
-				cfg := fixtureConfig("internal/core")
-				writeFixture(t, root, "internal/core/a.go", cleanCore)
-				// scanDeps 在基线校验**之后**才跑，所以先让基线成立。
-				baselineFromScan(t, root, cfg)
-				// internal/notcore 不在 Core 列表里（文本扫描看不见它），但 §4 的依赖图要
-				// 证明它没有禁止依赖 —— 解析不了就必须 fail closed，不许当成「它不存在」。
-				writeFixture(t, root, "internal/notcore/bad.go", "package notcore\n\nimport \"unclosed\n")
-				return root, cfg
-			},
+			name:  "ErrNoCoreFiles_登记目录存在但零个 go 文件",
+			want:  ErrNoCoreFiles,
+			setup: fixtureZeroFiles,
 		},
 		{
-			name: "ErrParseFailed_语法错误的 go 文件",
-			want: ErrParseFailed,
-			setup: func(t *testing.T) (string, scanConfig) {
-				root := t.TempDir()
-				writeFixture(t, root, "internal/core/broken.go", "package core\n\nfunc Broken( {\n")
-				return root, fixtureConfig("internal/core")
-			},
+			name:  "ErrScanIOFailed_非 Core 包解析失败，依赖图无法证明干净",
+			want:  ErrScanIOFailed,
+			setup: fixtureDepScanFailure,
 		},
 		{
-			name: "ErrBaselineMissing_没有基线文件",
-			want: ErrBaselineMissing,
-			setup: func(t *testing.T) (string, scanConfig) {
-				root := t.TempDir()
-				writeFixture(t, root, "internal/core/a.go", cleanCore)
-				return root, fixtureConfig("internal/core")
-			},
+			name:  "ErrParseFailed_语法错误的 go 文件",
+			want:  ErrParseFailed,
+			setup: fixtureParseFailure,
 		},
 		{
-			name: "ErrBaselineInvalid_schema 版本不认识",
-			want: ErrBaselineInvalid,
-			setup: func(t *testing.T) (string, scanConfig) {
-				root := t.TempDir()
-				writeFixture(t, root, "internal/core/a.go", cleanCore)
-				// 直接写裸 JSON：writeBaseline 会强制归一化 schema，造不出坏基线。
-				writeFixture(t, root, BaselinePath, `{"schema_version": 99}`)
-				return root, fixtureConfig("internal/core")
-			},
-		},
-		{
-			name: "ErrDirDigestMismatch_口径指纹被改",
-			want: ErrDirDigestMismatch,
-			setup: func(t *testing.T) (string, scanConfig) {
-				root := t.TempDir()
-				cfg := fixtureConfig("internal/core")
-				writeFixture(t, root, "internal/core/a.go", cleanCore)
-				b := baselineFromScan(t, root, cfg)
-				b.CoreDirDigest = "0000000000000000"
-				if err := writeBaseline(root, b); err != nil {
-					t.Fatalf("改写基线失败: %v", err)
-				}
-				return root, cfg
-			},
+			name:  "ErrDirDigestMismatch_口径不符",
+			want:  ErrDirDigestMismatch,
+			setup: fixtureScopeDrift,
 		},
 	}
 
-	// 断言「表里恰好覆盖了全部 8 个 sentinel」—— 少写一行就红，不靠人记得。
+	// 断言「表里恰好覆盖了全部 6 个 sentinel」—— 少写一行就红，不靠人记得。
 	seen := make(map[error]bool, len(cases))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1462,7 +1606,7 @@ func TestCoreHygieneSentinelCoverage(t *testing.T) {
 				t.Fatalf("期望 status=ERROR，实得 %s\n「无法判定」必须是 ERROR，不是 PASS/FAIL", rep.Status)
 			}
 			if len(rep.Errors) == 0 {
-				t.Fatalf("期望 Errors 非空：原因列不出来，面板就退化成只报红不报因的红灯")
+				t.Fatalf("期望 errors 非空：原因列不出来，面板就退化成只报红不报因的红灯")
 			}
 		})
 		seen[tc.want] = true
@@ -1470,11 +1614,14 @@ func TestCoreHygieneSentinelCoverage(t *testing.T) {
 
 	all := []error{
 		ErrRootMissing, ErrCoreDirMissing, ErrNoCoreFiles, ErrScanIOFailed,
-		ErrParseFailed, ErrBaselineMissing, ErrBaselineInvalid, ErrDirDigestMismatch,
+		ErrParseFailed, ErrDirDigestMismatch,
+	}
+	if len(all) != 6 {
+		t.Fatalf("「无法判定」的 sentinel 应当恰 6 条（基线机制已删除），实得 %d 条", len(all))
 	}
 	for _, want := range all {
 		if !seen[want] {
-			t.Fatalf("sentinel %v 没有任何 fixture（8 条「无法判定」路径必须逐条证过）", want)
+			t.Fatalf("sentinel %v 没有任何 fixture（6 条「无法判定」路径必须逐条证过）", want)
 		}
 	}
 }
@@ -1501,15 +1648,14 @@ func TestCoreHygieneNoFilesBeatsCoreDirMissing(t *testing.T) {
 
 // TestCoreHygieneZeroFileScanNeverPasses 是「0 文件 + PASS」这个最坏输出的专门防线。
 //
-// 场景刻意造成**最难分辨**的一种：基线合法、digest 匹配、基线里本来就是 0 条违规，
-// 之后把 Core 目录里的 .go 全删掉。此时扫描结果「0 违规」在数据上完全正确、
-// 基线也完全匹配 —— 唯一能识别出「这次判定毫无意义」的证据就是 files_scanned == 0。
-// 若这条防线被去掉，报告会是一个完美的 PASS（前端一片绿），而实际什么都没扫。
+// 场景刻意造成**最难分辨**的一种：登记目录都在、声明口径完全匹配、扫描结果「0 违规」
+// 在数据上完全正确 —— 之后把唯一那个 .go 删掉。此时唯一能识别出「这次判定毫无意义」
+// 的证据就是 files_scanned == 0。若这条防线被去掉，报告会是一个完美的 PASS（前端一片绿），
+// 而实际什么都没扫。
 func TestCoreHygieneZeroFileScanNeverPasses(t *testing.T) {
 	root := t.TempDir()
 	cfg := fixtureConfig("internal/core")
-	writeFixture(t, root, "internal/core/a.go", "package core\n\nfunc A() {}\n")
-	baselineFromScan(t, root, cfg) // 基线：files_scanned=1、0 条违规、digest 匹配
+	writeFixture(t, root, "internal/core/a.go", cleanGoBody)
 
 	if err := os.Remove(filepath.Join(root, "internal", "core", "a.go")); err != nil {
 		t.Fatalf("删 fixture 文件失败: %v", err)
@@ -1520,26 +1666,28 @@ func TestCoreHygieneZeroFileScanNeverPasses(t *testing.T) {
 		t.Fatalf("期望 ErrNoCoreFiles，实得 err=%v（status=%s）—— 0 文件绝不能是「干净」", err, rep.Status)
 	}
 	if rep.Status == statusPass {
-		t.Fatalf("0 文件竟然被判成 PASS：这是守卫最坏的可能输出（基线合法 + digest 匹配都救不了它）")
+		t.Fatalf("0 文件竟然被判成 PASS：这是守卫最坏的可能输出（口径完全匹配也救不了它）")
 	}
 	if rep.FilesScanned != 0 {
 		t.Fatalf("期望 files_scanned=0（它是「判定无效」的证据），实得 %d", rep.FilesScanned)
 	}
 }
 
-// TestCoreHygieneBaselineGatePrecedesDepScan 钉住「基线校验先于依赖边扫描」这个**顺序**。
+// TestCoreHygieneScopeGatePrecedesDepScan 钉住「口径门先于依赖边扫描」这个**顺序**。
 //
-// 为什么需要它：前端用「`dependency_edges.current` 为空 ⇒ 依赖边没扫」反推 UI（§6.3.2），
-// 这个代理成立的前提就是 `checkWith` 里 `LoadBaseline` 在 `scanDeps` 之前。顺序本身
+// 为什么需要它：前端用「`dependency_edges.current` 为空 ⇒ 依赖边没扫」反推 UI，
+// 这个代理成立的前提就是 `checkWith` 里口径判定（④）在 `scanDeps`（⑤）之前。顺序本身
 // 没有任何断言保护 —— 谁把 `scanDeps` 提前（「早点报依赖问题」是个很自然的念头），
 // 代理立刻失效，而且不会有任何红。
 //
-// ★ 按 §7.2 的教训构造输入：fixture 里**真的有一条禁止依赖边**（import bootstrap）。
-// 否则「0 条」既可以解释成「没扫」，也可以解释成「确实没有禁止依赖」——
-// 那这条断言就退化成了上一轮那种「看起来会红其实不会」的空断言。
-func TestCoreHygieneBaselineGatePrecedesDepScan(t *testing.T) {
+// ★ P7b 用「声明的口径指纹故意错」造提前中止（基线机制已删除）。
+// 并且**单独证过** fixture 里确实有一条禁止依赖边（import bootstrap）—— 否则
+// 「current 为 0 条」既可以解释成「没扫」，也可以解释成「确实没有禁止依赖」，
+// 那这条断言就退化成了空断言。
+func TestCoreHygieneScopeGatePrecedesDepScan(t *testing.T) {
 	root := t.TempDir()
 	cfg := fixtureConfig("internal/core")
+	cfg.Digest = "0000000000000000" // 口径不符 ⇒ 判定必须在此中止
 	writeFixture(t, root, "internal/core/a.go", `package core
 
 import _ "rsi-platform/internal/adapter/bootstrap"
@@ -1547,13 +1695,253 @@ import _ "rsi-platform/internal/adapter/bootstrap"
 func A() {}
 `)
 
-	rep, err := checkWith(root, cfg) // 没有基线
-	if !errors.Is(err, ErrBaselineMissing) {
-		t.Fatalf("期望 ErrBaselineMissing，实得 %v", err)
+	rep, err := checkWith(root, cfg)
+	if !errors.Is(err, ErrDirDigestMismatch) {
+		t.Fatalf("期望 ErrDirDigestMismatch，实得 %v", err)
 	}
 	if n := len(rep.DependencyEdges.Current); n != 0 {
-		t.Fatalf("基线缺失时依赖边却已扫出 %d 条：`checkWith` 的顺序变了（scanDeps 跑到了 LoadBaseline 之前）。\n"+
-			"后果：前端用「依赖边为空」反推「这一项没扫」的代理会失效（§6.3.2）。\n"+
+		t.Fatalf("口径不符时依赖边却已扫出 %d 条：`checkWith` 的顺序变了（scanDeps 跑到了口径判定之前）。\n"+
+			"后果：前端用「依赖边为空」反推「这一项没扫」的代理会失效。\n"+
 			"若这个提前是有意的，必须同时给 Report 加 `dependency_edges.scanned` 字段并同步前端，不要只改顺序", n)
+	}
+
+	// fixture 自检：这份源码里**真的**有一条禁止边。
+	edges, depErr := scanDeps(root, cfg)
+	if depErr != nil {
+		t.Fatalf("fixture 自检失败：依赖边扫描报错: %v", depErr)
+	}
+	if len(edges) == 0 {
+		t.Fatalf("fixture 自检失败：这里本应有一条禁止边（import bootstrap），否则「0 条」无法区分「没扫」")
+	}
+}
+
+// ---- §4 Q5：绝对零模式下的「构造自洽」交叉校验 ----
+
+// TestZeroModeConstructionCrossCheck 在**同一套 fixture 上依次变形**，每一步都调 checkWith
+// 断言判定随输入变化。它替代了 P7a 的三段式（跑守卫 → 写盘 → 回读），而且更强：
+// 原测试只证「账本与扫描一致」，本测试证「判定真的随输入变化」——
+// 步 2 / 步 4 删掉任一 FAIL 判定都会红（判据活性）。
+func TestZeroModeConstructionCrossCheck(t *testing.T) {
+	root := t.TempDir()
+	cfg := fixtureConfig("internal/core", "internal/worker")
+	cleanCoreSrc := "package core\n\nfunc A() {}\n"
+	cleanWorkerSrc := "package worker\n\nfunc W() {}\n"
+	writeFixture(t, root, "internal/core/a.go", cleanCoreSrc)
+	writeFixture(t, root, "internal/worker/w.go", cleanWorkerSrc)
+
+	decided := func(t *testing.T) Report {
+		t.Helper()
+		rep, err := checkWith(root, cfg)
+		if err != nil {
+			t.Fatalf("这一步不应是「无法判定」：%v（errors=%v）", err, rep.Errors)
+		}
+		return rep
+	}
+
+	// 步 1：干净 Core 仓库 ⇒ PASS、0 违规、0 边。
+	if rep := decided(t); rep.Status != statusPass || rep.ViolationTotal != 0 || len(rep.DependencyEdges.Current) != 0 {
+		t.Fatalf("步 1：期望 PASS + 0 违规 + 0 边，实得 %s + %d + %d",
+			rep.Status, rep.ViolationTotal, len(rep.DependencyEdges.Current))
+	}
+
+	// 步 2：加 1 条 starrocks 违规 ⇒ FAIL，且恰好 1 条。
+	writeFixture(t, root, "internal/core/a.go", "package core\n\n// StarRocks 是数据库\nfunc A() {}\n")
+	if rep := decided(t); rep.Status != statusFail || rep.ViolationTotal != 1 {
+		t.Fatalf("步 2：期望 FAIL + 恰 1 条违规，实得 %s + %d（若 PASS ⇒ ⑥ 的违规判据失效）",
+			rep.Status, rep.ViolationTotal)
+	}
+
+	// 步 3：删掉该违规 ⇒ 回到 PASS。
+	writeFixture(t, root, "internal/core/a.go", cleanCoreSrc)
+	if rep := decided(t); rep.Status != statusPass || rep.ViolationTotal != 0 {
+		t.Fatalf("步 3：删除违规后期望回到 PASS + 0 条，实得 %s + %d", rep.Status, rep.ViolationTotal)
+	}
+
+	// 步 4：加 1 条禁止依赖边（零文本违规）⇒ FAIL，且恰好 1 条边。
+	writeFixture(t, root, "internal/worker/w.go", `package worker
+
+import _ "rsi-platform/internal/adapter/bootstrap"
+
+func W() {}
+`)
+	if rep := decided(t); rep.Status != statusFail || len(rep.DependencyEdges.Current) != 1 || rep.ViolationTotal != 0 {
+		t.Fatalf("步 4：期望 FAIL + 恰 1 条边 + 0 违规，实得 %s + %d 边 + %d 违规（若 PASS ⇒ ⑥ 的依赖边判据失效）",
+			rep.Status, len(rep.DependencyEdges.Current), rep.ViolationTotal)
+	}
+
+	// 步 5：删掉该边 ⇒ 回到 PASS。
+	writeFixture(t, root, "internal/worker/w.go", cleanWorkerSrc)
+	if rep := decided(t); rep.Status != statusPass || len(rep.DependencyEdges.Current) != 0 {
+		t.Fatalf("步 5：删除依赖边后期望回到 PASS + 0 边，实得 %s + %d", rep.Status, len(rep.DependencyEdges.Current))
+	}
+
+	// 步 6：cfg.Packages 删一项而 Digest 保持旧值 ⇒ ERROR ErrDirDigestMismatch。
+	//
+	// ★ 前提隔离：`shrunk` 是 cfg 的**副本**，只改它的 Packages —— cfg 本身没动，
+	// 所以步 7 回到完整口径，不会因为「清单少了一项」先撞 digest 错误。
+	shrunk := cfg
+	shrunk.Packages = []string{"internal/core"} // Digest 仍是两目录时的声明值
+	step6Rep, step6Err := checkWith(root, shrunk)
+	if !errors.Is(step6Err, ErrDirDigestMismatch) {
+		t.Fatalf("步 6：清单被改小应 ErrDirDigestMismatch，实得 err=%v（status=%s）", step6Err, step6Rep.Status)
+	}
+	if step6Rep.Status != statusError {
+		t.Fatalf("步 6：期望 status=ERROR，实得 %s", step6Rep.Status)
+	}
+	if errors.Is(step6Err, ErrCoreDirMissing) || errors.Is(step6Err, ErrNoCoreFiles) {
+		t.Fatalf("步 6：命中了别的 sentinel（%v）—— 口径门必须排在缺目录 / 0 文件之后、依赖边之前", step6Err)
+	}
+
+	// 步 7：清空一个登记目录的 .go ⇒ ERROR ErrCoreDirMissing（层 2 唯一防线）。
+	//
+	// ★ 前提隔离：只清 internal/worker，**另一个**登记目录 internal/core 仍有 a.go，
+	// 所以不是「0 文件」（① 会抢先命中）；口径也没变（cfg 是完整的两目录）。
+	if err := os.Remove(filepath.Join(root, "internal", "worker", "w.go")); err != nil {
+		t.Fatalf("删 fixture 文件失败: %v", err)
+	}
+	step7Rep, step7Err := checkWith(root, cfg)
+	if !errors.Is(step7Err, ErrCoreDirMissing) {
+		t.Fatalf("步 7：目录被清空应 ErrCoreDirMissing，实得 err=%v（status=%s）", step7Err, step7Rep.Status)
+	}
+	if step7Rep.Status != statusError {
+		t.Fatalf("步 7：期望 status=ERROR，实得 %s", step7Rep.Status)
+	}
+	if errors.Is(step7Err, ErrNoCoreFiles) {
+		t.Fatalf("步 7：命中 ErrNoCoreFiles —— 说明另一个登记目录也被清空了，测的就不是「空壳」这一环")
+	}
+	if joined := strings.Join(step7Rep.Errors, "；"); !strings.Contains(joined, "存在但未扫到任何 .go 文件") {
+		t.Fatalf("步 7：errors 必须用「空壳」文案，实得 %v", step7Rep.Errors)
+	}
+}
+
+// ---- §4 Q3 的测试层：口径与词表必须被「代码可枚举的字面量」钉住 ----
+
+// TestPinnedScopeMatchesRuntimeConfig 用**字面量切片**钉住运行时口径（规格 §4 Q3 层 3）。
+//
+// 为什么必须写字面量：拿 checkedPackages 自己比自己（或从它派生期望值）是恒真的假断言。
+// 这一层拦的是「同时改清单 + 同步改常量」的等量替换变体，也堵住「词表被改小」的通道
+// （productTokens 删掉 pulsar ⇒ 所有 pulsar 违规消失，而 digest 完全不覆盖词表）。
+func TestPinnedScopeMatchesRuntimeConfig(t *testing.T) {
+	wantPackages := []string{
+		"internal/controlplane",
+		"internal/optimizer",
+		"internal/benchmark",
+		"internal/model",
+		"internal/agent",
+		"internal/worker",
+		"internal/knowledge",
+		"internal/meta",
+		"internal/global",
+		"internal/codingagent",
+	}
+	if !reflect.DeepEqual(checkedPackages, wantPackages) {
+		t.Fatalf("checkedPackages 与钉死的 10 项目录清单不一致：\n实得 %v\n期望 %v\n"+
+			"增删目录必须同时改 pinnedCoreDirDigest 并更新本测试", checkedPackages, wantPackages)
+	}
+
+	wantFlatDirs := []string{"internal/adapter"}
+	if !reflect.DeepEqual(checkedFlatDirs, wantFlatDirs) {
+		t.Fatalf("checkedFlatDirs 与钉死的清单不一致：实得 %v，期望 %v", checkedFlatDirs, wantFlatDirs)
+	}
+
+	wantTokens := []string{"starrocks", "pulsar"}
+	if !reflect.DeepEqual(productTokens, wantTokens) {
+		t.Fatalf("productTokens 与钉死的词表不一致：实得 %v，期望 %v\n"+
+			"少一个词 ⇒ 该产品的全部违规静默消失，而口径指纹完全不覆盖词表", productTokens, wantTokens)
+	}
+
+	if got := coreDirDigest(checkedPackages, checkedFlatDirs); got != pinnedCoreDirDigest {
+		t.Fatalf("运行时口径指纹 %s 与钉死常量 %s 不一致：改清单必须同步改 pinnedCoreDirDigest",
+			got, pinnedCoreDirDigest)
+	}
+}
+
+// TestScannerRecursesIntoSubdirs 是本规格 §4 Q3 层 4：遍历必须真的递归。
+//
+// 变异：把 enumerateFiles 的 filepath.WalkDir 换成 os.ReadDir ⇒ 本用例红。
+// 层 1/2/3 全都挡不住这个变异（顶层仍有文件，每个登记目录仍 ≥1）。
+func TestScannerRecursesIntoSubdirs(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "internal/core/sub/child.go", `package sub
+
+// StarRocks 在子目录里
+func Child() {}
+`)
+
+	res := scanFixture(t, root, fixtureConfig("internal/core"))
+	if len(res.Violations) != 1 {
+		t.Fatalf("子目录里的违规未被扫到（实得 %d 条）：遍历退化成了「只扫顶层」？", len(res.Violations))
+	}
+	if res.Violations[0].Path != "internal/core/sub/child.go" {
+		t.Fatalf("期望命中 internal/core/sub/child.go，实得 %s", res.Violations[0].Path)
+	}
+	if got := res.FilesByDir["internal/core"]; got != 1 {
+		t.Fatalf("FilesByDir[internal/core] 应计入子目录贡献的 1 个文件，实得 %d", got)
+	}
+}
+
+// TestProductTokensAreActuallyUsed 是本规格 §4 Q3 层 5：词表里的每个词都必须真的生效。
+//
+// 变异：从 productTokens 删掉任一词 ⇒ 对应子例红。这层堵「层 3 的字面量断言通过、
+// 但匹配逻辑根本没用到词表」的空转。
+func TestProductTokensAreActuallyUsed(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+	}{
+		{"starrocks", "package core\n\n// StarRocks 是数据库\nfunc A() {}\n"},
+		{"pulsar", "package core\n\n// Pulsar 是消息队列\nfunc A() {}\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, "internal/core/a.go", tc.source)
+			res := scanFixture(t, root, fixtureConfig("internal/core"))
+			if len(res.Violations) != 1 {
+				t.Fatalf("词 %q 未被匹配到（实得 %d 条）：词表里该词被删掉或匹配逻辑绕过了词表",
+					tc.name, len(res.Violations))
+			}
+			if res.Violations[0].Token != tc.name {
+				t.Fatalf("期望 token=%s，实得 %s", tc.name, res.Violations[0].Token)
+			}
+		})
+	}
+}
+
+// TestScopeFilesByDirCountsPerStartIndependently 钉住 ScopeFilesByDir 的计数口径。
+//
+// 失败方式（评审点）：若用「全局去重后 len(files) 的增量」计数，重叠扫描面的第二个起点
+// 会算出 0 —— 它的文件早被外层起点计入全局集合 —— 于是被误判成「目录空壳」，
+// 干净仓库凭空 ERROR。本用例用**嵌套登记**（internal/core 与 internal/core/sub）
+// 造出重叠扫描面，断言两侧计数各自独立、且不产生空壳。
+func TestScopeFilesByDirCountsPerStartIndependently(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "internal/core/a.go", cleanGoBody)
+	writeFixture(t, root, "internal/core/sub/child.go", "package sub\n\nfunc Child() {}\n")
+
+	cfg := fixtureConfig("internal/core", "internal/core/sub")
+	res := scanFixture(t, root, cfg)
+	if got := res.FilesByDir["internal/core"]; got != 2 {
+		t.Fatalf("internal/core 应计入自身 1 个 + 子目录 1 个 = 2，实得 %d", got)
+	}
+	if got := res.FilesByDir["internal/core/sub"]; got != 1 {
+		t.Fatalf("internal/core/sub 应独立计入 1 个（不是「全局新增 0」），实得 %d\n"+
+			"得 0 ⇒ 用了全局去重增量计数 ⇒ 该目录会被误判成空壳、干净仓库凭空 ERROR", got)
+	}
+	if len(res.EmptyCoreDirs) != 0 {
+		t.Fatalf("嵌套登记不应产生空壳目录，实得 %v", res.EmptyCoreDirs)
+	}
+	if res.FilesScanned != 2 {
+		t.Fatalf("全局去重后应扫 2 个文件，实得 %d", res.FilesScanned)
+	}
+
+	// 判定层面：干净 + 无空壳 + 口径自洽 ⇒ PASS。
+	rep, err := checkWith(root, cfg)
+	if err != nil {
+		t.Fatalf("判定不应返回 error: %v（errors=%v）", err, rep.Errors)
+	}
+	if rep.Status != statusPass {
+		t.Fatalf("期望 PASS，实得 %s（%d 违规 / %d 边）",
+			rep.Status, rep.ViolationTotal, len(rep.DependencyEdges.Current))
 	}
 }

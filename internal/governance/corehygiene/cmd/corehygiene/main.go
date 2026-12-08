@@ -1,7 +1,7 @@
-// corehygiene 是 Core 卫生守卫的**统计**入口（不是门禁）。
+// corehygiene 是 Core 卫生守卫的命令行入口（与门禁同一口径）。
 //
 // 判定逻辑只有一个真相源：internal/governance/corehygiene.Check。本命令不重新实现任何口径，
-// 它只把 Check 的报告打成人读的汇总或机器可解析的逐文件表 —— 这样「统计数字」与「门禁数字」
+// 它只把 Check 的报告打成人读的汇总或机器可解析的逐文件表 —— 这样「命令行数字」与「门禁数字」
 // 结构性不可能不一致。
 //
 // 用法：
@@ -10,24 +10,19 @@
 //	corehygiene --by-file             # 逐文件 TSV（首行表头，末行 TOTAL）
 //	corehygiene --root /path/to/repo  # 指定扫描根（等价 --root=/path/to/repo）
 //
-// 退出码三分法（docs/governance/p7a-design.md §11.2）：
+// 退出码（docs/governance/p7b-design.md §4 Q4）：
 //
-//	0  报告成功产出（PASS / FAIL / NO-BASELINE 都算）
-//	1  无法判定（Check 返回 err 且不是「基线缺失」：口径漂移 / 0 文件 / 解析失败 / schema 非法）
+//	0  PASS（违规 0 条且禁止依赖边 0 条）
+//	3  FAIL（Core 存在产品名违规或禁止依赖边 —— 判定完成了，结论是不通过）
+//	1  ERROR（无法判定：口径不符 / 0 文件 / 缺目录 / 目录空壳 / 解析失败 / 依赖图扫不动）
 //	2  用法错误（未知参数 / 位置参数 / 缺值 / --root 不可用）
 //
-// ★ 为什么 FAIL 也退出 0：调用方 scripts/core-product-names.sh 用的是 `set -euo pipefail`
-// + `exec`。P1 期间按设计一定有违规，若 FAIL 返回非 0，团队最需要统计工具的时候它每一步
-// 都失败。门禁是 `go test ./tests -run TestNoProductNamesInCore`，不是本命令。为了防止
-// 「退出 0」被误读成「通过」，FAIL 时往 stderr 打一行显式声明。
-//
-// ★ 为什么 CLI 没有 --update：基线是审批物，写路径只能有一条
-// （RSI_COREHYGIENE_UPDATE=1 go test ... -run TestRegenerateBaselineShrinkOnly，
-// 它强制「只减不增」且必然过 code review）。读可以多渠道，写只能一条。
+// ★ 为什么 FAIL 必须非 0：P7b 起 CLI 与门禁同口径。若 FAIL 仍 exit 0，
+// 「fail 模式」在命令行这条路径上就是假的 —— 谁按老习惯跑 `corehygiene | grep status=`
+// 验收，会看到 exit 0 而误判做完，出现「CLI 绿、门禁红」的分裂。
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,22 +33,17 @@ import (
 	"rsi-platform/internal/governance/corehygiene"
 )
 
-// 退出码。消费点：parseArgs / main 的 os.Exit；MN16 用构建后的二进制逐条验收。
+// 退出码。消费点：parseArgs / main 的 os.Exit；main_test.go 用构建后的二进制逐条验收。
 const (
-	exitOK        = 0 // 报告成功产出（PASS / FAIL / NO-BASELINE）
-	exitUndecided = 1 // 无法判定
+	exitOK        = 0 // PASS：违规 0 条且禁止依赖边 0 条
+	exitUndecided = 1 // 无法判定（ERROR）
 	exitUsage     = 2 // 用法错误
+	exitFail      = 3 // FAIL：判定完成，结论是不通过
 )
 
 // exitHelp 是内部标记：-h/--help 已经处理完，main 直接返回 0。
 // 消费点：main 的 switch。
 const exitHelp = -1
-
-// statusNoBaseline 是 CLI 专有的第四种结论：基线缺失时**只输出统计**。
-//
-// 它不是 PASS 的别名，也不是门禁口径的一部分：go test 与 HTTP API 在缺基线时仍然是 ERROR。
-// 消费点：main（ErrBaselineMissing 分支）；MN16 的 `基线缺失 ⇒ status=NO-BASELINE 且 exit 0`。
-const statusNoBaseline = "NO-BASELINE"
 
 // usage 是用法说明。消费点：parseArgs 的错误路径（stderr）与 -h（stdout）。
 const usage = `用法: corehygiene [--root PATH] [--by-file]
@@ -61,11 +51,11 @@ const usage = `用法: corehygiene [--root PATH] [--by-file]
   --root PATH   扫描根目录（默认 "."），也接受 --root=PATH
   --by-file     输出逐文件 TSV（首行 # kind/path/ident/comment/string，末行 TOTAL）
 
-退出码: 0 报告已产出（PASS/FAIL/NO-BASELINE）/ 1 无法判定 / 2 用法错误`
+退出码: 0 PASS / 3 FAIL / 1 无法判定 / 2 用法错误`
 
 // byFileHeader 是 --by-file 的固定表头（与 scripts/prototype/corescan 一致，便于对账）。
 //
-// 消费点：printByFile；MN16 的首行断言。
+// 消费点：printByFile；main_test.go 的首行断言。
 const byFileHeader = "# kind\tpath\tident\tcomment\tstring"
 
 // cliOptions 是解析后的参数。
@@ -103,14 +93,11 @@ func main() {
 	}
 
 	report, checkErr := corehygiene.Check(abs)
-	noBaseline := errors.Is(checkErr, corehygiene.ErrBaselineMissing)
-	if noBaseline {
-		report.Status = statusNoBaseline
-	}
 
+	// 先把输出全部写完，再决定退出码：--by-file 下 stdout 必须是完整纯 TSV（末行 TOTAL），
+	// 不许因为要非零退出就截断它。
 	if opts.ByFile {
 		// stdout = 机器口径（纯 TSV，tail -1 是 TOTAL），stderr = 人读口径（汇总，含 status=）。
-		// 这样「同一个命令在两种分派模式下输出结构不同」的漂移被彻底消除（§11.2）。
 		printSummaryTo(os.Stderr, report)
 		printByFile(report)
 	} else {
@@ -118,24 +105,19 @@ func main() {
 	}
 
 	switch {
-	case noBaseline:
-		// 只此一种降级：照常输出全部计数，结论行明写 NO-BASELINE。
-		os.Exit(exitOK)
 	case checkErr != nil:
-		// 口径漂移 / 0 文件 / 解析失败 / schema 非法：一律无法判定，不许降级。
+		// 口径不符 / 0 文件 / 缺目录 / 目录空壳 / 解析失败 / 依赖图扫不动：一律无法判定。
 		fmt.Fprintf(os.Stderr, "\ncorehygiene: 无法判定（不是通过）：%v\n", checkErr)
 		for _, e := range report.Errors {
 			fmt.Fprintf(os.Stderr, "  - %s\n", e)
 		}
 		os.Exit(exitUndecided)
 	case report.Status == "FAIL":
-		// 报告产出成功 ⇒ 退出 0；明细给人读，结论声明给脚本读。
 		printDiff(report, diffTarget(opts.ByFile))
 		fmt.Fprintf(os.Stderr,
-			"corehygiene: 判定 FAIL（新增 %d / 待扣 %d）— 本工具只做统计，不是门禁；"+
-				"门禁是 go test ./tests -run TestNoProductNamesInCore\n",
-			len(report.Added), len(report.Removed))
-		os.Exit(exitOK)
+			"corehygiene: 判定 FAIL：Core 存在产品名违规或禁止依赖边（违规 %d 条 / 依赖边 %d 条）\n",
+			report.ViolationTotal, len(report.DependencyEdges.Current))
+		os.Exit(exitFail)
 	default:
 		os.Exit(exitOK)
 	}
@@ -144,9 +126,9 @@ func main() {
 // parseArgs 手工解析参数。
 //
 // 为什么不用 flag 包：`flag.Parse()` **不会**替你拦位置参数（多余的留在 flag.Args() 里
-// 被静默忽略），而「位置参数被当成 root」正是 §0.4 D1 那个假通过的根因。
+// 被静默忽略），而「位置参数被当成 root」正是那个假通过的根因。
 //
-// 消费点：main；MN16 的四种用法错误用例。
+// 消费点：main；main_test.go 的四种用法错误用例。
 func parseArgs(args []string) (cliOptions, int) {
 	opts := cliOptions{Root: "."}
 	for i := 0; i < len(args); i++ {
@@ -184,18 +166,7 @@ func usageError(msg string) {
 	os.Exit(exitUsage)
 }
 
-// verdictLabel 把状态翻成结论行文案：NO-BASELINE 必须自带「不是通过」的说明，
-// 否则「只统计」会被读成「干净」。
-//
-// 消费点：printSummary 的 status= 行；--by-file 模式下打到 stderr 的同一行。
-func verdictLabel(status string) string {
-	if status == statusNoBaseline {
-		return statusNoBaseline + "（仅统计，不是通过）"
-	}
-	return status
-}
-
-// diffTarget 决定 added/removed 明细打到哪：汇总模式给人看（stdout），
+// diffTarget 决定违规明细打到哪：汇总模式给人看（stdout），
 // 逐文件模式必须保持 stdout 是纯 TSV（明细走 stderr）。
 //
 // 消费点：main 的 FAIL 分支。
@@ -217,7 +188,7 @@ func printSummary(report corehygiene.Report) {
 //
 // 为什么带 writer：`--by-file` 模式的 **stdout 必须是纯 TSV**（`tail -1` 要拿到 TOTAL），
 // 但人类汇总不能因此丢掉 —— 它走 stderr（终端照样可见）。这样「同一个命令在两种分派模式
-// 下输出结构不同」的口径漂移就不存在了（§11.2：stdout = 机器口径，stderr = 人读口径）。
+// 下输出结构不同」的口径漂移就不存在了。
 //
 // 消费点：main 的两条输出分派。
 func printSummaryTo(w io.Writer, report corehygiene.Report) {
@@ -230,12 +201,10 @@ func printSummaryTo(w io.Writer, report corehygiene.Report) {
 	printByPackageTo(w, report)
 
 	fmt.Fprintln(w, "--- 判定 ---")
-	fmt.Fprintf(w, "status=%s  基线违规=%d  当前违规=%d  基线依赖边=%d  当前依赖边=%d\n",
-		verdictLabel(report.Status), report.BaselineViolationTotal, report.ViolationTotal,
-		report.BaselineEdgeTotal, len(report.DependencyEdges.Current))
-	fmt.Fprintf(w, "口径指纹 %s  基线 %s（present=%v schema=%d）\n",
-		report.CoreDirDigest, report.BaselinePath,
-		report.BaselinePresent, report.BaselineSchemaVersion)
+	fmt.Fprintf(w, "status=%s  违规 %d  依赖边 %d\n",
+		report.Status, report.ViolationTotal, len(report.DependencyEdges.Current))
+	fmt.Fprintf(w, "口径指纹 %s（钉死 %s）\n",
+		report.CoreDirDigest, report.ScopeDigestPinned)
 }
 
 // printByClassTo 输出按类别的计数（类别的取值域固定为 C1/C2/C3）。
@@ -311,12 +280,12 @@ type fileCounts struct {
 // printByFile 输出逐文件 TSV：表头 + 每个文件的 path×class 计数 + 固定的 TOTAL 收尾行。
 //
 // ★ 计数**只能**从 Report.Violations 按 path × class 分组得出，不许另写一套统计 ——
-// 否则统计数字与门禁数字会不一致，而「两套口径」正是 §0.3/§0.4 反复警告的失败形态。
+// 否则统计数字与门禁数字会不一致，而「两套口径」正是本守卫反复警告的失败形态。
 //
 // 输出只有 TSV（不给人类表格加料）：这样 `head -1` 是表头、`tail -1` 是 TOTAL、
 // `grep -c '^PROD\|^TEST'` 是文件数，三条机器读法都稳。
 //
-// 消费点：main（--by-file）；MN16；验收命令 `--by-file | tail -1`。
+// 消费点：main（--by-file）；main_test.go；验收命令 `--by-file | tail -1`。
 func printByFile(report corehygiene.Report) {
 	byPath := make(map[string]*fileCounts, 64)
 	for _, v := range report.Violations {
@@ -360,32 +329,23 @@ func kindOf(path string) string {
 	return "PROD"
 }
 
-// printDiff 输出 added / removed 明细（FAIL 时的人读定位信息）。
+// printDiff 输出违规与禁止依赖边明细（FAIL 时的人读定位信息）。
+//
+// 绝对零模式下没有「新增 / 待扣」之分：`Violations` 与 `DependencyEdges.Current` 就是
+// 判 FAIL 的全部证据，直接逐条打出来。
 //
 // 消费点：main 的 FAIL 分支。
 func printDiff(report corehygiene.Report, out *os.File) {
-	if len(report.Added) > 0 {
-		fmt.Fprintf(out, "\n新增违规 %d 条（必须改代码，不能用 regenerate 洗掉）：\n", len(report.Added))
-		for _, v := range report.Added {
-			fmt.Fprintf(out, "  + %s:%d %s/%s %s %q\n", v.Path, v.Line, v.Class, v.Token, v.AnchorKind, v.Text)
+	if len(report.Violations) > 0 {
+		fmt.Fprintf(out, "\n违规 %d 条（必须改代码）：\n", len(report.Violations))
+		for _, v := range report.Violations {
+			fmt.Fprintf(out, "  ! %s:%d %s/%s %s %q\n", v.Path, v.Line, v.Class, v.Token, v.AnchorKind, v.Text)
 		}
 	}
-	if len(report.Removed) > 0 {
-		fmt.Fprintf(out, "\n已消除但基线未扣除 %d 条（跑 shrink-only 收缩基线）：\n", len(report.Removed))
-		for _, v := range report.Removed {
-			fmt.Fprintf(out, "  - %s %s/%s %s %q\n", v.Path, v.Class, v.Token, v.AnchorKind, v.Text)
-		}
-	}
-	if len(report.DependencyEdges.Added) > 0 {
-		fmt.Fprintf(out, "\n新增依赖边 %d 条：\n", len(report.DependencyEdges.Added))
-		for _, e := range report.DependencyEdges.Added {
-			fmt.Fprintf(out, "  + %s → %s (%s) %s\n", e.From, e.To, e.Kind, strings.Join(e.Chain, " > "))
-		}
-	}
-	if len(report.DependencyEdges.Removed) > 0 {
-		fmt.Fprintf(out, "\n已消除但基线未扣除的依赖边 %d 条：\n", len(report.DependencyEdges.Removed))
-		for _, e := range report.DependencyEdges.Removed {
-			fmt.Fprintf(out, "  - %s → %s (%s) %s\n", e.From, e.To, e.Kind, strings.Join(e.Chain, " > "))
+	if len(report.DependencyEdges.Current) > 0 {
+		fmt.Fprintf(out, "\n禁止依赖边 %d 条：\n", len(report.DependencyEdges.Current))
+		for _, e := range report.DependencyEdges.Current {
+			fmt.Fprintf(out, "  ! %s → %s (%s) %s\n", e.From, e.To, e.Kind, strings.Join(e.Chain, " > "))
 		}
 	}
 }
