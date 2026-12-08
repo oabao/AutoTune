@@ -80,12 +80,21 @@ var blockCommentRe = regexp.MustCompile(`(?s)/\*.*?\*/`)
 
 // hasDependencyObserverAssert 判断一段 Go 源码里是否有编译期断言。
 //
-// 三步：剔块注释 → 剔行首 `//` 整行 → 压平空白 → 整段匹配。
+// 它**只做三步**：剔块注释 → 剔行首 `//` 整行 → 压平空白 → 整段匹配。
 // 见 dependencyObserverAssertRe 与 blockCommentRe 的说明。
 //
-// 边界：本函数不做词法分析，因此**不识别字符串字面量里形如断言的内容**
-// （如 `s := "var _ adapter.DependencyObserver = (*T)(nil)"`）。这类写法在真实
-// 代码里不出现；若将来出现，本判据会误判为「已声明」—— 属已知上界，不是漏洞。
+// 正因为「只做这三步」，它的**能力上界**可以自己推出来 —— 凡是不属于
+// 「块注释 / 行首 `//`」这两种载体的**示例文本**都不会被剔除，例如：
+//
+//	s := "var _ adapter.DependencyObserver = (*T)(nil)"   // 双引号字符串
+//	s := `var _ adapter.DependencyObserver = (*T)(nil)`   // 反引号原始字符串
+//
+// 二者在真实代码里不出现；若出现，本判据会判为「已声明」（假绿）。
+// ⇒ **能力上界是「声明存在」，不是「声明有效」。** 这与文件头的
+// 「不能证明实现是有意义的」是同一个上界，登记为已知边界，不逐个载体追。
+//
+// 为什么写成「只做了三步」而不是「不支持字符串」：正向表述让读者能自己
+// 推出所有漏网形态，否定式只能让人确认被点名的那一个。
 func hasDependencyObserverAssert(src string) bool {
 	src = blockCommentRe.ReplaceAllString(src, " ") // 先剔块注释，否则压平后它会冒充真断言
 	var code strings.Builder
