@@ -97,7 +97,10 @@ func TestProgramMetaFieldDriven(t *testing.T) {
 func TestContextDeclarativeConsistency(t *testing.T) {
 	workDir := t.TempDir()
 	demoBin := "/tmp/go-demo"
-	r := controlplane.NewRegistryWithAdapters(workDir, demoBin, nil)
+	// 必须注入 bootstrap.Programs()：否则领域程序（starrocks/pulsar）根本不在注册表里，
+	// r.Context() 会退回「未知程序」分支 —— Configuration 恒 nil、WorkDir 恒 workDir，
+	// 下面那两项断言就变成**恒真**（看起来在验，实际什么都没验）。
+	r := controlplane.NewRegistryWithAdapters(workDir, demoBin, nil, bootstrap.Programs()...)
 
 	ctx := r.Context("go-demo")
 	if ctx.ProgramID != "go-demo" || ctx.WorkDir != workDir {
@@ -114,7 +117,14 @@ func TestContextDeclarativeConsistency(t *testing.T) {
 
 	// 无 ContextConfig 的内置程序：Configuration 必须为 nil（不能是空 map —— 空 map 会让
 	// 「没配」与「配了零值」在调用方不可区分）。
-	for _, id := range []string{"cpp-demo", "java-demo"} {
+	//
+	// 四个 ID 都必须在注册表里真实存在（cpp-demo/java-demo 来自 builtinPrograms，
+	// starrocks/pulsar 来自注入的 ProgramDecl）——「程序不存在」与「程序存在但没配配置」
+	// 是两件不同的事，只断言后者会让前者静默通过（P1b 审查发现过一次）。
+	for _, id := range []string{"cpp-demo", "java-demo", "starrocks", "pulsar"} {
+		if !r.Exists(id) {
+			t.Fatalf("%s 不在注册表里（本断言会退化成恒真，先修注入）", id)
+		}
 		ctx = r.Context(id)
 		if ctx.Configuration != nil {
 			t.Errorf("%s 不应有 Configuration，实际 %v", id, ctx.Configuration)
