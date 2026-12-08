@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import {
   countsTrusted,
   decideVerdict,
+  kpiCounts,
   normalizeReport,
   scopeDigestLabel,
 } from '../src/pages/governance/coreHygieneVerdict';
@@ -137,6 +138,9 @@ test('2. PASS + violation_total=2 + violations 2 条 ⇒ INVALID（PASS 必须�
 });
 
 test('3. PASS + violation_total=-1 ⇒ INVALID，绝不能是 PASS', () => {
+  // ⚠️ 本格守的是**判定侧**的校验器 `isCount`（模块内 `decideVerdict` 前的 ③b）。
+  //    归一化侧另有一个独立校验器 `asCount`，由下面用例 8 的 -1 / 1.5 三行守着。
+  //    两者是两道独立的门：只改其中一处，只有对应的那一批用例会红。
   // 汇总与明细同为 -1（自洽），只能靠「计数合法性」拦住它。
   const detail = decideVerdict({
     rawStatus: 'PASS',
@@ -229,6 +233,9 @@ test('7b. countsTrusted：只有 PASS / FAIL 且有文件才算可信', () => {
 
 /* ------------------------------------------------------------------ *
  * 4. 归一化：证据缺失一律整份拒绝
+ *
+ * ⚠️ 这一组守的是**归一化侧**的校验器 `asCount` / `strictStringArray` /
+ *    数组契约，和用例 3 守的判定侧 `isCount` 是两道独立的门。
  * ------------------------------------------------------------------ */
 
 const rejected: Array<[string, Record<string, unknown>]> = [
@@ -288,6 +295,62 @@ test('10. normalizeReport 对完整合法报告返回非 null，errors 保持为
   assert.ok(Array.isArray(r.by_package));
   assert.ok(Array.isArray(r.dependency_edges.current));
   assert.deepEqual(r.scope_files_by_dir, { 'internal/core': 12, 'internal/core/engine': 9 });
+});
+
+/* ------------------------------------------------------------------ *
+ * 7. KPI 展示判据：null 会渲染成「—」，所以 null 必须出现在该出现的地方
+ *
+ * 这一组把原本只写在 TSX 里的三个「—」变成可执行断言：
+ * 谁把 `trusted ? … : null` 改回裸数字，这里就红。
+ * ------------------------------------------------------------------ */
+
+test('11. kpiCounts：INVALID（矛盾响应）时违规/依赖边为 null，目录数照常展示', () => {
+  const shown = kpiCounts({
+    verdict: 'INVALID',
+    filesScanned: 476,
+    violationTotal: 0,
+    edgesCurrentCount: 0,
+    scopeDirCount: 2,
+  });
+  // 关键：矛盾响应不能显示「当前扫描违规 0 条」。
+  assert.equal(shown.violations, null);
+  assert.equal(shown.edges, null);
+  assert.equal(shown.dirs, 2);
+});
+
+test('12. kpiCounts：PASS 时给出真实 0（必须能与 null 区分）', () => {
+  const shown = kpiCounts({
+    verdict: 'PASS',
+    filesScanned: 476,
+    violationTotal: 0,
+    edgesCurrentCount: 0,
+    scopeDirCount: 2,
+  });
+  assert.equal(shown.violations, 0);
+  assert.equal(shown.edges, 0);
+});
+
+test('13. kpiCounts：UNKNOWN（判定未完成）时违规/依赖边为 null', () => {
+  const shown = kpiCounts({
+    verdict: 'UNKNOWN',
+    filesScanned: 476,
+    violationTotal: 0,
+    edgesCurrentCount: 0,
+    scopeDirCount: 2,
+  });
+  assert.equal(shown.violations, null);
+  assert.equal(shown.edges, null);
+});
+
+test('14. kpiCounts：scopeDirCount=0 ⇒ dirs 为 null（不把「没拿到映射」显示成 0）', () => {
+  const shown = kpiCounts({
+    verdict: 'PASS',
+    filesScanned: 476,
+    violationTotal: 0,
+    edgesCurrentCount: 0,
+    scopeDirCount: 0,
+  });
+  assert.equal(shown.dirs, null);
 });
 
 /* ------------------------------------------------------------------ *

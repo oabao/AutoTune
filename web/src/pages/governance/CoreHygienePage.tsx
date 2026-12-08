@@ -34,9 +34,9 @@ import type {
 } from '../../api/types';
 import PageLoading from '../../components/PageLoading';
 import {
-  countsTrusted,
   decideVerdict,
   fmtInt,
+  kpiCounts,
   normalizeReport,
   scopeDigestLabel,
   unknownVerdict,
@@ -712,17 +712,25 @@ export default function CoreHygienePage() {
   // 0 文件不是「零违规」；所有依赖扫描结果的展示都必须先回答是否真扫过。
   const nothingToCompare = report.files_scanned <= 0;
 
+  const scopeDirs = Object.keys(report.scope_files_by_dir);
+  // KPI 三个数字「能不能当真实结果展示」的决策全在 kpiCounts 里（纯函数，被 tests 覆盖），
+  // 页面只负责把 null 渲染成「—」。不要在这里重写 `x > 0 ? x : null` 这类判断。
+  const shown = kpiCounts({
+    verdict: verdict.verdict,
+    filesScanned: report.files_scanned,
+    violationTotal: report.violation_total,
+    edgesCurrentCount: edges.current.length,
+    scopeDirCount: scopeDirs.length,
+  });
   // 计数何时可信：只有「确实扫到文件」+「判定给出可信结论（PASS / FAIL）」。
   // INVALID（后端状态与数字矛盾）与 UNKNOWN 都不算 —— 那两种情况下
   // 数字只能说明「后端报了这些数」，证明不了真实零，展示成 0 就是假绿。
-  const countsScanned = countsTrusted(verdict.verdict, report.files_scanned);
+  const countsScanned = shown.violations !== null;
   const countsInconsistent = verdict.verdict === 'INVALID';
-  const violationCountForDisplay = countsScanned ? report.violation_total : null;
   /** 计数不可用时的统一说明：矛盾响应说「矛盾」，其余说「未完成」。 */
   const countFootnote = countsInconsistent
     ? '后端状态与数字矛盾，计数不可信'
     : '判定未完成 —— 计数不可用';
-  const scopeDirs = Object.keys(report.scope_files_by_dir);
 
   return (
     <div className="page">
@@ -796,7 +804,7 @@ export default function CoreHygienePage() {
         <Col flex="1 1 180px">
           <KpiCard
             title="当前违规"
-            value={violationCountForDisplay}
+            value={shown.violations}
             tone={accent(verdict.verdict)}
             footnote={
               countsScanned
@@ -808,7 +816,7 @@ export default function CoreHygienePage() {
         <Col flex="1 1 180px">
           <KpiCard
             title="依赖边"
-            value={countsScanned ? edges.current.length : null}
+            value={shown.edges}
             tone={accent(verdict.verdict)}
             footnote={
               countsScanned
@@ -831,7 +839,7 @@ export default function CoreHygienePage() {
           <KpiCard
             title="登记目录"
             // 报告没带 scope_files_by_dir 时显示「—」：拿不到口径映射 ≠ 登记目录为空。
-            value={scopeDirs.length > 0 ? scopeDirs.length : null}
+            value={shown.dirs}
             tone="#e6edf7"
             footnote={
               scopeDirs.length > 0

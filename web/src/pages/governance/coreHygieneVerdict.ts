@@ -66,7 +66,17 @@ export function strictStringArray(value: unknown): string[] | null {
   return out;
 }
 
-/** 非负安全整数；其它（负数 / 小数 / NaN / Infinity / 字符串）一律 `null`。 */
+/**
+ * 计数的**归一化侧**校验器：非负安全整数，其它（负数 / 小数 / NaN / Infinity / 字符串）一律 `null`。
+ *
+ * ⚠️ 这是**两道独立校验**中的第一道，和判定侧的 `isCount` 不是同一个东西，也不许合并：
+ *  - `asCount`（本函数，归一化侧）：把非法计数变成「整份拒绝（null ⇒ UNKNOWN）」；
+ *  - `isCount`（判定侧）：即使有人绕过 normalizeReport 直接调 decideVerdict，也不许让
+ *    负数混进 PASS。
+ * 活性是分开证的：把本函数换成 `Number.isFinite` ⇒ 用例 8 的 3 个子例红、用例 3 不红；
+ * 把 `isCount` 换成 `Number.isFinite` ⇒ 用例 3 红、用例 8 不红。
+ * 合并成一个会让「哪条用例守哪一层」永久说不清。
+ */
 export function asCount(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return null;
   return value;
@@ -224,8 +234,10 @@ function invalidVerdict(headline: string, reason: string): VerdictDetail {
 }
 
 /**
- * 计数是否可信：必须是**非负安全整数**。
+ * 计数的**判定侧**校验器：必须是**非负安全整数**。
  * 负数 / 小数 / NaN 走到这里说明响应体已不可信，任何基于它的「零」都不成立。
+ *
+ * ⚠️ 与归一化侧的 `asCount` 是**两道独立校验**，不许合并（活性分开证，见 `asCount` 注释）。
  */
 function isCount(v: number): boolean {
   return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -347,4 +359,34 @@ export function countsTrusted(verdict: Verdict, filesScanned: number): boolean {
 export function scopeDigestLabel(core: string, pinned: string): string {
   if (!core || !pinned) return '—（后端未返回口径）';
   return core === pinned ? '与钉死口径一致' : '与钉死口径不一致';
+}
+
+/** KPI 三个计数：`null` 表示「不可信 / 未取得」，页面必须渲染成「—」而不是 0。 */
+export interface KpiCounts {
+  violations: number | null;
+  edges: number | null;
+  /** 登记目录数：报告没带口径映射时是 null（拿不到映射 ≠ 登记为空）。 */
+  dirs: number | null;
+}
+
+/**
+ * KPI 卡三个数字的「能不能当真实结果展示」决策。
+ *
+ * 抽成纯函数的原因：这三个「—」原本只写在 TSX 里，删掉任何一个分支都没有
+ * 测试会红（页面层没有可执行入口）。放到这里后，`web/tests` 能直接覆盖
+ * 「矛盾响应不得显示 0 条」这条最容易被改回去的防线。
+ */
+export function kpiCounts(input: {
+  verdict: Verdict;
+  filesScanned: number;
+  violationTotal: number;
+  edgesCurrentCount: number;
+  scopeDirCount: number;
+}): KpiCounts {
+  const trusted = countsTrusted(input.verdict, input.filesScanned);
+  return {
+    violations: trusted ? input.violationTotal : null,
+    edges: trusted ? input.edgesCurrentCount : null,
+    dirs: input.scopeDirCount > 0 ? input.scopeDirCount : null,
+  };
 }
