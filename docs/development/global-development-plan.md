@@ -30,14 +30,14 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a、P1a-fix1、P1a-fix2、P1b 完成）
+> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a、P1a-fix1、P1a-fix2、P1b、P1-fix、P5-fix 完成）
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
 | P | **P7a** Core 产品名守卫（warning） | ✅ 完成 | PR #191；503 扫描 / 58 文件 / 473 条 / 24 依赖边 |
 | P | **P1-pre** P1 批次归属清单与口径整理 | ✅ 完成 | `docs/governance/p1-pre-batch-inventory.md` |
 | P | **P1-env** Pulsar E2E 环境硬化 | ✅ 完成 | 假阳性已修；1000→500 避开僵死 |
-| P | **P1-fix** P4 e2e Pareto Front 为空（真缺陷，非测试过时） | 🟡 **进行中** | **是 P1c–P1f 的前置**（非确定性红会污染「失败集合不新增」差分）；连续被跳过 4 批，M6 已记录为反例 |
+| P | **P1-fix** 前沿为空被读成策略退化 | ✅ **完成**（#199） | 真缺陷；R3 门 + 两个假夹具 + 三个假断言；P4 累积 100/100 |
 | P | **P1a** adapter 顶层去产品化 | ✅ 完成 | 154→0；接口已换；265/20 |
 | P | **P1a-fix1** Core 用户可见文案去产品化 | ✅ 完成 | StaticNotes + 契约错误 |
 | P | **P1a-fix2** Core 语义耦合清理（守卫抓不到） | ✅ 完成 | 判据成对：黑名单空 + 证据在 |
@@ -135,7 +135,7 @@
 
 **P 阶段内部执行顺序**：
 
-P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 **〔✅ 2026-12-08〕** → P1a-fix2 **〔✅ 2026-12-08〕** → P1b **〔✅ 2026-12-08〕** → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
+P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 **〔✅ 2026-12-08〕** → P1a-fix2 **〔✅ 2026-12-08〕** → P1b **〔✅ 2026-12-08〕** → P1-fix **〔✅ 2026-12-08〕** → P1c → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
 
 **P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务 + P1-pre/P1-env 两个前置任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
 
@@ -169,7 +169,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 | **P7a** | **产品名静态检查守卫（warning 模式）** | positioning §10.2 | 11 个 Core 目录的 AST 扫描（标识符 / 字符串 / 注释，含测试）及禁止依赖边检查；逐项身份多重集基线与只减不增更新；仓库级测试与 CLI/API 共用判定；`/governance/core-hygiene` 六态面板 | ✅ **已完成**（PR #191，2026-12-08）。扫描 503 文件 / 58 文件含 473 条违规 / 24 条测试依赖边 / 基线合计 497 条。**存量尚未清零** |
 | **P1-pre** | **P1 批次归属清单与口径整理** | 本表 P7a；定位 §10.1 | `docs/governance/p1-pre-batch-inventory.md`：逐文件批次归属、依赖边迁移路径、迁移分类判据、P7 编号消歧；**并列出守卫抓不到的 5 项语义耦合（S1–S5）** | ✅ **已完成**（2026-12-08，经 codex 复核并补入 5 项遗漏）。六批：P1a 154 / P1b 199 / P1c 22 / **P1d 0** / P1e 8 / P1f 90；依赖边 4/11/4/1/2/2。**真实范围 = 82 个文件**（58 有违规 ∪ 35 制造边），不是 58 |
 | **P1-env** | **Pulsar E2E 环境硬化** | 本表 P7a 遗留；AGENTS.md 规则 5 | `docs/governance/p1-env-pulsar-diagnosis.md`；修 `ValidateCorrectness` 的假阳性（唯一主题 + 唯一 token 校验身份）；批量 1000→500 避开僵死边界；新增 `dropTopic`；修 `runAdmin` 丢弃输出的既有缺陷 | ✅ **已完成**（2026-12-08，codex 两轮复核）。`TestP6PulsarEndToEnd` 稳定通过（115s，连跑 3 次）；`internal/adapter/pulsar` 全量绿；主题零残留。**未加任何 skip** |
-| **P1-fix** | **P4 e2e 的 Pareto Front 为空（既有缺陷）** | 本表 P1-env 发现 | `tests/p4_e2e_test.go:47` `front=0`，但 candidates=20、classes={PROMISING,REGRESSION}。定位：`engine.go:898` 的 `SelectFrontInputs` 要求 `Classification==ClassValid`，而候选是 PROMISING/REGRESSION ⇒ 全被筛掉 | ⬜ **待做**（不阻塞 P1a：与去产品化无交集）。**在未改动状态下同样失败**，非 P1-env 引入。需先判定「测试假设过时」还是「候选确实全不合格」 |
+| **P1-fix** | **前沿为空被读成「策略退化」+ 三个假断言** | 本表 P1-env 发现 | `replay/executor.go` 补**第三道归因门 R3**（全未决 ⇒ Skipped）；R2 补 ④ `PROMISING > 0` 并把文案改成实数（原「全部被跳过」是假话，且吞掉「部分跳过 + 其余全退化」的真退化）；`frontDiagnosis` 拆成两条独立不变量（① 记账同步 `PO+DOMINATED` / ② 资格改写 `VALID`）；修两个假夹具（`worseAfterBaselineAdapter` 从未构造出空前沿、`promising==0` 当定论代理） | ✅ **已完成**（2026-12-08，codex 四轮：BLOCKED×3 → 通过）。P4 累积 100/100；`TestFrontDiagnosis` 15 RUN；契约零变更。**⚠️ 行为变化**：`部分跳过 + 其余全 REGRESSION` 从 Skipped → Regression（改分母，非回归）。**遗留**：R3 在 1 个 PROMISING 处阈值跳变（保守方向，改法须用「无任何定论」而非百分比） |
 | **P1a** | **Core 去产品化：`internal/adapter/` 顶层文件** | positioning §10.1 | `docs/governance/p1a-design.md`。删两个产品接口（方法集本身是产品结构），换 `DomainOperationInvoker`+`DomainStateRestorer`；op 名透传、能力由 manifest 自答；迁 7 个测试到 `tests/adapterwiring` | ✅ **已完成**（2026-12-08，经 QA 独立验证 + codex 结项审查）。**154→0 / 4 边→0 / 473→265 / 24→20**；canary `TestSupportsDomainOpDispatch` 零改动通过。⚠️ 数字上的 0 成立，**语义上的 0 不成立**（见 P1a-fix1/fix2） |
 | **P1a-fix1** | **Core 用户可见文案去产品化** | p1a-design §6.3.1 | 文案所有权下移到领域 Adapter；`ParamEvidence.StaticNotes` 单字段承载「静态判定 + 文案」（消除两表不一致）；`ReconcileDomainParams` 改 `(Report, error)`，门控内空列表/空白文案 ⇒ 契约错误并点名键、返回零值报告；3 调用点落 `SkipCausePlatformWiring` | ✅ **已完成**（2026-12-08，codex 两轮审查：首轮 BLOCKED → 返工后通过）。守卫保持 265/20；调用点判据=3；变异「去校验」⇒ 4 条子用例红 |
 | **P1a-fix2** | **Core 里守卫抓不到的语义耦合清理** | p1a-design §6.2 R2/R3 | 删产品实例、保留论证：`param_reconcile.go` 的 `PresenceImmutable` 段与 `:25/:100/:278`、`skip_cause.go:170`、`result.go:57`；证据精确指向 `docs/decisions/n45d-param-reconcile-decision.md §1.3`。**判据成对**：① Core 无 `IsMutable/admin set//varz/audit_log_json_format` ② 产品侧证据仍在（`fe_console.go`=7、`param_catalog_test.go`=8） | ✅ **已完成**（2026-12-08，codex 两轮：首轮 BLOCKED → 返工后通过）。**保留不改**：`svc-be`（任意 ID 透传示例）、`Compaction`/`Broker`（跨产品领域概念）、`controlplane/component_test.go`（属 P1b） |
