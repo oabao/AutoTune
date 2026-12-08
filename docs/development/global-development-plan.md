@@ -30,7 +30,7 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a、P1a-fix1、P1a-fix2、P1b、P1-fix、P5-fix、P1c 完成）
+> 最后更新时间：2026-12-08（P7a、P1-pre、P1-env、P1a、P1a-fix1、P1a-fix2、P1b、P1-fix、P5-fix、P1c、P1d 完成）
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
@@ -43,8 +43,8 @@
 | P | **P1a-fix2** Core 语义耦合清理（守卫抓不到） | ✅ 完成 | 判据成对：黑名单空 + 证据在 |
 | P | **P1b** controlplane 去产品化 | ✅ 完成 | 145→0；ProgramDecl 注入；120/9 |
 | P | **P1c** optimizer 去产品化 | ✅ 完成（#203） | 22→0；边 4→0；98/5；222 用例守恒 |
-| P | **P1d** benchmark 去产品化 | ⬜ **下一项** | 依赖 P1c（已完成） |
-| P | P1e model + agent + codingagent | ⬜ 未开始 | 依赖 P1d |
+| P | **P1d** benchmark 去产品化 | ✅ 完成（#206） | 边 1→0；守卫 5→4；恒等式 119=113+6 |
+| P | **P1e** model/agent/codingagent 去产品化 | ⬜ **下一项** | 依赖 P1d（已完成） |
 | P | P1f worker + knowledge(含 domain) + meta + global | ⬜ 未开始 | 依赖 P1e |
 | P | P7b Core 产品名守卫（fail 模式） | ⬜ 未开始 | 依赖 P1a–P1f；删基线 |
 | P | P2 Manifest 层级天花板 + 三处门禁 | ⬜ 未开始 | — |
@@ -135,7 +135,7 @@
 
 **P 阶段内部执行顺序**：
 
-P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 **〔✅ 2026-12-08〕** → P1a-fix2 **〔✅ 2026-12-08〕** → P1b **〔✅ 2026-12-08〕** → P1-fix **〔✅ 2026-12-08〕** → P1c **〔✅ 2026-12-08〕** → P1d → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
+P7a **〔✅ 2026-12-08〕** → P1-pre **〔✅ 2026-12-08〕** → P1-env **〔✅ 2026-12-08〕** → P1a **〔✅ 2026-12-08〕** → P1a-fix1 **〔✅ 2026-12-08〕** → P1a-fix2 **〔✅ 2026-12-08〕** → P1b **〔✅ 2026-12-08〕** → P1-fix **〔✅ 2026-12-08〕** → P1c **〔✅ 2026-12-08〕** → P1d **〔✅ 2026-12-08〕** → P1e → P1f → P7b → P2 → P3 → P4 → P5 → P6
 
 **P 阶段统一口径**：P 阶段 = 6 个主任务（P1–P6）+ P7a/P7b 两个子任务 + P1-pre/P1-env 两个前置任务；其中 P1 拆为 6 个 PR（P1a–P1f）。P7a/P7b 是 P7 的两个子任务，不另计主任务。
 
@@ -175,7 +175,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 | **P1a-fix2** | **Core 里守卫抓不到的语义耦合清理** | p1a-design §6.2 R2/R3 | 删产品实例、保留论证：`param_reconcile.go` 的 `PresenceImmutable` 段与 `:25/:100/:278`、`skip_cause.go:170`、`result.go:57`；证据精确指向 `docs/decisions/n45d-param-reconcile-decision.md §1.3`。**判据成对**：① Core 无 `IsMutable/admin set//varz/audit_log_json_format` ② 产品侧证据仍在（`fe_console.go`=7、`param_catalog_test.go`=8） | ✅ **已完成**（2026-12-08，codex 两轮：首轮 BLOCKED → 返工后通过）。**保留不改**：`svc-be`（任意 ID 透传示例）、`Compaction`/`Broker`（跨产品领域概念）、`controlplane/component_test.go`（属 P1b） |
 | **P1b** | **Core 去产品化：`internal/controlplane/`** | positioning §10.1 | `docs/governance/p1b-design.md`。中性 `adapter.ProgramDecl`（8 字段）+ 产品包 `DefaultProgram()` + `bootstrap.Programs()` + 变参注入；22 个测试文件迁 7 / 拆 4 / 留改桩 7；删 `programMeta` 改用 `reg.ProgramType/SourceType`；`SyncPrograms` 改 `reg.builtinDefs()` | ✅ **已完成**（2026-12-08，codex 四轮审查：BLOCKED×3 → 通过）。**145→0 / 边 11→0 / 265→120 / 20→9**；`/api/v1/programs` 前后 **sha256 相同**；真机 serve 用例亲自跑通 |
 | **P1c** | **Core 去产品化：`internal/optimizer/`** | positioning §10.1 | 真实范围 **13 文件**（6 违规 + 8 造边，重叠 1）；`fixedSearcher` 桩**两侧各一份**（0 个消费点需改）；7 整文件迁 `tests/optimizerwiring`，`dependency_gate_test` 拆 3 留 / 8 迁；生产 4 处**全是 C3 注释**（零行为变更）；顺带修 1 条既有自指断言 | ✅ **已完成**（2026-12-08，QA 独立验收 NoOne）。**22→0 / 边 4→0 / 120→98 / 9→5**；用例 **222 = 222**（连 SKIP=1 守恒）；`tests/adapterwiring` 未碰。**遗留**：无 CI（守卫不自动执行）、`space.go:28` FE/BE 非 token  **更正（收口后）**：`dg:469` 修复让该函数断言语句 **4→5**（不是 5→4）；「22→0 有门禁兜底（扫 `internal/`，不依赖迁移包）」，但迁移走的 1750 行断言**无自动执行入口**（零 CI + `make test` 既有红）。 |
-| **P1d** | **Core 去产品化：`internal/benchmark/`** | positioning §10.1 | **文本违规 0 条，但仍有 1 条依赖边 + 产品载体**：`serve_benchmark_real_test.go` 固定 Node 镜像 / `js-serve-demo` / `index.js` / `uv_threadpool_size`；迁出后私有常量 `serveMaxConsecutiveWindowFailures`、`metricNames` 不可访问，须一并处理。**生产逻辑不用改** | ⬜ 未开始（依赖 P1c）。**不是「搬一个文件」** |
+| **P1d** | **Core 去产品化：`internal/benchmark/`** | positioning §10.1 | **1 迁 + 2 新建 + 0 生产改动**（6 生产文件 md5 全 SAME）；`serveMaxConsecutiveWindowFailures` **不导出**改错误文案探针；`metricNames` 原处保留 + 复制一份（0 调用点改）；原 `Windows > 上限` 断言**检测力为 0**（`Windows ≤ Rounds` 恒成立，与上限无关） | ✅ **已完成**（2026-12-08，工程师实测 + 主理人复核）。边 **1→0**，守卫 **5→4**；恒等式 RUN **119 = 113+6** / PASS 113 / SKIP 6 **逐格相等**（迁走 6 条全 SKIP ⇒ 净覆盖损失 0）。M1b（上限 3→2）证明新探针有效。**遗留**：P1d-fix（声明一致性）、R5（无自动执行入口） |
 | **P1e** | **Core 去产品化：`internal/model/` + `internal/agent/` + `internal/codingagent/`** | positioning §10.1 | **`codingagent` 已被守卫扫描，必须纳入**；清理 Schema、提示、候选协议及测试中的产品耦合 | ⬜ 未开始（依赖 P1d）。现状 model 2 条 / agent 6 条 / codingagent 0 条 |
 | **P1f** | **Core 去产品化：`internal/worker/` + `internal/knowledge/`（含 `domain/`）+ `internal/meta/` + `internal/global/`** | positioning §10.1 | 执行、知识、平台自身策略、全局配额去产品化；**显式覆盖 `knowledge/domain/` 子包（25 条）**；**S4：`domain.go:20+` 的 `sr-*` 知识条目与 BE Compaction 假设是产品知识，不能改名后留在 Core**；完成 11 目录清零核验 | ⬜ 未开始（依赖 P1e）。现状 worker 6 / knowledge/domain 25 / global 59 / meta 0 条 |
 | **P7b** | **产品名静态检查守卫（fail 模式）** | positioning §10.2 | 将 P7a warning 切为 fail；**同时删除基线文件**，要求违规与依赖边均为 0 | ⬜ 未开始（依赖 P1a–P1f）。**不得只删基线**（当前实现缺基线报 ERROR） |
