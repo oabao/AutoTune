@@ -163,14 +163,45 @@ edge: internal/worker -> internal/adapter/goadapter   | kind = test
 **d-3 搬真（防迁空壳）—— 唯一能区分「迁移」与「删除」的判据**（`d-1` 两种处置都能满足）：
 ```
 迁移后：
-  旧路径 internal/knowledge/domain/ 下产品词 = 0
-  新位置（Core 之外）：
-    starrocks 相关 ≥ 12 次    （base @f7cd24d：domain.go 7 + domain_test.go 5）
-    pulsar    相关 ≥ 15 次    （base @f7cd24d：domain.go 10 + domain_test.go 5）
-  ★ 必须**分产品**算：只算合计 ≥27 会让「一家全丢、另一家写两遍」通过
-  ★ 命令必须带 -i，且用 `grep -oi … | wc -l` —— **`-c` 会覆盖 `-o`，得到行数不是次数**
-  ⇒ 必须分产品算下界 —— 只算合计会让「一家全丢、另一家写两遍」也通过
+  ① Core 内（10 个 Core 目录）分产品次数 **均须 = 0**：starrocks 0 / pulsar 0
+  ② **Core 之外的净增**（不是新位置绝对值）分产品下界：
+       starrocks 净增 ≥ 12 次
+       pulsar    净增 ≥ 15 次
 ```
+
+**★ 为什么必须是「净增」而不是「新位置绝对值」**（QA 指出，决定性）：
+`internal/adapter/starrocks/` 在 base 就有 **148 行 / 152 次**产品名 ——
+**一个绝对下界（如「新位置 ≥ 27 次」）会被既有内容满足，证明不了「这次搬进来了」。**
+只有「净增」能证明。
+
+**分产品基数的算法（`-i`，`grep -oi … | wc -l`，@`f7cd24d`）**：
+
+```
+Core 内 @base：  internal/knowledge   starrocks 12 + pulsar 15
+                 internal/worker      starrocks  7 + pulsar  0
+                 ──────────────────────────────────────────
+                 Core 内合计          starrocks 19 + pulsar 15
+
+迁移后「迁出 Core」的 = knowledge 的 12 / 15  ⇒ **Core 外净增下界 = 12 / 15**
+worker 的 7 次走中性化，**不产生净增**（它是「消除」不是「迁走」）
+★ 命令必须用 `grep -oi … | wc -l` —— **`-c` 会覆盖 `-o`，得到行数不是次数**
+```
+
+**★ `removed=31` 可按 path 前缀分解为两种处置**（让「搬走」与「改掉」在验收上可区分）：
+
+```
+path 前缀 internal/knowledge/domain/  → 「迁走」25 条  ⇒ 必须有对应的 Core 外净增
+path 前缀 internal/worker/            → 「消除」 6 条  ⇒ 不产生净增
+```
+
+> **两个我犯过的错，留在这里防复发**：
+> 1. 我最初给的下界是 `starrocks ≥17 / pulsar ≥10` —— 那是**按文件**算的
+>    （`domain.go` 17 = sr 7 + ps 10；`domain_test.go` 10 = sr 5 + ps 5），而**两个文件都装两家产品**。
+>    按它判，迁移完整时 sr=12 < 17 ⇒ **假红**。
+> 2. 我第二次给的是「新位置绝对值」，会被 `adapter/starrocks/` 既有的 152 次满足 ⇒ **恒真**。
+>
+> **一个假红、一个假绿，都出在同一条判据上。** 共同根因是**选了错误的单位**
+> （前者用「文件」承载「产品」，后者用「绝对位置」承载「增量」）。
 
 **★ 并加两条防「顺手改」**：
 
