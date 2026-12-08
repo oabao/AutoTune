@@ -1,124 +1,142 @@
-# P2 可实现规格：Manifest 声明层级天花板 + 三处门禁
+# P2 可实现规格（v2）：能力契约六项 + 三处门禁（五条执行形态全覆盖）
 
-> 状态：**待评审**（codex 因额度上限本轮未产出结论，见 §0.3；由架构师 + QA 对抗式复核替代，结论如实标注）
+> 状态：**v2 返工后待评审**（v1 = `21c4a6a`；v2 按架构师四条 P0 重写，逐条处置见 §13）
 > 时间：2026-12-08　分支：`docs/p2-spec`　基线：`main` = `98921f5`
 > 依据：`docs/architecture/platform-positioning.md` §5.1/§5.2/§5.3（:191-218）、§10.5（:434-444）、
-> §10.6（:446-455）、§2.1（:69-90）；`docs/development/global-development-plan.md` P2 行（:191）、
-> 阶段 P 机械验收第 5 条（:217）、阶段 P 交付物（:445-448）
+> §10.6（:446-455）、§2.1（:69-90）；`docs/development/global-development-plan.md` P2 行（:193）、
+> 阶段 P 机械验收第 5 条（:219）、阶段 P 交付物（:446-451）
 > 体例照 `docs/governance/p7b-design.md`
 
 ---
 
 ## §0 元信息：数字口径与复现命令
 
-### 0.1 本规格引用的每个数字都附完整命令
+### 0.1 每个数字都附完整命令（**v1 在这里错过一次，见 §13 R-9**）
 
-| # | 数字 | 命令（`-c`/`-i` 等 flag 已写全） |
+| # | 数字 | 命令 |
 |---|---|---|
 | N1 | Core 递归扫描目录 **10** 个 | `awk '/^var checkedPackages/,/^}/' internal/governance/corehygiene/naming.go \| grep -c '"internal/'` |
 | N2 | 内置 Adapter 实例 **10** 个 | `sed -n '/^func Instances/,/^}/p' internal/adapter/bootstrap/bootstrap.go \| grep -c "New("` |
-| N3 | 内置程序字面量 **8** 条 | `grep -c '{ID: "' internal/controlplane/programs.go` |
-| N4 | 其中 `SourceType: "source"` **4** 条 | `grep -c 'SourceType: "source"' internal/controlplane/programs.go` |
+| N3 | 内置程序字面量 **8** 条 | `grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go` |
+| N4 | `SourceType` 为 `source` 的内置程序 **5** 条 | `grep -cE 'SourceType:[[:space:]]+"source"' internal/controlplane/programs.go` —— ⚠️ **必须用 `[[:space:]]+`**：`js-serve-demo` 是多行字面量（`programs.go:226`），用 `'SourceType: "source"'`（单空格）只得 **4**，是错的 |
 | N5 | `JobSpec` 字段 **15** 个 | `awk '/^type JobSpec struct/,/^}/' internal/worker/job.go \| grep -c "^	[A-Z]"` |
 | N6 | `CapabilityLevel` 常量 **5** 个（L0–L4） | `sed -n '23,37p' internal/adapter/manifest.go \| grep -c "CapabilityLevel"` |
 | N7 | `controlplane.SetupRouter` 端点 **10** 个 | `grep -c "api\.\(GET\|POST\|PUT\|DELETE\)" internal/controlplane/router.go` |
-| N8 | `ValidateCandidateConstraints` 非测试调用点 **1** 个（且该点生产不可达） | `git grep -n "ValidateCandidateConstraints" -- '*.go' \| grep -v "_test.go"` |
-| N9 | `ValidateHypothesis` 非测试调用点 **0** 个（仅 `:659` 自引用空转） | `git grep -n "ValidateHypothesis(" -- '*.go' \| grep -v "_test.go"` |
-| N10 | `PrefilterDependencies` 非测试调用点 **0** 个 | `git grep -n "PrefilterDependencies(" -- '*.go' \| grep -v "_test.go"` |
-| N11 | `DetermineChangeType` 非测试调用点 **2** 个（1 死在 `ValidateHypothesis` 内、1 空转） | `git grep -n "DetermineChangeType" -- '*.go' \| grep -v "_test.go"` |
+| N8 | `ValidateCandidateConstraints` 非测试调用点 **1**（生产不可达） | `git grep -n "ValidateCandidateConstraints" -- '*.go' \| grep -v "_test.go"` |
+| N9 | `ValidateHypothesis` 非测试调用点 **0**（仅 `:659` 自引用空转） | `git grep -n "ValidateHypothesis(" -- '*.go' \| grep -v "_test.go"` |
+| N10 | `PrefilterDependencies` 非测试调用点 **0** | `git grep -n "PrefilterDependencies(" -- '*.go' \| grep -v "_test.go"` |
+| N11 | `DetermineChangeType` 非测试调用点 **2**（1 死在 `ValidateHypothesis` 内、1 空转） | `git grep -n "DetermineChangeType" -- '*.go' \| grep -v "_test.go"` |
+| N12 | `programRegistry` 仓储 CRUD **7** 个函数 | `grep -cE '^func \(r \*Repository\) [A-Za-z]*RegistryProgram' internal/store/repository.go`（Create/Ensure/Update/Save/Get/List/Delete） |
+| N13 | `SaveRegistryProgram` 的 `DoUpdates` 列 **15** 个（手写） | `sed -n '/func (r \*Repository) SaveRegistryProgram/,/^}/p' internal/store/repository.go \| grep -o '"[a-z_]*"' \| tail -n +2 \| wc -l` —— `tail -n +2` 是**必须的**：函数体第一个引号串是 `Columns` 里的 `"id"`，不去掉会数成 16 |
+| N14 | 候选执行形态 **5** 条（规则 / LLM / 远端 worker / 进程内 / 源码） | 见 §2.4 |
 
 > 规则：本文件任何计数若要改，必须重跑上表命令，不许按记忆改数字。
 
-### 0.2 术语（**先消歧，否则整份规格会被读错**）
+### 0.2 术语（先消歧，否则整份规格会被读错）
 
 | 词 | 含义 | 代码载体 |
 |---|---|---|
-| **能力等级** | Adapter 能做到什么程度（观察/调参/压测/源码/高级） | `adapter.CapabilityLevel`，值域 **L0–L4**（`manifest.go:23-37`） |
-| **进化层级** | 这次变更动到系统的哪一层（配置/功能/算法/架构/跨模块） | **本规格新增** `adapter.EvolutionLevel`，值域 **L1–L5** |
-| **天花板** | 某程序允许达到的最高进化层级 | `EvolutionContract.MaxLevel` |
-| **能力契约** | 六项声明的整体（本规格新增） | `adapter.EvolutionContract` |
-| **准入判定** | 给定契约 + 一个候选，判它是否允许进入实验 | `adapter.AdmitCandidate` |
+| **能力等级** | Adapter 能做到什么程度 | `adapter.CapabilityLevel`，值域 **L0–L4**（`manifest.go:23-37`） |
+| **进化层级** | 这次变更动到系统哪一层 | **本规格新增** `adapter.EvolutionLevel`，值域 **L1–L5** |
+| **能力契约** | 六项声明整体（本规格新增） | `adapter.EvolutionContract` |
+| **契约权威副本** | 运行期唯一生效的那份 | `model.ProgramRegistry.EvolutionContract`（**不是** `model.Program`，见 §2.5） |
+| **准入判定** | 契约 + 一个候选 ⇒ 是否允许进入实验 | `adapter.AdmitCandidate` |
 
-⚠️ **两套 L 不同源、不同值域、不建立映射**（理由见 §4 Q1）。任何把它们互相赋值/比较/转换的代码都是缺陷。
+⚠️ **两套 L 不同源、不同值域、不建立映射**。任何把它们互相赋值/比较/转换的代码都是缺陷。
 
-### 0.3 codex 评审状态（**如实标注，不冒充已评审**）
+### 0.3 评审状态（**如实标注**）
 
-| 轮次 | 时间 | 结果 |
+| 评审方 | 时间 | 结果 |
 |---|---|---|
-| 第 1 轮 | 2026-12-08 约 18:55 | **未完成**：`ERROR: You've hit your usage limit … try again at 9:11 PM`（与 P7b 第三轮同因） |
+| codex 第 1 轮 | 2026-12-08 18:55 | **未完成**：`ERROR: You've hit your usage limit … try again at 9:11 PM` |
+| 架构师（对抗式） | 2026-12-08 | **四条 P0 + 六条 P1**，v2 已按条返工（§13） |
+| QA（对抗式） | 2026-12-08 | 见 §12.2（评审完成后回填；QA 的「判据能否真红」逐条并入 §7） |
 
-⇒ 本规格的七个关键决策（§4）是**我方独立结论**，尚未经 codex 复核。
-替补手段：由架构师（对抗「这会不会造第三套死代码」）与 QA（对抗「判据能不能红」）分别评审，
-评审原文进 §12。**codex 额度恢复后必须补评，若提出「必须改」则按 AGENTS.md 反馈回路返工，不得合入后补记。**
+codex 额度恢复后**必须补评**；若提出「必须改」按 AGENTS.md 反馈回路返工，不得合入后补记。
 
 ---
 
 ## §1 目标与非目标
 
-### 目标（逐条对应计划与设计文档）
+### 目标
 
-1. **六项声明**（`platform-positioning.md:193-200`）：最高层级 / 作用域 / 允许变更类型 / 禁止修改边界 / 对应验证契约 / 所需先验与审批等级 —— 落到一个**类型化的能力契约**上，按**程序**声明。
-2. **三处门禁**（`:450-452`）：候选生成 / 候选预筛 / 执行前，三处**调用同一个纯函数**，且三处**都挂在生产可达的代码路径上**。
-3. **拒绝原因可见**（`:454`）：API 返回 `verdict + code + reason`，前端程序详情页展示天花板与拒绝原因；**任何一处不得静默丢弃**。
-4. **天花板变更走契约 + 审批，不能运行时改**（`:455`）：写接口复用既有 RBAC（`ActionCreateProgram` / `ActionApprove`），契约取值对外只读副本。
-5. **机械验收第 5 条**（`global-development-plan.md:217`）：超天花板候选在**生成/预筛/执行**三处都被拒绝，且拒绝原因可见。
+1. **六项声明**（`positioning.md:193-200`）落到一个类型化能力契约，**按程序**声明、**单一权威副本**。
+2. **三处门禁**（`:450-452`）：生成 / 预筛 / 执行前，共用同一个纯函数，且**覆盖全部 5 条执行形态**（§2.4）。
+3. **拒绝原因可见**（`:454`）：API 返回 `verdict + code + reason`，前端展示天花板与拒绝原因；**任何一处不得静默丢弃**。
+4. **天花板变更走契约 + 审批，不能运行时改**（`:455`）：复用既有 RBAC（`ActionCreateProgram` / `ActionApprove`）。
+5. **机械验收第 5 条**（`global-development-plan.md:219`）：超天花板候选在生成/预筛/执行三处都被拒绝，且拒绝原因可见。
 
-### 三条硬约束（违反任何一条 = 返工）
+### 四条硬约束（违反任何一条 = 返工）
 
-1. **不许出现「门禁写好了但生产不跑」**。本仓已有两例（23 节点流水线、①-A 24 节点编排，见 `n32_liveness_test.go:5-12`），
-   而候选预筛/假设校验/变更类型判定**三者今天全在此列**（N8/N9/N10/N11）。P2 若把门禁挂回这些死路径，等于造第三例。
-2. **不许用「未声明 ⇒ 不限制」兜底**。未声明必须落到**最保守的可执行上限**，并且**这个「未声明」状态必须对外可见**（API 字段 + UI 标记），
-   不许让调用方把「按 L1 保守放行」误读成「程序确实声明了 L1」。
-3. **不许让任何既有判据变松**。§6 逐条回答每一条受影响判据「变强 / 不变 / 变松」，**变松的一条都不许留**。
+1. **不许出现「门禁写好了但生产不跑」**。本仓已有两例（23 节点流水线、①-A 24 节点编排，`n32_liveness_test.go:5-12`），
+   且候选预筛/假设校验/变更类型判定**三者今天全在此列**（N8/N9/N10/N11）。
+2. **不许只覆盖「配了模型 + 有远端 worker」这一种形态**。默认部署走规则化 Engine（`runner.go:643-674`）、
+   无匹配 worker 时回退进程内（`agent.go:861-870`）、源码候选不走 worker（`agent.go:1580-1582`）——
+   只保一格就是假绿（§2.4 五形态矩阵）。
+3. **不许用「未声明 ⇒ 不限制」兜底**。未声明必须落到**最保守的可执行上限**，且状态**对外可见**。
+4. **不许让任何既有判据变松**。§6 逐条回答，**变松的一条都不许留**。
 
-### 非目标（明确不做）
+### 非目标
 
-| 不做 | 理由 |
+| 不做 | 理由 / 归属 |
 |---|---|
-| 不做 L1–L5 的**验证契约内容**（每层用哪套验证） | 那是 **P6 层级契约冻结机制**。P2 只声明 `VerificationContractID` 这个**引用**，不实现被引用物 |
-| 不做**审批工作流**（多级、会签、超时） | 复用既有 `ActionApprove` 够用；完整流程是 P6 |
-| 不做 **`CandidateChange` 外层协议**（绑定冻结契约版本/Hash/Evaluator ID/回滚协议版本） | 那是 **P3 候选协议骨架**。P2 只要求候选**带得上**层级/作用域两项，不定义整套协议 |
-| 不做「创建候选」的持久化与列表页 | 见 §4 Q6：P2 做**准入校验端点 + 展示**，真正的候选创建/持久化归 P3 |
-| 不填 `CapabilityProfile`（10 个内置 Adapter 全是 nil） | 填它是另一件事；P2 只把「因此无法判定可实现性」**显式标成 UNVERIFIED**，不静默通过 |
+| L1–L5 各自的**验证契约内容** | **P6**。P2 只声明「层级 → 契约 ID」的映射，不实现被引用物 |
+| **多级审批工作流** | 复用 `ActionApprove` 够用；完整流程属 P6 |
+| `CandidateChange` 外层协议（冻结契约版本/Hash/Evaluator ID/回滚协议版本） | **P3**。P2 只要求候选能带上层级/作用域两项；**并明确 P3 必须回头扩展契约结构**（§4 Q4，v1 在此许了空承诺） |
+| 「创建候选」的持久化与列表页 | **P3**（实测无 `/candidates` 端点，见 §4 Q6） |
+| 填 `CapabilityProfile`（10 个内置 Adapter 全 nil） | 独立任务 **P2-fix1**；P2 只把因此造成的「无法判定」显式标成 UNVERIFIED |
 
 ---
 
 ## §2 现状判定链（base 逐行核实）
 
-### 2.1 六项声明：只有一项沾边，其余五项一个字都没有
+### 2.1 六项声明：只有一项沾边
 
 | 声明项 | 现状 | 证据 |
 |---|---|---|
-| 最高支持层 | **有，但是另一把尺子**：`CapabilityLevel` L0–L4（观察/调参/压测/源码/高级），且**仅格式校验** | `manifest.go:23-37`；`registry.go:331-334` |
-| 支持的作用域 | 只有参数级的 `ParameterSchema.Scope`（runtime/env/jvm/build/dynamic），**不是**程序级作用域 | `manifest.go:242-243` |
-| 允许的变更类型 | **没有声明**；由 `DetermineChangeType` 按 `CapabilityProfile` 现算，而它**生产零调用**（N11） | `hypothesis_validation.go:108-152` |
-| 禁止修改的边界 | **无**。`PermissionManifest.Filesystem.Deny` 是插件沙箱路径拒绝，不是进化边界 | `permission.go:47-48` |
-| 对应验证契约 | Manifest 不内嵌；`CorrectnessContract` 独立持久化，与层级无关联 | `model.go:129-138` |
-| 所需先验与审批等级 | **无**。`internal/adapter` 全文无 Approval 字段 | — |
+| 最高支持层 | **有但是另一把尺子**：`CapabilityLevel` L0–L4，且**仅格式校验** | `manifest.go:23-37`；`registry.go:331-334` |
+| 支持的作用域 | 只有参数级 `ParameterSchema.Scope`，不是程序级作用域 | `manifest.go:242-243` |
+| 允许的变更类型 | 无声明；`DetermineChangeType` 现算且**生产零调用**（N11） | `hypothesis_validation.go:108-152` |
+| 禁止修改的边界 | **无**（`PermissionManifest.Filesystem.Deny` 是插件沙箱，不是进化边界） | `permission.go:47-48` |
+| 对应验证契约 | 不内嵌；`CorrectnessContract` 与层级无关联 | `model.go:129-138` |
+| 所需先验与审批等级 | **无**（`internal/adapter` 全文无 Approval 字段） | — |
 
-### 2.2 三处门禁：一处都没在生产跑
+### 2.2 门禁现状：一处都没在生产跑
 
-| 门禁点 | 设计要求 | 现状（实测） |
-|---|---|---|
-| 候选生成 | 超天花板 ⇒ 拒绝，不进实验 | 活路径只校验**数量/空值/参数值域**：`enforceCandidateCount`（`agent.go:1286-1312`）、`nonEmptyConfigs`（`:1350-1358`，**完全静默丢弃**）、`normalizeConfig`（`:1902+`，**改写不拒绝**） |
-| 候选预筛 | 层级/作用域/变更类型/禁止边界四项 | `ValidateCandidateConstraints`（`candidate_prefilter.go:122`）四项**一项都不查**，且唯一调用点在 N32 判定为「全实现、无一执行」的流水线（N8） |
-| 执行前 | 复校，防生成后被篡改 | `worker.Executor.Execute`（`executor.go:164-269`）只做 adapter 解析/sandbox/apply/benchmark/rollback，**零声明校验**；`JobSpec` 15 字段里**没有**层级/作用域/候选哈希/契约指纹（N5） |
+| 门禁 | 现状 |
+|---|---|
+| 生成 | 活路径只校验**数量/空值/参数值域**：`enforceCandidateCount`（`agent.go:1286-1312`）、`nonEmptyConfigs`（`:1350-1358`，**完全静默丢弃**）、`normalizeConfig`（`:1902+`，**改写不拒绝**） |
+| 预筛 | `ValidateCandidateConstraints`（`candidate_prefilter.go:122`）四项**一项都不查**，唯一调用点在 N32 判死的流水线（N8） |
+| 执行前 | `worker.Executor.Execute`（`executor.go:164-269`）零声明校验；`JobSpec` 15 字段里没有层级/作用域/候选哈希/契约指纹（N5） |
 
-### 2.3 两条致命通道（P2 必须堵，否则是假绿）
+### 2.3 三条致命通道
 
-**通道 A：门禁接错层 —— 接在「判定规格而非执行路径」上。**
-`TestN32Liveness...`（`n32_liveness_test.go`）用 AST 扫描断言 `NewStageHandler` / `RunPipeline*` / `ConnectProduction` / `BeginAttempt`
-**只允许在 allowlist 内被引用**，实际生产装配入口零调用（`:5-12` 原文「全实现、无一执行」）。
-`ValidateCandidateConstraints` 的唯一调用点 `stage_nodes_gate.go:31` 就在这条流水线里。
-⇒ 把 P2 的天花板校验加进 `ValidateCandidateConstraints` 而**不把它接到活路径**，四个包的单测会全绿，用户永远看不到一次真实拒绝。
-**这条通道的可怕之处：它不会红。** 判据必须能区分「判定被调用过」与「判定被写过」。
+**通道 A：门禁接错层 —— 接在「判定规格而非执行路径」上。** 见硬约束①。
 
 **通道 B：未声明 ⇒ 默认放行，而默认值没人看得见。**
-`CapabilityProfile` 已是先例：10 个内置 Adapter 全 nil，nil 被明确写成「旧 Adapter 未声明」并**兼容放行**
-（`manifest_capability.go:29-37`、`preflight.go:91-94`）。
-若天花板照此办理（nil ⇒ 不限），则任何一个新程序/新插件忘了声明，**自动获得无上限权限**，
-且报告上看不出「这是没声明」还是「声明了不限」—— 正是 `AGENTS.md` 里「退化后的假证据」。
-⇒ 未声明必须落到**最保守**、且状态**对外可见**。
+`CapabilityProfile` 已是先例：10 个内置 Adapter 全 nil，且 nil 被写成「兼容放行」（`manifest_capability.go:29-37`、`preflight.go:91-94`）。
+照此办理，任何一个新程序忘了声明就自动获得无上限权限，且报告上看不出「没声明」还是「声明了不限」。
+
+**通道 C（v2 新增，架构师查出）：只覆盖一种执行形态。** 见 §2.4。
+
+### 2.4 候选实际有 5 条执行形态（**v1 最大的漏洞**）
+
+| # | 形态 | 触发条件 | 代码位置 | v1 门禁覆盖 |
+|---|---|---|---|---|
+| F1 | **规则化 Engine** | 未配置任何模型（**默认部署**） | `runner.go:643-674`（`optimizer.NewEngine(...).Run(...)`）；候选循环 `engine.go:689` → `cm.Add` `:699` | ❌ 完全绕过 agent |
+| F2 | LLM Agent | 配了模型且 enabled | `runner.go:598-642` → `agent.go:286 Run` → 候选循环 `:574` | ✅ |
+| F3 | 远端 worker 执行 | dispatcher 非 nil 且有匹配在线 worker | `agent.go:861-870` → `candidateJobSpec` `:894` → `worker.Executor.Execute` | ⚠️ 仅执行处 |
+| F4 | 进程内执行 | dispatcher 为 nil 或无匹配 worker；serve 模式强制进程内 | `agent.go:862`（`runExperiment`）、`runner.go:666-669` | ❌ |
+| F5 | 源码支线 | 参数轮已有成功评价（`agent.go:782-784` 否则 `NoMeasurementError` 直接返回）+ adapter 实现源码接口 + 配了 `optimizer_source` 模型 | `agent.go:795` → `RunSourceOptimization` `:1406`；**不走 worker**（`:1580-1582`） | ❌ |
+
+> 结论：只挂 agent 或只挂 worker 的方案，最多覆盖 5 条里的 2 条。§3.4 给全矩阵。
+
+### 2.5 程序契约的权威副本今天在哪（**v1 选错了表**）
+
+`internal/model/program_registry.go:5-17` 原文：`program_registry` 存「控制平面可选的程序定义」，
+`programs` 存「某个项目下的一次接入实例」，「**两者语义不同、生命周期不同，故不复用同一张表**」。
+仓储全部 CRUD 都在 `ProgramRegistry`（N12：7 个函数，`repository.go:754/762/776/783/795/807/815`）。
+⇒ 契约必须落在 `model.ProgramRegistry`；落 `model.Program` 会「写进去、运行期永远读不到」。
 
 ---
 
@@ -127,266 +145,266 @@
 ### 3.1 能力契约（`internal/adapter/evolution.go`，Core，无产品名）
 
 ```go
-// EvolutionLevel 是「进化层级」，值域 L1–L5，与 CapabilityLevel(L0–L4) 不同源、不互相转换。
-type EvolutionLevel string
+type EvolutionLevel string // L1..L5，与 CapabilityLevel(L0..L4) 不同源
 
-const (
-    EvolutionL1 EvolutionLevel = "L1" // 配置 / 参数
-    EvolutionL2 EvolutionLevel = "L2" // 功能函数 / 协议实现
-    EvolutionL3 EvolutionLevel = "L3" // 算法 / 硬件指令
-    EvolutionL4 EvolutionLevel = "L4" // 架构 / 拓扑
-    EvolutionL5 EvolutionLevel = "L5" // 跨模块重构
-)
+// TargetKind 让「禁止修改的边界」不再是裸字符串。
+type TargetKind string // "PARAM" | "PATH" | "MODULE" | "TOPOLOGY"
 
-// EvolutionContract 是「按程序声明的进化能力契约」，对应 positioning §5.1 六项。
+type ForbiddenTarget struct {
+    Kind  TargetKind `json:"kind"`
+    Value string     `json:"value"`
+}
+
+type PriorRequirement struct {
+    Level       EvolutionLevel `json:"level"`        // 该先验适用于哪一层
+    ChangeTypes []string       `json:"change_types"` // 且适用于哪些变更类型（空 = 不限）
+    Items       []string       `json:"items"`
+}
+
 type EvolutionContract struct {
-    Declared bool           `json:"declared"`             // false ⇒ 全部其它字段无意义，按 L1 保守
-    MaxLevel EvolutionLevel `json:"max_level"`            // ① 最高支持层
-    Scopes   []string       `json:"scopes"`               // ② 支持的作用域
-    AllowedChangeTypes []string `json:"allowed_change_types"` // ③ 允许的变更类型（PARAMETER/CONFIG/RUNTIME/SOURCE/ARTIFACT）
-    ForbiddenTargets   []string `json:"forbidden_targets"`    // ④ 禁止修改的边界（参数名 / 文件路径前缀）
-    VerificationContractID string `json:"verification_contract_id"` // ⑤ 对应验证契约（ID 引用，内容归 P6）
-    RequiredPriors  []string `json:"required_priors"`     // ⑥ 所需先验
-    ApprovalLevel   string   `json:"approval_level"`      // ⑥ 审批等级
+    Version int    `json:"version"` // 单调递增；P3 的「冻结契约版本」靠它
+    Hash    string `json:"hash"`    // 内容指纹（canonical JSON，见 §3.2 规则 5）
+
+    Declared bool           `json:"declared"`
+    MaxLevel EvolutionLevel `json:"max_level"`                     // ① 最高支持层
+    Scopes   []string       `json:"scopes"`                        // ② 支持的作用域
+    AllowedChangeTypes []string `json:"allowed_change_types"`      // ③ 允许的变更类型
+    ForbiddenTargets   []ForbiddenTarget `json:"forbidden_targets"` // ④ 禁止修改的边界
+
+    // ⑤ 对应验证契约：**按层级**映射（positioning.md:199「每个层级用哪套验证」）
+    VerificationByLevel map[string]string `json:"verification_by_level"`
+
+    Priors        []PriorRequirement `json:"priors"`         // ⑥ 所需先验（绑定层级/类型）
+    ApprovalLevel string             `json:"approval_level"` // ⑥ 审批等级
+    ApprovalRoles []string           `json:"approval_roles"` // ⑥ 谁来批（RBAC 角色名）
 }
 ```
 
-**取值来源**：内置程序在各自声明处填（`adapter.ProgramDecl.Evolution` 或 `programDef.Evolution`）；
-用户程序落库（`model.Program` 新增 jsonb 列，由既有 `store.Migrate` 的 `AutoMigrate` 补齐，见 §5）。
+**六项逐项对齐 `positioning.md:193-200`**：
 
-### 3.2 准入判定（唯一判定函数，三处共用）
+| 原文 | 字段 | 说明 |
+|---|---|---|
+| 最高支持层 | `MaxLevel` | — |
+| 支持的作用域 | `Scopes` | 语义：变更**触碰**的作用域名集合必须 ⊆ 本集合；作用域名由程序声明，P2 不预设词表 |
+| 允许的变更类型 | `AllowedChangeTypes` | 取现有 5 个 `ChangeType`（`PARAMETER/CONFIG/RUNTIME/SOURCE/ARTIFACT`）。positioning 说「具体的 `CandidateChange` 子类型」——**子类型今天不存在**，是 P3 产物；本字段是字符串列表，P3 加子类型时**不用改结构**，但**必须改语义校验**（§4 Q4） |
+| 禁止修改的边界 | `ForbiddenTargets` | 四类 `TargetKind`：参数名 / 文件路径 / 模块 / 拓扑元素。v1 只有「参数名/路径前缀」两类，不够 |
+| 对应验证契约 | `VerificationByLevel` | **v1 是单值 ID，无法表达 L1→A、L3→B，属缺项** |
+| 所需先验与审批等级 | `Priors` + `ApprovalLevel` + `ApprovalRoles` | v1 的 `RequiredPriors` 是裸字符串、不绑定层级，属半覆盖 |
+
+**载体与权威顺序（§13 R-1 整改）**：
+
+- **唯一权威副本**：`model.ProgramRegistry.EvolutionContract`（JSONB 列，表 `program_registry`）。
+- **代码声明只作种子/缺失回填**：内置程序写 `programDef.Evolution` / `adapter.ProgramDecl.Evolution`，
+  启动同步时**仅在 DB 无该字段时回填**；DB 已有 ⇒ **不覆盖**（与既有 `EnsureRegistryProgram` 的 `DoNothing` 一致）。
+- **代码与 DB 不一致必须可见**：回填被跳过且内容不同 ⇒ 记 WARN 审计（不是静默）。
+  理由：静默 `DoNothing` 会让「代码改紧了但线上还是旧的」永远查不到。
+- **仓储列清单必须同步**：`SaveRegistryProgram` 的 `DoUpdates` 是**手写 15 列**（N13），
+  不加 `evolution_contract` 就退化成「插入成功、更新丢失」—— 本仓已踩过 `DoUpdates` 漏字段，测试必须两段式（§7 T7）。
+- **通用 `PUT /programs/:id` 必须保留契约**：`ProgramHandler.Update`（`program_handler.go:156`）从零构造 `programDef`，
+  不显式处理会静默清零 ⇒ 通用更新与专用更新走同一个契约 service。
+- **外部插件只有 Adapter Manifest**（`remote/external_manifest.go:15-34` 无 Evolution）：程序契约仍来自 `program_registry`，
+  **不为插件再造第三份默认**。
+
+### 3.2 准入判定（唯一判定函数）
 
 ```go
-type ChangeKind string // 与当前 5 种 ChangeType 同名同值
+type ChangeKind string // 与 5 个 ChangeType 同名同值
 
-// MinLevel 给出「这种变更至少属于哪一层」——保守下界。
-// 为什么需要它：今天的候选不带层级字段（P3 才加），只剩变更种类可判。
-func (k ChangeKind) MinLevel() (EvolutionLevel, bool)
+func (k ChangeKind) MinLevel() (EvolutionLevel, bool) // 保守下界
 
 type AdmissionRequest struct {
     Contract      EvolutionContract
     Kind          ChangeKind
-    Level         EvolutionLevel // 空 ⇒ 用 Kind.MinLevel()
-    TouchedScopes []string       // 本次变更触碰的作用域
-    TargetPaths   []string       // 本次变更要写的目标（参数名 / 文件路径）
+    Level         EvolutionLevel    // 空 ⇒ 用 Kind.MinLevel()
+    TouchedScopes []string
+    Targets       []ForbiddenTarget // 本次变更要碰的目标（同 TargetKind 词表）
 }
 
-type AdmissionVerdict string
-const (
-    AdmitPass     AdmissionVerdict = "PASS"
-    AdmitRejected AdmissionVerdict = "REJECTED" // 确定超天花板/越界
-    AdmitInvalid  AdmissionVerdict = "INVALID"  // 输入本身残缺（kind 未知、层级未知、契约残缺）
-)
+type AdmissionVerdict string // PASS / REJECTED / INVALID
 
 type Admission struct {
-    Verdict AdmissionVerdict
-    Code    string // 稳定机读码，见下
-    Reason  string // 稳定可复现，带实测数字
+    Verdict        AdmissionVerdict
+    Code           string
+    Reason         string // 稳定可复现、带实测数字
     EffectiveLevel EvolutionLevel
-    Declared bool
+    Declared       bool
 }
 
 func AdmitCandidate(req AdmissionRequest) Admission
 ```
 
-**判定顺序固定**（先便宜后昂贵、先确定后不确定，保证 reason 可复现）：
+**判定顺序固定，失败码唯一**：
 
-| # | 检查 | 失败 Code | 失败 Verdict |
+| # | 检查 | Code | Verdict |
 |---|---|---|---|
-| ① | `Kind` 是否五种之一 | `KIND_UNKNOWN` | INVALID |
-| ② | `Level` 可解析；空则取 `Kind.MinLevel()` | `LEVEL_UNKNOWN` | INVALID |
-| ③ | 契约自校验：`Declared` 时 `MaxLevel` 必须可解析、`AllowedChangeTypes` 全合法、`Scopes`/`ForbiddenTargets` 非空（见 3.3） | `DECLARATION_INVALID` | INVALID |
+| ① | `Kind` 合法 | `KIND_UNKNOWN` | INVALID |
+| ② | `Level` 可解析；空取 `Kind.MinLevel()` | `LEVEL_UNKNOWN` | INVALID |
+| ③ | 契约自校验（确定性规则 4） | `DECLARATION_INVALID` | INVALID |
 | ④ | `Level ≤ MaxLevel` | `LEVEL_ABOVE_CEILING` | REJECTED |
 | ⑤ | `Kind ∈ AllowedChangeTypes` | `KIND_NOT_ALLOWED` | REJECTED |
-| ⑥ | `TouchedScopes ⊆ Scopes`（逐项，空的 `TouchedScopes` 视为「未触碰任何作用域」⇒ 通过） | `SCOPE_NOT_ALLOWED` | REJECTED |
-| ⑦ | `TargetPaths` 不与 `ForbiddenTargets` 命中 | `FORBIDDEN_TARGET` | REJECTED |
+| ⑥ | `TouchedScopes ⊆ Scopes` | `SCOPE_NOT_ALLOWED` | REJECTED |
+| ⑦ | `Targets` 不命中 `ForbiddenTargets` | `FORBIDDEN_TARGET` | REJECTED |
 
-**为什么只有三态、没有 `BLOCKED`**（与 `PrefilterVerdict` 的四态不同，必须解释清楚，否则会被当成退化）：
-准入判定是 `(契约, 候选)` 的**纯函数**，不依赖拓扑/基线/外部可达性，因此不存在「当前无法验证」。
-`PrefilterVerdict` 需要 `BLOCKED` 是因为它要读基线指标与依赖观测（`candidate_prefilter.go:75-80`）。
-把 `BLOCKED` 搬进来会造出一个**永远不可能出现的分支**，那是装饰断言。
+**确定性规则（架构师 P1-6；不落实则 reason/指纹会漂移）**：
 
-**边界匹配规则（必须写死，否则实现会各写一套）**：
-`ForbiddenTargets` 的元素与 `TargetPaths` 的元素比较时，**相等即命中**；若元素以 `/` 结尾则按路径前缀匹配，且前缀必须以 `/` 为界
-（`src/a/` 命中 `src/a/b.go`，**不**命中 `src/ab/c.go`）。
+1. **错误优先级**：按 ①→⑦，先命中先返回；同一步多个违规时按「排序后的首个」报。
+2. **集合规范化**：判定前对所有输入集合去重 + 按字节序排序；reason 引用排序后首个元素。
+3. **路径规范化**：`TargetKind == PATH` 先 `path.Clean`、统一 `/`、去末尾 `/`；拒绝 `..` 上跳与绝对路径。
+   匹配：相等命中；或 forbidden 为目录前缀且以 `/` 为界（`src/a` 命中 `src/a/b.go`，**不**命中 `src/ab/c.go`）。
+4. **契约自校验**（第 ③ 步内，顺序固定）：`Declared` 时 `MaxLevel` 可解析 → `AllowedChangeTypes` 全合法 →
+   `Scopes` 非空 → `VerificationByLevel` 至少覆盖 `MaxLevel` → `ApprovalLevel` 合法。
+   **任一项不满足即 INVALID，拒绝一切候选**（声明了一半的契约不是「宽松」，是「错」）。
+5. **canonical JSON**：`Hash` 用「字段固定顺序 + map key 排序 + nil 与空切片统一 `[]` + 不转义 HTML + 数字最小表示」，
+   由**一个函数**产出，禁止调用方各自 `json.Marshal`。
 
-### 3.3 未声明 / 契约残缺的语义（**fail closed，但保守值可见**）
+**为什么只有三态、没有 `BLOCKED`**：准入是 `(契约, 候选)` 的**纯函数**，不依赖拓扑/基线/外部可达性，
+不存在「当前无法验证」。`PrefilterVerdict` 需要 `BLOCKED` 是因为它读基线指标与依赖观测（`candidate_prefilter.go:75-80`）。
+搬进来只会造出永远不可能出现的分支 —— 装饰断言。
+
+### 3.3 未声明 / 契约残缺
 
 ```go
-// ConservativeDefaultContract 是「未声明」时生效的契约：只允许最弱的变更。
-func ConservativeDefaultContract() EvolutionContract {
-    return EvolutionContract{Declared: false, MaxLevel: EvolutionL1,
-        AllowedChangeTypes: []string{"PARAMETER", "CONFIG"}, ...}
-}
+func ConservativeDefaultContract() EvolutionContract // Declared=false, MaxLevel=L1, Allowed={PARAMETER,CONFIG}
 ```
 
-三条规则：
+1. **未声明** ⇒ `ConservativeDefaultContract()`，`Admission.Declared=false` 一路回传，API/UI 显示「未声明（按 L1 保守）」，**不许显示成 L1**。
+2. **已声明但残缺** ⇒ `DECLARATION_INVALID`，拒绝一切候选。
+3. **上线当天 10 个内置程序全部显式声明**（N3+N2），有测试钉住（§7 T4）；保守默认只服务将来新注册的程序。
 
-1. **未声明**（`Declared=false`）⇒ 用 `ConservativeDefaultContract()`：**只允许 L1 的 PARAMETER/CONFIG**，
-   `Scopes`/`ForbiddenTargets` 为空 ⇒ 第 ⑥⑦ 步不产生拒绝（因为**没有声明可依据**）。
-   `Admission.Declared=false` 必须回传，API/UI 显示「未声明（按 L1 保守）」，**不许显示成 L1**。
-2. **已声明但残缺**（`Declared=true` 且 `Scopes` 为空 / `MaxLevel` 非法 / `AllowedChangeTypes` 含非法值）
-   ⇒ 第 ③ 步 `DECLARATION_INVALID`，**拒绝一切候选**。理由：声明了一半的契约不是「宽松」，是「错」，
-   按它放行等于用一个错的契约做判定。
-3. **上线当天 10 个内置程序全部显式声明**（N2+N3），并有测试钉住（§7 T4）。
-   `ConservativeDefaultContract()` 只服务于「将来新注册、尚未声明的程序」，且其存在本身可被测试观察到。
+### 3.4 三处门禁 × 五条执行形态的覆盖矩阵（v2 核心）
 
-### 3.4 三处门禁的落点（**每一处都给生产可达的函数**）
+七个调用点，全部在生产可达函数内，全部调用同一个 `admit(...)` 包装（只填输入 + 翻译 verdict，**不重写判定**）：
 
-| 门禁 | 落点（生产可达） | 粒度 | 触发条件 |
+| 门禁 | 调用点（`文件:函数`） | 覆盖形态 | 零副作用证明点 |
 |---|---|---|---|
-| **① 生成处** | `internal/agent/agent.go`：参数/配置支线**在调用模型之前**；源码支线在 `:795` 调 `RunSourceOptimization` **之前** | 分支级（这次要不要生成这一类变更） | 契约不允许该 `Kind` 或其最低层级 ⇒ **一次模型调用都不发**，直接产出结构化拒绝 |
-| **② 预筛处** | `internal/agent/agent.go:574-596` 循环内、`gate.beginAttempt` **之前**（预算是稀缺资源，必须在花钱前拒） | 候选级（这一条候选要不要测） | 逐个候选判层级/作用域/变更类型/禁止边界 |
-| **③ 执行前** | `internal/worker/executor.go:164 Execute` 开头，**在 `e.resolve` 之前** | 执行单元级 | 从 `JobSpec` 携带的**实际载荷**重新推导 `Kind`，与携带的契约比对；并校验契约指纹 |
+| **G1 生成** | `agent.go: Runner.run`（配置支线，**调模型之前**） | F2 | 一次模型调用都不发 |
+| **G1 生成** | `agent.go: Runner.run`（源码支线，`:795` **之前**） | F2/F5 | 不进 worktree、不改文件 |
+| **G1 生成** | `optimizer/engine.go: Engine.Run`（生成前） | **F1** | 一个候选都不生成 |
+| **G2 预筛** | `agent.go: Runner.run` 候选循环，`beginAttempt` **之前**（`:574-596`） | F2 | **不预占实验预算** |
+| **G2 预筛** | `optimizer/engine.go: Engine.Run` 候选循环，`cm.Add`/实验**之前**（`:689`） | **F1** | **不预占实验预算** |
+| **G3 执行前** | `worker/executor.go: Executor.Execute` 开头（`e.resolve` 之前） | **F3** | adapter 一次都不被解析 |
+| **G3 执行前** | 源码支线**应用 patch 到 worktree 之前** | **F5** | 不产生任何文件写入 |
 
-**三处共用同一个 `AdmitCandidate`**，各自只做「填输入 + 翻译 verdict」，**不重写判定** ——
-这与仓库既有的硬约束同源（`stage_nodes_gate.go:16-22`、`stage_handler.go:115-116`：节点只翻译、不重写判定）。
+**明确不设 G3 的位置及理由（防装饰断言）**：
+- **F4 进程内（配置候选）**：候选在 `:574` 已被 G2 判定，同进程内存无篡改面 ⇒ 再加一次是同一函数的第二次调用，属装饰。
+- **F2 配置候选 → 远端**：G3 只落在 worker 侧（信任边界），agent 侧不重复。
 
-**为什么生成处与预筛处是两处而不是一处**：生成处拒的是**整条支线**（省一次模型调用、省一轮 token），
-预筛处拒的是**单条候选**（省一次实验预算）。二者的输入粒度不同、失败后果不同，合并会丢掉其中一个。
+⇒ 覆盖：**F1 ✓✓、F2 ✓✓✓、F3 ✓✓✓、F4 ✓✓、F5 ✓✓✓**（✓ 的个数 = 通过的门禁数）。
 
-### 3.5 拒绝原因怎么到用户
+**「真的被调用」的证明（身份守卫，不用行号）**：AST 扫描断言 `admit(` 的非测试调用点集合
+**恰好等于上表 7 个 `(文件, 所在函数名)` 三元组**，清单写成代码常量；增删一处必须显式改清单。
 
-- **API**：`POST /api/v1/programs/:id/candidate-admission` 返回
-  `{verdict, code, reason, effective_level, declared, contract: {...}}`；HTTP 状态：`PASS`→200；`REJECTED`→**200**（判定成功，结论是拒绝）；`INVALID`→**400**。
-  为什么拒绝不用 4xx：拒绝是**判定结果**，不是请求格式错误；用 4xx 会让前端把「被门禁拒绝」和「请求写错」混成一类。
-- **事件流**：三处门禁拒绝时 emit 结构化事件 `{stage, candidate_id, verdict, code, reason}`，不是自由文本。
-- **前端**：程序详情页新增「进化能力声明」区块（六项 + 未声明标记 + 契约可实现性 UNVERIFIED 标记）+
-  「候选准入校验」表单（提交 kind/level/scope/target → 展示 verdict + code + reason）。
+**已知绕过路径与对应判据（架构师 E）**：
+
+| 绕过 | 判据 |
+|---|---|
+| 三处都调恒 PASS 的包装器 | 行为变异：删掉**实际拒绝效果**（不是删符号）后，模型调用数/预算计数/adapter resolve 数必须变化 |
+| 调用点在、输入永远构造不出来 | 每个入口必须有「从生产入口驱动、不带测试 seam」的拒绝用例；F5 还必须满足 `len(evals)>0` 前置（`:782-784`） |
+| 只护符号不护顺序 | 注入计数型 resolver/budget gate，拒绝时调用次数为 0；变异改为「把门禁移到副作用之后」必须红 |
+| 第四处旁路 | §2.4 五形态矩阵逐格验收（§9 第 9 条） |
+
+### 3.5 拒绝原因到用户
+
+- `POST /api/v1/programs/:id/candidate-admission` → `{verdict, code, reason, effective_level, declared, contract}`
+  - `PASS` → 200；`REJECTED` → **200**（判定成功，结论是拒绝）；`INVALID` → **400**。
+    拒绝不用 4xx：拒绝是**判定结果**，用 4xx 会让前端把「被门禁拒绝」和「请求写错」混成一类。
+- 三处门禁拒绝时 emit **结构化事件** `{stage, candidate_id, verdict, code, reason}`，不是自由文本。
+- 前端：程序详情页「进化能力声明」区块（六项 + 未声明标记 + 可实现性 UNVERIFIED 标记）+「候选准入校验」表单。
 
 ### 3.6 天花板变更：契约 + 审批，不可运行时改
 
-- 读：`GET /programs/:id/evolution-contract`（只读副本）。
-- 写：`PUT /programs/:id/evolution-contract`，权限规则：
-  - **首次声明 / 收紧**（`MaxLevel` 不变或降低、`AllowedChangeTypes`/`Scopes` 子集）⇒ 需 `create_program`；
-  - **放宽**（`MaxLevel` 升高、或允许集合扩大）⇒ 额外需 `ActionApprove`（`rbac.go:21`，已有审批角色 `:42`）。
-- **运行时不可改**：`Registry.GetEvolutionContract` 返回**深拷贝**（切片逐层复制）；
-  任何候选/任务/agent 路径只拿得到副本，`AdmitCandidate` 以值传递。
-- 每次写入落审计（既有 `Audit` 中间件已经覆盖写端点，`router.go:18`）。
+- `GET /programs/:id/evolution-contract`（只读副本，**深拷贝**）。
+- `PUT /programs/:id/evolution-contract`：首次/收紧需 `create_program`；**放宽**（`MaxLevel` 升高或允许集合扩大）额外需 `ActionApprove`（`rbac.go:21`，审批角色 `:42`）。
+- 写入用 `Version` 乐观锁（`If-Match` 语义），避免通用 PUT 与专用 PUT 互相覆盖。
+- 运行期只读：`Registry.GetEvolutionContract` 返回深拷贝；`AdmitCandidate` 值传递。
 
 ---
 
-## §4 七问的唯一结论
+## §4 七问的唯一结论（v2 修订处已标注）
 
-### Q1 — 六项声明放哪个载体？
+### Q1 — 载体？（**v1 错，v2 改**）
 
-**结论：新建独立类型 `adapter.EvolutionContract`，按**程序**声明（`programDef.Evolution` + `model.Program` 新列），
-Adapter 的 `Manifest` **不放**天花板。**
+**结论：唯一权威副本 = `model.ProgramRegistry.EvolutionContract`（表 `program_registry` 新 JSONB 列）；
+代码内 `programDef.Evolution` / `adapter.ProgramDecl.Evolution` 只作种子与缺失回填。**
 
-理由：
-1. §5.3 明确不同**程序**天花板不同（Nginx 与 Redis 不同），而它们可能共用同一个语言 Adapter ⇒ 放 Manifest 会强制同 Adapter 的程序共享天花板，**必然错**。
-2. §5.2 的原文诉求是「不要散落在 Agent 或 Core 的产品分支中」。把契约做成 `internal/adapter` 里的**类型化结构**（Core 顶层文件，无产品名），程序声明只是用数据填它 —— 满足该诉求，且不放 Core 的产品分支里。
-3. 放 `internal/adapter` 而非新包：`controlplane` / `agent` / `worker` 三个消费方**都已 import `internal/adapter`**，不新增依赖边、不动 `pinnedCoreDirDigest`（动了要同步 Core 卫生守卫的口径指纹，属无谓风险）。
+理由见 §2.5。v1 写的是 `model.Program`（表 `programs`）——那是**项目内接入实例**，与注册表分表、语义不同，
+运行期 `Registry`/启动同步/JobSpec 全部不读它 ⇒ 契约会被写进一个没人读的地方。
 
-**两套 L 不建立映射。** `CapabilityLevel`（能力成熟度）与 `EvolutionLevel`（进化层级）回答不同问题，任何映射表都是**编造等价关系**。
-替代做法是一个**可实现性检查**：声明天花板 ≥ L2（需要源码变更）而 Adapter 的 `CapabilityProfile.Source != WRITABLE` 或 `Build != SOURCE`
-⇒ 声明**不合法**（注册期报错）。而 `CapabilityProfile` 为 nil 时（今天 10 个内置 Adapter 全为 nil，N2/F10）
-该检查返回 **UNVERIFIED（未校验）**，并在 API/UI **显示为「可实现性未校验」**，不许显示成通过。
+**两套 L 不映射**；替代做法是「可实现性检查」：声明 `MaxLevel ≥ L2` 而 Adapter `CapabilityProfile.Source != WRITABLE`
+或 `Build != SOURCE` ⇒ 契约非法。Profile 为 nil 时返回 **UNVERIFIED** 并在 UI 显示「可实现性未校验」。
 
 ### Q2 — 「允许变更类型」谁是权威？
 
-**结论：声明是权威；`DetermineChangeType` 的能力位推导降级为「契约自检」，且必须借 P2 上线。**
+**结论：声明是权威；`DetermineChangeType` 降级为契约写入期的自检，并因此第一次进入生产可达链路。**
 
-- 准入判定（第 ⑤ 步）**只读声明的 `AllowedChangeTypes`**。
-- `DetermineChangeType` 的用途改为：注册/写入契约时，校验「声明允许的变更类型 ⊆ 该 Adapter 能力位能实现的类型」。
-  声明超出能力位 ⇒ `DECLARATION_INVALID`（拒绝的是**契约**，不是候选）。
-- 它今天生产零调用（N11）。P2 把它接到**契约写入路径**（`PUT /programs/:id/evolution-contract` 与内置声明注册），
-  于是它第一次进入生产可达路径 —— **这是顺带清掉一条 N32 式的「判定规格而非执行路径」**，不是新增死代码。
-- `CapabilityProfile` 为 nil 时该自检返回 UNVERIFIED（同上），**不放行也不判死**，而是标记未校验。
+声明超出能力位能实现的类型 ⇒ 拒绝的是**契约**（`DECLARATION_INVALID`），不是候选。
+Profile 为 nil 时自检 UNVERIFIED（不放行也不判死，标记未校验）。
 
-**为什么不让推导当权威**：能力位描述的是 Adapter「有没有这条管线」，不是「这个程序允许不让人动源码」。
-已部署的 Redis 用 go-adapter 也能改源码，但业务上可能只允许调参 —— 那是**程序**的治理决策，必须由声明表达。
+理由：能力位说的是「Adapter 有没有这条管线」，不是「这个程序允不允许动源码」。后者是程序的治理决策。
 
-### Q3 — 三处门禁各挂在哪个生产可达的函数上？
+### Q3 — 三处门禁挂哪里？（**v1 只覆盖 2/5 形态，v2 改**）
 
-**结论：见 §3.4。三处 = `agent.go` 分支入口（生成）、`agent.go:574` 循环内 `beginAttempt` 前（预筛）、`worker/executor.go:164 Execute` 开头（执行前）。
-三处共用 `adapter.AdmitCandidate`，不重写判定。**
+**结论：见 §3.4 矩阵，7 个调用点覆盖 F1–F5 五条执行形态。三处共用 `admit` 包装与 `AdmitCandidate` 纯函数。**
 
-**「三处都真的被调用」的证明方式（写清变异判据，不靠覆盖率）**：
+v1 只挂 agent（F2）+ worker（F3）⇒ **默认部署（无模型，F1）、进程内（F4）、源码（F5）全部绕过**。这是 v2 修掉的最大漏洞。
 
-| 变异 | 必须变红的测试 |
-|---|---|
-| M-A：删掉 `agent.go` 生成处的 `AdmitCandidate` 调用 | `tests/evolution_gate_test.go` 的「声明 L1 的程序不进入源码支线」用例（它驱动**真实** `Runner` 入口，不是手搓） |
-| M-B：删掉 `agent.go:574` 预筛处的调用 | 同文件「超天花板候选不消耗实验预算」用例（断言 `beginAttempt` 未被调用 / 预算计数不变） |
-| M-C：删掉 `executor.go` 的复校 | `internal/worker` 的「JobSpec 携带 L1 契约 + 源码载荷 ⇒ 拒绝且 adapter 未被解析」用例 |
-| M-D：把 `AdmitCandidate` 的比较方向反过来（`LE`→`GE`） | 表驱动用例中所有 `LEVEL_ABOVE_CEILING` 行变红 |
-| M-E：让 `GetEvolutionContract` 返回内部切片（不拷贝） | 副本语义用例变红（外部修改后再次读取，值必须不变） |
+### Q4 — 生成处判据 + P2/P3 边界（**v1 许诺过「P3 一行接入」，v2 收回**）
 
-**另外一条结构守卫**（防「门禁被搬到死路径」）：用 AST 扫描断言 `AdmitCandidate` 的非测试调用点集合
-= **恰好三个**，身份用 `(文件, 所在函数名)` 而不是行号（行号会漂移，本仓已有教训）。
-新增调用点必须显式改这份清单 —— 让「第四处」成为一次显式决策。
+**结论：生成处判据 = 支线/引擎的最小进化层级 vs 天花板**（`SOURCE` 最低 L2；`PARAMETER/CONFIG/RUNTIME` 最低 L1）。
 
-### Q4 — 生成处门禁在现网能不能被触发？P2/P3 边界在哪？
+**P3 必须回头改 P2 的东西（v1 说「一行不改」是错的）**：
+1. 契约要绑定**冻结版本 + Hash** ⇒ P2 的 `Version`/`Hash` 是起点，P3 要扩展快照结构；
+2. `AllowedChangeTypes` 从「5 大类」扩到「`CandidateChange` 子类型」⇒ 校验语义要改；
+3. `AdmissionRequest.Targets/TouchedScopes` 要承载**目标 Object 集合** ⇒ P2 字段不够；
+4. 执行门禁的输入构造要从真实 `CandidateChange` 来 ⇒ 目前从载荷推导 Kind 的逻辑要重写；
+5. `VerificationByLevel` 在 P3 引入真实层级后要按候选层级取值。
 
-**结论：能。落在两处分支入口，判据是「这条支线的最小进化层级是否 ≤ 天花板」。**
+⇒ **P2 不承诺「P3 零改动」**，只承诺「P2 的判定函数签名不因 P3 而变」。
 
-- 参数/配置支线：所有候选都是 `PARAMETER`/`CONFIG` ⇒ 最低 L1。天花板 L1 时**允许**（合理，这是今天的行为）。
-- 源码支线（`agent.go:795` → `RunSourceOptimization`）：所有候选都是 `SOURCE` ⇒ 最低 **L2**。天花板 L1 时**拒绝**，
-  理由 `LEVEL_ABOVE_CEILING`，文案带数字：`源码变更的最低层级为 L2，超过程序声明天花板 L1（允许的变更类型：PARAMETER、CONFIG）`。
-- **P2 / P3 边界**：P2 **不**给 `candidateProposal` 加层级字段（那是 P3 的 `CandidateChange` 协议）；
-  但 `AdmissionRequest.Level` **支持显式层级**，P3 接上以后把真实层级填进来即可，判定逻辑一行不改。
-  这条必须写清**已知局限**：P2 只能判到「Kind 的最低层级」，判不出「一个 SOURCE 候选实际是 L2 还是 L5」。
-  这是诚实的能力边界，不是遗漏 —— 记入 §10 风险 R2。
+### Q5 — 执行前复校带什么？篡改面多大？（**v1 点错了生产者，v2 改**）
 
-### Q5 — 执行前复校要带什么？篡改面有多大？
+**结论：`JobSpec` 增加 `Evolution`（契约副本）+ `EvolutionFingerprint`；三个 JobSpec 生产者都要填：
+`agent.candidateJobSpec`（`agent.go:894`，LLM 路径**真正在用**的那个）、`controlplane.BuildJobSpecForRun`（`job_spec_source.go:216`）、
+`worker.NewJobSpecWithAdapter` 的适配器身份路径（`adapter_identity.go:151`）。**
 
-**结论：`JobSpec` 增加 `Evolution`（契约副本）+ `EvolutionFingerprint`；
-worker 侧**从实际载荷重新推导 Kind**，再与携带的契约比对。**
+**Kind 不从字段读，从载荷推导**（`SourceRef` 含补丁 ⇒ SOURCE；`Configuration` 非空且无源码 ⇒ CONFIG），
+「改候选」会被推导抓出来。指纹不符 ⇒ `INVALID`。**复校失败时 adapter 一次都不被解析**。
 
-- `EvolutionFingerprint = sha256(规范化 JSON(契约))[:16]`，worker 收到后重算并与字段比对，不符 ⇒ `INVALID`（契约在传输中被改过）。
-- **Kind 不从字段读，从载荷推导**：`SourceRef` 含源码补丁 ⇒ SOURCE；`Configuration` 非空且无源码 ⇒ CONFIG。
-  这样「改候选内容」会被推导抓出来，而不是被声明的 Kind 掩护过去。
-- 复校失败语义：`Execute` 返回 `ExecuteResult{err: <coded>}` 且 **adapter 一次都不被解析/调用**（保证零副作用）。
-- **篡改面如实说明**（不许含糊）：
-  1. 同进程内存队列 —— 篡改者已能改进程内存，属信任边界内；
-  2. HTTP claim 响应体（`POST /api/v1/workers/:id/claim`，`worker_handler.go:47`）—— **这是真实篡改面**，本次的两个手段（重算指纹 + 从载荷推导 Kind）能抓「单侧篡改」；
-  3. DB JSONB —— 候选落库发生在**执行之后**（`persist.go:218-232`），不在执行链上，今天不构成执行前篡改面。
-- **明确的不可检测情形**：契约与载荷被**同步**篡改且指纹重算一致 ⇒ 检测不到（远端 worker 无信任锚）。
-  这一条必须写进规格，不许假装「已完全防篡改」。真正的信任锚（签名/公钥）不在 P2 范围，记为遗留。
+**篡改面如实说明**：
+1. 同进程内存 —— 信任边界内，不设防；
+2. HTTP claim 响应体（`worker_handler.go:47`、`client.go:97-102`）—— **真实篡改面**，本次两个手段能抓「单侧篡改」；
+3. DB JSONB —— 候选落库在**执行之后**（`persist.go:218-232`），不构成执行前篡改面；
+4. **不可检测**：契约与载荷**同步**篡改且指纹重算一致（远端 worker 无信任锚）。信任锚不在 P2 范围，记遗留。
 
-### Q6 — 拒绝原因到 UI：P2 是否必须新建候选提交端点 + 页面？
+### Q6 — 拒绝原因到 UI 的范围（同 v1）
 
-**结论：P2 做「候选准入校验端点 + 程序详情页的契约展示与校验表单」；真正的「创建候选」不属 P2，归 P3。
-这是对计划措辞的勘误，理由与替代判据如下。**
+**结论：P2 做「准入校验端点 + 程序详情页契约展示与校验表单」；「创建候选」+ 持久化归 P3。**
 
-事实（N7/F6）：`controlplane.SetupRouter` 只有 10 个端点，**没有**任何 `/candidates`；`cmd/rsi-web/main.go:642-677` 全是只读 `*-plan`；
-前端 `git grep -rn "创建候选" web/src` 零命中。而 `CandidateChange` 外层协议本身是 **P3** 的交付物（`global-development-plan.md:192`）。
+事实：`SetupRouter` 10 个端点无 `/candidates`（N7）；前端 `git grep -rn "创建候选" web/src` 零命中；
+`CandidateChange` 协议本身是 P3。自建 = 抢跑 P3、P3 必然重做。
 
-⇒ 若 P2 自建「创建候选」端点，就等于**抢跑 P3 的协议**，P3 必然要迁移它 —— 这是本项目明确反对的「先做半套再迁移」。
-
-**替代判据（不放松，且可机械执行）**：
-
-| 原判据（`:447-448`） | P2 的等价判据 | 为什么不变松 |
+| 原判据（`:448-449`） | P2 等价判据 | 为什么不变松 |
 |---|---|---|
-| E2E：提交超过天花板的候选，页面显示具体拒绝原因 | E2E：在程序详情页「候选准入校验」表单提交 `kind=SOURCE, level=L2`，页面显示 `REJECTED / LEVEL_ABOVE_CEILING` 与含 L2/L1 数字的 reason | 走的是**同一条判定函数**（`AdmitCandidate`），且必须真开 Chrome 有头截图 |
-| 用户验收：点「创建候选」看到天花板与拒绝信息 | 用户验收：打开程序详情页即可看到六项声明与天花板；提交一条超天花板候选即看到拒绝信息 | 「看到天花板」与「看到拒绝信息」两件事都在，只是入口名不叫「创建」 |
+| 提交超天花板候选 → 页面显示具体拒绝原因 | 在「候选准入校验」表单提交 `kind=SOURCE, level=L2` → 页面显示 `REJECTED / LEVEL_ABOVE_CEILING` 与含 L2/L1 的 reason | 走**同一条** `AdmitCandidate`；且必须真开 Chrome 有头截图 |
+| 点「创建候选」看到天花板与拒绝信息 | 打开程序详情页即见六项声明与天花板；提交一条即见拒绝信息 | 两件事都在，只换入口名 |
 
-**静默丢弃是否属 P2 必须堵的洞？分类回答（不许一刀切）**：
+**静默丢弃分类回答**：`nonEmptyConfigs`（`agent.go:1350-1358`）**必堵**；`enforceCandidateCount` 超量截断（`:1286-1312`）**必堵**（升级为结构化事件）；
+`normalizeConfig` 静默改写（`:1902+`）**不堵**（规范化到 schema 域内，不是丢弃；转 P3）。
 
-| 现状 | 是否 P2 必堵 | 理由 |
-|---|---|---|
-| `nonEmptyConfigs`（`agent.go:1350-1358`）**完全静默丢弃**空 config | **必堵** | 违反 §10.6「不能静默丢弃」；且丢弃发生在**生成后**，正是生成处门禁的职责范围 |
-| `enforceCandidateCount` 超量截断（`:1286-1312`） | **必堵**（升级为结构化事件） | 今天只 `emit` 自由文本，前端只渲染 `e.message`，用户拿不到「哪条被丢、为什么」 |
-| `normalizeConfig` 静默改写（`:1902+`） | **不堵** | 它把模型输出**收敛到参数 schema 声明的域内**，是「规范化」不是「丢弃」；改成拒绝会让 LLM 输出稍越界就全废。记入遗留，由 P3 的协议层处理 |
+### Q7 — 未声明语义（同 v1）
 
-### Q7 — 未声明 / 空声明的语义？
+**结论：未声明 ⇒ L1 最小权限 + `Declared=false` 可见；已声明但残缺 ⇒ INVALID 拒绝一切。**
 
-**结论：未声明 ⇒ fail closed 到「最保守的可执行上限」（L1 且仅 PARAMETER/CONFIG），且该状态对外可见；
-已声明但残缺 ⇒ INVALID 拒绝一切。**（详见 §3.3）
+正面回答：`CapabilityProfile` 的「nil = 兼容放行」正是「退化后的假证据」那一类；P2 **不复制**，给最小权限而非最大。
 
-正面回答 F10 的冲突：`CapabilityProfile` 的「nil = 兼容放行」**正是** `AGENTS.md`「退化后的假证据」那一类 ——
-它的失效方式是「新增 Adapter 忘了声明 ⇒ 自动获得全部能力，而报告上看不出」。P2 **不复制**这个模式：
-天花板未声明时给的是**最小权限**而不是最大权限，且 `Declared=false` 一路传到 API/UI。
+**上线当天不拒死 10 个内置程序**：一次性显式声明全部（8 条字面量 + 2 个领域产品），取值 = 「当前门禁真能判到的上限」：
 
-**上线当天不把 10 个内置程序拒死的具体做法**：P2 一次性为全部 10 个内置程序填写显式声明（N2+N3：8 条字面量 + 2 个领域产品），
-取值是「**当前门禁真的能判到的上限**」而不是定位文档 §5.3 的理论上限：
-
-| 程序 | 声明 MaxLevel | 允许变更类型 | 依据 |
+| 程序 | MaxLevel | 允许类型 | 依据 |
 |---|---|---|---|
-| 8 个语言 demo（`*-demo`） | **L2** | `PARAMETER`,`CONFIG`,`SOURCE` | `SourceType: "source"` 的 4 条走源码支线（N4）；其余按 L1 也只用到参数/配置，统一给 L2 以免误拒 |
-| pulsar / starrocks（领域产品） | **L1** | `PARAMETER`,`CONFIG`,`RUNTIME` | 其 Adapter 无 `CapabilityProfile`（F10），源码变更不可实现；声明 L2 就是过度声明 |
+| 8 个语言 demo | **L2** | `PARAMETER`,`CONFIG`,`SOURCE` | 5 条 `SourceType: source`（N4）会进源码支线 |
+| pulsar / starrocks | **L1** | `PARAMETER`,`CONFIG`,`RUNTIME` | `CapabilityProfile` 为 nil（F10），源码变更不可实现；声明 L2 即过度声明 |
 
-并有测试钉住「**全部已注册程序 `Declared=true`**」（§7 T4），防止将来新增程序悄悄落到保守默认而不被看见。
+测试钉住「全部已注册程序 `Declared=true`」（§7 T4），且**必须覆盖真实 Registry（含 `bootstrap.Programs()`），不能只测 `builtinPrograms()`**。
 
 ---
 
@@ -396,55 +414,56 @@ worker 侧**从实际载荷重新推导 Kind**，再与携带的契约比对。*
 
 | 文件 | 改动 |
 |---|---|
-| `internal/adapter/evolution.go`（新） | `EvolutionLevel` / `EvolutionContract` / `ChangeKind` / `MinLevel` / `AdmissionRequest` / `AdmitCandidate` / `ConservativeDefaultContract` / `Fingerprint()` / 深拷贝 |
-| `internal/adapter/evolution_test.go`（新） | 表驱动 + 变异锚点，见 §7 |
-| `internal/adapter/program_decl.go` | 加 `Evolution EvolutionContract` 字段（+8 字段说明注释按现有风格写） |
-| `internal/controlplane/programs.go` | `programDef` 加 `Evolution`；8 条内置程序字面量填声明；`Registry` 加 `GetEvolutionContract(id) (adapter.EvolutionContract, bool)`（**返回深拷贝**）与 `SetEvolutionContract` |
-| `internal/controlplane/programs.go` | 领域产品声明：`bootstrap.Programs` 汇总处把 `ProgramDecl.Evolution` 透传 |
-| `internal/model/model.go` | `Program` 加 `EvolutionContract map[string]interface{} jsonb`（`AutoMigrate` 自动补列） |
-| `internal/controlplane/program_handler.go` / 新增 evolution handler | `GET/PUT /programs/:id/evolution-contract`；放宽需 `ActionApprove` |
-| `cmd/rsi-web/main.go` | 注册两条新路由 + `POST /programs/:id/candidate-admission` |
-| `internal/agent/agent.go` | 生成处两处 `AdmitCandidate`；预筛处一处；`nonEmptyConfigs`/`enforceCandidateCount` 改为结构化事件 |
-| `internal/controlplane/candidate_prefilter.go` | 在 `ValidateCandidateConstraints` 固定顺序**⑦**加「天花板四查」，转调 `AdmitCandidate`（保持「只翻译不重写」） |
-| `internal/worker/job.go` | `JobSpec` 加 `Evolution` + `EvolutionFingerprint`（15→17 字段） |
-| `internal/worker/executor.go` | `Execute` 开头复校（**在 `e.resolve` 之前**） |
-| `internal/controlplane/job_spec_source.go` | 构造 `JobSpec` 时填契约与指纹 |
-| `internal/controlplane/hypothesis_validation.go` | `DetermineChangeType` 接入契约自检路径（首次进入生产可达调用链） |
+| `internal/adapter/evolution.go`（新） | 全部纯类型 + `AdmitCandidate` + `ConservativeDefaultContract` + canonical JSON / `Fingerprint()` + 深拷贝 |
+| `internal/adapter/evolution_test.go`（新） | 表驱动 + 确定性（乱序输入）+ 变异锚点 |
+| `internal/adapter/program_decl.go` | 加 `Evolution EvolutionContract` |
+| `internal/model/program_registry.go` | 加 `EvolutionContract map[string]interface{} jsonb`（**表 `program_registry`**，`AutoMigrate` 补列） |
+| `internal/store/repository.go` | `SaveRegistryProgram` 的 `DoUpdates` **15 → 16 列**（加 `evolution_contract`） |
+| `internal/controlplane/programs.go` | `programDef` 加 `Evolution`；8 条内置字面量填声明；`programDefsFromDecls` 8 → 9 字段；`Registry.Get/SetEvolutionContract`（深拷贝 + Version 乐观锁）；`SyncPrograms` 的回填/不覆盖/WARN 规则 |
+| `internal/controlplane/program_handler.go` | `programRecordFromDef` / `programDefFromRecord` 加契约；`Update`（`:156`）必须保留契约 |
+| `internal/controlplane/evolution_handler.go`（新） | `GET/PUT /programs/:id/evolution-contract` + `POST /programs/:id/candidate-admission`；放宽需 `ActionApprove` |
+| `cmd/rsi-web/main.go` | 注册 3 条路由 |
+| `internal/agent/agent.go` | G1 两处 + G2 一处；源码支线 G3；`nonEmptyConfigs`/`enforceCandidateCount` 改结构化事件；`runCandidate` **不设**门禁（§3.4 说明） |
+| `internal/optimizer/engine.go` | **F1 的 G1（生成前）+ G2（`:689` 循环内）** |
+| `internal/controlplane/candidate_prefilter.go` | `ValidateCandidateConstraints` 固定顺序加第 ⑦ 步（转调 `AdmitCandidate`，只翻译不重写） |
+| `internal/worker/job.go` | `JobSpec` 加 `Evolution` + `EvolutionFingerprint`（15 → 17） |
+| `internal/worker/executor.go` | `Execute` 开头复校（在 `e.resolve` 之前） |
+| `internal/agent/agent.go`（`:894`）、`job_spec_source.go:216`、`worker/adapter_identity.go:151` | 三个 JobSpec 生产者都填契约与指纹 |
+| `internal/controlplane/hypothesis_validation.go` | `DetermineChangeType` 接入契约自检（首次进入生产可达链） |
 
 ### 前端
 
 | 文件 | 改动 |
 |---|---|
-| `web/src/api/types.ts` | 加 `EvolutionContract` / `AdmissionResult`；Program 加 `evolution_contract` |
-| `web/src/api/client.ts` | `getEvolutionContract` / `updateEvolutionContract` / `admitCandidate` |
-| `web/src/pages/projects/ProgramPage.tsx` | 新增「进化能力声明」区块（六项 + 未声明标记 + 可实现性 UNVERIFIED 标记）+「候选准入校验」表单 |
-| `web/src/pages/projects/evolutionAdmission.ts`（新，纯函数，无 JSX） | `decideAdmissionView(result)`：把 `verdict/code/reason/declared` 映射成可展示模型；`contractBadges(contract)`：六项 → 徽标（**未声明 / 未校验 必须与「已通过」不同色**，遵守色域纪律） |
-| `web/tests/evolutionAdmission.test.ts`（新） | 走既有 esbuild+node 跑法（同 `coreHygieneVerdict.test.ts`），`npm run test:evolution-admission` |
+| `web/src/api/types.ts` | `EvolutionContract` / `AdmissionResult`；Program 加 `evolution_contract` |
+| `web/src/api/client.ts` | 3 个新方法 |
+| `web/src/pages/projects/ProgramPage.tsx` | 「进化能力声明」区块 + 「候选准入校验」表单 |
+| `web/src/pages/projects/evolutionAdmission.ts`（新，纯函数） | `decideAdmissionView` / `contractBadges`（未声明、未校验必须与「通过」不同色） |
+| `web/tests/evolutionAdmission.test.ts`（新） | 走既有 esbuild+node 跑法，`npm run test:evolution-admission` |
 
-**契约变更点名（AGENTS.md 结项四问第 ③ 条）**：
-- `GET /api/v1/programs/:id` 响应新增 `evolution_contract` 字段（**新增，不改既有字段**）；
-- 新增 3 条路由；
-- `JobSpec` JSON 新增 2 个字段（worker 协议**向后兼容**：老 worker 收到未知字段不报错？—— `protocol.go` 需核实，见 §10 R4）。
+**契约变更点名**：`GET /programs/:id` 响应新增 `evolution_contract`；新增 3 条路由；`JobSpec` JSON 新增 2 字段（向后兼容已核实，§10 R4）。
 
 ---
 
-## §6 判据增删对照表（逐条回答「变强 / 不变 / 变松」）
+## §6 判据增删对照表
 
-| # | 既有判据 | P2 之后 | 判定 | 说明 |
-|---|---|---|---|---|
-| 1 | `CandidateLevel` 无任何校验（`registry.go:331-334` 仅格式） | 层级进入准入判定 ④ | **变强** | 原来只校验格式，现在真的参与拒绝 |
-| 2 | 「允许变更类型」由 `DetermineChangeType` 现算但**零调用** | 声明为权威 + 能力位自检上线 | **变强** | 判定从「写了不跑」变成「注册期就跑」 |
-| 3 | 作用域：`ParameterSchema.Scope` 从不参与预筛 | 进入准入判定 ⑥ | **变强** | — |
-| 4 | 禁止边界：无 | 新增 ⑦ | **变强** | — |
-| 5 | 静默丢弃（`nonEmptyConfigs`） | 结构化拒绝 + reason | **变强** | — |
-| 6 | 执行前：零校验 | 指纹 + 载荷推导 Kind 复校 | **变强** | — |
-| 7 | 「未声明 ⇒ 不限制」的既有先例（`CapabilityProfile` nil） | 天花板未声明 ⇒ **L1 最小权限** | **变强** | 明确不复制 fail-open 模式 |
-| 8 | `PrefilterVerdict` 四态（含 `BLOCKED`） | 天花板步骤产出三态，映射进四态 | **不变** | 映射：`REJECTED→REJECTED_HARD_CONSTRAINT`、`INVALID→INVALID_INPUT`；`BLOCKED` 不用于天花板 |
-| 9 | `ValidateCandidateConstraints` 五步固定顺序 | 变六步（加 ⑦） | **不变** | 前五步一行不改，reason 仍可复现 |
-| 10 | 23 节点流水线门禁行为 | 不变 | **不变** | P2 不改那条流水线的装配 |
-| 11 | `normalizeConfig` 静默改写 | 不变 | **不变**（遗留） | 见 Q6 表格，转 P3 |
-| 12 | 候选创建能力 | 无（P2 不做） | **不变** | 归 P3 |
-| **变松的** | — | — | **0 条** | 若有新发现必须回填本表 |
+| # | 既有判据 | P2 之后 | 判定 |
+|---|---|---|---|
+| 1 | `CapabilityLevel` 仅格式校验 | 层级进入准入 ④ | **变强** |
+| 2 | 「允许变更类型」零调用 | 声明为权威 + 能力位自检上线 | **变强** |
+| 3 | 作用域从不参与预筛 | 准入 ⑥ | **变强** |
+| 4 | 禁止边界：无 | 新增 ⑦（四类 TargetKind） | **变强** |
+| 5 | 静默丢弃（`nonEmptyConfigs`） | 结构化拒绝 + reason | **变强** |
+| 6 | 执行前零校验 | 指纹 + 载荷推导 Kind | **变强** |
+| 7 | 「未声明 ⇒ 不限制」先例 | 未声明 ⇒ L1 最小权限 | **变强** |
+| 8 | **今天一条门禁都没有**（五形态全裸） | **五形态矩阵全覆盖** | **变强**（v2 新增行） |
+| 9 | 契约唯一副本：今天不存在 | `program_registry` 单权威 + 回填不覆盖 + 不一致 WARN | **变强**（v2 新增行） |
+| 10 | `PrefilterVerdict` 四态 | 天花板步骤三态映射进四态 | **不变** |
+| 11 | `ValidateCandidateConstraints` 五步 | 变六步；前五步一行不改 | **不变** |
+| 12 | 23 节点流水线行为 | 不变 | **不变** |
+| 13 | `normalizeConfig` 静默改写 | 不变（遗留转 P3） | **不变** |
+| 14 | 候选创建能力 | 无（归 P3） | **不变** |
+| **变松的** | — | — | **0 条** |
 
 ---
 
@@ -453,138 +472,202 @@ worker 侧**从实际载荷重新推导 Kind**，再与携带的契约比对。*
 ### 7.1 必跑
 
 ```bash
-# 后端
 CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./...
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/adapter/ ./internal/controlplane/ ./internal/agent/ ./internal/worker/ -count=1
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/adapter/ ./internal/controlplane/ ./internal/agent/ ./internal/optimizer/ ./internal/worker/ -count=1
 CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./tests -count=1
-# 守卫（口径指纹必须仍 PASS）
 CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go run ./internal/governance/corehygiene/cmd/corehygiene
-# 前端
-cd web && npm run build && npm run test:evolution-admission && npm run test:core-hygiene-verdict
+cd web && npm run build && npm run test:evolution-admission
 ```
 
-**每条都要贴 `=== RUN` 计数，不只贴 `ok`**（`ok` 只说明「匹配到的都过了」）。
+每条贴 `=== RUN` 计数，不只贴 `ok`。
 
-### 7.2 用例清单（编号与 §6/§9 交叉引用）
+### 7.2 用例清单
 
 | # | 文件 | 用例 | 钉住什么 |
 |---|---|---|---|
-| T1 | `adapter/evolution_test.go` | `TestAdmitCandidateTable`（≥14 行：7 步 × 触发/不触发） | 判定顺序与 code/reason |
-| T2 | 同上 | `TestUndeclaredFallsBackToL1Conservative` | 未声明 ⇒ 只放行 L1 的 PARAMETER/CONFIG，且 `Declared=false` |
-| T3 | 同上 | `TestDeclaredButIncompleteIsInvalid` | 声明残缺 ⇒ INVALID，不按宽松放行 |
-| T4 | `controlplane/programs_test.go` | `TestEveryRegisteredProgramDeclaresContract` | 全部已注册程序 `Declared=true`（防悄悄落到保守默认） |
-| T5 | 同上 | `TestGetEvolutionContractReturnsCopy` | 深拷贝语义（变异 M-E） |
-| T6 | 同上 | `TestRaisingCeilingRequiresApprove` | 放宽需审批权限（RBAC） |
-| T7 | `tests/evolution_gate_test.go`（新） | `TestSourceBranchRejectedWhenCeilingL1` | **生成处**门禁生产可达（驱动真实 `Runner`） |
-| T8 | 同上 | `TestOverCeilingCandidateDoesNotConsumeBudget` | **预筛处**门禁先于 `beginAttempt` |
-| T9 | `internal/worker/executor_evolution_test.go`（新） | `TestExecutorRejectsBeforeResolvingAdapter` | **执行前**门禁 + 零副作用 |
-| T10 | 同上 | `TestExecutorDetectsTamperedContract` | 指纹不符 ⇒ INVALID |
-| T11 | 同上 | `TestExecutorDerivesKindFromPayload` | Kind 从载荷推导，不信声明字段 |
-| T12 | `controlplane/evolution_liveness_test.go`（新） | `TestAdmitCandidateCallSitesAreExactlyThree` | AST：调用点 = `(文件, 函数名)` 三元组清单（防搬回死路径） |
-| T13 | `web/tests/evolutionAdmission.test.ts` | 未声明 / INVALID / REJECTED / PASS 四态 + 「未校验」不得渲染成通过 | 前端不给假通过 |
+| T1 | `adapter/evolution_test.go` | `TestAdmitCandidateTable`（≥18 行） | 判定顺序与 code/reason |
+| T2 | 同上 | `TestUndeclaredFallsBackToL1Conservative` | 未声明语义 |
+| T3 | 同上 | `TestDeclaredButIncompleteIsInvalid`（5 个残缺维度各一行） | 契约残缺拒绝 |
+| T4 | `controlplane/programs_test.go` | `TestEveryRegisteredProgramDeclaresContract`（**真实 Registry，含 `bootstrap.Programs()`**） | 10 个程序全部声明 |
+| T5 | 同上 | `TestGetEvolutionContractReturnsCopy` | 深拷贝 |
+| T6 | 同上 | `TestRaisingCeilingRequiresApprove` | 放宽需审批 |
+| T7 | `controlplane/programs_registry_test.go` | `TestRegistryContractRoundTrip` + **`TestSaveRegistryProgramUpdatesContract`（先插 A、再更新 B、读回必须 B）** | `DoUpdates` 漏字段（N13） |
+| T8 | 同上 | `TestGenericProgramUpdateKeepsContract` | 通用 PUT 不许清零 |
+| T9 | 同上 | `TestSyncProgramsBackfillsOnlyWhenMissing` | 权威顺序 + 不一致 WARN |
+| T10 | `agent/evolution_gate_test.go`（新） | `TestConfigBranchRejectedBeforeModelCall` | G1（F2）零模型调用 |
+| T11 | 同上 | `TestSourceBranchRejectedBeforeWorktree`（**必须造出 `len(evals)>0` 前置**） | G1（F5） |
+| T12 | 同上 | `TestCandidateRejectedBeforeBudgetReserved` | G2（F2）零预算 |
+| T13 | `optimizer/evolution_gate_test.go`（新） | `TestRulePathRejectedBeforeCandidateCreated` + `TestRulePathRejectedBeforeBudget` | **F1** 两个门禁 |
+| T14 | `worker/executor_evolution_test.go`（新） | `TestExecutorRejectsBeforeResolvingAdapter` | G3（F3）零 adapter 解析 |
+| T15 | 同上 | `TestExecutorDetectsTamperedContract` / `TestExecutorDerivesKindFromPayload` | 指纹 + 载荷推导 |
+| T16 | `agent/source_gate_test.go`（新） | `TestSourcePatchRejectedBeforeWrite` | G3（F5）零文件写入 |
+| T17 | `controlplane/evolution_liveness_test.go`（新） | `TestAdmissionCallSitesAreExactlySeven` | AST：7 个 `(文件, 函数名)` |
+| T18 | 同上 | `TestAdmissionIsDeterministicUnderShuffle`（乱序输入 ⇒ 字节级相同 reason + 相同 Hash） | 确定性规则 1–5 |
+| T19 | `web/tests/evolutionAdmission.test.ts` | 四态 + 「未校验/未声明」不得渲染成通过 | 前端不给假通过 |
+| T20 | `tests/evolution_matrix_test.go`（新） | `TestOverCeilingRejectedInAllFiveExecutionForms` | §9 第 9 条五形态矩阵 |
 
-### 7.3 变异清单（每条先 `go build` 确认变异体编译通过，再看是否变红）
+### 7.3 变异清单（每条先 `go build` 确认变异体编译通过）
 
-| 变异 | 期望 |
+| 变异 | 期望变红 |
 |---|---|
-| M-A 删生成处调用 | T7 红 |
-| M-B 删预筛处调用 | T8 红 |
-| M-C 删执行处调用 | T9 红 |
-| M-D 比较方向 `LE`→`GE` | T1 中 `LEVEL_ABOVE_CEILING` 行红 |
-| M-E 返回内部切片 | T5 红 |
-| M-F 未声明改回「不限」 | T2 红 |
-| M-G 声明残缺改成放行 | T3 红 |
-| M-H 把「放宽需 approve」删掉 | T6 红 |
-| M-I 执行处改成读 `spec.ChangeKind` 而非推导 | T11 红 |
-| M-J reason 去掉数字 | T1 中断言 reason 含 `L2`/`L1` 的行红 |
+| M-A 删 G1（agent 配置支线） | T10 |
+| M-B 删 **G2（agent `:574`）** | T12（v1 的 M-B 指向一条构造不出超天花板候选的用例；v2 改为从生产入口驱动配置候选，`TouchedScopes` 由 schema 派生，能造出） |
+| M-C 删 G1/G2（Engine 规则路径） | T13 |
+| M-D 删 G3（executor） | T14 |
+| M-E 删 G3（源码 patch 前） | T16 |
+| M-F 比较方向 `LE`→`GE` | T1 中 `LEVEL_ABOVE_CEILING` 全行 |
+| M-G 返回内部切片（不拷贝） | T5 |
+| M-H 未声明改回「不限」 | T2 |
+| M-I 契约残缺改放行 | T3 |
+| M-J 删「放宽需 approve」 | T6 |
+| M-K `DoUpdates` 去掉 `evolution_contract` 列 | T7 第二段（更新后读回）—— **只做「插入读回」抓不到** |
+| M-L 通用 PUT 清零契约 | T8 |
+| M-M SyncPrograms 改成覆盖 DB | T9 |
+| M-N 执行处改读 `spec.ChangeKind` 而非推导 | T15 |
+| M-O reason 去掉数字 | T1 中断言 reason 含 `L2`/`L1` 的行 |
+| M-P 判定前不做集合排序 | T18 |
 
-**变异必须在 `git worktree --detach` 里跑，不在共享工作区原地改**（AGENTS.md 规则 4）。
+**变异必须在 `git worktree --detach` 里跑**（AGENTS.md 规则 4）。
 
-### 7.4 对照变异（最有价值的证据形态）
+### 7.4 对照变异
 
-「今天全绿、加了门禁才红」这一形态最能证明门禁真的存在：
-在 `main`（无 P2）上跑 T7/T8/T9 的新用例 —— **应当编译不过或断言失败**；
-在 P2 分支上跑 —— 应全绿。若在 `main` 上也能绿，说明用例没打到门禁。
+在 `main`（无 P2）上跑 T10–T16、T20：应编译不过或断言失败；在 P2 分支上应全绿。若在 `main` 上也绿 ⇒ 用例没打到门禁。
 
 ---
 
-## §8 施工顺序（哪些必须同一 commit）
+## §8 施工顺序
 
-| 步骤 | 内容 | 必须同 commit 的原因 |
+| 步 | 内容 | 必须同 commit 的原因 |
 |---|---|---|
-| 1 | `adapter/evolution.go` + `evolution_test.go`（T1–T3） | 纯函数先行，测完再接线 |
-| 2 | 声明落地：`ProgramDecl` / `programDef` / 8 条内置 + 2 领域 / `Registry` 取存 / DB 列（T4–T6） | 声明与读取必须一起，否则门禁无输入 |
-| 3 | **三处门禁 + 结构化事件**（T7–T12）+ 生成处静默丢弃改造 | 三处必须同一 PR 评审，否则会出现「只在生成处拒绝」的半成品 |
-| 4 | API（3 条路由）+ 前端区块与表单 + 纯模块测试（T13） | 前后端同 PR，契约变更一次说清 |
-| 5 | 计划状态更新 + 阶段报告 | M1：做完一个立刻更新一个 |
+| 1 | `adapter/evolution.go` + T1–T3/T18 | 纯函数先行 |
+| 2 | 契约落地：`ProgramRegistry` 列 + 映射 + 仓储 16 列 + Sync 规则 + 内置声明（T4–T9） | 列与映射缺一就「写进去读不到」 |
+| 3 | **五形态门禁 + 结构化事件**（T10–T17、T20） | 必须一个 PR 评审，否则出现「只保一格」的半成品 |
+| 4 | API + 前端（T19） | 前后端同 PR |
+| 5 | 计划状态 + 阶段报告 | M1 |
 
 ---
 
-## §9 验收判据（全部满足才算 P2 完成）
+## §9 验收判据
 
-1. `go build ./...` → exit 0；`gofmt -l` 无输出；`go vet` 无新增。
-2. T1–T13 **全部实跑通过**，且每条 `=== RUN` 计数贴出。
-3. 变异 M-A ~ M-J **全部被抓**（每条贴「变异后哪条用例红」的原始输出）。
-4. `corehygiene` 仍 `status=PASS`（口径指纹未漂移）。
-5. **真实 Chrome 有头**打开程序详情页，截三张图：① 六项声明 + 天花板；② 提交超天花板候选后的拒绝原因；③ 未声明程序的「未声明（按 L1 保守）」标记。
-6. `GET /api/v1/programs/:id` 响应包含 `evolution_contract`；`POST .../candidate-admission` 四种输入（PASS/REJECTED/INVALID/未声明）各返回正确 verdict 与含数字的 reason。
-7. 天花板**放宽**时无 `approve` 权限返回 403；收紧时 200。
-8. `JobSpec` 17 字段；老 worker（15 字段）对未知字段的处理方式已在 §10 R4 记录并验证。
+1. `go build ./...` exit 0；`gofmt -l` 无输出；`go vet` 无新增。
+2. T1–T20 全部实跑通过，每条 `=== RUN` 计数贴出。
+3. 变异 M-A ~ M-P **全部被抓**（每条贴「变异后哪条用例红」的原始输出）。
+4. `corehygiene` 仍 `status=PASS`。
+5. **真实 Chrome 有头**三张图：① 六项声明 + 天花板；② 超天花板拒绝原因；③ 未声明程序的「未声明（按 L1 保守）」。
+6. `GET /programs/:id` 含 `evolution_contract`；`POST .../candidate-admission` 四种输入各返回正确 verdict 与含数字的 reason。
+7. 放宽无 `approve` ⇒ 403；收紧 ⇒ 200。
+8. `JobSpec` 17 字段；三个生产者都填了契约与指纹（逐个断言）。
+9. **五形态矩阵逐格取证**（v2 新增硬验收）：
+   - F1 规则路径（不配模型）提交超天花板候选 ⇒ 拒绝 + 零实验；
+   - F2 LLM 路径 ⇒ 拒绝 + 零模型调用（该支线）；
+   - F3 远端 worker ⇒ 拒绝 + adapter 未解析；
+   - F4 进程内回退 ⇒ 由 G2 拒绝 + 零预算；
+   - F5 源码支线 ⇒ 拒绝 + 零 worktree 文件写入。
+   **每格独立原始输出；缺一格即未完成。**
 
 ---
 
 ## §10 风险与诚实标注
 
-### R1 「三处门禁」有两处的判定能力受限（必须写明，不许含糊）
-P2 判的是「`Kind` 的**最低**层级」。一个实际属于 L5 的源码重构候选，在 P2 眼里只是 `SOURCE`（最低 L2），
-若程序声明 L2，它会**通过**。真正的层级判定要等 P3 让候选携带显式层级。
-⇒ 这不是「三处门禁形同虚设」，而是「P2 能判到的最小保证」；P3 接上显式层级后判定逻辑不变。
+### R1 层级判定能力受限
+P2 判的是「`Kind` 的**最低**层级」。实际属 L5 的源码重构候选在 P2 眼里只是 `SOURCE`（最低 L2）。
+真正的层级判定要等 P3。**不是「门禁形同虚设」，而是「P2 能判到的最小保证」**。
 
 ### R2 契约可实现性对 10 个内置 Adapter 全部 UNVERIFIED
-`CapabilityProfile` 全 nil（N2/F10），所以「声明天花板是否真的可实现」今天无法判定。
-P2 把它显示成「未校验」，**不显示成通过**。填 Profile 是独立任务，建议插在 P3 之前（见 §11）。
+`CapabilityProfile` 全 nil。UI 显示「未校验」，**不显示成通过**。填 Profile = P2-fix1。
 
-### R3 防篡改不是完整的
-远端 worker 无信任锚 ⇒ 契约与载荷**同步**篡改且指纹一致时检测不到（Q5）。签名机制不在 P2 范围。
+### R3 防篡改不完整
+远端 worker 无信任锚，同步篡改检测不到。签名机制不在 P2 范围。
 
-### R4 worker 协议兼容性（**已核实：向后兼容，但留下一个真实缺口**）
-核实结果：`internal/worker` 与 `worker_handler.go` 全文**没有** `DisallowUnknownFields`
-（`git grep -n "DisallowUnknownFields" internal/worker/*.go internal/controlplane/worker_handler.go` → 无输出），
-`client.go:97-103` 用标准 `json` 解码 ⇒ 老 worker 收到多出的两个字段会**静默忽略**，不会报错。**协议向后兼容成立。**
-
-但由此产生一个真实缺口，必须写明：**滚动升级期间仍在跑的老 worker 不执行执行前复校**，
-即第三个门禁在那些 worker 上是缺位的。⇒ 验收时「执行前门禁」的取证必须来自**带新字段的 worker**；
-若有存量外部 worker 长期不升级，这条门禁对它永远不生效。此缺口记录为遗留，版本协商/强制最低 worker 版本归部署治理。
+### R4 worker 协议兼容（已核实，留一个真实缺口）
+`internal/worker` 与 `worker_handler.go` 全文无 `DisallowUnknownFields`（`git grep` 无输出），`client.go:97-102` 标准 `json` 解码
+⇒ 向后兼容成立。但**存量老 worker 不执行执行前复校**，第三个门禁对它们永远不生效 ⇒ P2-fix2。
 
 ### R5 codex 未评审
-见 §0.3。七个决策均为我方独立结论，架构师/QA 评审原文见 §12。**额度恢复后必须补评。**
+额度上限。架构师 + QA 替代，原文见 §12。恢复后必须补评。
 
-### R6 「创建候选」入口与计划措辞不一致
-见 Q6。已在计划里同步措辞（`global-development-plan.md` P2 行 + `:447-448`），
-并把「候选创建 + 持久化」显式转 P3 —— 若不转，P3 会重做一遍。
+### R6 「创建候选」与计划措辞不一致
+见 Q6，已在计划里勘误并附不放松理由。
 
----
+### R7（v2 新增）契约可能被「通用 PUT」静默清零
+`ProgramHandler.Update`（`program_handler.go:156`）从零构造 `programDef`。不显式处理，
+一次普通程序编辑就会把契约抹掉且**没有任何报错**。T8 + M-L 专钉。
 
-## §11 与三条硬约束的逐条对账
+### R8（v2 新增）五形态验收成本高
+9 条验收里有 5 格要真实驱动不同执行形态（F1 需不配模型的运行环境、F5 需真实源码程序）。
+这是必要成本：只验一格就是假绿。若某格在本地造不出来，**必须写「未验证」而不是「通过」**。
 
-| 硬约束 | 本规格怎么满足 | 判据 |
-|---|---|---|
-| ① 不许「门禁写好但生产不跑」 | 三处落点全部在生产可达函数（§3.4），T7/T8/T9 驱动真实入口；T12 用 AST 钉住调用点身份 | M-A/M-B/M-C 必须红 |
-| ② 不许「未声明 ⇒ 不限制」兜底 | `ConservativeDefaultContract()` = L1 最小权限；`Declared` 一路传到 API/UI；T4 钉住 10 个内置程序全部显式声明 | T2/T4 + 截图③ |
-| ③ 不许任何判据变松 | §6 逐条 12 条：**9 强 / 3 不变 / 0 松** | §6 表 + M-F/M-G |
+### R9（v2 新增）确定性规则不落实则 reason/Hash 漂移
+§3.2 五条规则必须由一个函数实现并有 T18 兜底；否则同一契约今天报 A 明天报 B，
+指纹跨进程不稳定 ⇒ 执行处误判「篡改」。
 
-### 待插入计划的任务（按依赖排序，**不追加到末尾**，待 codex 复核位置）
-
-| 新任务 | 依赖 | 建议位置 |
-|---|---|---|
-| **P2-fix1**：补 `CapabilityProfile` 到 10 个内置 Adapter（让 R2 从 UNVERIFIED 变可判定） | P2 | P2 之后、P3 之前（P3 的候选协议要绑层级，层级可实现性未校验会让 P3 的验收也不可信） |
-| **P2-fix2**：worker 协议版本协商（若 R4 核实为严格解码） | P2 | 视 R4 结论，可能在 P2 内解决 |
-| **遗留转 P3**：`normalizeConfig` 静默改写、候选创建 + 持久化 | P3 | P3 行内注明 |
+### R10（v2 新增）契约回填只做「缺失回填」意味着代码改紧不会自动生效
+这是**有意的**（DB 权威），但必须靠 WARN 审计让人发现，否则会变成「代码里明明写了 L1，线上还是 L3」。
 
 ---
 
-## §12 外部评审原文（评审完成后回填）
+## §11 与四条硬约束的逐条对账
 
-> 架构师评审：待填
-> QA 评审：待填
-> codex 复核：**未完成**（额度上限，2026-12-08 18:55）
+| 硬约束 | 满足方式 | 判据 |
+|---|---|---|
+| ① 不许「写好但不跑」 | 7 个调用点全在生产可达函数；T10–T16 从生产入口驱动；T17 用 AST 钉住身份 | M-A~M-E 必须红 |
+| ② 不许只覆盖一种形态 | §3.4 五形态矩阵；T20 逐格 | §9 第 9 条 |
+| ③ 不许「未声明 ⇒ 不限制」 | `ConservativeDefaultContract` + `Declared` 可见 + T4 | T2/T4 + 截图③ |
+| ④ 不许判据变松 | §6 逐条：**11 强 / 3 不变 / 0 松** | §6 + M-H/M-I |
+
+---
+
+## §12 外部评审原文
+
+### 12.1 架构师（对抗式，2026-12-08）
+
+> **P0-1 — §3.1/§4 Q1/§5：更换唯一持久化载体。** 把 `model.Program` 新列改为 `model.ProgramRegistry` 新 JSONB 列；
+> 明确代码声明仅种子/缺失回填，DB 是运行期唯一权威；契约加 Version+hash，写入乐观锁。
+> 同步修改 `programRecordFromDef`/`programDefFromRecord`/`SyncPrograms`/Repository upsert 列清单
+> （`repository.go:783-791` 当前全量 upsert 不含新列，必须补，否则更新永远丢契约）。
+>
+> **P0-2 — §3.4/Q3/T7/T8/T12：补齐默认路径与旁路。** 生成/预筛必须同时覆盖 `optimizer.Engine` 规则路径；
+> 执行前复校必须覆盖进程内回退与源码 worktree，不能只挂 worker.Execute。验收改为五种形态矩阵。
+>
+> **P0-3 — §3.4/Q5/§5：修正执行门禁的真实生产者与载荷模型。** LLM 远程路径实际走
+> `agent.candidateJobSpec → worker.NewJobSpecWithAdapter`（`agent.go:893-895`），不是规格点名的 `RegistryJobSpecSource`；
+> 源码候选明确不走 worker（`agent.go:1580-1582`）。
+>
+> **P0-4 — §3.1/F1：修正六项契约结构。** `VerificationContractID` 改为按 Level 映射；`RequiredPriors` 绑定 Level/ChangeType；
+> `ApprovalLevel` 明确角色/审批动作；禁止边界补足非路径形式。
+>
+> **P1-5 — §3.4/Q4/A2：重写源码支线触发条件。** `:795` 前必须已有成功参数评价（`agent.go:782-784`）。
+> **P1-6 — §3.2/§3.6：定义确定性规则**（错误优先级、集合排序、路径规范化、canonical JSON、版本与指纹）。
+> **P1-7 — §4 Q4/§10 R1：收回「P3 一行接入」。**
+> **P1-8 — §5：封堵通用 PUT 旁路。**
+> **P1-9 — §0/§7/§9：修正数字。** `SourceType:"source"` 实测 **5** 条（`:175,176,226,270,271`），不是 4。
+> **P1-10 — §5：外部插件只提供 Adapter 能力，不得再造第三份默认契约。**
+>
+> 最危险的一条：把契约持久化到 `model.Program` 新列 —— 后果是「代码可编译、AutoMigrate 成功、handler 单测绿，
+> 但生产 Registry/启动同步/JobSpec 全部读不到」，所有程序退回 L1，源码优化被静默拒绝，而 UI 可能仍显示「已写入契约」。
+
+### 12.2 QA（对抗式，2026-12-08）
+
+> 待回填（评审进行中）
+
+### 12.3 codex
+
+> **未完成**（额度上限，2026-12-08 18:55，`try again at 9:11 PM`）
+
+---
+
+## §13 v1→v2 返工记录（逐条处置）
+
+| 编号 | v1 的问题 | v2 处置 | 验收依据 |
+|---|---|---|---|
+| **R-1**（P0） | 契约落在 `model.Program`（表 `programs`），而注册表是 `model.ProgramRegistry`（表 `program_registry`，`program_registry.go:5-17` 明写两者不复用同一张表）⇒ 写进去、运行期读不到 | §3.1 改载体 + 权威顺序（DB 唯一权威、代码仅回填、不一致 WARN）+ `DoUpdates` 16 列 | T7/T9 + M-K/M-M |
+| **R-2**（P0） | 门禁只挂 agent + worker，默认部署（无模型走 `optimizer.Engine`，`runner.go:643-674`）与进程内（`agent.go:861-870`）、源码（`agent.go:1580-1582`）全部绕过 | §3.4 五形态矩阵、7 个调用点；新增 T13/T16/T20 | §9 第 9 条 + M-C/M-E |
+| **R-3**（P0） | 执行门禁点名的 JobSpec 生产者（`job_spec_source.go:216`）不是 LLM 路径实际用的（`agent.go:894`） | §4 Q5 点名三个生产者全部填；§5 清单同步 | T14/T15 + §9 第 8 条 |
+| **R-4**（P0） | 六项结构缺项：验证契约单值、先验不绑层级、禁止边界只有路径/参数 | §3.1 改 `VerificationByLevel` / `PriorRequirement` / `ForbiddenTarget{Kind,Value}` | T1/T3 |
+| **R-5**（P1） | 源码支线触发条件写错（漏 `len(evals)>0` 前置，`agent.go:782-784`） | §2.4 F5 + T11 显式造前置 | M-A / T11 |
+| **R-6**（P1） | reason/指纹无确定性规则 | §3.2 规则 1–5 + T18 | M-P |
+| **R-7**（P1） | 承诺「P3 一行接入」 | §4 Q4 列 5 项 P3 必改，只承诺签名不变 | — |
+| **R-8**（P1） | 通用 `PUT /programs/:id` 会清零契约 | §3.1 + §10 R7 + T8 | M-L |
+| **R-9**（P1） | N4 数字错（4 vs 5），且命令模式太窄 | §0 N4 改 5 并注明 `[[:space:]]+` 的必要性 | 重跑 N4 |
+| **R-10**（P1） | 外部插件边界未写清 | §3.1 末段：插件只有 Adapter Manifest，不造第三份默认 | — |
+| **自查-11** | `SaveRegistryProgram` 的 `DoUpdates` 手写 15 列（N13），漏加新列会「插入成功、更新丢失」 | T7 改两段式（先插后更新再读回），M-K 只打第二段 | T7 + M-K |
