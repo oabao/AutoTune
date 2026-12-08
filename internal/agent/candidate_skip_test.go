@@ -48,7 +48,7 @@ func (a *flakyAdapter) Describe() *adapter.Manifest { return &adapter.Manifest{}
 // 而它要测的只是「回滚未核验」这一条。
 //
 // 语义上也必须如此：这是一个假适配器（纯计算，没有外部依赖），
-// 与 8 个内置 demo 同形。多数真实适配器（含 php / csharp）都实现了
+// 与 8 个内置 demo 同形。真实适配器无一例外都实现了
 // DependencyObserver —— 不实现反而不像它们。
 func (a *flakyAdapter) ObserveDependencies() []adapter.LiveDependencyFact {
 	return adapter.NoExternalDependencyFacts()

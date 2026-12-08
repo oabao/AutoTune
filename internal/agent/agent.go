@@ -1872,7 +1872,7 @@ func cloneContext(actx *adapter.Context, workDir string, clearSourceDir bool, co
 func normalizeConfig(raw map[string]interface{}, space *optimizer.SearchSpace) map[string]interface{} {
 	// 只保留候选明确要改的参数，未提到的参数保持系统当前值。
 	//
-	// 之前会把全部参数用默认值补全，导致大参数空间（如某个调度器 890 个参数）
+	// 之前会把全部参数用默认值补全，导致大参数空间（如某个数据库 890 个参数）
 	// 的候选在 ApplyConfiguration 时把不可变静态参数也一并下发而失败。
 	out := make(map[string]interface{}, len(raw))
 	for _, p := range space.Parameters {
