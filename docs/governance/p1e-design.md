@@ -3,6 +3,9 @@
 > 状态：**P1e 产出物**（架构师 高见远）
 > 分支：`feat/p1e-model-agent`（自 `main` @ `82577e2`，含 #209/#210 的规则 6b 更正）
 > 注：开工时 `main` 为 `a9077fb`；期间 `main` 前进到 `82577e2`（仅 AGENTS.md 文档提交）。已在 `82577e2` 上复核守卫基线仍为 **98 / 4**、指纹仍 `9917e827358cac4f` ⇒ 本文全部数字在新基线上依然成立。
+>
+> **修订 r2**：team-lead 已裁定拆批（P1e-A 立即开工 / P1e-B 另开规格），并否掉 B1、B2，改提 **B4**。
+> 新增 **§7 R4.1（B4 可行性判定 → 结论 B4′）**；**§5.2 已改写为决策留痕**（含我撤回原 B2 推荐的理由）。
 > 上游：`docs/governance/p1-pre-batch-inventory.md` §2/§4/§5.1、`docs/governance/p1c-design.md`、`docs/governance/p1d-design.md`
 > 守卫基线：违规 **98** / 依赖边 **4** / 口径指纹 `9917e827358cac4f`
 
@@ -346,15 +349,20 @@ rustadapter 边的 4 个持有人：concurrency(净) / rollback_docker(净) / so
 2. **两半的可验收性不同**：A 的判据是「守卫 98→90 + Tier A 全绿」，全自动可验；B 的判据含「断言强度未削弱」，**没有自动化兜底**（`AGENTS.md` 规则 6b：全仓零 CI，`tests/*wiring` 只有人显式跑）。混在一批里，B 的不确定性会污染 A 的确定性结论。
 3. **B 阻塞在 team-lead 决策上**，A 不阻塞。绑在一起会让 A 无谓等待。
 
-### 5.2 P1e-B 的决策项（三选一，我推荐 B2）
+### 5.2 P1e-B 的决策项（**已定：B4′**，见 §7 R4.1）
 
-| 选项 | 一句话 | 我的评估 |
+> **状态更新（team-lead 已裁定）**：B1、B2 已被 team-lead 否掉，B3 押后；team-lead 另提 **B4**。
+> 我对 B4 的可行性判定写在 **§7 R4.1**（结论：**B4 原样不通过，B4′ 通过**）。
+> 下表保留为**决策留痕**，不再是最新结论。
+
+| 选项 | 一句话 | 最终结论 |
 |---|---|---|
-| B1 导出 7 个符号 | 最快，但直接违反 `AGENTS.md`「不得只为测试导出」 | ❌ **不建议**：与 P1c/P1d 已两次援引的判据正面冲突；且这 7 个符号的语义（`runSourceOptimization` 是内部编排）不适合作为公开契约 |
-| **B2 改走 `Runner.Run`** | 4 个文件改写为用导出入口驱动 | ✅ **推荐**：唯一既不动生产、又有 P1b 先例（`r.execute`→`r.Create`/`r.Get`）的路。代价是 1101 行重写 + 断言面变化 ⇒ 必须先定「哪些断言不许削弱」的清单，再动手 |
-| B3 抽 `internal/sourceopt` | 架构最正，建立审计要的缝 | ⚠️ **技术上最好但超出本批**：等于一次独立重构（190 行搬家 + 11 处调用点）。建议作为 P1 之后的专项，而不是塞进 P1e-B |
+| B1 导出 7 个符号 | 最快，但消费点只有测试 | ❌ **team-lead 已否**：撞 `AGENTS.md`「不得只为测试导出」，与 P1c 否 `pinnedPracticalEffects`、P1d 否 `ServeMaxConsecutiveWindowFailures` 同一条判据。**不因「这次有 7 个」开特例** |
+| B2 改走 `Runner.Run` | 4 文件改用导出入口驱动 | ❌ **team-lead 已否，我复核同意**：`Run` 只返回 `(*Report, error)`，**没有** `evals`/`cm`/`skipSink` 出参；4 个文件对这些中间产物共 **22 处引用** ⇒ 不是「有削弱风险」而是**必然削弱**。我原推荐的 B2 **在此证据下不成立**，撤回 |
+| B3 抽 `internal/sourceopt` | 架构最正，建立审计要的缝 | ⚠️ **押后**：仅在需要「源码阶段脱离 `Runner` 复用」时才有额外价值（产品需求，非审计需求）。见 §7 R4.1 成本对比 |
+| **B4 → B4′** | 输出显式化成结构，导出方法但**由 `Run` 真实消费** | ✅ **采用**。判定与签名修正见 §7 R4.1 |
 
-**我的推荐**：**B2**，并在 P1e-B 规格里逐文件写明「原断言 → 新断言」的对照表，禁止任何一条断言消失（只许换成等价可观测面）。若 team-lead 认为 1101 行重写风险过高，则退到 **B3 单独立项**，P1e-B 延后。
+**⚠️ 我原推荐 B2 的依据（「P1b 有 `r.execute`→`r.Create` 先例」）被 team-lead 的实测推翻**：P1b 的 `Create`/`Get` 对外暴露了 `r.execute` 的**全部产出**；而 `Run` 不暴露 `evals`/`cm`/`skipSink`。**先例的相似性是表面**。留痕在此，避免后来人照抄错误先例。
 
 ### 5.3 与 P1c / P1d 的对照（简报 §4 的问题）
 
@@ -568,6 +576,119 @@ Name: "compaction_threads", Scope: "be"
 - 三条出路（B1 导出 / B2 改走 `Run` / B3 抽包）**全部需要 team-lead 决策**，其中 B1、B3 触及生产。
 - **已按「若需要改生产 API 或生产行为，先停下报告」停在此处。**
 
+### R4.1 B4 可行性判定（team-lead 提案 —— P1e-B 的输入）
+
+team-lead 否掉 B1/B2/B3 并提出 **B4**：把 `runSourceOptimization` 的输出显式化成结构，只导出结构、不导出内部符号。
+核心问题（team-lead 原话）：「生产里 `RunSourceOptimization` 的唯一消费者就是 `Run` 自己（它还不调用导出版，它调用未导出的那个）—— 这算不算『只为测试导出』？」
+
+#### 判定：**B4 原样不通过；改成 B4′ 通过。差别只有一件事 —— `Run` 必须真的消费返回值，不能 `_ = out`。**
+
+判据用 **P1d §2.1.2 的原文**：「**新导出符号的消费点只有迁出的这一个测试文件** … ⇒ 违反」。
+即：**规则看的是「消费点集合」，不是「符号听起来像不像公共能力」。**
+
+| 形态 | 导出符号的消费点集合 | 是否「只为测试导出」 |
+|---|---|---|
+| **B4 原样**（`Run` 保留调未导出版；导出方法只被 4 个测试调） | **{4 个测试文件}** | ❌ **算**。「未来可能有调用方」是**投机性未来消费者**，不是证据 —— P1c/P1d 拒绝其它符号时用的正是同一条推理 |
+| **B4′**（`Run` 改调导出版并**真消费** `out.Evals`/`out.Skips`；未导出的 `runSourceOptimization` **被替换而非并存**） | **{`Run`（生产）} ∪ {4 个测试文件}** | ✅ **不算**。生产侧有真实消费者 ⇒ 它是**重构**，不是测试钩子 |
+
+「**被替换而非并存**」是可核验的特征：B4 原样会留下 `runSourceOptimization`（未导出）+ `RunSourceOptimization`（导出）**两个同体并存** —— 并存本身就是「导出只为外面看」的证据。B4′ 下未导出那个**消失**。
+
+#### B4′ 在生产侧已有真实消费点 —— 实测 4 处，不需要任何新逻辑
+
+`Run` 在 `:795` 之后**已经在用** `evals` 与 `skips`：
+
+| 行 | 代码 | 用到 |
+|---|---|---|
+| `agent.go:783` | `optimizer.NoMeasurementError(len(evals)+len(skips), skips)` | `evals` + `skips` |
+| `agent.go:807` | `valid := optimizer.SelectFrontInputs(evals)` | `evals` |
+| `agent.go:826` | `optimizer.BuildReport(goal, baseline, evals, front)` | `evals` |
+| `agent.go:830` | `optimizer.AttachSkips(report, skips)` | `skips` |
+
+⇒ 把两个出参改成返回结构的字段，**生产侧只是把 `&evals`/`&skips` 换成 `out.Evals`/`out.Skips`**，是**行为等价的接线**，不是为新结构发明用途。这是 B4′ 成立的**实质理由**：`Outcome` 承载生产**本来就要的数据流**，不是为测试新造的窥视孔。
+
+#### 但签名必须改：草案的 `(goal, actx)` 会改行为
+
+| 参数 | 现状 | 能内部化？ | 证据 |
+|---|---|---|---|
+| `cm *optimizer.CandidateManager` | 调出方传入 | ❌ **绝对不能** | `cm` 在 `Run:459` 创建，**参数阶段** `:596` 写、**源码阶段** `:1621` 写 —— **同一份 CandidateManager 跨两阶段共享**（候选去重 / memo / 编号一致性）。内部自建 ⇒ **跨阶段去重失效 ⇒ 行为变更** |
+| `mode benchmark.EvalMode` | 局部变量 `mode := decision.Mode`（`:388`），**不是字段** | ❌ 不可 | 不是 `r.evalMode`，读字段拿不到 `Run` 实际用的值。可走已导出的 `SetEvalMode`（`serve_eval.go:39`），但会引入「调用方忘记设」的隐式状态 ⇒ 不如显式传参 |
+| `baseline` / `baselineStats` / `baselineConfig` | 阶段输入 | ❌ 不可 | 4 个测试**各自注入不同基线**：`dependency_gate:85` 传 `CloneConfiguration(actx.Configuration)`；`config_isolation:132` 传 `CloneConfiguration(baseCfg)`（`:128` 注释明写「无论 actx 当前被改成什么，源码压测都必须用它」）；`source_optimization_docker:77` 传 `{"cpu_seconds":0.001}, nil, nil`；`worktree_source:250` 传 `{"latency_ms":130,"cpu_seconds":0.5}, nil, nil`。内部推导 ⇒ 这些断言全部失效 |
+| `ctx` | 调出方传入 | ❌ 不可 | 测试传 `context.Background()`；`Run` 传自己的 `ctx` |
+
+⇒ **唯一正确签名 =「当前内部签名 − 2 个出参 + 返回 Outcome」**：
+
+```go
+// 生产（internal/agent/agent.go）
+type SourceOptimizationOutcome struct {
+	Evals []*optimizer.EvaluatedCandidate
+	Skips []optimizer.SkipRecord
+}
+
+func (r *Runner) RunSourceOptimization(
+	ctx context.Context,
+	goal *optimizer.Goal,
+	baseline map[string]float64,
+	baselineStats map[string]*benchmark.MetricStats,
+	baselineConfig map[string]interface{},
+	actx *adapter.Context,
+	cm *optimizer.CandidateManager,
+	mode benchmark.EvalMode,
+) (*SourceOptimizationOutcome, error)
+```
+
+**两个好消息**：
+
+1. **没有未导出类型泄漏** —— 8 个参数类型全部已导出：`context.Context`、`*optimizer.Goal`、`map[string]float64`、`*benchmark.MetricStats`、`map[string]interface{}`、`*adapter.Context`、`*optimizer.CandidateManager`、`benchmark.EvalMode`。
+2. **`skipSink` 可以直接删**（变参出参 → `Outcome.Skips`）：实测全仓**只有 `Run:795` 一处**传它；3 个留下的测试文件（`agent_bridge_test` / `source_e2e_test` / `source_significance_wiring_test`）**一处都没传**（`grep skipSink` 为空）⇒ 删变参**零连带**，且比保留更干净。
+
+#### 草案的 `Events` 字段必须去掉
+
+草案的 `SourceOptimizationOutcome` 含 `Events []optimizer.Event`。**删掉**，理由：事件已有**导出的**通路 —— `Runner.SetObserver`（`agent.go:110`）。实测 4 个待迁文件**全部已在用 `SetObserver` 收集事件**（`dependency_gate:77`、`config_isolation:124`、`source_optimization_docker`、`worktree_source`）。
+
+把事件再缓冲进 `Outcome` 需要在生产里新增「双写 observer + 切片」机制，而**唯一需要读它的就是测试** —— 这才是**真的**「为测试新增生产机制」。删掉 `Events` 恰好清掉 B4 里唯一那点「为测试造机制」的成分。
+
+#### B4′ 只解开 `runSourceOptimization`，另外 6 项仍需按 P1d §2.2 复制
+
+| 符号 | 被谁需要 | 处置 |
+|---|---|---|
+| `worktreeBaseDir`（8 行纯） | `source_optimization_docker`、`worktree_test` | 逐字复制 |
+| `cloneContext`（14 行纯） | `worktree_test` | 逐字复制 |
+| `applyCandidateConfig`（4 行） | `config_isolation` | 逐字复制 |
+| `sourceProjectRoot`（25 行纯） | `worktree_source` | 逐字复制 |
+| `evaluationSummary` + `formatMetrics`（~25 行纯） | `reason_surface` | 逐字复制 |
+| `createSourceWorktree`（30 行，含 `r.emit`） | `worktree_source` | 复制但**丢弃事件发射** ⇒ **登记为行为偏差**：复制版去掉 `emit` 后，worktree 复制测试资产时那条「已把 N 个测试用例文件复制进 worktree」事件不再产生。`worktree_source_test:106` 只断言 `root`/`cleanup`/`wtCtx`，**不断言该事件** ⇒ 可接受 |
+
+#### 诚实登记的缺点（B4′ 不是免费午餐）
+
+1. **导出面 = 内部签名近乎原样暴露**：8 个参数里 `baselineStats` / `baselineConfig` / `cm` 是**阶段管道**而非干净契约。B4′ 满足规则的**字面**（有生产消费者），但**精神**上是「把内部编排函数抬成公开方法」。必须在 PR 描述里写明，**不许**包装成「新公共能力」。
+2. **生产消费者恰好 1 个**（`Run`）。规则只要求「不只有测试消费」，1 个即满足；但这是**下限**。若将来 `Run` 不再调它，它立刻退化成「只为测试导出」⇒ 方法注释里必须钉住「消费点：`Runner.Run`」，改 `Run` 时同步复核（AGENTS.md 规则 6b 的精神）。
+3. **`createSourceWorktree` 复制版丢事件**（上表），一处真实行为偏差，不影响现有断言。
+
+#### 与 B3 的成本对比
+
+| | **B4′** | **B3（抽 `internal/sourceopt`）** |
+|---|---|---|
+| 生产改动 | 1 个文件：签名 + 1 个新结构 + 4 处消费点接线；未导出方法**被替换** | 新包 + 190 行搬家 + 解决 `r.emit`/`r.adapter`/`r.depBaseQuals` 三个 Runner 字段依赖（需 handle/接口）+ 11 处调用点 |
+| 工作量 | ≈ B3 的 **1/3** | 基准 |
+| 耦合 | 仍是 `*Runner` 方法，**不解耦**，只让阶段可寻址 | **真解耦**，可脱离 agent 复用 |
+| 清边 | ✅ 两条边 → 0 | ✅ 两条边 → 0 |
+| 对审计的贡献 | 够（审计只要求边清零） | 更好，但超出审计要求 |
+
+⇒ **B4′ 可行、规则可过、比 B3 便宜约 2/3、且足以清边。**
+**B3 只在「想让源码优化阶段脱离 `Runner` 被复用」时才有额外价值 —— 那是产品需求，不是卫生审计需求。建议采用 B4′，B3 不立项。**
+
+#### 一句话回答 team-lead 的问题
+
+> 「生产里 `RunSourceOptimization` 的唯一消费者就是 `Run` 自己（它还不调用导出版）—— 这算不算『只为测试导出』？」
+
+**按草案算；按 B4′ 不算。** 判据是「`Run` 是否真的调用并消费它」：
+- `_ = out`（草案）⇒ `Run` 不算消费者 ⇒ 消费点只有测试 ⇒ **算**。
+- `Run` 调它并用 `out.Evals`/`out.Skips` 喂给 `SelectFrontInputs`/`BuildReport`/`AttachSkips`（现状这 4 处**已经在用**这两个值）⇒ `Run` 是真实消费者 ⇒ **不算**。
+
+而 B4′ 不是为过关硬造：`Outcome` 的两个字段**正是生产本来就要传给 Pareto 选择与报告构建的数据**。草案危险之处就是 `_ = out` 这一行 —— 它把「生产需要这份数据」伪装成「生产不需要，只是测试想看」。
+
+
+
 ### R5（低）：`tests/optimizerwiring/dependency_gate_test.go` 与 `internal/agent/dependency_gate_test.go` **重名**
 
 两个文件同名、同包功能族（都测依赖门禁），但属于不同批次：前者是 P1c 已 merge 的产物，后者是 P1e-B 要动的 8 个造边文件之一。
@@ -624,8 +745,9 @@ Name: "compaction_threads", Scope: "be"
 
 | 事项 | 归属 |
 |---|---|
-| 8 个造边文件怎么处置（迁 / 改桩 / 改走 `Run`） | **P1e-B**，待 §5.2 决策 |
-| `runSourceOptimization` 是否抽成 `internal/sourceopt` | §5.2 B3，建议独立立项 |
+| 8 个造边文件怎么处置（迁 / 改桩） | **P1e-B**：方案已定为 **B4′**（§5.2 / §7 R4.1），待另开规格 |
+| `runSourceOptimization` 的签名改造（B4′ 落地） | **P1e-B**。签名与返回结构见 §7 R4.1；**属生产改动，开工前须 team-lead 明确批准** |
+| `runSourceOptimization` 是否抽成 `internal/sourceopt`（B3） | **不立项**（§7 R4.1 成本对比：B4′ 便宜约 2/3 且同样能清边）。仅在「源码阶段需脱离 `Runner` 复用」时重提 |
 | `domain_unknown_test.go` 的产品语义残留（R2） | P1f 的 S 类统一处置 |
 | `tests/optimizerwiring/dependency_gate_test.go:465` 的注释（task #21） | **P1f**（R6） |
 | `p1-pre` §1 的口径笔误（R7） | P1f 收口时修正 |
