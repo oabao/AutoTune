@@ -73,6 +73,15 @@ func fixtureConfig(packages ...string) scanConfig {
 	}
 }
 
+// sortedCopy 返回排序后的副本（不就地排序入参，避免污染包级常量）。
+//
+// 用于把「顺序敏感」的切片比较改成「集合身份」比较：合法重排不应假红，但仍要比身份。
+func sortedCopy(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
+}
+
 // writeFixture 在 fixture 根下写一个文件（自动建目录）。
 func writeFixture(t *testing.T, root, rel, content string) {
 	t.Helper()
@@ -1896,18 +1905,20 @@ func TestPinnedScopeMatchesRuntimeConfig(t *testing.T) {
 		"internal/global",
 		"internal/codingagent",
 	}
-	if !reflect.DeepEqual(checkedPackages, wantPackages) {
+	// 顺序无关：coreDirDigest 对清单**排序后**才算 hash，合法重排不应假红。
+	// 但必须比**身份**（同一组字符串），不是比数量 —— 否则「删一个再加一个」会漏过。
+	if !reflect.DeepEqual(sortedCopy(checkedPackages), sortedCopy(wantPackages)) {
 		t.Fatalf("checkedPackages 与钉死的 10 项目录清单不一致：\n实得 %v\n期望 %v\n"+
 			"增删目录必须同时改 pinnedCoreDirDigest 并更新本测试", checkedPackages, wantPackages)
 	}
 
 	wantFlatDirs := []string{"internal/adapter"}
-	if !reflect.DeepEqual(checkedFlatDirs, wantFlatDirs) {
+	if !reflect.DeepEqual(sortedCopy(checkedFlatDirs), sortedCopy(wantFlatDirs)) {
 		t.Fatalf("checkedFlatDirs 与钉死的清单不一致：实得 %v，期望 %v", checkedFlatDirs, wantFlatDirs)
 	}
 
 	wantTokens := []string{"starrocks", "pulsar"}
-	if !reflect.DeepEqual(productTokens, wantTokens) {
+	if !reflect.DeepEqual(sortedCopy(productTokens), sortedCopy(wantTokens)) {
 		t.Fatalf("productTokens 与钉死的词表不一致：实得 %v，期望 %v\n"+
 			"少一个词 ⇒ 该产品的全部违规静默消失，而口径指纹完全不覆盖词表", productTokens, wantTokens)
 	}
@@ -1967,6 +1978,58 @@ func TestProductTokensAreActuallyUsed(t *testing.T) {
 				t.Fatalf("期望 token=%s，实得 %s", tc.name, res.Violations[0].Token)
 			}
 		})
+	}
+}
+
+// TestProductionConfigWiresBothProductTokens 是本规格 §4 Q3 的**生产接线**层（codex 复核补的洞）：
+// 它走公开的 Check()（→ defaultConfig()），而不是 checkWith/fixtureConfig。
+//
+// 为什么必须单独测：TestProductTokensAreActuallyUsed 与 TestPinnedScopeMatchesRuntimeConfig
+// 都只触到包级变量 productTokens / fixtureConfig；若有人**只**把 defaultConfig().Tokens 改成
+// []string{"starrocks"}（保留 productTokens 不变），这两条测试全绿，而层 3/层 5 全看不见 ——
+// pulsar 违规在生产路径上静默消失。本用例用两个不同 Core 目录各注入一条 C1 违规，经 Check()
+// 断言两条都被统计到，钉死「defaultConfig().Tokens 必须接上完整词表」这条接线。
+func TestProductionConfigWiresBothProductTokens(t *testing.T) {
+	packages, flatDirs := CheckedDirs()
+	root := t.TempDir()
+
+	// 每个登记目录都造 1 个干净 .go（否则默认口径会因缺目录 / 目录空壳 ⇒ ERROR）。
+	allDirs := append(append([]string(nil), packages...), flatDirs...)
+	for _, d := range allDirs {
+		writeFixture(t, root, d+"/probe.go", cleanGoBody)
+	}
+
+	// 两个**不同**的 Core 目录分别注入一条 C1 违规（pulsar 与 starrocks 都在 productTokens 里）。
+	if len(packages) < 2 {
+		t.Fatalf("登记目录不足 2 个（实得 %d），无法在两个 Core 目录分别注入违规", len(packages))
+	}
+	writeFixture(t, root, packages[0]+"/star_probe.go",
+		"package probe\n\nvar zzStarrocksProbe = 1\n")
+	writeFixture(t, root, packages[1]+"/pulsar_probe.go",
+		"package probe\n\nvar zzPulsarProbe = 1\n")
+
+	// 走公开生产入口 Check()（defaultConfig().Tokens 这条接线），不是 checkWith。
+	rep, err := Check(root)
+	if err != nil {
+		// Check 用 defaultConfig()，其 Digest = pinnedCoreDirDigest。这里 ERROR 只可能是
+		// 登记目录清单与钉死口径漂移（或 fixture 造错），**绝不许当通过**。
+		t.Fatalf("Check 返回 ERROR（登记目录清单与 pinnedCoreDirDigest 漂移？本测试依赖 CheckedDirs 自洽）：%v；errors=%v",
+			err, rep.Errors)
+	}
+	if rep.Status != statusFail {
+		t.Fatalf("status 期望 FAIL，实得 %s（违规 %d 条）", rep.Status, rep.ViolationTotal)
+	}
+	if rep.ViolationTotal != 2 {
+		t.Fatalf("违规总数期望 2（starrocks 1 + pulsar 1），实得 %d：\n%v",
+			rep.ViolationTotal, rep.Violations)
+	}
+	if got := rep.ByToken["starrocks"]; got != 1 {
+		t.Fatalf("ByToken[starrocks] 期望 1，实得 %d（defaultConfig().Tokens 漏了 starrocks？ByToken=%v）",
+			got, rep.ByToken)
+	}
+	if got := rep.ByToken["pulsar"]; got != 1 {
+		t.Fatalf("ByToken[pulsar] 期望 1，实得 %d（defaultConfig().Tokens 只接了 starrocks、漏了 pulsar？ByToken=%v）",
+			got, rep.ByToken)
 	}
 }
 

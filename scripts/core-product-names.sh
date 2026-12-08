@@ -33,8 +33,9 @@ CLI_DIR="./internal/governance/corehygiene/cmd/corehygiene"
 
 # 条件必须收窄到**可执行入口**是否存在，而不是包目录是否存在。
 # 反例（本项目真实踩过）：包目录先建好、cmd 后写，此时 `-d 包目录` 已为真，
-# 而入口还不存在；旧版脚本在那种状态下仍以 0 退出，表现为
-# 「--by-file 返回 0 个文件、通过」。测量工具自己假通过是最坏的一种。
+# 而入口还不存在；那种状态下**绝不能**回退到「内置扫描原型」—— 原型不查依赖边、
+# 且只要统计成功就 exit 0，会表现为「--by-file 返回 0 个文件、通过」的假绿。
+# 测量工具自己假通过是最坏的一种，所以入口缺失一律 fail closed（见下方 exit 1）。
 if [ -d "$CLI_DIR" ]; then
   BIN_DIR="$(mktemp -d)"
   trap 'rm -rf "$BIN_DIR"' EXIT INT TERM
@@ -50,6 +51,9 @@ if [ -d "$CLI_DIR" ]; then
   exit "$code"
 fi
 
-echo "[prototype mode] $CLI_DIR 尚不存在，使用内置扫描原型" >&2
-# prototype 回退分支：这里仍然 go run（原型没有退出码契约，不值得为它单独构建）
-exec "$GO" run ./scripts/prototype/corescan "$@"
+# 正式入口缺失：拒绝回退到原型。
+# 原型（scripts/prototype/corescan）不查依赖边、且只要统计成功就 exit 0 —— 一旦回退到它，
+# 「FAIL 是否真的 FAIL」这条契约就被整体绕开：哪怕仓库里有违规也照样 0 退出，形成假绿。
+# 入口不存在本身就是「无法判定」，必须 fail closed，而不是给一个看起来干净的 0。
+echo "corehygiene 正式入口缺失：$CLI_DIR 不存在，拒绝回退到原型（原型不查依赖边且退出 0，会造成假绿）" >&2
+exit 1

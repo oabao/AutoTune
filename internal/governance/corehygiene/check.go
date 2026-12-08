@@ -176,7 +176,7 @@ type Edge struct {
 //
 // 字段表（每个字段都必须写消费点）：
 //
-//	Current → 消费点：「依赖边」Table 数据源；⑥ 的绝对零判定；ERROR 态为空即「没扫」的证据
+//	Current → 消费点：「依赖边」Table 数据源；⑥ 的绝对零判定（ERROR 态一律空数组，是否真扫过只看 Status）
 type EdgeReport struct {
 	// Current 当前扫描到的全部禁止边。
 	Current []Edge `json:"current"`
@@ -208,9 +208,11 @@ func Check(root string) (Report, error) {
 //	⑤ scanDeps 失败                            → ERROR ErrScanIOFailed
 //	⑥ 违规或禁止依赖边非零                      → FAIL，否则 PASS
 //
-// ④ 必须在 ⑤ 之前：ERROR 态下 `dependency_edges.current` 是 `[]` 而不是 `null`，
-// 前端靠它反推「这一步没跑」。口径门提前中止时不能让 scanDeps 先跑出真实数据，
-// 否则「没扫」与「扫出 0」在数据层同形（TestCoreHygieneScopeGatePrecedesDepScan 钉住这条）。
+// ④ 必须在 ⑤ 之前：口径门提前中止时不去跑 scanDeps，避免在一堆「已扫出的边」里
+// 反推「到底是口径不符还是依赖图坏了」。注意 `dependency_edges.current` 在 ERROR 态下
+// 一律是 `[]`（⑤ 也在成功后才回填），但 `[]` **不能**区分「没扫」与「扫了 0 条 / 扫了但失败」
+// —— 两者在数据层同形；真正区分「这一步跑没跑」的是 Status=ERROR + Errors 文案，不是数组空不空。
+// （TestCoreHygieneScopeGatePrecedesDepScan 钉住「④ 先于 ⑤」。）
 //
 // ⑥ 的附注（别以为漏了反作弊）：P7a 里 `removed` 非空也判 FAIL，是为了防
 // 「删旧增新复用额度」。绝对零下**不需要替代** —— 不存在任何「合法存量额度」，
@@ -287,10 +289,11 @@ func checkWith(root string, cfg scanConfig) (rep Report, repErr error) {
 // newReport 造一个字段全部初始化的空报告。
 //
 // ★ 这里每个切片/map **必须**初始化，不是风格问题：Go 的 nil 切片序列化成 `null`，
-// 而契约要求数组不出现 null。更实际的问题是「0 条」与「没扫」在 JSON 上必须可区分 ——
-// nil ⇒ null ⇒ 前端 Array.isArray 为 false ⇒ 读成「这个字段没有」。
-// 依赖边清单尤其要注意：ERROR 态下 scanDeps 根本没跑，正是靠 `current: []`
-// （而不是 null）表达「没扫」与「扫了 0 条」的差别。
+// 而契约要求数组不出现 null（前端 Array.isArray 对 null 为 false ⇒ 读成「字段缺失」而非「空清单」）。
+// 注意：`[]` 本身**不能**区分「没扫描」与「扫描结果为零」—— 两者 JSON 上都是 `[]`；
+// 初始化切片只为保证「字段一定存在且是数组」，不承担「表达有没有扫」的语义。
+// 真正区分「跑没跑」的是判定完成状态（Status=ERROR + Errors 非空 vs PASS/FAIL）——
+// ERROR 也可能来自 ⑤：scanDeps 跑完后失败，此时 `current` 同样是 `[]`。
 // 证据：cmd/rsi-web 的 TestDumpHygieneResponseBodies 会对真实响应体逐键断言非 null。
 //
 // 消费点：checkWith。
