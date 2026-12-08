@@ -243,9 +243,21 @@ func normalizeConfig(raw map[string]interface{}, space *optimizer.SearchSpace) m
 
 > 对照 `p1a-fix2` 处理过的「用户可见文案」：那类是**运行期字符串**（告警、错误、事件消息），会进入 API 响应或前端展示。本批 8 处**全部是编译期丢弃的注释**，两者性质不同，风险等级不同。
 
-### 2.3 必须 `gofmt -w`
+### 2.3 必须 `gofmt -w`（**只格式化这 5 个文件**）
 
-三个文件都改后执行。`internal/agent/agent.go` 与 `internal/model/program_registry.go` 在 P1a–P1d 期间可能已有既有格式漂移 —— 若 `gofmt -l` 在改动前就报这两个文件，**不要顺手格式化别处**（会把纯注释 diff 与格式 diff 混在一起，破坏 review）。只 `gofmt -w` 本次改动的 3 个文件。
+只 `gofmt -w` 本批改动的 5 个文件：
+
+```bash
+/Users/zmb/rsi-toolchain/go/bin/gofmt -w \
+  internal/model/program_registry.go internal/agent/agent.go \
+  internal/agent/candidate_skip_test.go internal/agent/domain_unknown_test.go \
+  internal/agent/rollback_qualification_test.go
+```
+
+**★ 不要整目录格式化**：实测基线 `1756ae9` 上 `internal/agent` 有 **2 个既有漂移文件**
+（`adapter_identity_test.go`、`source_stage.go`，详见 §6.5.1）。整目录 `gofmt -w` 会把它们一并格式化，
+**产生非注释行改动 ⇒ 判据 a 直接红**，并把纯注释 PR 变成混入无关格式化的 PR。
+**这 5 个目标文件本身都是 gofmt 干净的**（实测），所以对它们 `gofmt -w` 是**无操作**，留着只为兜底。
 
 ---
 
@@ -630,13 +642,42 @@ CGO_ENABLED=0 $GO test ./tests -run TestNoProductNamesInCoreHygiene -count=1
 ```bash
 GO=/Users/zmb/rsi-toolchain/go/bin/go
 CGO_ENABLED=0 $GO build ./... && CGO_ENABLED=0 $GO vet ./internal/model ./internal/agent ./internal/codingagent
+
+# ① 只检查本批改动的 5 个文件 —— 期望：输出为空
+/Users/zmb/rsi-toolchain/go/bin/gofmt -l \
+  internal/model/program_registry.go internal/agent/agent.go \
+  internal/agent/candidate_skip_test.go internal/agent/domain_unknown_test.go \
+  internal/agent/rollback_qualification_test.go
+
+# ② 目录级（会报 2 个既有漂移文件，见下）—— 期望：恰好这 2 个，不多不少
 /Users/zmb/rsi-toolchain/go/bin/gofmt -l internal/model internal/agent internal/codingagent
-# 期望：输出为空
 ```
 
 - **对象**：3 个目录的全部 `.go`
 - **层次**：编译 / 静态检查 / 格式
-- **口径**：`CGO_ENABLED=0`（简报硬要求）、`gofmt -l` 空输出
+- **口径**：`CGO_ENABLED=0`（简报硬要求）
+
+#### 6.5.1 ★ 两个**既有** gofmt 漂移文件（实测，别当成本批引入）
+
+在基线 `1756ae9` 上实测 `gofmt -l` 会列出**恰好 2 个**文件，且它们**与本批无关**：
+
+```
+internal/agent/adapter_identity_test.go
+internal/agent/source_stage.go
+```
+
+**已核实为既有**：这两个文件在工作区是干净的（`git status` 无输出）⇒ 漂移在 `HEAD` 就存在，不是任何人这轮改坏的。
+**本批的 5 个目标文件全部 `gofmt` 干净**（实测 `gofmt -l <5 files>` 输出为空）。
+
+**⇒ 三条硬要求：**
+
+1. **判据写法改成「恰好这 2 个，不多不少」**，不是「输出为空」。写成「空」会让工程师以为是自己弄坏的。
+2. **绝对不要 `gofmt -w internal/agent`（整目录）** —— 那会把这两个既有漂移文件一起格式化，
+   产生**非注释行改动** ⇒ **判据 a 直接红**，而且把一个纯注释 PR 变成「混入无关格式化」的 PR。
+   **只 `gofmt -w` 上面那 5 个文件**。
+3. 这两个文件的漂移**登记为遗留，本批不修**（修它属于格式专项，不属于去产品化）。
+
+> 这条是「判据活性」的反面教训：**如果规格把期望写成「输出为空」，一个正确施工的 PR 会红在一条与本批无关的既有缺陷上。** 判据必须**锚在可控集合**（本批 5 文件）上，而不是锚在「整个目录干净」这个本批无法保证的状态上。
 
 ### 6.6 基线（shrink-only + 同 commit）
 
@@ -855,6 +896,26 @@ func (r *Runner) RunSourceOptimization(
 - 但 §1 那句「列序是 ident/comment/string，不是 C1/C2/C3 字面顺序」——**对的，且是关键**。
 
 ⇒ 三句里两句对一句错，混在一起读就会产生简报那个误读。**建议在 P1f 收口时修正 `p1-pre` §1 的括号内文字**（`C2=注释、C3=字符串` → `C2=字符串、C3=注释`）。本批不改历史文档（避免范围蔓延），但登记在此。
+
+### R8（中）：`internal/agent` 有 **2 个既有 gofmt 漂移文件**，会误伤判据 a
+
+**实测**（基线 `1756ae9`，工作区干净 ⇒ 漂移在 HEAD 就存在）：
+
+```
+internal/agent/adapter_identity_test.go
+internal/agent/source_stage.go
+```
+
+**风险**：只要有人对本批目标目录执行**整目录** `gofmt -w`，这两个无关文件会被重排 ⇒
+产生**非注释行改动** ⇒ **判据 a 直接红**，而红的成因与去产品化毫无关系。
+更糟的是「红在一条既有缺陷上」，容易被误判成「本批改坏了」。
+
+**缓解**（已写进 §2.3 / §6.5.1）：
+1. `gofmt -w` **只作用于本批 5 个文件**（它们实测本来干净，对它们 `gofmt -w` 是无操作）；
+2. §6.5 的判据从「输出为空」改为「**恰好这 2 个既有文件，不多不少**」，锚在可控集合上；
+3. 这 2 个文件的漂移**登记为遗留，本批不修**（属格式专项）。
+
+> 这条是规格自查抓到的：**我初稿把 §6.5 的期望写成「输出为空」，那会让一个正确施工的 PR 红在无关缺陷上。** 判据必须锚在「本批能控制的集合」，不是锚在「整个目录干净」这种本批无法保证的状态。
 
 ---
 
