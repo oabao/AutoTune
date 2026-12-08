@@ -278,9 +278,14 @@ internal/adapter/jsadapter/tool.go:24
 受它约束的两个包（**都跑真 node 程序**）：
 - `internal/adapter/jsadapter` `TestCollectEvidenceOnWorkerProgram` —— 单独 **0.65s 绿** / 全量 **300.66s 超时**
 - `internal/agent` —— **至少两条**用例命中同一个 300s（不能只点名一条）：
-  - `TestSourceCandidateBlockedWhenDeclaredDependencyMissing`（`dependency_gate_test.go`）—— 单独 **~11%**（9 次：1 挂 8 过），300.29s
-  - `TestSourceOptimizationMetricsIndependentOfCandidatePollution`（`config_isolation_test.go`）—— 单独 **~20%**（5 次：1 挂 4 过），300.09s
+  - `TestSourceCandidateBlockedWhenDeclaredDependencyMissing`（`dependency_gate_test.go`）
+  - `TestSourceOptimizationMetricsIndependentOfCandidatePollution`（`config_isolation_test.go`）
   两者都 `requireNodeBinary` + `jsadapter.New()` + 真 js-demo
+
+> ⚠️ **不要写基率百分比。** 三方独立观测：安静机器 8/8 通过（QA）／
+> 安静机器 5 过 1 挂（主理人）／全量并行 1 次挂（工程师）。
+> 唯一可靠表述：**「负载敏感、非确定性、安静机器高频通过；基率未测」**。
+> 写百分比会让后人拿它做容量规划。
 
 > ⚠️ **只点名一条会低估范围**。修完一条、以为 agent 绿了，另一条还会红 —— 又是一轮「修错地方」。
 
@@ -324,8 +329,14 @@ agent 那 11% 仍会偶发。**两句话回答不同问题，缺一不可。**
 **⇒ 这不是「某条用例文案写得不好」，而是「副作用缺失」类错误结构性地指向错误模块：**
 任何人从任一条入手，都会被引向一个**没坏**的模块。
 
-> 这也解释了 `TestSourceOptimizationMetrics…` 的 flake 率为何更高（20% vs 11%）：
+> 这也解释了 `TestSourceOptimizationMetrics…` 为何更容易撞 300s：
 > 它要**交替跑 6 次**真 node（A/B × 3 轮取中位数），累计耗时是普通用例的 6 倍。
+
+**附带一条查报错位置的坑**：该用例的报错行号会显示 `:152`，而 `t.Fatalf` 其实在 `:134`。
+
+原因：`:97` 的闭包在 `:98` 声明了 `t.Helper()` ⇒ Go 报告的是**调用点**（`:152` 的 `runOnce(true)`），不是抛出点。
+
+**⇒ 引具体行号必须单点核对（`sed -n '<n>p'`），禁止从区间输出里数位置。** 本轮两个人各犯一次。
 
 ### `-p 1` 实测：救不了 pulsar，但能救 jsadapter
 
