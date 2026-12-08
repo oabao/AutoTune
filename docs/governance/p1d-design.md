@@ -16,7 +16,7 @@
 | 引用对象 | 验证方式 | 结论 |
 |---|---|---|
 | 对象（规则 6 第 1 层） | `git rev-parse HEAD` / `git branch --show-current` | 分支 `feat/p1d-benchmark`，基线 `57f158a`（= 最新 `origin/main`，含 #205 `docs: 更正 P1c 两处记录 + 重写规则 6b`） |
-| 基线漂移是否影响本文数字 | `git diff --stat f77b768 57f158a` | 只动 `AGENTS.md` + `docs/development/global-development-plan.md`（**纯文档，2 文件 / +28 −13**）⇒ 代码、测试、守卫命中集**零变化** ⇒ §0 全部实测数字在 `f77b768` 与 `57f158a` 上**同值** |
+| 基线漂移是否影响本文数字 | `git diff f77b768..57f158a --name-only` | 输出**只有两行**：`AGENTS.md`、`docs/development/global-development-plan.md`（`--stat` 口径：2 文件 / +28 −13）。**无任何 `.go` 文件** ⇒ 代码、测试、守卫命中集零变化 ⇒ §0 全部实测数字在 `f77b768` 与 `57f158a` 上**同值** |
 | 守卫现状 | `$GO run ./internal/governance/corehygiene/cmd/corehygiene \| grep 'status='` | `文件 486  违规 98  依赖边 5`；`status=PASS  基线违规=98  当前违规=98  基线依赖边=5  当前依赖边=5` |
 | 口径指纹 | `python3` 读 `docs/governance/core-hygiene-baseline.json` | `core_dir_digest = 9917e827358cac4f`，`files_scanned = 486`，`schema_version = 1`（与上面 486 一致） |
 | benchmark 文本违规 | `--by-file` + `awk -F'\t' '$2 ~ /^internal\/benchmark\// {s += $3+$4+$5}'` | **无任何行命中 ⇒ 违规 = 0**（与 P1-pre §2「P1d 0 处」一致） |
@@ -638,11 +638,190 @@ git status --porcelain docs/governance/core-hygiene-baseline.json   # 期望空�
 2. 该镜像不属于 AGENTS.md 规则 3b 禁止的「手搓生产链」——链是真生产链（真 jsadapter + 真容器 + 真压测器），手抄的只有**程序声明的取值**；
 3. 修法要引 `internal/controlplane` 进新包（**迁出后不再有环**，这是迁移带来的真实好处），但需要建 registry，属独立小任务。
 
-**遗留（给出唯一可行修法，供排期）**：在 `tests/benchmarkwiring` 新增
-`TestRealServeContextMirrorsBuiltinDeclaration`（**无 docker、纯结构断言**，常规跑得到）：
-用 `controlplane.NewRegistryWithAdapters` + `reg.ProgramInfo("js-serve-demo")` 取 DTO，把
-`ContextConfig` / `Environments.Runtime.Image` / `Environments.Client.Image` 与本包常量
-`realServeContext(...)` 的产出逐字段比对。成本约 40 行，收益是把「文档声称的守卫」变成真守卫。**排期由主理人定，不在本批。**
+**→ 完整修法见 §7.1（已写成可落地的规格，登记为独立任务 `P1d-fix`，紧跟 P1d）。**
+
+### 7.1 R3 的完整修法（`P1d-fix` 的施工依据，落地时照抄）
+
+**目标**：把「文档声称的守卫」变成真守卫——让「夹具手抄的程序口径」与「`programs.go` 的生产声明」**任意一侧漂移都会变红**，且**不引入 docker 依赖**（要进默认绿灯）。
+
+#### 7.1.1 为什么只有迁到 `tests/` 之后才写得出
+
+```
+internal/benchmark  ──import──▶  internal/controlplane        ✗ 成环
+        ▲                                │
+        └──────────import───────────────┘
+   controlplane 的 7 个生产文件 import benchmark
+   （contract_hash_v2.go / dto.go / experiment_dispatcher_production.go /
+     job_spec_source.go / program_handler.go / programs.go / runner.go）
+
+tests/benchmarkwiring  ──import──▶  internal/controlplane     ✓ 不成环
+   （tests/ 不被任何包 import）
+```
+
+`internal/benchmark` 的测试**无法**读 `programs.go` 的声明 ⇒ 迁移前只能手抄，这正是 R3 的成因。
+迁到 `tests/benchmarkwiring` 后这条约束消失 ⇒ **「读生产声明做守卫」才第一次可写**。
+这是 P1d 迁移的**真实收益**，不只是「把一条边清掉」。
+
+#### 7.1.2 落地内容：新增文件 `tests/benchmarkwiring/builtin_declaration_mirror_test.go`
+
+```go
+package benchmarkwiring
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/adapter/bootstrap"
+	"rsi-platform/internal/controlplane"
+)
+
+// TestRealServeContextMirrorsBuiltinDeclaration 是 realServeContext 的**漂移守卫**（P1d-fix / R3）。
+//
+// # 为什么需要它
+//
+// realServeContext 按内置程序 js-serve-demo 的口径**手工**构造 Context，文件头注释自称
+// 「断言构造结果与程序声明一致的部分（镜像 / ContextConfig 关键键）」——但迁移前**没有任何
+// 断言真的读过 programs.go**：全文件对它的引用只在注释里（L30、L33）。
+// 于是「programs.go 改了值而本文件没跟上就会红」这句话**不成立**，它靠人对照，不靠机器。
+//
+// # 为什么要堵（不对称的风险方向）
+//
+// 生产侧已有守卫：tests/controlplanewiring/programs_test.go 的
+// TestJSServeDemoProgramDeclared 经 DTO 钉住 mode_flag / entry / size=100000 / rounds=5 /
+// WarmupSeconds>=3 / runtime+client 的 Kind+Image。
+// 所以风险不是「programs.go 偷偷改」而是：
+//
+//	programs.go 改 → controlplanewiring 变红 → 有人顺手把**期望值**改绿
+//	              → 本文件的镜像留在旧值上，**仍然全绿** ⇒ 夹具与产品声明悄悄分叉。
+//
+// 本用例让「夹具侧」也直接读生产声明，两侧各错各的都必须红。
+//
+// # 为什么本用例能存在（P1d 之前不能）
+//
+// internal/benchmark → internal/controlplane 会成环（controlplane 的 7 个生产文件 import
+// benchmark）。tests/benchmarkwiring 不被任何包 import ⇒ 不成环 ⇒ 才第一次可写。详见
+// docs/governance/p1d-design.md §7.1.1。
+//
+// # 门禁
+//
+// **无 docker 依赖**：只读注册表的结构，不启容器、不发压、不碰 bin/ 产物
+// ⇒ 它**进默认绿灯**，常规 `go test ./tests/benchmarkwiring` 就跑得到。
+// 与真机用例的分工：真机用例验「链路通不通」，本用例验「夹具口径有没有漂」。
+func TestRealServeContextMirrorsBuiltinDeclaration(t *testing.T) {
+	// 事实源 ①：生产注册表（programs.go 的 ProgramDecl 经 Composition Root 注入）
+	reg := controlplane.NewRegistryWithAdapters(t.TempDir(), t.TempDir(),
+		bootstrap.Builtins(), bootstrap.Programs()...)
+	decl, ok := reg.ProgramInfo(realServeProgramID)
+	if !ok {
+		t.Fatalf("内置程序 %q 不存在：realServeProgramID 已失效（要么程序改名，要么本用例该一起删）", realServeProgramID)
+	}
+
+	// 事实源 ②：夹具自己手抄出来的 Context / RunSpec（两边独立，比较才有意义）
+	ctx := realServeContext("mirror-check", string(adapter.EnvDocker), string(adapter.EnvDocker))
+	spec := serveRunSpecFor(t, "mirror-check", ctx.ClientEnvironment(), "")
+
+	// ① 程序身份与适配器 ID
+	if ctx.ProgramID != decl.ID {
+		t.Errorf("Context.ProgramID = %q，期望与内置程序 ID 一致（%q）", ctx.ProgramID, decl.ID)
+	}
+	// AdapterID 为空是内置 demo 的历史约定（DTO 会把 Adapter 字段展示成 <id>-adapter），
+	// 那种程序不参与 serve 判定，取 Adapter 字段兜底即可。
+	wantAdapterID := decl.AdapterID
+	if wantAdapterID == "" {
+		wantAdapterID = decl.Adapter
+	}
+	if spec.AdapterID != wantAdapterID {
+		t.Errorf("RunSpec.AdapterID = %q，期望 %q（程序声明的适配器）", spec.AdapterID, wantAdapterID)
+	}
+
+	// ② ContextConfig 整表比对。
+	// 两张表都只放标量（string / int），reflect.DeepEqual 足够。
+	// ⚠️ 若将来一侧被 JSON 往返过（int 变 float64）而报警，**不要**放宽成 fmt.Sprint 比对
+	// （那会把 "4" 与 4 判成相等，等于放弃守卫）；改成逐键取数后按数值比较。
+	if !reflect.DeepEqual(ctx.Configuration, decl.ContextConfig) {
+		t.Errorf("Context.Configuration 与内置程序 ContextConfig 不一致（改夹具，不要改期望值）：\n  夹具: %#v\n  声明: %#v",
+			ctx.Configuration, decl.ContextConfig)
+	}
+
+	// ③ 运行环境：Kind / Image / CPULimit
+	// CPULimit 是 cpu_seconds 与 p99 的**共同分母**，漏抄会让跨候选指标不可比（programs.go 有专门注释）。
+	if decl.Environments == nil || decl.Environments.Runtime == nil {
+		t.Fatalf("内置程序必须声明 Runtime 环境（nil ⇒ ResolveEvalMode 永远回退 once，serve 判定失效）")
+	}
+	if ctx.Environments == nil || ctx.Environments.Runtime == nil {
+		t.Fatalf("夹具在 runtimeKind=docker 时必须构造 Runtime 环境")
+	}
+	if got, want := ctx.Environments.Runtime.Kind, decl.Environments.Runtime.Kind; got != want {
+		t.Errorf("Runtime.Kind = %q，期望 %q", got, want)
+	}
+	if got, want := ctx.Environments.Runtime.Image, decl.Environments.Runtime.Image; got != want {
+		t.Errorf("Runtime.Image = %q，期望 %q（漂了就让真机用例跑在与产品声明不同的运行时上）", got, want)
+	}
+	if got, want := ctx.Environments.Runtime.CPULimit, decl.Environments.Runtime.CPULimit; got != want {
+		t.Errorf("Runtime.CPULimit = %v，期望 %v（cpu_seconds 与 p99 的分母）", got, want)
+	}
+
+	// ④ 压测客户端环境
+	if decl.Environments.Client == nil || ctx.Environments.Client == nil {
+		t.Fatalf("两侧都必须声明 Client 环境（client=docker 才会走任务专属压测网络）")
+	}
+	if got, want := ctx.Environments.Client.Kind, decl.Environments.Client.Kind; got != want {
+		t.Errorf("Client.Kind = %q，期望 %q", got, want)
+	}
+	if got, want := ctx.Environments.Client.Image, decl.Environments.Client.Image; got != want {
+		t.Errorf("Client.Image = %q，期望 %q", got, want)
+	}
+
+	// ⑤ 载体源码目录：夹具的 ../../<SourceDir> 必须与声明的 SourceDir 解析到同一个目录。
+	// 用 realServeDemoPath() 而不是再写一遍字面量：路径只允许有**一处**事实源。
+	if decl.BuildSpec == nil || strings.TrimSpace(decl.BuildSpec.SourceDir) == "" {
+		t.Fatalf("内置程序必须声明 BuildSpec.SourceDir（serve 载体复用 examples/js-demo，不复制源码）")
+	}
+	wantDir := realServeDemoPath(t, decl.BuildSpec.SourceDir)
+	gotDir := realServeDemoPath(t, filepath.Join("examples", "js-demo"))
+	if gotDir != wantDir {
+		t.Errorf("夹具载体目录 %s 与程序声明 SourceDir 解析结果 %s 不一致（两边必须指向同一份源码）", gotDir, wantDir)
+	}
+	if _, statErr := os.Stat(filepath.Join(wantDir, "index.js")); statErr != nil {
+		t.Skipf("examples/js-demo/index.js 不存在（需要完整仓库检出）：%v", statErr)
+	}
+}
+```
+
+#### 7.1.3 落地时必须同时做的 1 处小重构（4 行，行为不变）
+
+从 `realServeDemoDir` 里把「路径计算」抽出来，避免 `examples/js-demo` 出现第三份字面量：
+
+```go
+// realServeDemoPath 把程序声明的 SourceDir 解析成绝对路径（相对仓库根，即测试包的 ../../）。
+// 消费点：realServeDemoDir（真机用例）、TestRealServeContextMirrorsBuiltinDeclaration（漂移守卫）——
+// 两处必须用**同一条**解析规则，否则守卫会替一个没人用的路径背书。
+func realServeDemoPath(t *testing.T, rel string) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", rel))
+	if err != nil {
+		t.Fatalf("解析 %s 的绝对路径失败: %v", rel, err)
+	}
+	return dir
+}
+```
+`realServeDemoDir` 改为 `dir := realServeDemoPath(t, filepath.Join("examples", "js-demo"))`，其余逻辑（`os.Stat(index.js)` + `t.Skipf`）**逐字不动**。
+
+#### 7.1.4 门禁与验收（`P1d-fix` 自己的判据）
+
+| 项 | 期望 |
+|---|---|
+| 无 docker 依赖 | `unset RSI_REAL_DOCKER; $GO test ./tests/benchmarkwiring -count=1 -run TestRealServeContextMirrorsBuiltinDeclaration` → **PASS（不是 SKIP）** |
+| 计数变化 | `tests/benchmarkwiring` 顶层 RUN **6 → 7**，PASS **0 → 1**，SKIP **6 → 6** |
+| 变异活性（必须做，规则 3） | ① 把 `programs.go` 的 `size` 改 `100000→100001` ⇒ 本用例**必须红**（改回后绿）；② 把夹具 `realServeContext` 的 `"size": 100000` 改 `100001` ⇒ **必须红**（改回后绿）。两侧各测一次，防「只守一侧」 |
+| 守卫账本 | 违规 **98 → 98**、依赖边 **4 → 4** 均不变（`tests/` 不进账本） |
+| 覆盖下降 | 无（纯新增用例） |
+
+> ⚠️ 变异②改的是「夹具」，`TestJSServeDemoProgramDeclared` 不会受影响 ⇒ 只有本用例能抓到它，这正好证明它不是重复守卫。
 
 ### R4（低，与 P1c R4 相反）：单包 PASS 数**不下降**
 
@@ -691,6 +870,7 @@ P1c 迁走 18 条有效 PASS ⇒ 单包 PASS 下降。本批迁走的 6 条**全
 | `docs/development/global-development-plan.md` | ① §2 任务表 P1d 行状态 → `✅ 已完成` + 四问结项（后端/前端/契约/判据）；② §0.1 进度看板；③ 因果链行（L138 / L648）的 P1d 标记；④ **纠正 P1d 描述的旧数字**：「不是『搬一个文件』」这句要改成实测结论「**1 迁 + 2 新建 + 0 生产改动**；迁走的 6 条全是 SKIP ⇒ 覆盖净损失 0；违规 98→98（本来 0 条）、边 5→4」 |
 | `TASKS.md` | 若其中有 P1d 条目，同步状态 |
 | 本文 §7 R3/R5/R6/R7 | 作为遗留项按依赖顺序**插入**计划（不是追加到末尾），R5（CI）优先 |
+| **新增任务 `P1d-fix`**（主理人已定，紧跟 P1d）：落地 §7.1 的 `TestRealServeContextMirrorsBuiltinDeclaration` | 必须排在 **P1e 之前**？否——它与 P1e 无依赖；但必须排在 **R5（CI）之前**（否则新用例也没有执行入口）。判据见 §7.1.4 |
 
 ---
 
@@ -702,7 +882,7 @@ P1c 迁走 18 条有效 PASS ⇒ 单包 PASS 下降。本批迁走的 6 条**全
 | 给迁移包复制一个 `realServeMaxConsecutiveWindowFailures = 3` 常量 | 制造第二份事实来源，漂移后断言反向失效（§2.1.2） |
 | 把 `metricNames` 抽成 `internal/benchmark/test_helpers_test.go` | 定义文件不迁出，抽文件是纯 churn + 污染 diff（§2.2.2） |
 | 把 `metricNames` 提成导出的 `internal/benchmarktest` 共享包 | 把测试桩变成生产依赖；9 行重复更便宜（P1c §4.2 同型） |
-| 新建 `TestRealServeContextMirrorsBuiltinDeclaration`（镜像守卫） | 本批纪律是逐字搬运；作为遗留 R3 给了完整修法，独立排期 |
+| 新建 `TestRealServeContextMirrorsBuiltinDeclaration`（镜像守卫） | 本批纪律是逐字搬运；**已写成完整规格 = §7.1**，登记为独立任务 **`P1d-fix`**（紧跟 P1d） |
 | 合并三份 docker 门禁助手 / 修 `metricNames` 注释 | 登记 R6 / R7，与 chore 一起做 |
 | 把 `serve_probe_target_test.go`、`serve_benchmark_test.go` 一起迁出 | J1/J2 均不成立（§3.2 #14/#15）；且它们是 P0 缺口的**无 docker 守卫**，必须在 Core 常规测试里跑 |
 | 把产品 import 从 `internal/benchmark` 的**生产**侧清掉（顶层 `internal/adapter`） | 顶层 `internal/adapter` 是**合法**目标（`deps.go:isForbiddenTarget`），不是边 |
