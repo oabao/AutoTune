@@ -26,7 +26,7 @@ import (
 // 改成 `hi >= lo`（看起来更像是「钳到上界」的正确写法），整条主路径立刻变成全 0。
 // 巧合必须写成意图。
 
-// unknownDomainParam 是 StarRocks BE 参数的真实形态：有当前值，没有边界。
+// unknownDomainParam 是配置中心式目标参数的真实形态：有当前值，没有边界。
 func unknownDomainParam() optimizer.Parameter {
 	return optimizer.Parameter{
 		Name: "compaction_threads", Type: "integer", Default: 8,
