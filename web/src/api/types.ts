@@ -697,18 +697,17 @@ export interface EvolutionBudgetPlan {
 }
 
 /* ------------------------------------------------------------------ *
- * P7a Core 卫生守卫（GET /api/v1/governance/core-hygiene）
+ * P7b Core 卫生守卫（GET /api/v1/governance/core-hygiene）
  *
- * 依据：docs/governance/p7a-design.md §5.2（响应结构）。
- * 注意：后端与本页并行开发，字段可能暂时缺失 —— 页面侧一律走
- * `normalizeReport()` 兜底，但兜底**绝不**把缺字段当成「通过」。
+ * 注意：后端与页面并行开发，字段可能暂时缺失。页面侧一律走
+ * `normalizeReport()` 兜底，但兜底绝不把缺字段当成「通过」。
  * ------------------------------------------------------------------ */
 
 /**
  * 一条违规身份。
  *
- * `fingerprint` 是多重集比对的唯一键（**不含行号**），因此同一文件同一
- * 声明内的重复命中会出现多条相同 fingerprint —— 用作 React key 时必须
+ * `fingerprint` 是违规身份的唯一键（**不含行号**），因此同一文件同一
+ * 声明内的重复命中会出现多条相同 fingerprint。用作 React key 时必须
  * 拼接数组下标，不能单独用它。
  */
 export interface CoreHygieneViolation {
@@ -730,7 +729,7 @@ export interface CoreHygieneViolation {
   anchor: string;
   /** 命中内容（明细表展示，长文本截断 + Tooltip）。 */
   text: string;
-  /** 行号。仅运行时有，基线序列化时被归一化掉，故为可选。 */
+  /** 行号。仅当前运行时有，为可选。 */
   line?: number;
 }
 
@@ -743,15 +742,13 @@ export interface CoreHygieneEdge {
   kind: string;
   /** 路径链，例：`["internal/worker","internal/adapter/bootstrap"]`。 */
   chain: string[];
-  /** 制造这条边的文件。仅运行时有（基线里必须为空）。 */
+  /** 制造这条边的文件。 */
   via_files?: string[];
 }
 
-/** 依赖边的三份清单：当前全量 + 本次新增 + 已消除未扣基线。 */
+/** 当前扫描发现的依赖边。 */
 export interface CoreHygieneEdgeReport {
   current: CoreHygieneEdge[];
-  added: CoreHygieneEdge[];
-  removed: CoreHygieneEdge[];
 }
 
 /** 按目录的聚合统计（后端已按 `violations` 降序返回）。 */
@@ -760,8 +757,7 @@ export interface CoreHygienePackageStat {
   /**
    * **该目录下「含违规」的文件数**，不是该目录被扫描的文件数。
    *
-   * 例：`internal/controlplane` 实际被扫描 214 个文件，这里只给 18（有违规的那 18 个）。
-   * 表头必须写「含违规文件」—— 写成「文件数」会被读成目录规模，差一个数量级。
+   * 表头必须写「含违规文件」；全目录扫描文件数见 `scope_files_by_dir`。
    */
   files: number;
   violations: number;
@@ -778,31 +774,23 @@ export interface CoreHygieneReport {
   status: string;
   /** 实际扫描根（绝对路径）。 */
   root: string;
-  baseline_path: string;
-  /** 基线文件是否存在。false ⇒ 后端必然是 ERROR。 */
-  baseline_present: boolean;
-  baseline_schema_version: number;
-  /** RFC3339。 */
-  baseline_generated_at: string;
-  baseline_violation_total: number;
-  baseline_edge_total: number;
-  /** Core 目录口径指纹（16 hex），只展示前 8 位。 */
+  /** 本次扫描口径指纹（16 hex），只展示前 8 位。 */
   core_dir_digest: string;
+  /** 后端钉死的扫描口径指纹，用于陈述两者是否一致。 */
+  scope_digest_pinned: string;
   /** 本次现扫到的 `.go` 文件数。0 ⇒ 结论无效。 */
   files_scanned: number;
+  /** 全部登记目录到本次扫描文件数的映射，包含文件数为 0 的目录。 */
+  scope_files_by_dir: Record<string, number>;
   /** 本次扫描耗时（毫秒），用于证明是现扫而不是缓存。 */
   duration_ms: number;
   violation_total: number;
-  /** `{ C1: 83, C2: 246, C3: 145 }`。 */
+  /** 类别到违规数的映射。 */
   by_class: Record<string, number>;
-  /** `{ starrocks: 291, pulsar: 183 }`。 */
+  /** 产品 token 到违规数的映射。 */
   by_token: Record<string, number>;
   by_package: CoreHygienePackageStat[];
   violations: CoreHygieneViolation[];
-  /** 本次新增/超量的身份（非空 ⇒ FAIL）。 */
-  added: CoreHygieneViolation[];
-  /** 已消除但基线未扣除的身份（非空 ⇒ 同样 FAIL）。 */
-  removed: CoreHygieneViolation[];
   dependency_edges: CoreHygieneEdgeReport;
   /** 判定错误。**非空即「无法判定」**，即使 status 是 PASS。 */
   errors: string[];

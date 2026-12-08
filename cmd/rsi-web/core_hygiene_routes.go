@@ -1,8 +1,8 @@
-// Core 卫生守卫 HTTP API（docs/governance/p7a-design.md §5）。
+// Core 卫生守卫 HTTP API（docs/governance/p7b-design.md §4 Q6）。
 //
 // 路由（挂在 /api/v1 认证组下）：
 //
-//	GET /api/v1/governance/core-hygiene    扫描 Core 目录并与基线比对，返回完整判定报告
+//	GET /api/v1/governance/core-hygiene    扫描 Core 目录并判定（绝对零），返回完整判定报告
 //
 // 两个刻意的取舍：
 //  1. **不缓存**。每次请求现扫（503 文件 <100ms）。面板的全部价值是「我刚改完，红没红」，
@@ -95,11 +95,11 @@ func enforceErrorStatus(report *corehygiene.Report) {
 	}
 }
 
-// statusToHTTP 把判定三态映射成 HTTP 状态码（§5.3）。
+// statusToHTTP 把判定三态映射成 HTTP 状态码。
 //
 //	PASS  → 200（判定完成，通过）
 //	FAIL  → 200（判定完成，不通过 —— 不是请求失败）
-//	ERROR → 500（无法判定：缺基线 / 缺目录 / 解析失败 / 0 文件 / 口径漂移）
+//	ERROR → 500（无法判定：口径不符 / 0 文件 / 缺目录 / 目录空壳 / 解析失败 / 依赖图扫不动）
 //
 // 6 个 sentinel error 全部映射到 500：它们的语义都是「无法判定」。
 //

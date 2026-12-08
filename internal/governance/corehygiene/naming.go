@@ -2,15 +2,16 @@
 // 的机械执法者：`internal/` 下的 Core 目录不得出现具体产品名（starrocks / pulsar），
 // 且 Core 包不得依赖具体 Adapter 或 Composition Root（bootstrap）。
 //
-// 设计要点（施工依据 docs/governance/p7a-design.md）：
+// 设计要点（施工依据 docs/governance/p7b-design.md）：
 //
 //  1. 扫描用 stdlib `go/ast` + `go/parser`，不用 `go list -deps`（本项目 go 不在标准 PATH，
-//     且需要「哪个文件制造了这条边」的信息，见 §4.2）。
-//  2. 判定按**多重集**比对身份指纹，指纹**不含行号**（§3.1/§3.2）：
-//     无关提交（插空行、挪函数）不得产生假红。
-//  3. `added` 与 `removed` **都**判 FAIL（§3.3）。只拦新增的话，「删旧增新」永远合法。
-//  4. 任何信息不足（缺基线 / 缺 Core 目录 / 解析失败 / 0 文件）都返回 error 且 Status=ERROR。
-//     **空扫描 ≠ 零违规**（§5.3）。
+//     且需要「哪个文件制造了这条边」的信息）。
+//  2. 违规身份指纹**不含行号**（也**不含块内相对位置**）：
+//     无关提交（插空行、挪函数、块首加常量）不得产生假红。
+//  3. 判定是**绝对零**：Core 产品名违规 0 条且禁止依赖边 0 条才 PASS，任何一条都 FAIL。
+//     没有基线、没有「合法存量额度」，因此也不存在「删旧增新复用额度」的攻击面。
+//  4. 任何信息不足（缺目录 / 目录空壳 / 解析失败 / 0 文件 / 口径被改小 / 依赖图扫不动）
+//     都返回 error 且 Status=ERROR。**空扫描 ≠ 零违规**。
 package corehygiene
 
 import (
@@ -25,13 +26,14 @@ import (
 // 依据 platform-positioning §10.1。
 //
 // 顺序**无关**：coreDirDigest 对每个清单**排序后**才算 hash，所以重排常量不会造成口径漂移。
-// 但下面两件事**必须重生成基线**（否则判定报 ErrDirDigestMismatch）：
+// 但下面两件事**必须同步改 `pinnedCoreDirDigest` 并过 `TestPinnedScopeMatchesRuntimeConfig`**
+// （否则判定报 ErrDirDigestMismatch）：
 //
 //  1. 增删目录 / 改名目录；
 //  2. 把某个路径在 checkedPackages 与 checkedFlatDirs **之间移动**
 //     —— 两组语义不同（递归 vs 只扫顶层），digest 里有显式分隔符会捕捉到这种移动。
 //
-// 消费点：scan / scanDeps 的路径构造；CoreDirDigest 的输入。
+// 消费点：scan / scanDeps 的路径构造；newReport 的口径指纹；CheckedDirs 的返回值。
 var checkedPackages = []string{
 	"internal/controlplane",
 	"internal/optimizer",
@@ -55,8 +57,19 @@ var checkedPackages = []string{
 //
 // 「凡子目录都不是 Core」是一条**规则**，比豁免名单更难被悄悄放宽。
 //
-// 消费点：scan / scanDeps 的路径构造；CoreDirDigest 的输入。
+// 消费点：scan / scanDeps 的路径构造；newReport 的口径指纹；CheckedDirs 的返回值。
 var checkedFlatDirs = []string{"internal/adapter"}
+
+// pinnedCoreDirDigest 是 P7b 钉死的扫描口径指纹（base a60f784 实测 9917e827358cac4f）。
+//
+// 它必须恒等于 coreDirDigest(checkedPackages, checkedFlatDirs)。
+// **语义是「扫描口径」不是「仓库内容摘要」** —— 仓库内容变了它必须不变。
+// 改清单（增删目录 / 两组间移动）**必须同时改它**，否则判定立刻 ErrDirDigestMismatch；
+// 常量是字面量、不随 cfg 走，所以「同时改清单 + 同步改常量」这两处必然出现在同一个 diff 里，
+// 评审时无法只看到一半。
+//
+// 消费点：defaultConfig 的 Digest（→ checkWith 的口径门）；TestPinnedScopeMatchesRuntimeConfig。
+const pinnedCoreDirDigest = "9917e827358cac4f"
 
 // exemptDirs 只是**声明**，不参与扫描路径构造；它的唯一消费者是
 // TestExemptDirsAreActuallyExempt，用来防「写了一条豁免但实际不生效」的死豁免 ——
@@ -95,10 +108,11 @@ const modulePrefix = "rsi-platform/"
 //  2. **两组之间有显式分隔符 `--flat--`，它不是装饰**：没有它就存在一个真实漏洞 ——
 //     同一个路径从 checkedFlatDirs 移到 checkedPackages（口径从「只扫顶层」变成「递归全部」）
 //     会算出**同一个 digest**，于是口径变了而判定无感。分隔符把这个移动变成可见的 hash 差异。
-//  3. **版本前缀 `dirs/v1`**：改拼接方案时把它 +1，可让全部旧基线立刻报 ErrDirDigestMismatch，
+//  3. **版本前缀 `dirs/v1`**：改拼接方案时把它 +1，可让全部旧口径立刻报 ErrDirDigestMismatch，
 //     而不是算出一个「碰巧不同」的 digest 让人去猜哪里变了。
 //
-// 消费点：Check 的口径漂移判定（与基线 core_dir_digest 比对）；基线生成；面板「口径指纹」。
+// 消费点：newReport 的 core_dir_digest；checkWith 的口径门（与钉死常量比对）；
+// fixtureConfig 自算期望值；TestCoreDirDigestCoreHygieneProperties。
 func coreDirDigest(packages, flatDirs []string) string {
 	pkgs := append([]string(nil), packages...)
 	flats := append([]string(nil), flatDirs...)
@@ -113,9 +127,11 @@ func coreDirDigest(packages, flatDirs []string) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// CoreDirDigest 是**默认口径**的口径指纹（供基线与面板使用）。
+// CheckedDirs 返回登记口径的两个目录清单（**副本**，调用方改了不影响扫描口径）。
 //
-// 消费点：Check 的口径漂移判定；baseline_update_test.go 的基线生成；面板「口径指纹」。
-func CoreDirDigest() string {
-	return coreDirDigest(checkedPackages, checkedFlatDirs)
+// 消费点：cmd/corehygiene 与 cmd/rsi-web 的 CLI fixture —— 它们必须给**每个登记目录**
+// 造 ≥1 个 .go 文件，否则新的「目录空壳 ⇒ ErrCoreDirMissing」判据会让 fixture 直接 ERROR。
+// 为什么导出的不是整个配置：口径的唯一真相源在包内，外部只该知道「哪些目录被登记」。
+func CheckedDirs() (packages, flatDirs []string) {
+	return append([]string(nil), checkedPackages...), append([]string(nil), checkedFlatDirs...)
 }

@@ -221,7 +221,7 @@ func edgeFingerprint(e Edge) string {
 //  1. 生产边沿 G_prod 做传递闭包；
 //  2. 测试边只从 T[cp] 的**直接目标**起步，再沿 G_prod 传递；
 //  3. 测试边**绝不跨包传递**其他包的测试边 —— 否则每个 Core 包都会「传递依赖」bootstrap
-//     （因为大家都 import controlplane），边数会虚增一倍，基线被噪音淹掉。
+//     （因为大家都 import controlplane），边数会虚增一倍，真信号被噪音淹掉。
 //
 // 消费点：checkWith；check_test.go 的 MN06/MN13。
 func scanDeps(root string, cfg scanConfig) ([]Edge, error) {

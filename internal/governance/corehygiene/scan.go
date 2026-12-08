@@ -48,17 +48,27 @@ type scanConfig struct {
 	// ExemptDirs 仅用于「豁免真的生效」断言，不参与扫描路径构造。
 	// 消费点：check_test.go 的 TestExemptDirsAreActuallyExempt。
 	ExemptDirs []string
+	// Digest 是本口径**声明**的期望指纹：生产 = pinnedCoreDirDigest 常量；fixture = 自算值。
+	//
+	// 为什么不是「比 pinnedCoreDirDigest 常量」：checkWith 被约 30 个 t.TempDir fixture 用
+	// fixtureConfig("internal/core") 调用，其 digest 必然不等于生产常量，直接比常量会让
+	// 全部 fixture 测试变成 ErrDirDigestMismatch。改成「比 cfg 声明的期望值」后生产强度不变
+	// （常量是字面量、不跟 cfg 走），fixture 自算即通过，且测试可以「改 cfg.Packages 但保留
+	// 旧 Digest」造出口径漂移 ERROR —— 那正是「偷偷删掉一个 Core 目录来变绿」的攻击形态。
+	// 消费点：checkWith 的 ④a 口径门；newReport 的 scope_digest_pinned。
+	Digest string
 }
 
 // defaultConfig 返回仓库的正式口径。
 //
-// 消费点：Check（唯一导出入口）；CLI；基线生成。
+// 消费点：Check（唯一导出入口）；CLI。
 func defaultConfig() scanConfig {
 	return scanConfig{
 		Packages:   append([]string(nil), checkedPackages...),
 		FlatDirs:   append([]string(nil), checkedFlatDirs...),
 		Tokens:     append([]string(nil), productTokens...),
 		ExemptDirs: append([]string(nil), exemptDirs...),
+		Digest:     pinnedCoreDirDigest,
 	}
 }
 
@@ -86,7 +96,7 @@ type declInfo struct {
 	SpecTo   int
 }
 
-// scanResult 是一次文件扫描的原始结果（未与基线比对）。
+// scanResult 是一次文件扫描的原始结果（判定所需的事实，不含任何「存量」概念）。
 //
 // 消费点：checkWith（构造 Report / 决定 Status）。
 type scanResult struct {
@@ -97,7 +107,7 @@ type scanResult struct {
 	// 消费点：by_package 聚合；TestExemptDirsAreActuallyExempt / TestScannerDoesNotScanItself。
 	Files []string
 	// Violations 扫描出的全部违规（已排序）。
-	// 消费点：Report.Violations 与多重集比对。
+	// 消费点：Report.Violations；checkWith 的 ⑥ 绝对零判定。
 	Violations []Violation
 	// ParseFailures 解析失败的文件（fail closed 的依据）。
 	// 消费点：checkWith 的「解析失败 ⇒ ErrParseFailed」判定。
@@ -105,23 +115,37 @@ type scanResult struct {
 	// MissingDirs 不存在的 Core 目录（删掉目录不能变绿）。
 	// 消费点：checkWith 的「Core 目录缺失 ⇒ ErrCoreDirMissing」判定。
 	MissingDirs []string
+	// EmptyCoreDirs 存在但**一个 .go 都没扫到**的登记目录（把目录清空不能变绿）。
+	//
+	// 与 MissingDirs 互斥：目录不存在只记 MissingDirs，不再重复记入这里 ——
+	// 否则同一件事会有两句文案，前端与运维都无法判断到底是哪种。
+	// 消费点：checkWith 的 ④b「目录空壳 ⇒ ErrCoreDirMissing」判定。
+	EmptyCoreDirs []string
+	// FilesByDir 每个**登记目录**贡献的 .go 文件数（含 0 与缺失项记 0）。
+	//
+	// 必须是「全部登记目录」而不是「有文件的目录」：前端靠它渲染完整口径清单，
+	// 只列有文件的目录会让「某个目录一个文件都没扫到」在 UI 上完全隐形。
+	// 消费点：Report.ScopeFilesByDir。
+	FilesByDir map[string]int
 }
 
 // scan 枚举 Core 目录下的全部 *.go 并用 AST 找出 C1/C2/C3 违规。
 //
-// 返回 error 仅表示 I/O 级失败（遍历失败等）；「解析失败 / 目录缺失 / 0 文件」
-// 记在 scanResult 里，由 checkWith 转成 ERR 状态。
+// 返回 error 仅表示 I/O 级失败（遍历失败等）；「解析失败 / 目录缺失 / 目录空壳 / 0 文件」
+// 记在 scanResult 里，由 checkWith 转成 ERROR 状态。
 //
 // 消费点：checkWith（判定主路径）；check_test.go 的 MN01/MN02/MN03/MN10/MN12。
 func scan(root string, cfg scanConfig) (scanResult, error) {
 	res := scanResult{Violations: []Violation{}}
 
-	files, missing, err := enumerateFiles(root, cfg)
+	files, missing, empty, byDir, err := enumerateFiles(root, cfg)
 	if err != nil {
 		return res, err
 	}
 	res.Files = files
 	res.MissingDirs = missing
+	res.EmptyCoreDirs = empty
+	res.FilesByDir = byDir
 	res.FilesScanned = len(files)
 
 	// 全部文件共用一个 FileSet：省内存，且行号在同一个 token 空间里可比。
@@ -141,35 +165,84 @@ func scan(root string, cfg scanConfig) (scanResult, error) {
 	if res.MissingDirs == nil {
 		res.MissingDirs = []string{}
 	}
+	if res.EmptyCoreDirs == nil {
+		res.EmptyCoreDirs = []string{}
+	}
 	return res, nil
 }
 
-// enumerateFiles 按口径枚举 .go 文件（去重 + 字典序），并报告不存在的目录。
+// enumerateFiles 按口径枚举 .go 文件（去重 + 字典序），并逐起点报告缺失与空壳。
 //
 // 不跳过 *_test.go、不跳过 `_` 开头或 testdata/ 下的文件：它们在 Core 目录里就属于 Core。
 //
+// 「按目录身份」而不是「按总数」：每个登记目录**各自**统计贡献文件数，
+// 少扫某个目录的全部文件会红；多扫另一个目录不会让前者变绿。总数下限做不到这一点
+// （少扫 A 的 27 个、多扫 B 的 27 个，总数不变）。
+//
+// ★ 计数口径：对每个起点**独立**收集它枚举到的文件集合，再按目录取并集计数。
+// **不能**用「全局去重后 len(files) 的增量」：若两个起点的扫描面重叠（例如某目录
+// 同时出现在 Packages 与 FlatDirs），后扫的非空目录的文件已全部被前者计入全局集合，
+// 增量会变成 0 ⇒ 被误判成「空壳」⇒ 判定假红。按起点独立成集就不会有这个问题。
+// 目录重复登记时展示键去重（map），但不改写 Packages / FlatDirs 的语义（仍各扫一次）。
+//
+// 返回：files（去重排序后）、missing（目录不存在）、empty（目录存在但 0 个 .go）、
+// byDir（**全部登记目录**的文件数，缺失与空壳都记 0）。
+//
 // 消费点：scan。
-func enumerateFiles(root string, cfg scanConfig) ([]string, []string, error) {
-	var (
-		files   = make([]string, 0, 512)
-		missing = make([]string, 0, 4)
-		seen    = make(map[string]struct{}, 512)
-	)
-	add := func(rel string) {
+func enumerateFiles(root string, cfg scanConfig) (files, missing, empty []string, byDir map[string]int, err error) {
+	files = make([]string, 0, 512)
+	missing = make([]string, 0, 4)
+	empty = make([]string, 0, 4)
+	byDir = make(map[string]int, len(cfg.Packages)+len(cfg.FlatDirs))
+	seen := make(map[string]struct{}, 512)
+	// perDir 是「起点目录 → 该起点独立枚举到的文件集合」。
+	perDir := make(map[string]map[string]struct{}, len(cfg.Packages)+len(cfg.FlatDirs))
+	// missingSet 用来区分「目录不存在」与「目录存在但空」：前者只记 MissingDirs。
+	missingSet := make(map[string]struct{}, 4)
+
+	setOf := func(dir string) map[string]struct{} {
+		if s, ok := perDir[dir]; ok {
+			return s
+		}
+		s := make(map[string]struct{}, 8)
+		perDir[dir] = s
+		return s
+	}
+	// addTo 把文件记进该起点自己的集合，同时（全局去重地）记进 files。
+	addTo := func(set map[string]struct{}, rel string) {
+		set[rel] = struct{}{}
 		if _, ok := seen[rel]; ok {
 			return
 		}
 		seen[rel] = struct{}{}
 		files = append(files, rel)
 	}
+	// finalize 按目录算贡献数：重复登记只记一次，缺失不记入空壳。
+	finalize := func(dir string) {
+		if _, done := byDir[dir]; done {
+			return
+		}
+		n := len(perDir[dir])
+		byDir[dir] = n
+		if _, miss := missingSet[dir]; miss {
+			return
+		}
+		if n == 0 {
+			empty = append(empty, dir)
+		}
+	}
 
 	for _, dir := range cfg.Packages {
 		abs := filepath.Join(root, filepath.FromSlash(dir))
 		info, statErr := os.Stat(abs)
 		if statErr != nil || !info.IsDir() {
+			// 目录不存在：只记缺失（不重复记入空壳，否则同一件事有两句文案）。
 			missing = append(missing, dir)
+			missingSet[dir] = struct{}{}
+			setOf(dir) // 保留空集合，保证 byDir 覆盖全部登记目录
 			continue
 		}
+		set := setOf(dir)
 		walkErr := filepath.WalkDir(abs, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -184,11 +257,11 @@ func enumerateFiles(root string, cfg scanConfig) ([]string, []string, error) {
 			if rerr != nil {
 				return rerr
 			}
-			add(filepath.ToSlash(rel))
+			addTo(set, filepath.ToSlash(rel))
 			return nil
 		})
 		if walkErr != nil {
-			return nil, nil, fmt.Errorf("遍历 %s 失败: %w", dir, walkErr)
+			return nil, nil, nil, nil, fmt.Errorf("遍历 %s 失败: %w", dir, walkErr)
 		}
 	}
 
@@ -197,22 +270,33 @@ func enumerateFiles(root string, cfg scanConfig) ([]string, []string, error) {
 		entries, readErr := os.ReadDir(abs)
 		if readErr != nil {
 			missing = append(missing, dir)
+			missingSet[dir] = struct{}{}
+			setOf(dir)
 			continue
 		}
+		set := setOf(dir)
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
 				continue
 			}
 			rel, rerr := filepath.Rel(root, filepath.Join(abs, e.Name()))
 			if rerr != nil {
-				return nil, nil, fmt.Errorf("解析相对路径失败: %w", rerr)
+				return nil, nil, nil, nil, fmt.Errorf("解析相对路径失败: %w", rerr)
 			}
-			add(filepath.ToSlash(rel))
+			addTo(set, filepath.ToSlash(rel))
 		}
 	}
 
+	// 汇总顺序固定为「Packages 声明顺序 → FlatDirs 声明顺序」，输出确定。
+	for _, dir := range cfg.Packages {
+		finalize(dir)
+	}
+	for _, dir := range cfg.FlatDirs {
+		finalize(dir)
+	}
+
 	sort.Strings(files)
-	return files, missing, nil
+	return files, missing, empty, byDir, nil
 }
 
 // scanFile 解析单个文件并收集 C1/C2/C3。
@@ -295,8 +379,8 @@ func scanFile(fset *token.FileSet, root, rel string, tokens []string) ([]Violati
 // ★ 为什么必须有 spec 级（②）：Core 里有 5 个多 spec 的 GenDecl 块内含产品名
 // （adapter/manifest.go L14/L58、param_reconcile.go L48/L96、skip_cause.go L44 有 138 个 spec）。
 // 若只锚到 GenDecl（= 首个 spec 名），**在块首插入一个常量会让块内所有违规的 anchor 一起漂移**
-// —— 那 138 spec 的块里 3 条违规会同时变成「删旧 + 增新」，凭空 3 条假红，然后就会有人去
-// regenerate 基线（= 放弃审批环节）。spec 级锚定把漂移限制在「被改动的那一个 spec 内」。
+// —— 那 138 spec 的块里 3 条违规会同时变成「删旧 + 增新」式的身份漂移，凭空 3 条假红。
+// spec 级锚定把漂移限制在「被改动的那一个 spec 内」。
 //
 // 反查表是 C3 ①（doc）判定的依据：**① 必须先于 ④（after）判断**，否则
 // `// FooBar 是…` 这种 doc 注释会被归给上一个实体。
@@ -562,9 +646,10 @@ type fingerprintInput struct {
 // fingerprint 计算违规身份指纹（sha256 前 16 位）。
 //
 // 唯一不包含的自由度就是**行号**：插入空行、挪动函数都不改变指纹。
-// 同一 anchor 内的重复违规靠多重集重数表达（删一处 → removed → FAIL，额度不可复用）。
+// 同一 anchor 内的重复违规按**条数**各自成一条（同一指纹出现两次就是两条）——
+// 绝对零判据下任何一条都 FAIL，不存在「额度」，因此也不需要多重集增量比对。
 //
-// 消费点：newViolation；check_test.go 的 MN10/MN11。
+// 消费点：newViolation；check_test.go 的 MN10/MN11（指纹稳定 + 条数不被合并）。
 func fingerprint(in fingerprintInput) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "corehygiene/v1\n%s\n%s\n%s\n%s\n%s\n%s",
@@ -574,7 +659,7 @@ func fingerprint(in fingerprintInput) string {
 
 // newViolation 组装一条违规并算好指纹。
 //
-// text 是给人看/给基线 review 的命中内容；norm 是归一化后进指纹的形态（C1/C2 与 text 相同）。
+// text 是给人看/给明细表定位的命中内容；norm 是归一化后进指纹的形态（C1/C2 与 text 相同）。
 //
 // 消费点：scanFile。
 func newViolation(path, class, tok, anchorKind, anchor, text, norm string, line int) Violation {
@@ -593,7 +678,7 @@ func newViolation(path, class, tok, anchorKind, anchor, text, norm string, line 
 	}
 }
 
-// sortViolations 让输出确定（同输入必得同顺序），基线与面板 diff 才稳定。
+// sortViolations 让输出确定（同输入必得同顺序），面板表格与测试断言才稳定。
 //
 // 消费点：scan。
 func sortViolations(vs []Violation) {
