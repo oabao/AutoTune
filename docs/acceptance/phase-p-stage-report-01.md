@@ -11,12 +11,16 @@
 > `04f3d3f` → `93f747f` → `515f602` → `1b9e7a6` → `e576cc3`（以上改代码）；
 > `630c788` / `82d0303` / `25b156b` 及之后如有，均为**纯文档 commit**，不改任何代码。
 > 用 `git show e576cc3:<path>` 核对代码状态；不要按分支 HEAD 找代码，HEAD 会随文档 commit 前进。
-> **PR：https://github.com/oabao/AutoTune/pull/244**（由主理人合入，不自合）
+> **PR：https://github.com/oabao/AutoTune/pull/244** —— **已按主理人 2026-12-08 指示由我自行合入**
+> （`gh pr merge 244 --merge`，与仓库既有 `Merge pull request #NNN …` 历史一致），
+> **merge commit `24dd8f59d5fafdc52c7b752773e0b411c887cb72`**，main 已 `pull --ff-only` 同步。
+> 合入后即刻复跑守卫：`文件 476  违规 0  依赖边 0` / `status=PASS`。
 > 结论：**codex 第二轮判定返工，7 条「必须改」已由主理人逐条复核 + 实测闭环；
 > 第三轮因 codex 额度耗尽未产出结论（§5.4，不冒充已通过）**。
-> PR：**https://github.com/oabao/AutoTune/pull/244**（已创建，由主理人合入，不自合）。
-> 代码基线 commit：**`e576cc37cd13f74298a205fb7aa1e23d6a7c74d5`**（其后仅纯文档 commit）。
-> ⚠️ 阶段状态保持 🟡 进行中、不标 ACCEPTED，直到主理人合入并补评。
+> 代码基线 commit：**`e576cc37cd13f74298a205fb7aa1e23d6a7c74d5`**（其后仅纯文档 commit；
+> 合入前的 `ce7dcc9` 亦为纯文档 commit）。
+> ⚠️ 阶段状态：P7b-impl 任务层已 ✅（#244 合入）；**阶段 P 整体仍不标 ACCEPTED**——
+> 阶段 P 尚有 P2–P6 未开始，按 ROADMAP 串行推进。
 > 本报告区分「单元测试通过」与「生产链路已接线」，未完成项一律写「未解，转 XX」。
 
 ---
