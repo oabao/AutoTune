@@ -10,16 +10,20 @@ import (
 )
 
 // newAdapterTestRouter 构造仅注册 GET /adapters/:id 的最小路由（无 DB，纯内存）。
-func newAdapterTestRouter() *gin.Engine {
+//
+// 用桩集合：本文件验的是「处理器能按 ID 返回 DTO / 未知 ID 返回 404」，
+// 与哪个真实产品被查无关（p1b-design §3.7）。
+func newAdapterTestRouter(t *testing.T) *gin.Engine {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	svc := newBuiltinAdapterService()
+	svc := newStubAdapterService(t)
 	r.GET("/api/v1/adapters/:id", GetAdapterHandler(svc))
 	return r
 }
 
 func TestGetAdapterHandlerOK(t *testing.T) {
-	r := newAdapterTestRouter()
+	r := newAdapterTestRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/adapters/go-adapter", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -37,7 +41,7 @@ func TestGetAdapterHandlerOK(t *testing.T) {
 }
 
 func TestGetAdapterHandlerNotFound(t *testing.T) {
-	r := newAdapterTestRouter()
+	r := newAdapterTestRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/adapters/nope", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)

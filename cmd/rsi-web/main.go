@@ -327,7 +327,9 @@ func main() {
 	// 跑不到，没有这一步网络会一直累积（`docker network ls` 里越堆越多）。
 	go reapOrphanEvalNetworks()
 
-	reg := controlplane.NewRegistryWithAdapters(projectRoot(), demoBin, areg)
+	// 出厂程序声明（领域型）由 Composition Root 汇总后注入：Core 不认识任何具体产品，
+	// 但 /api/v1/programs 的条目与注入顺序必须与 P1b 之前逐字一致。
+	reg := controlplane.NewRegistryWithAdapters(projectRoot(), demoBin, areg, bootstrap.Programs()...)
 	repo, gw, mgw := initData()
 	if gw == nil || !gw.Enabled() {
 		log.Printf("未配置任何模型，使用规则化搜索兜底")
@@ -975,7 +977,7 @@ func main() {
 		reg.SetBuildSpec(id, spec)
 		// 持久化（D06 §4.6 契约应跨重启保留）。
 		if persister != nil {
-			if err := persister.SaveBuildSpec(id, reg.Name(id), spec); err != nil {
+			if err := persister.SaveBuildSpec(id, reg.Name(id), reg.ProgramType(id), reg.SourceType(id), spec); err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "契约保存失败: " + err.Error()})
 				return
 			}

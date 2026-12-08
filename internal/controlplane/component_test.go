@@ -1,54 +1,22 @@
 package controlplane
 
-import (
-	"testing"
-)
+import "testing"
 
-func TestDomainCapabilitiesStarRocks(t *testing.T) {
-	r := newRegistryWithBuiltins(t)
-	caps := r.DomainCapabilities("starrocks")
-	if len(caps) != 6 {
-		t.Fatalf("starrocks 应返回 6 项领域能力，实际 %d", len(caps))
-	}
-	want := []DomainCapability{
-		{Name: "get_be_configs", Label: "BE 配置读取", Description: "读取 BE 全部配置项（key=value）", Available: true},
-		{Name: "collect_compaction_metrics", Label: "Compaction 指标", Description: "采集 base/cumulative/update 三类 Compaction 的耗时、字节、delta、请求数与 IO", Available: true},
-		{Name: "collect_query_profile", Label: "查询 Profile", Description: "统计查询延迟分布（P50/P99/max），刻画查询干扰", Available: true},
-		{Name: "apply_be_config", Label: "BE 配置变更", Description: "安全变更 BE 配置（记录旧值，可回滚）", Available: true},
-		{Name: "validate_data", Label: "数据正确性验证", Description: "校验基准表 sum(val) 与解析解一致", Available: true},
-		{Name: "rollback_config", Label: "配置回滚", Description: "回滚 BE 配置到上次变更前", Available: true},
-	}
-	for i, w := range want {
-		got := caps[i]
-		if got.Name != w.Name || got.Label != w.Label || got.Description != w.Description || got.Available != w.Available {
-			t.Errorf("第 %d 项不匹配: got=%+v want=%+v", i, got, w)
-		}
-	}
-}
+// 本文件只保留**产品无关**的领域能力断言（P1b）。
+//
+// 产品侧的能力清单断言（具体 op 名 / Label / Description 与跨产品负例）已迁到
+// tests/controlplanewiring/component_test.go —— 它们验的是「某个真实领域 Adapter
+// 声明了哪 6/8 项能力」，属于产品事实，Core 不得引用具体 Adapter（positioning §10.1）。
+//
+// ★ P1a §5.7.2(a) 曾把「本文件零改动」当作 supportsDomainOp 行为等价的 canary。
+// P1b 之后该 canary 不再原地存在，替代物是：
+//   - 迁出侧：tests/controlplanewiring 用 DomainCapabilities 断言同一组 6/8 项与跨产品负例；
+//   - 留侧：下面的 TestSupportsDomainOpRejectsUndeclaredOp（中性桩）钉住
+//     「实现了 DomainOperationInvoker ≠ 支持所有 op」。
 
-func TestDomainCapabilitiesPulsar(t *testing.T) {
-	r := newRegistryWithBuiltins(t)
-	caps := r.DomainCapabilities("pulsar")
-	if len(caps) != 8 {
-		t.Fatalf("pulsar 应返回 8 项领域能力，实际 %d", len(caps))
-	}
-	names := []string{
-		"get_broker_config", "collect_publish_metrics", "collect_consume_metrics",
-		"collect_backlog_metrics", "validate_message_integrity", "validate_recovery",
-		"apply_broker_config", "rollback_config",
-	}
-	for i, n := range names {
-		if caps[i].Name != n {
-			t.Errorf("第 %d 项应为 %s，实际 %s", i, n, caps[i].Name)
-		}
-		if !caps[i].Available {
-			t.Errorf("pulsar 领域能力 %s 应可用", n)
-		}
-	}
-}
-
+// TestDomainCapabilitiesDemoNil 断言纯语言程序没有任何领域能力。
 func TestDomainCapabilitiesDemoNil(t *testing.T) {
-	r := newRegistryWithBuiltins(t)
+	r := newStubRegistry(t)
 	for _, id := range []string{"go-demo", "py-demo", "cpp-demo", "java-demo"} {
 		if caps := r.DomainCapabilities(id); caps != nil {
 			t.Errorf("%s 应无领域能力，实际 %v", id, caps)
@@ -56,28 +24,42 @@ func TestDomainCapabilitiesDemoNil(t *testing.T) {
 	}
 }
 
-func TestSupportsDomainOpDispatch(t *testing.T) {
-	r := newRegistryWithBuiltins(t)
+// TestSupportsDomainOpRejectsUndeclaredOp 用**中性**领域 Adapter 钉住 P1a 的核心不变量：
+// 「实现了 DomainOperationInvoker ≠ 支持所有 op」，支持集合只能由 Adapter 自己的
+// Manifest.DomainOperations 回答（决策 D4）。产品侧的同型断言见 tests/controlplanewiring。
+//
+// 原用例调的是未导出的 r.supportsDomainOp；迁出侧无法访问它，因此这里改写为等价导出面
+// （DomainCapabilities）并在留侧用包内可见的 supportsDomainOp 同时钉住断言：
+// 只看 bool 的写法漏掉「清单里根本没有这一项」的可能，两处合起来才完整。
+func TestSupportsDomainOpRejectsUndeclaredOp(t *testing.T) {
+	r := newStubRegistry(t)
 
-	sr, err := r.Resolve("starrocks")
+	res, err := r.Resolve("stub-domain-program")
 	if err != nil {
-		t.Fatalf("Resolve(starrocks) 失败: %v", err)
+		t.Fatalf("Resolve(stub-domain-program) 失败: %v", err)
 	}
-	if !r.supportsDomainOp(sr.DomainAdapter, "get_be_configs") {
-		t.Errorf("starrocks 应支持 get_be_configs")
-	}
-	if r.supportsDomainOp(sr.DomainAdapter, "collect_backlog_metrics") {
-		t.Errorf("starrocks 不应支持 collect_backlog_metrics")
+	if res.DomainAdapter == nil {
+		t.Fatal("桩领域程序应解析出领域 Adapter")
 	}
 
-	pl, err := r.Resolve("pulsar")
-	if err != nil {
-		t.Fatalf("Resolve(pulsar) 失败: %v", err)
+	// ① 声明的 op 必须为 true。
+	if !r.supportsDomainOp(res.DomainAdapter, stubDomainOperationName) {
+		t.Errorf("桩领域 Adapter 应支持自己声明的 %q", stubDomainOperationName)
 	}
-	if !r.supportsDomainOp(pl.DomainAdapter, "collect_backlog_metrics") {
-		t.Errorf("pulsar 应支持 collect_backlog_metrics")
+	// ② 未声明的 op 必须为 false（跨 Adapter 的 op 名问到本 Adapter 上是最常见的误用）。
+	if r.supportsDomainOp(res.DomainAdapter, "collect_backlog_metrics") {
+		t.Errorf("桩领域 Adapter 不应支持未声明的 op")
 	}
-	if r.supportsDomainOp(pl.DomainAdapter, "get_be_configs") {
-		t.Errorf("pulsar 不应支持 get_be_configs")
+
+	// ③ 清单面：未声明的 op 根本不出现在能力清单里（比只看 bool 更强）。
+	names := map[string]bool{}
+	for _, c := range r.DomainCapabilities("stub-domain-program") {
+		names[c.Name] = true
+	}
+	if !names[stubDomainOperationName] {
+		t.Errorf("能力清单应包含声明的 %q，实际 %v", stubDomainOperationName, names)
+	}
+	if names["collect_backlog_metrics"] {
+		t.Errorf("能力清单不应包含未声明的 op，实际 %v", names)
 	}
 }

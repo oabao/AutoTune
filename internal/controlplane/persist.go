@@ -373,9 +373,12 @@ func (p *Persister) ensureContract(programID, key string) (*model.CorrectnessCon
 
 // SaveBuildSpec 保存程序的构建/测试/验证/部署契约（含多检查项正确性契约，D03 §3.3 + D06 §4.6）。
 // 幂等：先确保程序资源存在，再落库。spec 为 nil 时清空契约。
-func (p *Persister) SaveBuildSpec(programID, name string, spec *adapter.BuildSpec) error {
-	pt, st := programMeta(programID)
-	prg, err := p.ensureProgram(programID, name, pt, st)
+//
+// programType / sourceType 由调用方从程序声明里取（Registry.ProgramType / SourceType）：
+// 本包不再自带「内置程序元数据查询」（原 programMeta 只认内置程序，用户程序永远是空值，
+// 见 p1b-design §2.2）。
+func (p *Persister) SaveBuildSpec(programID, name, programType, sourceType string, spec *adapter.BuildSpec) error {
+	prg, err := p.ensureProgram(programID, name, programType, sourceType)
 	if err != nil {
 		return err
 	}

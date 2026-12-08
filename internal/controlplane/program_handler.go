@@ -665,7 +665,7 @@ func SyncPrograms(reg *Registry, repo *store.Repository) error {
 		return nil
 	}
 	now := time.Now().UTC()
-	for _, def := range builtinPrograms() {
+	for _, def := range reg.builtinDefs() {
 		def.Builtin = true
 		def.CreatedAt = now
 		// 第二个参数是 BuildSpec，必须传 def.BuildSpec（不能传 nil）：
@@ -685,7 +685,7 @@ func SyncPrograms(reg *Registry, repo *store.Repository) error {
 		return fmt.Errorf("读取程序注册表失败: %w", err)
 	}
 	builtinSpecs := make(map[string]*adapter.BuildSpec, len(records))
-	for _, def := range builtinPrograms() {
+	for _, def := range reg.builtinDefs() {
 		if def.BuildSpec != nil {
 			builtinSpecs[def.ID] = def.BuildSpec
 		}

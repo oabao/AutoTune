@@ -1,17 +1,11 @@
-package controlplane
+package controlplanewiring
 
-import (
-	"sort"
-	"testing"
-
-	"rsi-platform/internal/adapter"
-	"rsi-platform/internal/adapter/bootstrap"
-	"rsi-platform/internal/worker"
-)
-
-// 本文件覆盖 N30 的**真实形态**（2026-12-06 修正了最初的错误判断）。
+// 本文件是 rsi-worker 能力标签推导的产品接线验收（N30）。
 //
-// # 我最初判断错了什么
+// 迁出理由（J2）：断言的是**真实内置 Adapter 集合**的 manifest.Language 事实
+// （8 个语言适配器各自的声明），桩集合无法表达「哪个是别名、哪个是工具名」。
+//
+// 背景（N30 的**真实形态**，2026-12-06 修正了最初的错误判断）：
 //
 // 我一开始认为「local-worker 只声明 go/cpp/java，其余 5 个适配器的分布式
 // 永远静默失效」。写测试后被打回来两次：
@@ -23,29 +17,19 @@ import (
 //	   **动态推导**能力（cmd/rsi-worker/main.go:46 的 defaultCapabilities），
 //	   所以「声明与适配器集合不一致」这条路径本来就是通的。
 //
-// # 真实问题是什么
-//
-// `defaultCapabilities` 推导出 **13 个能力标签**：
-//
-//	cpp csharp go java javascript typescript js ts php python rust rs cargo
-//
-// 而内置只有 8 个语言适配器。多出来的 5 个是**同义变体与工具名**：
-//
-//	js / ts               ← jsadapter.SupportedLanguages 里的别名
-//	rs / cargo            ← rustadapter.SupportedLanguages 里的别名与**工具名**
-//	javascript / typescript ← jsadapter 的两套命名
-//
-// 这些别名对语言解析**毫无作用**：`ResolveLanguage` 匹配的是
-// `manifest.Language`（单数，如 "javascript"），不是 SupportedLanguages
-// （adapter/registry.go:262）。
-//
-// 后果不是「静默失效」（推导与检查用同一个 CanonicalLanguage，总能对上），
-// 而是：
-//
-//	· 能力标签语义混乱：`cargo` 是包管理器不是语言，把 worker 标成
-//	  「支持 cargo」毫无意义，未来按能力做路由/展示会被误导
-//	· 需要显式声明能力的部署方（--capabilities 手工指定）必须知道
-//	  这 13 个标签中的哪一个，而它无法从「我有 rust 适配器」推出来
+// 真实问题是：推导出的能力标签里混进了**同义变体与工具名**
+// （js / ts / rs / cargo / javascript / typescript），而这些别名对
+// `ResolveLanguage`（只匹配 manifest.Language）毫无作用，
+// 只会让「这台 worker 支持什么语言」变得不可推理。
+
+import (
+	"sort"
+	"testing"
+
+	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/adapter/bootstrap"
+	"rsi-platform/internal/worker"
+)
 
 // TestWorkerCapabilityLabelsAreOnePerLanguage 是 N30 的**核心**。
 //
@@ -182,7 +166,7 @@ func TestLocalWorkerIsNotDispatchTarget(t *testing.T) {
 // capSortedKeys 返回 map 的排序键（报错信息用，避免 map 遍历顺序不稳）。
 //
 // 不叫 sortedKeys：生产代码 freeze_hash.go:238 已有同名函数，
-// 同包内重名会编译失败。
+// 同包内重名会编译失败（迁出后虽不同包，但保持名字可让两边对照更容易）。
 func capSortedKeys(m map[string]string) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

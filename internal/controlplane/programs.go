@@ -15,9 +15,11 @@ import (
 
 // programDef 是可优化程序的声明式元数据（唯一事实源，非逻辑硬编码）。
 //
-// 「内置程序」由 builtinPrograms() 提供（Builtin=true，每次启动按代码同步）；
-// 「用户程序」由 POST /api/v1/programs 注册并落库（Builtin=false，启动时从 DB 回载）。
-// 两者在 Registry 里同构（同一份 programDef 切片），解析/执行链路完全一致。
+// 三个来源，在 Registry 里同构（同一份 programDef 切片，解析/执行链路完全一致）：
+//
+//	语言类内置程序  builtinPrograms()（Builtin=true，每次启动按代码同步）
+//	领域型内置程序  Composition Root 注入的 adapter.ProgramDecl（同样 Builtin=true）
+//	用户程序       POST /api/v1/programs 注册并落库（Builtin=false，启动时从 DB 回载）
 type programDef struct {
 	ID            string
 	Name          string
@@ -28,7 +30,7 @@ type programDef struct {
 	WarmupSeconds int                    // 预热时长（D04 §10.1，由程序声明；0 = 不预热）
 	ProgramType   string                 // service/cli/distributed（供资源链 + 组合）
 	SourceType    string                 // binary/docker/source
-	DomainAdapter string                 // 可选：领域 Adapter ID（如 "starrocks-adapter"）
+	DomainAdapter string                 // 可选：领域 Adapter ID（如 "svc-domain-adapter"）
 	ContextConfig map[string]interface{} // 程序上下文默认配置（声明化）
 	// BuildSpec 是内置程序声明的默认构建/测试/验证契约（nil = 无）。
 	//
@@ -105,13 +107,17 @@ type Registry struct {
 	resolutions map[string]*Resolution // 程序 → 组合解析缓存（复用连接池 + 保留领域能力状态）
 }
 
-// NewRegistryWithAdapters 注入 adapter.Registry（唯一事实源）。
-func NewRegistryWithAdapters(workDir, demoBin string, areg *adapter.Registry) *Registry {
+// NewRegistryWithAdapters 注入 adapter.Registry（唯一事实源）与出厂程序声明。
+//
+// extra 是 Composition Root 声明的领域型内置程序（见 adapter.ProgramDecl）。
+// 为什么用变参：Core 只提供「接收能力」，不规定调用方有没有领域程序 ——
+// 无领域程序的部署（纯语言 demo）与 9 个既有测试调用点都无需改动。
+func NewRegistryWithAdapters(workDir, demoBin string, areg *adapter.Registry, extra ...adapter.ProgramDecl) *Registry {
 	if areg == nil {
 		areg = adapter.NewRegistry()
 	}
 	now := time.Now().UTC()
-	builtins := builtinPrograms()
+	builtins := append(builtinPrograms(), programDefsFromDecls(extra)...)
 	// 内置程序声明的默认构建契约随代码生效（无需落库）；用户通过 API 配置的
 	// build_spec 会在 SyncPrograms 时覆盖同名项（DB 有值才覆盖，避免清空默认值）。
 	buildSpecs := make(map[string]*adapter.BuildSpec, len(builtins))
@@ -146,6 +152,9 @@ func NewRegistry(workDir, demoBin string) *Registry {
 //     不会改变执行路径（零回归）；
 //   - AdapterID 必须填「真实已注册」的 ID，供前端展示与「负载维度」查找使用
 //     （历史上有过回退成 <程序ID>-adapter 的做法，那个 ID 并不存在，会让维度查不到）。
+//   - 这里**只放语言类示例程序**：领域型（distributed/docker）内置程序由
+//     Composition Root 通过 adapter.ProgramDecl 注入（platform-positioning §10.1/§10.4）。
+//     把产品条目加回本函数会让守卫立刻变红。
 func builtinPrograms() []programDef {
 	return []programDef{
 		{ID: "go-demo", Name: "Go 示例程序（并行求和负载）", Language: "Go", AdapterID: "go-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 32, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"command": "$demoBin", "size": 1000000, "workers": 32}},
@@ -260,9 +269,51 @@ func builtinPrograms() []programDef {
 		},
 		{ID: "rust-demo", Name: "Rust 示例程序（并行求和负载）", Language: "Rust", AdapterID: "rust-adapter", Minimize: []string{"cpu_seconds", "binary_bytes"}, Workers: 8, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 8, "iterations": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "target/release/rust-demo", SourceDir: "examples/rust-demo", BuildSystem: "cargo", BuildCommand: "cargo build --release", BuildTimeoutSeconds: 600}},
 		{ID: "php-demo", Name: "PHP 示例程序（求和负载）", Language: "PHP", AdapterID: "php-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"entry": "index.php", "size": 1000000, "rounds": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "index.php", SourceDir: "examples/php-demo", BuildSystem: "composer", BuildCommand: "composer install --no-interaction --no-dev || true", BuildTimeoutSeconds: 300}},
-		{ID: "starrocks", Name: "StarRocks 4.0.11（OLAP 数据库）", Language: "C++", AdapterID: "starrocks-adapter", Minimize: []string{"query_latency_ms", "base_compaction_cost_time_ms"}, ProgramType: "distributed", SourceType: "docker", DomainAdapter: "starrocks-adapter"},
-		{ID: "pulsar", Name: "Pulsar 4.0.2（消息队列）", Language: "Java", AdapterID: "pulsar-adapter", Minimize: []string{"latency_ms", "msg_backlog"}, ProgramType: "distributed", SourceType: "docker", DomainAdapter: "pulsar-adapter"},
 	}
+}
+
+// programDefsFromDecls 把 Composition Root 的程序声明转成 programDef。
+//
+// 只做字段搬运，不做任何校验：声明的 AdapterID / DomainAdapter 是否已注册，
+// 由调用方（Composition Root 的漂移守卫）与运行期的 Resolve 负责。
+// 刻意不在这里 import 任何具体 Adapter，也不认识任何具体 ID。
+//
+// 消费点：NewRegistryWithAdapters。
+func programDefsFromDecls(decls []adapter.ProgramDecl) []programDef {
+	out := make([]programDef, 0, len(decls))
+	for _, d := range decls {
+		out = append(out, programDef{
+			ID:            d.ID,
+			Name:          d.Name,
+			Language:      d.Language,
+			AdapterID:     d.AdapterID,
+			Minimize:      d.Minimize,
+			ProgramType:   d.ProgramType,
+			SourceType:    d.SourceType,
+			DomainAdapter: d.DomainAdapter,
+		})
+	}
+	return out
+}
+
+// builtinDefs 返回当前注册表里全部内置程序的副本（含注入的领域程序）。
+//
+// 为什么不能再用 builtinPrograms()：注入的程序不在那个函数里，
+// 用它会漏掉领域程序（落库/回填 BuildSpec 都会失效）。
+// 取内存态而非重新构造，是因为「代码是事实源」的那份代码已经在上面的构造里执行过了。
+//
+// 消费点：SyncPrograms（幂等落库 + BuildSpec 回填）。
+func (r *Registry) builtinDefs() []programDef {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]programDef, 0, len(r.programs))
+	for i := range r.programs {
+		if r.programs[i].Builtin {
+			cp := r.programs[i]
+			out = append(out, cp)
+		}
+	}
+	return out
 }
 
 // Programs 返回前端程序列表（内置在前，用户注册的在后）。
@@ -373,7 +424,7 @@ func (r *Registry) Name(id string) string {
 	return id
 }
 
-// Language 返回程序主语言（go-demo=Go、starrocks=C++、pulsar=Java）。
+// Language 返回程序主语言（go-demo=Go、cpp-demo=C++、java-demo=Java）。
 func (r *Registry) Language(id string) string {
 	if p := r.find(id); p != nil {
 		return p.Language
@@ -639,19 +690,6 @@ func (r *Registry) AdapterManifest(adapterID string) *adapter.Manifest {
 		return nil
 	}
 	return m
-}
-
-// programMeta 由 programDef 字段驱动（去硬编码分支）。
-//
-// 只查内置程序：用户程序的 program_type / source_type 在注册时已结构化声明，
-// 需要时直接读 Registry.ProgramType / SourceType。
-func programMeta(programID string) (programType, sourceType string) {
-	for _, p := range builtinPrograms() {
-		if p.ID == programID {
-			return p.ProgramType, p.SourceType
-		}
-	}
-	return "", ""
 }
 
 // Context 由 programDef.ContextConfig + WorkDir 声明合成（声明式，去硬编码分支）。

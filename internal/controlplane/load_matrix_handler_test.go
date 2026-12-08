@@ -5,177 +5,28 @@ import (
 	"testing"
 	"time"
 
-	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
 )
 
-// starrocksMatrixRequest 返回一个「只声明策略、由平台按 Adapter 维度生成用例」的请求。
-func starrocksMatrixRequest(id string) ProgramRequest {
-	return ProgramRequest{
-		ID:          id,
-		Name:        "矩阵程序",
-		AdapterID:   "starrocks-adapter",
-		Minimize:    []string{"cpu_used_pct"},
-		ProgramType: "distributed",
-		SourceType:  "docker",
-		LoadMatrix: &benchmark.LoadMatrix{
-			Strategy:   benchmark.StrategyCartesian,
-			Evaluation: benchmark.EvalWeightedMean,
-		},
-	}
-}
-
-// TestProgramLoadMatrixGenerated 验证「只给策略」时平台按 Manifest 维度生成用例。
-func TestProgramLoadMatrixGenerated(t *testing.T) {
-	_, r := newProgramTestEnv(t)
-	code, body := doProgramJSON(t, r, http.MethodPost, "/programs", starrocksMatrixRequest("mtx-gen"))
-	if code != http.StatusCreated {
-		t.Fatalf("创建应返回 201，实际 %d: %s", code, string(body))
-	}
-	p := decodeProgramDTO(t, body)
-	if p.LoadMatrix == nil {
-		t.Fatal("响应应回传 load_matrix")
-	}
-	if len(p.LoadMatrix.Cases) == 0 {
-		t.Fatal("平台应按维度生成用例")
-	}
-	if p.LoadMatrix.Evaluation != benchmark.EvalWeightedMean {
-		t.Fatalf("聚合方式应回传 weighted_mean，实际 %q", p.LoadMatrix.Evaluation)
-	}
-	sum := 0.0
-	for _, c := range p.LoadMatrix.Cases {
-		sum += c.Weight
-		if len(c.Params) == 0 {
-			t.Fatalf("生成的用例应带维度取值: %+v", c)
-		}
-	}
-	if sum < 0.99 || sum > 1.01 {
-		t.Fatalf("生成用例的权重和应为 1，实际 %v", sum)
-	}
-	if len(p.LoadDimensions) == 0 {
-		t.Fatal("Program DTO 应透出 Adapter 声明的负载维度（供前端渲染表单）")
-	}
-}
-
-// TestProgramLoadMatrixDimensionsFromManifest 验证维度声明直接来自 Adapter Manifest。
-func TestProgramLoadMatrixDimensionsFromManifest(t *testing.T) {
-	reg, _ := newProgramTestEnv(t)
-	manifest := reg.AdapterManifest("starrocks-adapter")
-	if manifest == nil {
-		t.Fatal("starrocks-adapter 应已注册")
-	}
-	if len(manifest.LoadDimensions) == 0 {
-		t.Fatal("starrocks-adapter 应声明 load_dimensions")
-	}
-	if err := adapter.ValidateDimension(manifest.LoadDimensions[0]); err != nil {
-		t.Fatalf("维度声明应自洽: %v", err)
-	}
-	p, ok := reg.ProgramInfo("starrocks")
-	if !ok {
-		t.Fatal("内置程序 starrocks 应存在")
-	}
-	if len(p.LoadDimensions) != len(manifest.LoadDimensions) {
-		t.Fatalf("Program DTO 维度数应与 Manifest 一致，实际 %d / %d", len(p.LoadDimensions), len(manifest.LoadDimensions))
-	}
-}
-
-// TestProgramLoadMatrixExplicitCases 验证显式用例被原样保存（strategy 不覆盖用户输入）。
-func TestProgramLoadMatrixExplicitCases(t *testing.T) {
-	_, r := newProgramTestEnv(t)
-	req := starrocksMatrixRequest("mtx-explicit")
-	req.LoadMatrix = &benchmark.LoadMatrix{
-		Strategy:   benchmark.StrategyCartesian,
-		Evaluation: benchmark.EvalWorstCase,
-		Cases: []benchmark.LoadCase{
-			{Name: "small", Params: map[string]string{"bench_mode": "static"}, Weight: 0.5},
-			{Name: "large", Params: map[string]string{"bench_mode": "compaction"}, Weight: 0.5},
-		},
-	}
-	code, body := doProgramJSON(t, r, http.MethodPost, "/programs", req)
-	if code != http.StatusCreated {
-		t.Fatalf("创建应返回 201，实际 %d: %s", code, string(body))
-	}
-	p := decodeProgramDTO(t, body)
-	if p.LoadMatrix == nil || len(p.LoadMatrix.Cases) != 2 {
-		t.Fatalf("显式用例应被原样保存: %+v", p.LoadMatrix)
-	}
-	if p.LoadMatrix.Cases[0].Name != "small" || p.LoadMatrix.Cases[1].Name != "large" {
-		t.Fatalf("显式用例顺序应保持不变: %+v", p.LoadMatrix.Cases)
-	}
-	if p.LoadMatrix.Evaluation != benchmark.EvalWorstCase {
-		t.Fatalf("聚合方式应保存为 worst_case，实际 %q", p.LoadMatrix.Evaluation)
-	}
-}
-
-// TestProgramLoadMatrixRejectsUnknownParam 验证未声明的参数名被拒绝。
-func TestProgramLoadMatrixRejectsUnknownParam(t *testing.T) {
-	_, r := newProgramTestEnv(t)
-	req := starrocksMatrixRequest("mtx-bad-key")
-	req.LoadMatrix = &benchmark.LoadMatrix{
-		Evaluation: benchmark.EvalWeightedMean,
-		Cases: []benchmark.LoadCase{
-			{Name: "bad", Params: map[string]string{"not_declared": "1"}, Weight: 1},
-		},
-	}
-	code, body := doProgramJSON(t, r, http.MethodPost, "/programs", req)
-	if code != http.StatusBadRequest {
-		t.Fatalf("未声明的参数应返回 400，实际 %d: %s", code, string(body))
-	}
-}
-
-// TestProgramLoadMatrixRejectsBadWeights 验证权重和校验生效。
-func TestProgramLoadMatrixRejectsBadWeights(t *testing.T) {
-	_, r := newProgramTestEnv(t)
-	req := starrocksMatrixRequest("mtx-bad-weight")
-	req.LoadMatrix = &benchmark.LoadMatrix{
-		Evaluation: benchmark.EvalWeightedMean,
-		Cases: []benchmark.LoadCase{
-			{Name: "a", Params: map[string]string{"bench_mode": "static"}, Weight: 0.9},
-			{Name: "b", Params: map[string]string{"bench_mode": "compaction"}, Weight: 0.9},
-		},
-	}
-	code, body := doProgramJSON(t, r, http.MethodPost, "/programs", req)
-	if code != http.StatusBadRequest {
-		t.Fatalf("权重和不为 1 应返回 400，实际 %d: %s", code, string(body))
-	}
-}
-
-// TestProgramLoadMatrixRejectsEmptyStrategy 验证「没 cases 也没策略」时给出明确提示。
-func TestProgramLoadMatrixRejectsEmptyStrategy(t *testing.T) {
-	_, r := newProgramTestEnv(t)
-	req := starrocksMatrixRequest("mtx-empty")
-	req.LoadMatrix = &benchmark.LoadMatrix{Evaluation: benchmark.EvalWeightedMean}
-	code, body := doProgramJSON(t, r, http.MethodPost, "/programs", req)
-	if code != http.StatusBadRequest {
-		t.Fatalf("缺 cases 与 strategy 应返回 400，实际 %d: %s", code, string(body))
-	}
-}
-
-// TestProgramWithoutLoadMatrixCompatible 验证未配置矩阵时行为完全不变（向后兼容）。
-func TestProgramWithoutLoadMatrixCompatible(t *testing.T) {
-	_, r := newProgramTestEnv(t)
-	req := starrocksMatrixRequest("mtx-none")
-	req.LoadMatrix = nil
-	code, body := doProgramJSON(t, r, http.MethodPost, "/programs", req)
-	if code != http.StatusCreated {
-		t.Fatalf("创建应返回 201，实际 %d: %s", code, string(body))
-	}
-	p := decodeProgramDTO(t, body)
-	if p.LoadMatrix != nil {
-		t.Fatalf("未配置矩阵时 load_matrix 应为 nil: %+v", p.LoadMatrix)
-	}
-	if p.ID != "mtx-none" || len(p.Minimize) != 1 {
-		t.Fatalf("历史字段不应受影响: %+v", p)
-	}
-}
+// 本文件只保留**必须访问包内未导出符号**的负载矩阵用例（P1b）。
+//
+// 判据（p1b-design §3.1 J3，优先级最高）：用例依赖 programDef / programRecordFromDef /
+// programDefFromRecord / loadDimensionsOf ⇒ 无法跨包，只能留。
+//
+// 其余用例已迁到 tests/controlplanewiring/load_matrix_handler_test.go：
+//   - 它们只用导出的 NewProgramHandler + ProgramRequest + Registry.AdapterManifest /
+//     ProgramInfo，且断言里出现具体领域 Adapter 的维度语义（J1 产品事实）。
 
 // TestLoadMatrixPersistenceRoundTrip 验证矩阵能经 JSONB 快照往返（落库/回载不丢字段）。
+//
+// 往返与 Adapter ID 的取值无关：这里用一个中性 ID，避免把「持久化正确」与
+// 「某个产品的维度长什么样」混在一条断言里。
 func TestLoadMatrixPersistenceRoundTrip(t *testing.T) {
 	def := programDef{
 		ID:          "rt",
 		Name:        "往返程序",
 		Language:    "C++",
-		AdapterID:   "starrocks-adapter",
+		AdapterID:   "svc-domain-adapter",
 		Minimize:    []string{"cpu_used_pct"},
 		ProgramType: "distributed",
 		SourceType:  "docker",
@@ -225,30 +76,37 @@ func TestLoadMatrixPersistenceEmpty(t *testing.T) {
 }
 
 // TestLoadDimensionsOfUnknownAdapter 验证未注册 Adapter 不透出维度（前端据此隐藏表单）。
+//
+// loadDimensionsOf 是未导出函数（程序 DTO 组装的一部分），只能包内测。
+// 两个分支都不关心 ID 的具体取值：一个验「查不到」，一个验「registry 为 nil」。
 func TestLoadDimensionsOfUnknownAdapter(t *testing.T) {
 	reg, _ := newProgramTestEnv(t)
 	if got := loadDimensionsOf(reg.registry, "no-such-adapter"); got != nil {
 		t.Fatalf("未注册 Adapter 应返回 nil，实际 %+v", got)
 	}
-	if got := loadDimensionsOf(nil, "starrocks-adapter"); got != nil {
+	if got := loadDimensionsOf(nil, "svc-adapter"); got != nil {
 		t.Fatalf("Registry 为空时应返回 nil，实际 %+v", got)
 	}
 }
 
 // timeZeroForTest 返回一个固定时间，避免测试依赖当前时钟。
+//
+// 消费点：本文件的持久化往返用例（programRecordFromDef 的 createdAt 参数）。
 func timeZeroForTest() time.Time {
 	return time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 }
 
-// TestProgramLoadMatrixGoAdapter 验证语言 Adapter（go-adapter）现在也能配置负载矩阵。
+// TestProgramLoadMatrixGoAdapter 验证**语言 Adapter** 也能配置负载矩阵。
 //
 // 回归场景：Adapter 未声明 load_dimensions 时，提交 load_matrix 会被 400 拒绝
-// （参数未在维度中声明）；此用例保证 go-adapter 已声明 workers/size/buffer_size 后可通过。
+// （参数未在维度中声明）；此用例保证语言 Adapter 声明了 workers/size/buffer_size
+// 之后可通过。桩集合的维度形状刻意与真实语言 Adapter 同构（5×3，buffer_size 非穷举），
+// 因此「穷举 15 个用例」这条断言强度不变。
 func TestProgramLoadMatrixGoAdapter(t *testing.T) {
 	_, r := newProgramTestEnv(t)
 	req := ProgramRequest{
-		ID:        "mtx-go",
-		Name:      "Go 矩阵程序",
+		ID:        "mtx-lang",
+		Name:      "语言矩阵程序",
 		AdapterID: "go-adapter",
 		Minimize:  []string{"cpu_seconds"},
 		LoadMatrix: &benchmark.LoadMatrix{
@@ -258,14 +116,14 @@ func TestProgramLoadMatrixGoAdapter(t *testing.T) {
 	}
 	code, body := doProgramJSON(t, r, http.MethodPost, "/programs", req)
 	if code != http.StatusCreated {
-		t.Fatalf("go-adapter 程序带 load_matrix 应创建成功，实际 %d: %s", code, string(body))
+		t.Fatalf("语言 Adapter 程序带 load_matrix 应创建成功，实际 %d: %s", code, string(body))
 	}
 	p := decodeProgramDTO(t, body)
 	if p.LoadMatrix == nil || len(p.LoadMatrix.Cases) == 0 {
 		t.Fatalf("应生成非空用例: %+v", p.LoadMatrix)
 	}
 	if len(p.LoadDimensions) == 0 {
-		t.Fatal("go-adapter 应透出负载维度")
+		t.Fatal("语言 Adapter 应透出负载维度")
 	}
 	// 每个参数名都必须来自声明的维度。
 	declared := map[string]bool{}

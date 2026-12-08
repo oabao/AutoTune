@@ -58,11 +58,11 @@ func ComputeEnvFingerprint(snap EnvironmentSnapshot) string {
 // 结构体将来会加字段（如采集来源），那些字段不该自动参与指纹。
 // 显式列出参与计算的字段，加字段时必须主动决定是否纳入 —— 这是个强制检查点。
 type canonicalEnv struct {
-	Schema  string             `json:"schema"`
-	OS      string             `json:"os"`
-	Kernel  string             `json:"kernel"`
-	CPU     canonicalCPU       `json:"cpu"`
-	MemoryM int64              `json:"memory_mb"`
+	Schema  string              `json:"schema"`
+	OS      string              `json:"os"`
+	Kernel  string              `json:"kernel"`
+	CPU     canonicalCPU        `json:"cpu"`
+	MemoryM int64               `json:"memory_mb"`
 	Deps    []DependencyVersion `json:"deps"`
 }
 
@@ -180,7 +180,7 @@ type RegisterEnvironmentInput struct {
 	MemoryMB int64          `json:"memory_mb"`
 	// DependencyVersions 是可选的已有依赖版本（如编译器、运行时版本）。
 	//
-	// 节点 4 采集的是「外部服务依赖」（Pulsar/DB…），
+	// 节点 4 采集的是「外部服务依赖」（消息中间件/数据库…），
 	// 这里记录的是「环境内的软件版本」，两者不能混：
 	// 前者决定拓扑与对账，后者决定指纹。
 	Dependencies []DependencyVersion `json:"dependencies,omitempty"`

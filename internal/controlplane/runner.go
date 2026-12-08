@@ -246,7 +246,10 @@ func (r *Runner) Create(req CreateTaskRequest) (*Task, error) {
 
 	// 落库（可选）：确保资源链 + 创建持久化任务，成功则用 DB 生成的任务 ID。
 	if r.persister != nil {
-		pt, st := programMeta(req.ProgramID)
+		// program_type / source_type 直接问注册表：内置程序（含 Composition Root 注入的
+		// 领域程序）与用户程序都从各自声明取值。原先的 programMeta 只查内置程序，
+		// 用户程序永远拿到空值 —— 那是缺陷，不是现状（p1b-design §2.2）。
+		pt, st := r.reg.ProgramType(req.ProgramID), r.reg.SourceType(req.ProgramID)
 		if refs, err := r.persister.EnsureBaseResources(req.ProgramID, r.reg.Name(req.ProgramID), pt, st); err == nil {
 			if mt, err := r.persister.CreateTask(refs, req.Goal, r.reg.Name(req.ProgramID)); err == nil {
 				id = mt.ID
