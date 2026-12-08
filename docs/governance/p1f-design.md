@@ -114,6 +114,34 @@ $ grep -rn "knowledge/domain" --include=*.go . | grep -v "^./internal/knowledge/
 
 **⇒ 但这是决策，不是事实。若 team-lead 选 A，§2.1 的迁移清单整体作废，改为删除清单。**
 
+### 2.0.1 ★ 决策已下：选 B（迁出）
+
+team-lead 决策，并补了一条比我的三条更硬的理由：
+
+> **删除会让 P1f 的语义从「去产品化」变成「删代码」，而这批的验收判据是「违规归零」** ——
+> 两者都能让数字到 0，但只有一个是对的。**如果允许「删掉违规代码」作为处置手段，
+> 那后续任何批次都可以用「删功能」过验收，判据就废了。这条先例不能开。**
+
+### 2.0.2 ★★ 必须写明：迁出后**仍然没有生产消费方**
+
+> **迁移后的知识条目仍然无人使用。** `knowledge.Store` 只在 `controlplane/knowledge_service.go` 构造，
+> **从未用 `domain.*Knowledge()` 灌入**。
+>
+> ⇒ 这是 **P6-03（知识库接线）的缺口，不是 P1f 的成果**。
+> ⇒ **P1f 只负责「让它归属正确」，不负责「让它被用起来」。**
+
+**为什么这句必须写**：否则报告会写成「迁移了 7 条领域知识」（听起来像能力），
+而实际是「把没人用的代码搬了个位置」。**这与本批反复抓的「假知识」是同一类 —— 搬完位置它依然没被用。**
+
+**⇒ 报告措辞禁止**：不得写「P1f 实现了领域知识」「P1f 交付了 7 条知识」。
+**允许措辞**：「把 7 条产品知识从 Core 移到 Adapter 层；它们仍无消费方，接线属 P6-03」。
+
+### 2.0.3 顺带登记的独立缺口（不在 P1f 修）
+
+`knowledge.Store` **有**生产消费者（`controlplane/knowledge_service.go`），
+但**从没有人往里灌 `StarRocksKnowledge()` / `PulsarKnowledge()`** ⇒ **生产环境的知识库是空的**。
+⇒ 建议单独立项，不在 P1f 处理。
+
 ---
 
 **结论：7 条全部产品专属，全部迁出。无一条可中性化后留 Core。**
@@ -141,6 +169,20 @@ $ grep -rn "knowledge/domain" --include=*.go . | grep -v "^./internal/knowledge/
 
 **⇒ `internal/knowledge/domain` 包在本批后应不再存在**（或退化为不含产品知识的空壳/接口）。
 **调用方处置见 §3.2** —— 这是本批最容易漏的地方。
+
+### 2.1.1 ★ 决策已下：`internal/knowledge` 保留，`domain/` 子目录**整个删除**
+
+team-lead 区分两层：
+
+```
+internal/knowledge/            ← Core 知识模型（Knowledge 类型 / Store / extractor / persist）
+                                  产品无关，**保留**
+internal/knowledge/domain/     ← 产品知识条目
+                                  迁空后**整个目录删除**（不留空壳）
+```
+
+**判据**：迁完后 `ls internal/knowledge/domain/` 必须报「不存在」。
+**禁止留 `doc.go` 写「这里以前放产品知识」** —— 那是死注释，而 7f 要求注释指向**现在就存在**的东西。
 
 ### 2.2 迁移必须证明「纯移动」
 
@@ -209,11 +251,16 @@ SupportedLanguages: []string{"starrocks"},
 **处置**：整文件迁 `tests/workerwiring`（与 P1c/P1d 先例同型）。
 判据：它们测的是 worker 与**真实 adapter**的接线，不是 worker 内部单元逻辑。
 
-### 5.2 P1e-B 的 8 个文件（`agent → jsadapter/rustadapter`）—— **B4′，唯一路径**
+### 5.2 P1e-B 的 8 个文件（`agent → jsadapter/rustadapter`）—— **⚠️ 待批准，方案未定**
+
+> **本节状态：`待批准`。** team-lead 要求先评估「fake 就地替换」这个更省的替代，再决定是否走 B4′。
+> **不要把本节当成既定方案施工。**
 
 **障碍**：`runSourceOptimization` 未导出（`agent.go:1397`），包外不可达。
 
-**B4′ 可行性证据**（决定性）：
+#### 5.2.1 候选方案一：B4′（导出 + 消费出参）—— 可行性已证，但会改生产 API
+
+**可行性证据**（决定性）：
 
 ```go
 // agent.go:469 / :474   跨轮累加，不是局部变量
@@ -227,26 +274,59 @@ for round := ...; len(evals) < goal.MaxExperiments; round++ {
 
 ⇒ **`Run` 确实消费这两个出参** ⇒ 导出后**不是「只为测试导出」**。
 
-**唯一做法**（不给选项）：
+**做法**：`runSourceOptimization(...)` → `RunSourceOptimization(...) (*SourceOptimizationOutcome, error)`，
+`Outcome` 携带 `Evals` / `Skips`；`Run` 内改为 `out, err := ...` 再 append；删 `skipSink` 变参（全仓仅 `:795` 传）。
 
-1. `runSourceOptimization(...)` → `RunSourceOptimization(...) (*SourceOptimizationOutcome, error)`，
-   `Outcome` 携带 `Evals []*optimizer.EvaluatedCandidate` / `Skips []optimizer.SkipRecord`。
-2. `Run` 内改为 `out, err := r.RunSourceOptimization(...)`，再 `evals = append(evals, out.Evals...)`、`skips = append(skips, out.Skips...)`。
-3. **删掉 `skipSink ...*[]optimizer.SkipRecord` 变参**（全仓仅 `:795` 一处传它）。
+**代价**：改的是 `internal/agent/agent.go` 的**公开方法签名** ⇒ 本批 diff 会混入两类变更（去产品化 + 重构 Runner API），
+**违反「一个 PR 一类事」**。
 
-**8 个文件整文件迁 `tests/agentwiring`**（不是 fake 替换）：
+#### 5.2.2 候选方案二：fake 就地替换 —— **评估结论：可行，但不「省」**
+
+**team-lead 的判断依据**（成立）：8 个文件里只有 2 个直接调 `runSourceOptimization`，
+且它们测的是 **Runner 逻辑**（配置隔离 / 门禁），不是 jsadapter 行为。
+
+**但 fake 有一个本仓已记录三次的坑**，就在这个文件里：
+
+```
+dependency_gate_test.go:29-35
+// ★ 内嵌**具体类型** *jsadapter.Adapter 而不是 adapter.Adapter 接口：
+// 内嵌接口会把所有可选能力（SourceOptimizationAdapter 等）一起收窄掉，
+// 于是 runSourceOptimization 直接返回「adapter 不支持源码优化」——
+// 测试就测不到门禁了。内嵌具体类型会把方法集完整提升，只覆盖我们要改的两个方法。
+// （同一坑在本项目已出现三次：回滚 fixture、replay 夹具、这里。）
+```
+
+⇒ **本地 fake 不能靠内嵌接口拿方法集**（会收窄可选能力），必须**显式实现**
+`SourceOptimizationAdapter`（`sdk.go:67`）**以及 `runSourceOptimization` 触达的其余可选接口**。
+而 `config_isolation_test.go` 还断言 `len(evals)==1` + 事件「压测口径校验通过」⇒ 需要 fake 产出**能被真实评估的源码候选**。
+
+**⇒ 结论（唯一）**：fake **技术上可行**，但它不是「换个 import」，而是**重实现 `runSourceOptimization` 所需的适配器表面**。
+代价与风险都高于「迁文件 + 导出」：
+- 代码量：fake 要覆盖的可选接口数量 ≈ 真实 adapter 表面
+- 风险：fake 与真实 adapter 行为分叉 ⇒ **测试通过但生产不同**（本仓已因这类分叉吃过三次教训）
+
+**⇒ 我的建议：这 2 个文件走迁移 + B4′，不走 fake。**
+**理由不是「B4′ 更好」，是 fake 的省是表面的** —— 它把「改一个方法签名」换成「维护一个近似实现」，
+而后者会随时间分叉、且分叉时没有信号（正合本轮登记的「假绿」族）。
+
+**⇒ 但这是 team-lead 的决定权。** 若选 fake，须在规格里补：fake 必须显式实现哪些可选接口、如何防分叉。
+
+#### 5.2.3 8 个文件整文件迁 `tests/agentwiring`（不是 fake 替换）
 
 | 文件 | 依据 |
 |---|---|
 | `concurrency_docker_test.go` / `rollback_docker_test.go` / `source_optimization_docker_test.go` | 真机集成（docker + 真实 adapter），与 P1d 迁 serve 同型 |
-| `config_isolation_test.go` / `dependency_gate_test.go` / `reason_surface_test.go` / `worktree_test.go` / `worktree_source_test.go` | import 真实 adapter 做接线断言 |
+| `worktree_test.go` | **team-lead 已核**：`rustadapter.Build(&wtCtx)` 真机建 Rust 项目并检查产物 ⇒ **fake 会毁掉测试意义，必须迁** |
+| `config_isolation_test.go` / `dependency_gate_test.go` | 测 Runner 逻辑；是否可 fake 见 §5.2.2（建议仍迁） |
+| `reason_surface_test.go` / `worktree_source_test.go` | import 真实 adapter 做接线断言 |
 
-**为什么不用 fake**：fake 会让「真实 adapter 能否被 `Runner` 正确驱动」这条断言消失 ——
+**为什么整体不用 fake**：fake 会让「真实 adapter 能否被 `Runner` 正确驱动」这条断言消失 ——
 而那正是这些文件的价值（`dependency_gate_test.go:31` 明写它测的是「adapter 不支持源码优化」这条真实分支）。
 
 **迁移后可达性**：仅 **2 个**文件直接调 `RunSourceOptimization`（`config_isolation_test.go:129`、`dependency_gate_test.go:82`）；
 其余 6 个用 `r.Run(...)` 或构造 `Runner` 即可。
-**`source_significance_wiring_test.go:74` 也调它，但不在 8 个造边文件内**（不 import jsadapter/rustadapter）⇒ **留包内，无需迁**。
+**`source_significance_wiring_test.go:74` 也调它，但不在 8 个造边文件内**（不 import jsadapter/rustadapter）⇒ **留包内，无需迁**
+（但若 B4′ 改了签名，**它也要跟着改**）。
 
 ---
 
@@ -274,10 +354,38 @@ for round := ...; len(evals) < goal.MaxExperiments; round++ {
 2. `RSI_COREHYGIENE_UPDATE=1 go test ./internal/governance/corehygiene -run TestRegenerateBaselineShrinkOnly`（只减不增）；
 3. 复跑 ⇒ **PASS，基线 0 / 当前 0 / 边 0 / 0**。
 
-**第 1 步的 `removed` 是施工核对器**：身份对不上 ⇒ 删错或改超范围，立即停。
+#### 6.2.1 ★ 期望的 `removed` 身份集（team-lead 要求算准）
+
+**关键事实：`fingerprint` 含 `Path`，不含行号。**（`scan.go:567-571`）
+
+```go
+fmt.Fprintf(h, "corehygiene/v1\n%s\n%s\n%s\n%s\n%s\n%s",
+    in.Path, in.Class, in.Token, in.AnchorKind, in.Anchor, in.NormText)
+// 唯一不包含的自由度就是**行号**
+```
+
+⇒ **凡路径变了、或 NormText 变了，指纹就变** ⇒ 旧指纹进 `removed`，新位置不产生违规 ⇒ 进 `added` 的应为 **0**。
+
+| 来源 | 条数 | 路径/文本变化 | 期望 |
+|---|---:|---|---|
+| `knowledge/domain/domain.go` | 15 | **路径变**（→ `internal/adapter/starrocks\|pulsar/knowledge*.go`，且**移出 Core 扫描范围**） | removed 15 / added 0 |
+| `knowledge/domain/domain_test.go` | 10 | **路径变**（随迁，移出 Core） | removed 10 / added 0 |
+| `worker/executor.go:335` | 1 | **NormText 变**（中性化后不再含产品词，路径不变） | removed 1 / added 0 |
+| `worker/adapter_identity_test.go` | 5 | **路径变 + NormText 变**（中性化 + 迁 `tests/workerwiring`） | removed 5 / added 0 |
+| **合计** | **31** | | **removed 31 / added 0** |
+
+**★★ `added` 必须为 0。若出现 `added`，说明迁移后的文件仍带产品名** ——
+最可能的两种原因：
+1. 迁移目标目录**仍在 Core 扫描范围内**（`internal/adapter/*` 不应在 Core；若在，说明 core 目录清单写错了）；
+2. 某个条目**没改干净**（例如 Title 改了但 Description 里还有）。
+
+⇒ **`added > 0` 时不得重生基线**，先定位。
 
 > ⚠️ **`removed` 的期望集合必须按「文件 + 指纹」列全**，不能只写「31 条」。
 > 施工前用 `corehygiene --by-file` 生成清单贴进 PR（注意：`--by-file` 的列序是 ident/comment/string，不是 C1/C2/C3）。
+
+> **`removed` 列表是守卫自己算出来的身份，不是施工者自报** —— 它在这里同时充当**施工核对器**：
+> 删错（删了别人的 / 删多了）或改超范围，身份就对不上。
 
 ### 6.3 判据 c：事实保真（本批重点 = **注释被搬动后是否仍指向同一个事实**）
 
