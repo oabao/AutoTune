@@ -332,7 +332,7 @@ func applyFailureReason(res *adapter.Result, err error) string {
 //	applied.Cause —— 适配器给的原因码（N45-d 的对账码、N45-g 下游的 TARGET_REJECTED_VALUE…）
 //	err           —— 错误链上的载体（adapter.SkipCauser / warmup.Coder / 窗口哨兵）
 //
-// 刻意**不搬** `applied.Warnings`：告警只挂在**成功**结果上（StarRocks FE 的静态参数），
+// 刻意**不搬** `applied.Warnings`：告警只挂在**成功**结果上（如配置中心式目标的静态参数），
 // 而本函数只在失败分支被调用 ⇒ 那样搬进来的永远是空切片，是个「两端皆死」的字段。
 //
 // # 也不需要给远端补一条告警通道（原 N36-c，已结案为「不需要」）
