@@ -9,6 +9,11 @@
 >
 > 交接时状态：**阶段 P 的 P7a + P1a–P1f 全部完成，Core 违规与依赖边已清零；
 > P7b-spec（fail 模式规格）完成；P7b-impl（施工）未开始。**
+>
+> ⚠️ 上面是 **17:05 交接时刻的快照，不随施工更新**。P7b-impl 的实时状态请以
+> `docs/development/global-development-plan.md` §0.1 / §2 的任务表为准，
+> 阶段结论以 `docs/acceptance/` 下最新阶段报告为准；规格勘误见
+> `docs/governance/p7b-design-errata.md`。不要按本行判断「现在做完了没有」。
 
 ---
 
