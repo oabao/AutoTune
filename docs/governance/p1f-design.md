@@ -22,6 +22,48 @@
 status=PASS  基线违规=31  当前违规=31  基线依赖边=4  当前依赖边=4   文件 486
 ```
 
+### 0.1.1 ★ 31 条的**构成**（QA 离线核出，我复核；全部来自 baseline json，无需 toolchain）
+
+> **决定处置的是构成，不是总数。** 「31 条分布两个包」与「15 条集中一个文件」是两种不同的问题。
+
+```
+violations 数组长度 = 31
+按 class : C1=8 / C2=15 / C3=8
+按 path  : domain.go 15 / domain_test.go 10 / adapter_identity_test.go 5 / executor.go 1
+按 token : starrocks 17 / pulsar 14      ← 只有这两个词
+```
+
+| 层 | 文件 | 条数 | 占比 |
+|---|---|---:|---|
+| **生产** | `knowledge/domain/domain.go` | **15** | 48% |
+| **生产** | `worker/executor.go` | **1** | 3% |
+| 测试 | `knowledge/domain/domain_test.go` | 10 | 32% |
+| 测试 | `worker/adapter_identity_test.go` | 5 | 16% |
+
+⇒ **生产仅 16 条（52%），测试 15 条（48%）。重心是 `domain.go` 一个文件的 15 条。**
+⇒ **C1（标识符）8 条：2 条在生产（都在 `domain.go`）、6 条在测试** ⇒ 「改标识符波及引用」的成本，生产侧只涉及 2 条。
+
+### 0.1.2 ★★ 依赖边：**4 条全部是 `kind: "test"`**
+
+```
+edge: internal/agent  -> internal/adapter/jsadapter   | kind = test
+edge: internal/agent  -> internal/adapter/rustadapter | kind = test
+edge: internal/worker -> internal/adapter/bootstrap   | kind = test
+edge: internal/worker -> internal/adapter/goadapter   | kind = test
+```
+
+⇒ **生产代码的 Core→Adapter 依赖边 = 0。** 这 4 条全是**测试**引入的。
+
+**这改变 §5 的表述**：「边 4→0」**不是消除生产耦合**（生产侧本来就是 0），而是
+**把测试从「import 真实 adapter」迁到 `tests/*wiring`** —— 即**移动测试的归属**，不改生产依赖。
+
+⇒ **报告措辞禁止**：「P1f 解除了 Core 对 Adapter 的依赖」（生产侧本就没有）。
+**允许**：「把 4 条**测试侧**依赖边迁出 Core」。
+
+> **依据列必须是 `git show <ref>:<file>`，不是「我看了一眼文件」**（QA 提出的视图陷阱）：
+> 工作树 HEAD 可能在别的分支上，`grep` 工作树得到的是**那条分支**的版本，不是 `origin/main` 的。
+> 本表全部由 `git show ea714e7:docs/governance/core-hygiene-baseline.json` 解析得出。
+
 | 文件 | ident / comment / string | 小计 |
 |---|---|---:|
 | PROD `internal/knowledge/domain/domain.go` | 2 / 6 / 7 | **15** |
