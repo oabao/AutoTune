@@ -371,16 +371,23 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 > | 1 | `internal/adapter/dependency_reconcile.go:66` | 「现有 Rust/C++ Adapter 都没实现 DependencyObserver」 | `rustadapter/dependency.go` 与 `cppadapter/dependency.go` **现在都实现了** |
 > | 2 | `internal/controlplane/reconcile_stage_test.go:303` | 「无法观测（codex B1：真实 Adapter 都没实现 DependencyObserver）」 | 同上，所有 adapter 都实现了 |
 > | 3 | `internal/controlplane/reconcile_stage_test.go:325-327` | 「为什么不一律 BLOCKED：现有 Rust/C++ Adapter 都没实现…」 | 同上 |
+> | **4** | **`internal/controlplane/stage_handler.go:308`（生产文件）** | 「（Adapter **还没**实现 DependencyObserver）」—— 它是 `AllowUnobserved` 字段的**文档理由**（`// 设为 true 时判 UNOBSERVED 并标资格受限 —— 用于过渡期`） | 同上，**且所有 adapter 都实现了** ⇒ 「过渡期」的定性已过期 |
 >
-> **★ 第 3 处不是「改字」能解决的 —— 它是一个设计决策的理由，必须先重定理由。**
-> 它论证的是「宽松模式为什么不一律 `BLOCKED`」。现在所有 adapter 都实现了 `DependencyObserver`，
-> **这个前提没了**。但「宽松模式该不该保留」是另一个问题 —— 可能仍然该保留
-> （外部 / remote / 第三方接入可能不实现），只是**理由必须换掉**。
-> ⇒ 若有人只把「都没实现」改成「部分未实现」，会把真问题掩盖过去。**这条必须先定设计理由，再改文本。**
+> **★ 第 4 处是 QA 与我最初都漏掉的**：QA 的模式是「都没实现 / 都未实现 / 均未实现」，**漏了「还没实现」这种单数措辞**。
+> 扩大成 `还没实现|尚未实现|未实现 DependencyObserver|没实现 DependencyObserver` 才补到。
+> ⇒ **检索「某类假陈述」时，模式必须覆盖措辞变体，不能只覆盖自己想到的那几种。**
+> 它也是**生产代码里的**（不是测试注释），且给 `AllowUnobserved` 定了性为「过渡期」——
+> **若「过渡」已完成，这个字段是删还是重定理由，是个真问题。**
 >
-> **共性是：这 3 处都不含产品词 ⇒ `corehygiene` 全绿。** 这正是 §6.0.3「c 存在的唯一理由」——
+> **★ 第 3、4 处不是「改字」能解决的 —— 它们是设计决策的理由，必须先重定理由。**
+> 第 3 处论证的是「宽松模式为什么不一律 `BLOCKED`」；第 4 处是 `AllowUnobserved` **字段本身的定性**（「用于过渡期」）。
+> 现在所有 adapter 都实现了 `DependencyObserver`，**这两个前提都没了**。但「宽松模式该不该保留」是另一个问题 ——
+> 可能仍然该保留（外部 / remote / 第三方接入可能不实现），只是**理由必须换掉**（「现有适配器还没实现」→「外部/远程可能无法观测」）。
+> ⇒ 若有人只把「都没实现」改成「部分未实现」，会把真问题掩盖过去。**这两条必须先定设计理由，再改文本。**
+>
+> **共性是：这 4 处都不含产品词 ⇒ `corehygiene` 全绿。** 这正是 §6.0.3「c 存在的唯一理由」——
 > **「陈述漂移」是一类不会触发任何机械判据的缺陷**，只能靠 c（事实保真）+ 人工查证发现。
-> 本轮 c 抓到 3 处（① ② ③ 三处修正）+ 遗留 3 处 = **6 处，全部未触发任何守卫**。
+> 本轮 c 抓到 3 处（① ② ③ 三处修正）+ 遗留 **4** 处 = **7 处，全部未触发任何守卫**。
 >
 > **另一处判为不需要改**：`tests/controlplanewiring/dependency_observer_e2e_test.go:7` 的
 > 「本任务的核心缺陷正是『8 个 Adapter 全都没实现接口』」是**历史陈述**（该缺陷是这条测试存在的原因），
@@ -444,6 +451,52 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 
 **为什么不写「phpadapter 是唯一符合的」**：那是最新的库存断言，**同样会过期** ——
 php 一旦补上 `verify.go`，这句话立刻变假；而且它把 Core 注释绑在一个具体 adapter 的能力上。
+
+#### 3.3.1 ★ 该用例是**防御断言**，不许以「生产不可达」为由删掉（QA 保留意见 + 工程师定位）
+
+**事实（QA software-qa-engineer-5 保留意见）**：`ROLLBACK_UNVERIFIED` 这条路径**在当前生产里没有可达实例** ——
+`php` 有 `RollbackConfig` 但用 `RollbackConfigIsVerifiableNoop() = true` 声明「无需核验」，其余 4 个都实现了 `VerifyRolledBack`。
+
+**这**不**意味着 `TestUnverifiedRollbackYieldsCandidateQualification` 该删。** 按 `AGENTS.md` **规则 2** 原文：
+
+| 判断 | 正确用法 |
+|---|---|
+| 生产路径可达 | 常态守卫 |
+| **生产不可达、函数可达** | **防御断言** —— 守接线缺陷，活性由**手搓输入**证明 |
+| 函数也不可达 | 装饰断言，删掉或改造成可达 |
+
+本用例属**第二行**：生产不可达、但函数（`ReconcileDependencies` / 资格判定）可达 ⇒ **防御断言，保留**；
+活性由 `flakyAdapter`（手搓输入）证明 —— 这正是它存在的方式。
+
+**删除的前提（工程师 software-engineer-8 给出）**：把 `RollbackConfig` 从可选能力变成**非可选接口方法**，
+**并**用编译期强制每个 adapter 显式声明「可核验 / 无需核验」。在那之前删掉它，等于把「声称能回滚但不提供核验」
+这条接线缺陷的守卫关掉。
+
+> **★ 关键禁令（措辞已按仓库既有先例收紧）：不许写「无替代的不可达声明」。**
+>
+> 精确规则：**可以写「不可达」，但必须在同一句里写明「替代的可执行证明在哪」；没有替代品就不许写。**
+>
+> 依据是仓库里已有一个**正面先例** —— `internal/adapter/dependency_reconcile_test.go:478-486`：
+> ```
+> // 因此这里**没有** ④×「rc=SKIPPED 且无未探测项」这一格：它不可达（…）。
+> // 那一格被换成可执行的派发边界断言 `TestGateDispatchBoundaries`。
+> ```
+> 它写了「不可达」，但**同一句给了替代品**（`TestGateDispatchBoundaries`，实测在 `:605`）——
+> 这正是 `AGENTS.md` 规则 2 第三行「函数也不可达 ⇒ 删掉**或改造成可达**」的正确写法。
+>
+> **风险对照**：
+> | 写法 | 后果 |
+> |---|---|
+> | 「这一格不可达」**（到此为止）** | 后人拿它当删除依据 ⇒ **该禁** |
+> | 「这一格不可达，**因此换成 X**」 | 后人看到替代品 ⇒ **安全** |
+>
+> 若按字面禁掉「不可达」这个词，有人会删掉后半句，后人就看到一个凭空出现的
+> `TestGateDispatchBoundaries`，不知道它替代了什么。**要禁的是「无替代的不可达声明」，不是这个词。**
+>
+> **禁词不解决问题** —— 人会改用「本轮不覆盖」这类更模糊的说法，反而更难追。
+>
+> 本批 ② 的修正是**删掉**「生产里是这种形态」这个**断言**；若反过来新增一句「生产里不可达」
+> 且无替代，就是同一类伤害的镜像。**本批的具体事实记在规格/PR 里，不写进代码注释。**
 
 ---
 
@@ -675,32 +728,7 @@ git diff -U0 <base> -- internal/model internal/agent internal/codingagent \
 > 本批 ② 讨论过 5 个版本；没有这张表，第 6 个人会提第 6 个版本。
 > 详见 §3.3 的表（含我自己的被否决版本）。
 
-#### 6.0.3b 保留：`TestUnverifiedRollbackYieldsCandidateQualification` 是**防御断言**（QA + 工程师共同发现）
-
-**全量普查结果（5 个有 `RollbackConfig` 的适配器，逐个查 Verdict 落点）**：
-
-| 适配器 | `VerifyRolledBack` | 声明 `Noop()=true` | 实际 Verdict |
-|---|:---:|:---:|---|
-| csharpadapter | 有 | — | `RollbackVerified / Failed` |
-| phpadapter | 无 | 有 | **`RollbackVerifiedNoop`** ← 按设计免核验 |
-| pulsar | 有 | — | `RollbackVerified / Failed` |
-| rustadapter | 有 | — | `RollbackVerified / Failed` |
-| starrocks | 有 | — | `RollbackVerified / Failed` |
-
-`rollback_verify.go` 的 `default:` 分支（→ `RollbackUnverified`）**只有「既无 `VerifyRolledBack`、又未声明 `RollbackConfigIsVerifiableNoop`」的适配器才会进**。
-
-⇒ **生产里 0 个，只有测试桩 `flakyAdapter` 走这条路。**
-
-**因此这条测试的定位是「防御断言」，不是「现有行为回归」**：它能证明的是
-「**如果将来**有适配器加了 `RollbackConfig` 但既不实现核验、也不声明免核验，平台会如实标
-`ROLLBACK_UNVERIFIED` 并剥夺评价资格」。
-
-> ⚠️ **将来重构时「这个分支生产里没人走」不能成为删除它的理由** ——
-> 它恰恰是防「以后有人加了回滚却忘了声明」的护栏。
-> 按 `AGENTS.md` 规则 2，这属于「生产不可达、函数可达」的**防御断言**，活性由手搓输入（`flakyAdapter`）证明。
-
-**这不影响 ② 的措辞合格性**：② 说的是「支持配置回滚的适配器的一种形态」，php 确实属于
-「实现 `RollbackConfig` + 声明免核验」这一类 —— 字面为真。
+> **相关**：本批有一条用例属于「生产不可达、函数可达」的**防御断言**，判定与禁令见 **§3.3.1**。
 
 #### 6.0.4 引用 commit 前当场核（team-lead 新增纪律，将写进 AGENTS.md 规则 7）
 
@@ -730,6 +758,32 @@ git rev-parse HEAD          # 引用前当场执行，不要复用上下文里�
 | `internal/agent` **不阻塞**（未跑或仅记录） | §6.4 | — | **无需双人** | 本批它不构成判据（§6.0.1），故不进报告数字 |
 
 **⇒ 每条写进报告的数字，报告里必须同时出现验证者姓名 + 该验证者自己的命令输出。** 缺一项即视为「仅本次人工执行」。
+
+#### 6.0.6 ★ 范围判据用哪个 diff —— **不要用合并提交自身的 diff**（QA 实测踩到）
+
+**本批是「两条线合到一起」进的 main，所以合并提交的 parent 不是 P1e-A 的基线。**
+
+```
+$ git rev-parse --short 53d7002^
+1756ae9                                        ← 不是 d8847b9
+
+$ git diff --numstat 53d7002^ 53d7002 | wc -l
+8                                              ← 6 个 P1e-A + p1e-design.md + AGENTS.md
+
+$ git diff --numstat d8847b9 619cfef | wc -l
+6                                              ← P1e-A 的正确范围
+```
+
+⇒ **拿合并提交自身的 diff 判「必须正好 6 文件」，会得到「8 ≠ 6 ⇒ 不通过」的假红。**
+
+| 目的 | 用哪个范围 |
+|---|---|
+| 判 **P1e-A 范围/越界** | **`d8847b9..619cfef` = 6 文件**（基线 → 施工末态） |
+| 判 **合并是否保真** | `619cfef` 与 `origin/main` 的**内容相等**（逐字节 diff = 0），不是「再跑一遍碰巧一样」 |
+| 判 **入 main 后是否还有别的改动** | 合并提交自身 diff 的**非 P1e-A 部分**（`p1e-design.md` / `AGENTS.md`），确认它们不是本批的越界 |
+
+**一般化**：**范围判据必须锚在「施工基线 → 施工末态」，不能锚在「上一个提交 → 这个提交」** ——
+后者会把合并/重写基线带进来的无关文件算成越界。这与 §6.0.4「引用 commit 当场核」是同一类问题的两面。
 
 ### 6.1 本批范围违规 = 0
 
