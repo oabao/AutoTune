@@ -1,4 +1,4 @@
-package worker
+package workerwiring
 
 // 本文件测的是 N27 的权威实现本身：worker.ResolveAdapterIdentity。
 //
@@ -13,6 +13,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/bootstrap"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/worker"
 )
 
 // TestResolveAdapterIdentity 覆盖身份解析的每一条分支。
@@ -129,7 +130,7 @@ func TestResolveAdapterIdentity(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ResolveAdapterIdentity(tc.a, tc.fallbackID, tc.fallbackVersion)
+			got := worker.ResolveAdapterIdentity(tc.a, tc.fallbackID, tc.fallbackVersion)
 			if got.AdapterID != tc.wantID {
 				t.Errorf("AdapterID = %q，期望 %q", got.AdapterID, tc.wantID)
 			}
@@ -150,8 +151,8 @@ func TestResolveAdapterIdentity(t *testing.T) {
 // 权威实现是**追加**。整体替换会静默丢掉调用方声明的能力，让 CanDispatch 变宽 ——
 // 任务被派到不满足调用方要求的 worker 上，全程不报错。
 func TestApplyAdapterIdentityAppendsToDeclaredCapabilities(t *testing.T) {
-	spec := JobSpec{Requirements: Requirements{CPU: 1, MemoryMB: 512, Capabilities: []string{"remote_exec"}}}
-	ApplyAdapterIdentity(&spec, AdapterIdentity{
+	spec := worker.JobSpec{Requirements: worker.Requirements{CPU: 1, MemoryMB: 512, Capabilities: []string{"remote_exec"}}}
+	worker.ApplyAdapterIdentity(&spec, worker.AdapterIdentity{
 		AdapterID:      "go-adapter",
 		AdapterVersion: "1.0.0",
 		Capabilities:   []string{"go", "cpp"},
@@ -176,8 +177,8 @@ func TestApplyAdapterIdentityAppendsToDeclaredCapabilities(t *testing.T) {
 // 但 reflect.DeepEqual 不等 —— 而 N27 的等价性测试就是用 DeepEqual 断言的。
 // 统一成零值（nil）才能让「三处等价」成为可断言的事实。
 func TestApplyAdapterIdentityEmptyCapabilitiesKeepsZeroValue(t *testing.T) {
-	spec := JobSpec{}
-	ApplyAdapterIdentity(&spec, AdapterIdentity{AdapterID: "go-adapter"})
+	spec := worker.JobSpec{}
+	worker.ApplyAdapterIdentity(&spec, worker.AdapterIdentity{AdapterID: "go-adapter"})
 	if spec.Requirements.Capabilities != nil {
 		t.Fatalf("Capabilities = %#v，期望 nil（空增量不得把零值变成空切片）",
 			spec.Requirements.Capabilities)
@@ -186,7 +187,7 @@ func TestApplyAdapterIdentityEmptyCapabilitiesKeepsZeroValue(t *testing.T) {
 
 // TestApplyAdapterIdentityNilSpecIsNoop 保证错误分支上传零值指针时不 panic。
 func TestApplyAdapterIdentityNilSpecIsNoop(t *testing.T) {
-	ApplyAdapterIdentity(nil, AdapterIdentity{AdapterID: "go-adapter"}) // 不得 panic
+	worker.ApplyAdapterIdentity(nil, worker.AdapterIdentity{AdapterID: "go-adapter"}) // 不得 panic
 }
 
 // TestNewJobSpecWithAdapterEqualsManualComposition 是 worker 包内的自洽断言：
@@ -209,10 +210,10 @@ func TestNewJobSpecWithAdapterEqualsManualComposition(t *testing.T) {
 		AdapterID: "go-adapter", Version: "1.0.0", SupportedLanguages: []string{"Go", "C++"},
 	}}
 
-	want := NewJobSpec(actx, rs, wl, 3, DefaultRunRequirements())
-	ApplyAdapterIdentity(&want, ResolveAdapterIdentity(a, rs.AdapterID, rs.AdapterVersion))
+	want := worker.NewJobSpec(actx, rs, wl, 3, worker.DefaultRunRequirements())
+	worker.ApplyAdapterIdentity(&want, worker.ResolveAdapterIdentity(a, rs.AdapterID, rs.AdapterVersion))
 
-	got := NewJobSpecWithAdapter(actx, rs, wl, 3, DefaultRunRequirements(), a)
+	got := worker.NewJobSpecWithAdapter(actx, rs, wl, 3, worker.DefaultRunRequirements(), a)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("单点入口与手工序列不等价:\n got=%+v\nwant=%+v", got, want)
 	}
@@ -231,7 +232,7 @@ func TestNewJobSpecWithAdapterNilAdapterUsesRunSpec(t *testing.T) {
 		ExperimentID: "e1", TaskID: "t1", ProgramID: "go-demo",
 		AdapterID: "declared-adapter", AdapterVersion: "0.9",
 	}
-	got := NewJobSpecWithAdapter(nil, rs, benchmark.Workload{ID: "wl"}, 3, DefaultRunRequirements(), nil)
+	got := worker.NewJobSpecWithAdapter(nil, rs, benchmark.Workload{ID: "wl"}, 3, worker.DefaultRunRequirements(), nil)
 	if got.AdapterID != "declared-adapter" || got.AdapterVersion != "0.9" {
 		t.Fatalf("身份未回落到 RunSpec: id=%q version=%q", got.AdapterID, got.AdapterVersion)
 	}
@@ -249,7 +250,7 @@ func TestNewJobSpecWithAdapterNilAdapterUsesRunSpec(t *testing.T) {
 // agent 侧的 Requirements 里 Capabilities 为空。这条前提一旦被破坏，
 // 两条路径就会静默分叉。前提写在测试里、不写在注释里 —— 注释不会让人红。
 func TestDefaultRunRequirementsHasNoCapabilities(t *testing.T) {
-	req := DefaultRunRequirements()
+	req := worker.DefaultRunRequirements()
 	if req.CPU != 1 || req.MemoryMB != 512 {
 		t.Fatalf("默认资源需求变了: %+v（改它需要重新验证两条路径的配额账）", req)
 	}
@@ -268,7 +269,7 @@ func TestDefaultRunRequirementsHasNoCapabilities(t *testing.T) {
 func TestCapabilitiesFromRegistryUsesManifestLanguage(t *testing.T) {
 	areg := bootstrap.Builtins()
 
-	got := CapabilitiesFromRegistry(areg)
+	got := worker.CapabilitiesFromRegistry(areg)
 
 	// ① 权威集合
 	authoritative := map[string]bool{}
@@ -342,7 +343,7 @@ func TestCapabilitiesFromRegistrySkipsNonLanguageAdapters(t *testing.T) {
 		t.Fatalf("注册 domain 适配器: %v", err)
 	}
 
-	got := CapabilitiesFromRegistry(areg)
+	got := worker.CapabilitiesFromRegistry(areg)
 
 	if len(got) != 1 || got[0] != "go" {
 		t.Fatalf("能力标签 = %v，期望只有 [go]。\n"+
