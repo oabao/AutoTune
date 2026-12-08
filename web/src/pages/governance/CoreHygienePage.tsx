@@ -1076,9 +1076,11 @@ export default function CoreHygienePage() {
             <Text type="secondary" style={{ fontSize: 12 }}>
               {nothingToCompare
                 ? '未扫描到文件 —— 无明细可列（0 ≠ 零违规）'
-                : keyword.trim() || classFilter
-                  ? `筛选出 ${fmtInt(filteredViolations.length)} / ${fmtInt(sortedViolations.length)} 条`
-                  : `${fmtInt(sortedViolations.length)} 条`}
+                : !countsScanned
+                  ? '判定未完成 —— 明细不可用（不是 0 条）'
+                  : keyword.trim() || classFilter
+                    ? `筛选出 ${fmtInt(filteredViolations.length)} / ${fmtInt(sortedViolations.length)} 条`
+                    : `${fmtInt(sortedViolations.length)} 条`}
             </Text>
           </Space>
         }

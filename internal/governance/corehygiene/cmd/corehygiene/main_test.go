@@ -97,9 +97,10 @@ func findGo() (string, bool) {
 // 消费点：runCLI。
 func cliBinary(t *testing.T) string {
 	t.Helper()
-	if errors.Is(cliBuildErr, errNoGoToolchain) {
-		t.Skipf("%v", cliBuildErr)
-	}
+	// 不许 Skip：找不到 go / 构建不出二进制时，退出码契约就是**没被验证**。
+	// t.Skipf 会让 `-count=1 -v` 里这些用例以「未运行」的形态收场，而 `go test` 仍报 ok
+	// —— 这是 QA 实测的假绿入口（V14 变异在那种环境完全失效）。
+	// fail closed：证据缺失 ⇒ 红，不是静默绿。
 	if cliBuildErr != nil {
 		t.Fatalf("%v", cliBuildErr)
 	}

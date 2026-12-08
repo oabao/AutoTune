@@ -399,6 +399,35 @@ func fixtureZeroFiles(t *testing.T) (string, scanConfig) {
 	return root, fixtureConfig("internal/core")
 }
 
+// fixtureScanIOFailure 造「scan() 自身在遍历阶段就 I/O 失败」的形态。
+//
+// 与 fixtureDepScanFailure 的区别：后者是**文本扫描已成功**、只在 scanDeps 失败（⑤）；
+// 本 fixture 是 enumerateFiles 的 WalkDir 直接失败，走的是 checkWith 里 `scanErr != nil`
+// 那一支（在 ①~⑤ 全部之前）。两条路径共用 ErrScanIOFailed，因此必须靠**错误文案**
+// 区分（「扫描失败：遍历」vs「依赖边扫描失败」），否则删掉其中一支测试仍会绿。
+//
+// 权限 000 目录是当前唯一能造出真实 WalkDir 错误的手段。以 root 跑时权限位不生效，
+// 那时本 fixture 自检会直接 t.Fatalf（红），**绝不 t.Skip** —— 静默跳过的「覆盖」
+// 正是本组测试要防的病；宁可红，不可假绿。
+func fixtureScanIOFailure(t *testing.T) (string, scanConfig) {
+	t.Helper()
+	root := t.TempDir()
+	writeFixture(t, root, "internal/core/a.go", cleanGoBody)
+	locked := filepath.Join(root, "internal", "core", "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatalf("建子目录失败: %v", err)
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatalf("chmod 000 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	// 夹具自检：造不出权限拒绝就不许往下走（否则「全绿」只证明夹具没生效）。
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Fatalf("权限 000 目录仍可列举（可能以 root 运行）：本 fixture 无法制造 scan I/O 错误，拒绝静默跳过")
+	}
+	return root, fixtureConfig("internal/core")
+}
+
 // fixtureMissingCoreDir 造「登记的 Core 目录根本不存在」（② 的形态）。
 func fixtureMissingCoreDir(t *testing.T) (string, scanConfig) {
 	t.Helper()
@@ -536,6 +565,39 @@ func TestDepScanFailureNeverPasses(t *testing.T) {
 	}
 	if len(rep.DependencyEdges.Current) != 0 {
 		t.Fatalf("依赖图失败时 current 必须是空（「没扫」），实得 %d 条", len(rep.DependencyEdges.Current))
+	}
+}
+
+// TestScanIOFailureNeverPasses：scan() 自身 I/O 失败 ⇒ ErrScanIOFailed + ERROR。
+//
+// QA 变异实测：把 check.go 的 `res, scanErr := scan(...); if scanErr != nil { ... }`
+// 整支删成 `res, _ := scan(...)` 后，原有四包全绿（res 零值 ⇒ FilesScanned=0 ⇒ ①
+// 仍 ERROR，判定不会假绿），但「扫描失败」这个**原因**被降级成「0 个文件」，
+// 面板就无法回答「真 0 还是没跑」。本用例用真实文件系统错误堵住这个缺口。
+//
+// 可观测差异：错误文案必须是「扫描失败：遍历 …」，且**不能**是 ① 的「0 个 .go 文件」
+// 或 ⑤ 的「依赖边扫描失败」—— 三条共用 ERROR，只有文案能区分。
+func TestScanIOFailureNeverPasses(t *testing.T) {
+	root, cfg := fixtureScanIOFailure(t)
+	rep, err := checkWith(root, cfg)
+	if !errors.Is(err, ErrScanIOFailed) {
+		t.Fatalf("期望 ErrScanIOFailed（scan() 自身失败），实得 err=%v（status=%s）", err, rep.Status)
+	}
+	if rep.Status != statusError {
+		t.Fatalf("期望 status=ERROR，实得 %s —— 扫描没跑完不许出判定", rep.Status)
+	}
+	joined := strings.Join(rep.Errors, "；")
+	if !strings.Contains(joined, "扫描失败：遍历") {
+		t.Fatalf("errors 必须点明「扫描失败：遍历 …」，实得 %v", rep.Errors)
+	}
+	if strings.Contains(joined, "0 个 .go 文件") {
+		t.Fatalf("扫描 I/O 失败不该退化报成「0 个 .go 文件」（① 的文案），实得 %v", rep.Errors)
+	}
+	if strings.Contains(joined, "依赖边扫描失败") {
+		t.Fatalf("扫描 I/O 失败不该报成「依赖边扫描失败」（⑤ 的文案），实得 %v", rep.Errors)
+	}
+	if rep.FilesScanned != 0 {
+		t.Fatalf("scan 失败时 res 应为零值，files_scanned=0，实得 %d", rep.FilesScanned)
 	}
 }
 
