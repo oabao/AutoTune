@@ -6,13 +6,16 @@
 > 依据：`plan.md §1` / `docs/architecture/platform-positioning.md` §10.1 §10.2 /
 > **`docs/governance/p7b-design.md`（PR #241，唯一施工依据）** /
 > `docs/governance/p7b-design-errata.md`（7 条勘误） / `global-development-plan.md` P7b 行
-> 施工基线：`main` = `493ebf1`（工作区干净）；实现提交 `04f3d3f` → `93f747f` → `515f602` →
-> `1b9e7a6` → `e576cc3` → `630c788` → **`82d0303`（本分支最终提交）**
-> **PR：https://github.com/oabao/AutoTune/pull/244**（7 个 commit，由主理人合入，不自合）
+> 施工基线：`main` = `493ebf1`（工作区干净）。
+> **代码基线（最后一个改代码的 commit）= `e576cc3`**。实现序列：
+> `04f3d3f` → `93f747f` → `515f602` → `1b9e7a6` → `e576cc3`（以上改代码）；
+> `630c788` / `82d0303` / `25b156b` 及之后如有，均为**纯文档 commit**，不改任何代码。
+> 用 `git show e576cc3:<path>` 核对代码状态；不要按分支 HEAD 找代码，HEAD 会随文档 commit 前进。
+> **PR：https://github.com/oabao/AutoTune/pull/244**（由主理人合入，不自合）
 > 结论：**codex 第二轮判定返工，7 条「必须改」已由主理人逐条复核 + 实测闭环；
 > 第三轮因 codex 额度耗尽未产出结论（§5.4，不冒充已通过）**。
 > PR：**https://github.com/oabao/AutoTune/pull/244**（已创建，由主理人合入，不自合）。
-> 最终 commit：**`82d0303b9866e9971d3ec0439185042d5f05a811`**。
+> 代码基线 commit：**`e576cc37cd13f74298a205fb7aa1e23d6a7c74d5`**（其后仅纯文档 commit）。
 > ⚠️ 阶段状态保持 🟡 进行中、不标 ACCEPTED，直到主理人合入并补评。
 > 本报告区分「单元测试通过」与「生产链路已接线」，未完成项一律写「未解，转 XX」。
 
