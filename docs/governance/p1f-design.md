@@ -144,16 +144,42 @@ edge: internal/worker -> internal/adapter/goadapter   | kind = test
 依据：`deps.go:241-244` 只遍历 `corePkgs`；`deps.go:295` 对非禁止目标沿 `g.prod` 继续展开（含传递路径）；
 `deps.go:307` 说明 Core 是**递归**口径。
 
-**★★ 「产品名清零」只能限定在 Core 范围内 —— 全仓永远做不到（QA 实测）**
+**★★ 「产品名清零」只能限定在 Core 范围内 —— 且**不要写单一「减量」数字**
+
+**迁移与删除的全仓减量不同**（QA 实测）：
+
+| 处置 | domain 部分 | worker 部分 | 末态 |
+|---|---|---|---|
+| **迁移**（本批选定） | 22 行 / 27 次 —— **换 path，仍在 `*.go` 里 ⇒ 全仓计数不变** | 6 行 / 7 次（中性化才消失） | 2279 次 / 1635 行 |
+| 删除 | 全消失 | 6 / 7 | 2252 次 / 1613 行 |
+
+⇒ **规格不给单一「预期减量」** —— 总量取决于逐条处置。改用三条判据：
+
+**d-1 Core 内清零**：`violations == 0` 且 `dependency_edges == 0`（语义见 §0.1.4：起点限 Core、可经包装包、终点 adapter）。
+
+**d-2 处置逐条登记，不预设总量**：31 条每条二选一并记录 —— **迁出**（path 离开 10 个 Core 目录）或
+**中性化**（词被替换）。全仓计数变化 = 各处置加总，**逐条说明，不给单一预期数字**。
+
+**d-3 搬真（防迁空壳）—— 唯一能区分「迁移」与「删除」的判据**（`d-1` 两种处置都能满足）：
 
 ```
-本批 4 个文件：domain.go 13 行/17 次 + domain_test.go 9/10 + adapter_identity_test.go 5/6 + executor.go 1/1
-                                                                        = 28 行 / 34 次
-全仓（starrocks|pulsar，-i，*.go+*.md，排除 testdata）@base：1641 行 / 2286 次
-⇒ 末态应为：1613 行 / 2252 次
+迁移后：
+  旧路径 internal/knowledge/domain/ 下产品词 = 0
+  新位置（Core 之外）：
+    starrocks 相关 ≥ 17 次    （domain.go 原 17 次）
+    pulsar    相关 ≥ 10 次    （domain_test.go 原 10 次）
+  ⇒ 必须分产品算下界 —— 只算合计会让「一家全丢、另一家写两遍」也通过
 ```
 
-⇒ **报告只能写「Core 范围内清零 + 全仓减量 34 次」，不能写「产品名清零」** —— demo / docs 里还有 1600+ 行。
+**★ 并加两条防「顺手改」**：
+
+1. **迁移后 knowledge 条目数必须仍为 7（4 StarRocks + 3 Pulsar），不增不减。**
+   理由：`verify-accepted-evidence.md:545` 明说「参数约束」子项由 `DiscoverParameters` 提供、不在本包 ——
+   但施工者看到只有 7 条时可能「补上」，那才是重复实现。
+2. **新位置不得出现与 `DiscoverParameters` 职责重叠的参数约束数据。**
+
+**★ 计数必须带 `-i`（硬要求）**：本批同一模式不带 `-i` 得 3 行 / 60 行，带 `-i` 得 22 行 / 148 行 ——
+**这是本轮第 5 次同型失误**（见 §0.1.3 与 7m ①）。
 
 **★ 末态对账必须比「键 + 重数」，不能只比键集合**：本批 31 条违规 / 30 个唯一指纹 / 15 组四元组、最高重数 ×5。
 只比键集合会漏掉重数变化 ⇒ **且 `added` 必须为空**。
@@ -350,6 +376,33 @@ internal/knowledge/domain/     ← 产品知识条目
 ---
 
 ## §3 `domain_test.go`：10 处随迁
+
+### 3.0 ★★ 迁移产物分**三类**，不是两类（工程师发现、我复核 = 施工阻断）
+
+| # | 产物 | 去向 |
+|---|---|---|
+| ① | 产品知识函数 `StarRocksKnowledge()` / `PulsarKnowledge()` | 各自的 `internal/adapter/<product>/knowledge.go` |
+| ② | 单产品测试 `TestStarRocksKnowledge` / `TestPulsarKnowledge` | 随各自的包 |
+| ③ | **★ 跨产品测试 `TestLoadIntoStore`** | **`tests/adapterwiring/knowledge_load_test.go`** |
+
+**为什么 ③ 必须落在 `tests/`**（实测 `domain_test.go:48-58`）：
+
+```go
+func TestLoadIntoStore(t *testing.T) {
+	store := knowledge.NewStore()
+	for _, k := range append(StarRocksKnowledge(), PulsarKnowledge()...) {   ← 同时要两个包
+	...
+	sr := store.Query(knowledge.Filter{Domain: "olap"})            ← StarRocks
+	mq := store.Query(knowledge.Filter{Domain: "message_queue"})   ← Pulsar
+}
+```
+
+- **它同时 import 两个产品包 ⇒ 两个目标包都放不下它**；
+- **也不能留在 `internal/knowledge/`** —— 那会让 **Core 包 import Adapter 包**，
+  **自己造一条新的 Core→Adapter 测试边**，与本批目标（边 4→0）**方向相反**；
+- **归属已有现成答案**：`naming.go:73` 显式登记 `"tests" // 验收用例层：允许保留真实 Adapter`。
+
+**另注**：`domain.go` 一个文件装两家产品 ⇒ 迁移是**按产品拆成两个文件**，不是复制。
 
 ### 3.1 处置
 
@@ -601,6 +654,11 @@ internal/knowledge / meta / global / codingagent       ← 10 个，无 internal
 | `internal/knowledge/knowledgebase/` | ❌ **仍是 Core**（`internal/knowledge` 递归口径）⇒ 25 条原地不动 |
 | `internal/adapter/<product>/` | ✅ 出 Core |
 | `tests/knowledgewiring/` | ✅ 出 Core |
+
+> **而且 `internal/adapter/<product>/` 保留产品名是「正解」，不是「遗留」** —— `naming.go:48-51` 原文：
+> 「`checkedFlatDirs` 只扫**该目录顶层** `*.go`，不下钻子目录。为什么这样表达 adapter 的 Core 边界（而不是逐个列豁免目录）：
+> **`internal/adapter/<product>/` 是领域 Adapter，本来该有产品名**；`internal/adapter/bootstrap/` 是 Composition Root」。
+> ⇒ **要求「新位置也不许有产品名」是把正解判成违规**；而「先中性化再搬」等于迁一个空壳。
 
 > **这个坑很隐蔽**：`domain` 现在就在 `internal/knowledge/` 里，「迁出 Core」的直觉是「挪到旁边」，
 > **而旁边的上级目录本身就是 Core**（`deps.go` 注释原文：「Core 是「递归」的概念，
