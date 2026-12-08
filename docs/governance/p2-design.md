@@ -1,6 +1,8 @@
 # P2 可实现规格（v2）：能力契约六项 + 三处门禁（五条执行形态全覆盖）
 
-> 状态：**v2 返工后待评审**（v1 = `21c4a6a`；v2 按架构师四条 P0 重写，逐条处置见 §13）
+> 状态：**⛔ v2 两轮对抗式评审判定「不可施工」**（v1 = `21c4a6a`；v2 按架构师四条 P0 重写，逐条处置见 §13）。
+> 第二轮架构师 10 条 + QA 8 条 P0 见 §12 / **§14**。**本版不得据此施工、不得标 ACCEPTED、不得合并 #246**，
+> 待 codex Q1–Q7 定论 P2/P3 边界后出 v3（原因见 §14.2，写早了必第三次白做）。
 > 时间：2026-12-08　分支：`docs/p2-spec`　基线：`main` = `98921f5`
 > 依据：`docs/architecture/platform-positioning.md` §5.1/§5.2/§5.3（:191-218）、§10.5（:434-444）、
 > §10.6（:446-455）、§2.1（:69-90）；`docs/development/global-development-plan.md` P2 行（:193）、
@@ -49,10 +51,14 @@
 | 评审方 | 时间 | 结果 |
 |---|---|---|
 | codex 第 1 轮 | 2026-12-08 18:55 | **未完成**：`ERROR: You've hit your usage limit … try again at 9:11 PM` |
-| 架构师（对抗式） | 2026-12-08 | **四条 P0 + 六条 P1**，v2 已按条返工（§13） |
-| QA（对抗式） | 2026-12-08 | 见 §12.2（评审完成后回填；QA 的「判据能否真红」逐条并入 §7） |
+| codex 第 2 轮 | 2026-12-08 19:52 | **未完成**：同一额度上限，11 秒即退出 |
+| 架构师（对抗式）第 1 轮 | 2026-12-08 | **四条 P0 + 六条 P1**，v2 已按条返工（§13） |
+| **架构师（对抗式）第 2 轮** | 2026-12-08 | **⛔ 判定 v2 不可施工**：10 条阻塞项，结论原文见 §12.1 |
+| **QA（对抗式）** | 2026-12-08 | **⛔ 判定 v2 不可施工**：8 条 P0 + 4 条 P1 + 17 条仅人工确认项，见 §12.2 |
 
-codex 额度恢复后**必须补评**；若提出「必须改」按 AGENTS.md 反馈回路返工，不得合入后补记。
+**三方独立指向同一根因**：`AdmissionRequest` 的五项输入是 P3 候选协议的产物，
+P2 的门禁输入模型尚未定义（§14.2）。codex 额度恢复（9:11 PM）后**必须补评 Q1–Q7**（`/tmp/p2-codex-q2.md`），
+给出唯一结论后才允许写 v3；若提出「必须改」按 AGENTS.md 反馈回路返工，不得合入后补记。
 
 ---
 
@@ -613,7 +619,7 @@ P2 判的是「`Kind` 的**最低**层级」。实际属 L5 的源码重构候�
 | ① 不许「写好但不跑」 | 7 个调用点全在生产可达函数；T10–T16 从生产入口驱动；T17 用 AST 钉住身份 | M-A~M-E 必须红 |
 | ② 不许只覆盖一种形态 | §3.4 五形态矩阵；T20 逐格 | §9 第 9 条 |
 | ③ 不许「未声明 ⇒ 不限制」 | `ConservativeDefaultContract` + `Declared` 可见 + T4 | T2/T4 + 截图③ |
-| ④ 不许判据变松 | §6 逐条：**11 强 / 3 不变 / 0 松** | §6 + M-H/M-I |
+| ④ 不许判据变松 | §6 逐条：**原文写 11 强 / 3 不变 / 0 松，实测 14 行 = 9 强 / 5 不变**（QA B1 复跑命令见 §14.1）；且 §6 漏列 5 个既有判据（去重 memo / skip 恒等式 / 预算 / dirty rollback / `enforceCandidateCount`，QA B6）⇒ **本行不成立，v2 未满足硬约束④** | §6 + QA B1/B6 |
 
 ---
 
@@ -648,11 +654,43 @@ P2 判的是「`Kind` 的**最低**层级」。实际属 L5 的源码重构候�
 
 ### 12.2 QA（对抗式，2026-12-08）
 
-> 待回填（评审进行中）
+> **总体判定**：v2 相对 v1 在「载体、五形态、JobSpec 生产者、六项结构」四条 P0 上确有实质进步，
+> T7 两段式、`-count=1`、R-5 前置、R8 诚实条款都成立。但**从「判据能不能红」看，v2 仍未达到可施工**：
+> P0-1（§5:428 把第⑦步挂回 N32 死流水线）与 P0-2（7 个调用点按 `(文件,函数名)` 塌缩成 4 个身份）
+> 会让硬约束①/② 的核心证据直接失效；P0-3/P0-4/P0-5 是三处规格自相矛盾，照做会得到
+> 「平台全瘫而测试全绿」或「红的是作用域却报天花板」；P0-6 漏掉 P7a/P7b 刚修好的跳过/去重判据。
+> **建议：本轮不标 ACCEPTED，先把 P0-1~P0-8 回填规格并补 §7.2/§7.3 用例编号，再进施工。**
+>
+> 8 条 P0（按「不改会导出什么假绿」排序）：
+> ① §5:428 死路径残留（与 §1 硬约束①、§2.3 通道 A、§3.4 七调用点、T17 全冲突）；
+> ② T17 身份粒度（删 `agent.go:Run` 内两个 G1 调用，M-A 不红、T17 恒绿）；
+> ③ 「超天花板候选」在 G2/配置支线不可构造（`L1 ≤ MaxLevel` 恒成立，④ 永不触发）；
+> ④ §4 Q7 只给 2 个声明字段但 §3.2 ③ 要求 5 项全合法 ⇒ 10 个内置契约全 `DECLARATION_INVALID`、平台全瘫而 T4 全绿；
+> ⑤ §3.3 删掉「空 Scopes ⇒ ⑥⑦ 不拒绝」子句 ⇒ 未声明把 L1/PARAMETER 全拒成 `SCOPE_NOT_ALLOWED`；
+> ⑥ §6 漏列 5 个既有判据，尤其 G2 落点相对 `MarkTested`（`agent.go:580`）、`ResetConfiguration`（`engine.go:695`）未钉；
+> ⑦ M-N 引用不存在的 `spec.ChangeKind`、M-O「reason 含数字」无断言落点、M-E 不先绕过 G1 就删 G3 无可观测效果；
+> ⑧ §9 机械性缺口（截图无 DOM 禁用词断言、四输入无用例/命令、五形态「缺一格」靠人数、R8 留人工逃生口、
+> §9-2 无期望 `=== RUN` 数且 `./tests` 全量含 `t.Skipf` 的 P6 用例、§7.3 变异未重申 `-count=1`）。
+>
+> **最有杀伤力的反例（D 节，v3 必须落地）**：`tests/evolution_liveness_test.go`（包外），
+> 从 `runner.go:598-674` 顶层分叉点驱动，5 形态各跑**成对夹具**——
+> Run A（放行契约 L5）断言副作用计数 > 0（正向对照，证明夹具真走到生产路径），
+> Run B（拒绝契约）断言同一计数 == 0 且事件带 `stage`/`code`/`form_id`。
+> 断言**副作用没发生**而非返回值：返回值能被恒 PASS 包装器伪造。删任一门禁 ⇒ Run B 计数破 0 ⇒ 红。
+> 三种假绿一起按死：门禁写死路径 / 恒 PASS 包装器 / 只覆盖 F2+F3 漏默认 F1。
+>
+> 可复核命令（QA 提供，主理人已复跑 B1）：
+> `awk '/^## §6 /{on=1;next} /^## §7 /{on=0} on && /^\| [0-9]+ \|/{n++; if($0~/变强/)s++; else if($0~/不变/)e++} END{print n,s,e}' docs/governance/p2-design.md` → `14 9 5`；
+> `git grep -n "beginAttempt" -- internal/optimizer/engine.go` → 无；
+> `git grep -n "ChangeKind" -- internal/worker/job.go` → 无。
 
 ### 12.3 codex
 
-> **未完成**（额度上限，2026-12-08 18:55，`try again at 9:11 PM`）
+> **未完成（共 2 次）**：2026-12-08 18:55、19:52，均为
+> `ERROR: You've hit your usage limit … try again at 9:11 PM`。第二次 11 秒即退出、无任何结论。
+> 两次问题稿：`/tmp/p2-codex-q1.md`（7 问）、`/tmp/p2-codex-q2.md`（Q1–Q7 唯一结论 + 附录 A 架构师 10 条）。
+> **本规格的 P2/P3 边界、G1/G2/G3 分层、F5 语义、AST 身份、CAS、死流水线第⑦步共 7 个决策点
+> 未经 codex 定论**，不得冒充已评审。额度恢复后必须补评并逐字回填本节。
 
 ---
 
@@ -671,3 +709,95 @@ P2 判的是「`Kind` 的**最低**层级」。实际属 L5 的源码重构候�
 | **R-9**（P1） | N4 数字错（4 vs 5），且命令模式太窄 | §0 N4 改 5 并注明 `[[:space:]]+` 的必要性 | 重跑 N4 |
 | **R-10**（P1） | 外部插件边界未写清 | §3.1 末段：插件只有 Adapter Manifest，不造第三份默认 | — |
 | **自查-11** | `SaveRegistryProgram` 的 `DoUpdates` 手写 15 列（N13），漏加新列会「插入成功、更新丢失」 | T7 改两段式（先插后更新再读回），M-K 只打第二段 | T7 + M-K |
+
+---
+
+## §14 v2 不可施工判定（三方独立会合，2026-12-08）
+
+> 本节是**结论记录**，不是施工依据。v3 必须先把本节 14.3 的处置逐条落进正文，
+> 且 14.2 的 7 个决策点拿到 codex 唯一结论后，才允许写 v3 正文。
+
+### 14.1 三方结论与复跑口径
+
+| 方 | 结论 | 独立证据 |
+|---|---|---|
+| 架构师第 2 轮 | **不可施工**：10 条阻塞项（4 P0 + 6 P1） | §12.1；主理人逐条 grep 复核全部成立 |
+| QA（对抗式） | **不可施工**：8 P0 + 4 P1 + 17 条仅人工确认项 | §12.2；主理人复跑 B1 命令得 `14 9 5` |
+| 主理人自查 | 另抓 2 条（F1 空集合假绿、JobSpec「三生产者」口径），均被架构师/QA 反向证实 | §14.3 第 11、12 条 |
+
+口径复跑（**数字带完整命令**，照 §0.1 纪律）：
+
+```bash
+# 判据表实测 14 行 = 9 强 / 5 不变；§11 原文写「11 强 / 3 不变」是错的（P7b 勘误 E1 第三次重犯）
+awk '/^## §6 /{on=1;next} /^## §7 /{on=0} on && /^\| [0-9]+ \|/{n++; if($0~/变强/)s++; else if($0~/不变/)e++} END{print n,s,e}' docs/governance/p2-design.md
+# → 14 9 5
+
+git grep -n "beginAttempt"  -- internal/optimizer/engine.go   # 无输出：F1 没有预算对象
+git grep -n "ChangeKind"    -- internal/worker/job.go          # 无输出：M-N 是幽灵字段
+grep -cE 'SourceType:[[:space:]]+"source"' internal/controlplane/programs.go   # 5（不是 v1 的 4）
+awk '/^type JobSpec struct/,/^}/' internal/worker/job.go | grep -cE "^\t[A-Z][A-Za-z]*"   # 15
+```
+
+### 14.2 根因：这不是「规格没写细」，是 P2/P3 边界未定
+
+三方独立指向同一处：
+
+- `AdmissionRequest{Contract,Kind,Level,TouchedScopes,Targets}`（§3.2）需要**候选携带层级/作用域/目标对象**；
+- 但今天候选是裸 `map[string]interface{}`（`search.go:64`、`candidate.go:12-16`），
+  这些字段**正是 P3「候选协议骨架」的产物**（`global-development-plan.md:196`：绑定层级+作用域+目标 Object 集合+冻结契约版本+Hash）；
+- positioning §10.5（:434-444）也白纸黑字要求 `CandidateChange` 绑定「目标层级（L1–L5）、作用域」，
+  §10.6（:446-455）要求预筛「层级/作用域/变更类型/禁止边界四项都要校验」。
+
+⇒ **P2 的门禁在校验一组当前流水线上尚不存在的数据**。由此派生出 QA 的三处自相矛盾：
+
+1. **P0-3 天花板判据不可构造**：G2 见到的全是 L1 配置候选，`L1` 是 `EvolutionLevel` 值域下界（§3.1:148），
+   而 §4 Q7 给 10 个内置声明的 `MaxLevel` 是 L1/L2 ⇒ `Level ≤ MaxLevel` **恒成立**，判定 ④ 永不触发。
+   唯一真实天花板拒绝发生在 G1 源码支线（SOURCE 最低 L2 vs L1 契约）。
+   v2 把 M-B 换成「`TouchedScopes` 由 schema 派生的作用域拒」却没改 §1 目标 5 / §9-9 / §11 硬约束② 的**验收文案**
+   ⇒ 变异红的是 `SCOPE_NOT_ALLOWED`，结项宣称「天花板在预筛处被拒」，**证据与结论不是同一个物**。
+2. **P0-4 平台全瘫而测试全绿**：§3.2 规则 4 要求 `Declared` 时 5 项契约全部合法（MaxLevel/AllowedChangeTypes/
+   Scopes/VerificationByLevel/ApprovalLevel），但 §4 Q7 的声明表**只有 MaxLevel + 允许类型两列** ⇒
+   按规格施工的 10 个内置契约全部 `DECLARATION_INVALID`、拒绝一切候选，而 T4 只查 `Declared=true` ⇒ 单测全绿。
+3. **P0-5 未声明语义回归**：v1 §3.3 有「`Scopes`/`ForbiddenTargets` 为空 ⇒ ⑥⑦ 不拒绝」，v2 删了；
+   而 `ConservativeDefaultContract()` 的 `Scopes` 是空 ⇒ 未声明 + 非空 `TouchedScopes` 会把
+   L1/PARAMETER 全判 `SCOPE_NOT_ALLOWED`，与 T2/M-H/硬约束③ 直接冲突。
+
+配套第二处口径缺口：`ParameterSchema.Scope` 词表是 `runtime/env/jvm/build/dynamic`（`manifest.go:242`），
+§3.1:188 却写契约 `Scopes`「作用域名由程序声明，P2 不预设词表」⇒ **两套 scope 词表不同源、无映射**，
+`TouchedScopes ⊆ Scopes` 在规格里无法复现，§0.2 只给「两套 L」做了消歧、没给 scope 做。
+
+### 14.3 v3 必须落地的处置清单（按「不改会导出什么假绿」排序）
+
+| # | 处置 | 来源 |
+|---|---|---|
+| 1 | **删 §5:428** 把第 ⑦ 步加回 `ValidateCandidateConstraints`（N32 死流水线），同步改 §6 第 10/11/12 行与 T17 清单。否则造第三例「门禁写好但生产不跑」 | QA P0-1 / 架构师 P1-6 |
+| 2 | **T17 身份加第三分量**：7 个调用点按 `(文件,函数名)` 去重只剩 4 个身份（`agent.go:Run` 挤 3 个、`Engine.Run` 挤 2 个）⇒ 改为 `(文件,函数名,分支锚点/角色 ID)`，同函数内逐个别名钉住 | QA P0-2 / 架构师 P1-5 |
+| 3 | **补 `AdmissionFacts` 注入链**：任务创建时从 `ProgramRegistry` 取带 Version/Hash 的冻结副本，显式注入 `agent.Runner`（`agent.go:105`）与 `optimizer.Engine`（`engine.go:197`）——两者今天都无契约入参；G1 只做支线 Kind/Level、G2 做完整四查、JobSpec 携带冻结事实及哈希、不再从 `Configuration` 猜 Kind | 架构师 P0-1 |
+| 4 | **重写 F5 源码 G3**：`CreateSourceWorktree`（`agent.go:1459`）在 `ApplyPatch`（`:1549`）之前就已建 worktree 并复制测试资产，coding-agent 分支（`:1506`）根本不调 ApplyPatch ⇒ 「零文件写入」是假话。改为「原工程零写入 + 隔离 worktree 拒绝后清理」+ 生成 diff 后终校；F5 门禁数 ✓✓（非 ✓✓✓） | 架构师 P0-2 / QA M-E |
+| 5 | **补四种 `TargetKind` 确定性匹配规则**：v2 只定义了 PATH 的 `path.Clean`/前缀匹配，PARAM/MODULE/TOPOLOGY 的相等/空值/非法值规则全缺 ⇒ 判定 ⑦ 对三种 Kind 不可实现 | 架构师 P0-3 |
+| 6 | **Version 乐观锁落真实列 + 条件 UPDATE**：`SaveRegistryProgram`（`repository.go:783-791`）是无条件 upsert，Version 放 JSONB 里挡不住并发覆盖；新增行版本列 + `UPDATE … WHERE version=?` + ETag/If-Match（428/412/409），先例 `repository.go:457-471` | 架构师 P0-4 |
+| 7 | **§4 Q7 补全 5 项声明字面量**（或收敛规则 4 的必填项），保证 10 个内置契约能走到判定 ④；**恢复「`Declared=false` 时跳过 ⑥⑦」** | QA P0-4 / P0-5 |
+| 8 | **§6 补 5 个漏列判据**：去重 memo（`agent.go:577-580` `IsTested`/`MarkTested`）、skip 记录与 `MaxExperiments` 恒等式、预算、dirty rollback（`engine.go:695` `ResetConfiguration`）、`enforceCandidateCount`。钉死 G2 落在 `IsTested` 之后 / `MarkTested` 之前 / `beginAttempt` 之前；被拒候选必须写 `SkipRecord`（新增 `SkipStageAdmission`），否则全批被拒会误报 `NoMeasurementError`「这批提案都测过了」 | QA P0-6 |
+| 9 | **修 3 条空转变异**：M-N 引用不存在的 `spec.ChangeKind`、M-O「reason 含数字」在 §7.2 无断言落点（v2 还删了 v1 唯一的带数字文案示例）、M-E 不先绕过 G1 就删 G3 无可观测效果 ⇒ 改为「`ApplyPatch` 调用次数为 0」 | QA P0-7 |
+| 10 | **§9 机械性补齐**：截图每态 `innerText` dump + 硬断言必含 `REJECTED`/`LEVEL_ABOVE_CEILING`/`L2`/`L1`、必不含 `PASS`（照 P7b 阶段报告 §4.5）；③「未声明态」生产构造不出，须明确标注「路由拦截构造，不冒充真实后端」；给 §9-6/7 补 `evolution_handler_test.go` 表驱动或可复制 curl + 期望体；五形态按 `form_id` **集合身份**断言并写明「任一格未验证 ⇒ 不 ACCEPTED」；每条测试给期望 `=== RUN` 数、`./tests` 全量含 `t.Skipf` 的 P6 用例须说明不纳入本批；变异统一 `-count=1` + `git worktree --detach` | QA P0-8 / C 节 |
+| 11 | **F1 空集合假绿**：`Propose` 返回裸参数 map，若 `TouchedScopes`/`Targets` 留空会让判定 ⑥⑦ 恒 PASS ⇒ 定义从 `Parameter.Scope`（`space.go:67`）派生的唯一口径，空值判 INVALID/REJECTED/UNVERIFIED 由 codex Q3 定 | 主理人自查 |
+| 12 | **JobSpec 口径**：唯一基础构造函数是 `worker.NewJobSpec`（`job.go:121`），包装入口 4 个（多 `runner.go:814 remoteJobSpec`），不是「三个生产者」；字段数 15→ 按实际字段集合身份断言（不按计数，防等量替换） | 主理人自查 / 架构师 P1-7 |
+| 13 | **修正 Q1/Q2 能力自检**：Q1 说「两套 L 不映射」却用 `MaxLevel≥L2 ⇒ Source=WRITABLE` 直接映射；`DetermineChangeType` 收值类型 `CapabilityProfile`，10 个内置全 nil ⇒ 转零值把所有类型判 false、把 10 个程序全拒死，必须在调用前分流 UNVERIFIED；`ValidateCandidateConstraints` 第⑦步从活路径删除（同第 1 条） | 架构师 P1-9 |
+| 14 | **补 map↔struct 转换 + WARN 落点**：DB 用 `map[string]interface{}` jsonb、运行期用 `adapter.EvolutionContract` 是有意分层，但 JSONB number 反序列化成 float64 会让 Version/Hash 分叉 ⇒ 两个转换函数 + 往返/精度测试；`SyncPrograms` 真实在 `program_handler.go:663`（非 `programs.go`），WARN 用 `AdminService.Audit("system",…)` 或等价明确实现 | 架构师 P1-8 |
+| 15 | **§11 汇总数字改 9 强 / 5 不变**，并逐行清理「无用例无变异却记变强」的空话（§6 第 2/5/6/8/9 行）、把 R10 承认的「代码写 L1 线上 L3」从「变强」改记「变强 + 一处有意的可见性削弱，须人工确认」 | QA P1-1 / P1-2 |
+
+### 14.4 为什么现在不写 v3（写早了必第三次白做）
+
+1. **7 个决策点未经 codex 唯一结论**（§12.3 / `/tmp/p2-codex-q2.md` Q1–Q7）：
+   尤其 Q1（P2 是否必须把 P3 候选协议整体前移，还是可在 P2 内造 `AdmissionFacts` 快照自洽闭环）、
+   Q3（F1 空 scope 唯一口径）、Q4（F5 门禁落点与验收断言）、Q5（AST 第三分量形态）。
+   主理人上一轮曾判断「P2/P3 顺序倒置」，架构师第 2 轮给出的**自洽闭环解**说明该判断下得太快 ⇒
+   不由主理人自定，交 codex。
+2. 14.2 的三处自相矛盾是**判定模型级**的，不是措辞级：改文案不能让「天花板判据不可构造」变可构造。
+   必须先定 P2/P3 边界，才知道 `Level` 从哪来、G1/G2 各判什么、验收文案该写「天花板」还是「按契约拒」。
+3. AGENTS.md 硬约束①（不许「写好但不跑」）与④（不许判据变松）在 v2 都**未满足**（§11 已如实标注）。
+   带病施工只会产出第三例死代码 + 一堆全绿的假证据。
+
+**判定：⛔ v2 不可施工、不标 ACCEPTED、不合并 #246、不进入 TDD 施工。**
+下一步唯一动作：9:11 PM codex 额度恢复 → 补评 Q1–Q7 → 按 §14.3 十五条 + codex 结论出 v3 →
+架构师第 3 轮 + QA 复核 → 才可进入施工。在此之前，仓库只保留本文档与计划状态更新。
