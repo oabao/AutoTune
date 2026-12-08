@@ -1,4 +1,4 @@
-package agent
+package agentwiring
 
 import (
 	"os"
@@ -8,6 +8,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/rustadapter"
 	"rsi-platform/internal/adapter/sourceutil"
+	"rsi-platform/internal/agent"
 )
 
 // 本文件覆盖 D6：源码优化 worktree 的容器可见性。
@@ -31,7 +32,7 @@ func TestWorktreeBaseDir_LocalKeepsTempDir(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := worktreeBaseDir(tc.ctx); got != "" {
+			if got := agent.WorktreeBaseDir(tc.ctx); got != "" {
 				t.Fatalf("本机模式 baseDir 必须为空串（走系统临时目录），实际 %q", got)
 			}
 		})
@@ -54,7 +55,7 @@ func TestWorktreeBaseDir_DockerUsesWorkDirSubdir(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := worktreeBaseDir(tc.ctx); got != want {
+			if got := agent.WorktreeBaseDir(tc.ctx); got != want {
 				t.Fatalf("worktreeBaseDir = %q，期望 %q", got, want)
 			}
 		})
@@ -84,7 +85,7 @@ func TestRealDocker_SourceWorktreeVisibleInContainer(t *testing.T) {
 	}
 
 	relFile := filepath.Join("examples", "rust-demo", "src", "main.rs")
-	base := worktreeBaseDir(actx)
+	base := agent.WorktreeBaseDir(actx)
 	if base == "" {
 		t.Fatalf("docker 环境下 worktreeBaseDir 不应为空")
 	}
@@ -100,7 +101,7 @@ func TestRealDocker_SourceWorktreeVisibleInContainer(t *testing.T) {
 		t.Fatalf("worktree 缺少 Cargo.toml（这正是 could not find Cargo.toml 的成因）: %v", err)
 	}
 
-	wtCtx := cloneContext(actx, root, false, nil) // rust-demo 的 file 相对 WorkDir，布局保持原结构
+	wtCtx := agent.CloneContext(actx, root, false, nil) // rust-demo 的 file 相对 WorkDir，布局保持原结构
 	a := rustadapter.New()
 	res, err := a.Build(&wtCtx)
 	if err != nil || res == nil || res.Status != adapter.StatusSuccess {

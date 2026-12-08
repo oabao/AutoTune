@@ -1,4 +1,4 @@
-package agent
+package agentwiring
 
 import (
 	"os"
@@ -11,6 +11,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/jsadapter"
 	"rsi-platform/internal/adapter/rustadapter"
+	"rsi-platform/internal/agent"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
@@ -99,7 +100,7 @@ func TestRealDocker_ConcurrentSameProgramRestoresProjectFiles(t *testing.T) {
 			defer wg.Done()
 			observer, iv := collectInterval(&mu)
 			intervals[idx] = iv
-			runner := New(resolver, shared, benchmark.NewEngineWithRounds(1),
+			runner := agent.New(resolver, shared, benchmark.NewEngineWithRounds(1),
 				benchmark.Workload{ID: "conc-wl"},
 				benchmark.RunSpec{TaskID: "task-conc-" + string(rune('A'+idx)), ProgramID: "rust-demo", AdapterID: "rust-adapter"})
 			runner.SetObserver(observer)
@@ -181,7 +182,7 @@ func TestRealDocker_DifferentProgramsRunInParallel(t *testing.T) {
 		}
 		observer, iv := collectInterval(&mu)
 		rustIv = iv
-		runner := New(resolver, rustadapter.New(), benchmark.NewEngineWithRounds(1),
+		runner := agent.New(resolver, rustadapter.New(), benchmark.NewEngineWithRounds(1),
 			benchmark.Workload{ID: "rust-wl"},
 			benchmark.RunSpec{TaskID: "task-par-rust", ProgramID: "rust-demo", AdapterID: "rust-adapter"})
 		runner.SetObserver(observer)
@@ -201,7 +202,7 @@ func TestRealDocker_DifferentProgramsRunInParallel(t *testing.T) {
 		}
 		observer, iv := collectInterval(&mu)
 		jsIv = iv
-		runner := New(resolver, jsadapter.New(), benchmark.NewEngineWithRounds(1),
+		runner := agent.New(resolver, jsadapter.New(), benchmark.NewEngineWithRounds(1),
 			benchmark.Workload{ID: "js-wl"},
 			benchmark.RunSpec{TaskID: "task-par-js", ProgramID: "js-demo", AdapterID: "js-adapter"})
 		runner.SetObserver(observer)

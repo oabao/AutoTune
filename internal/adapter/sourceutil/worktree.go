@@ -71,7 +71,7 @@ func CreateWorktree(workDir, relFile string) (root string, cleanup func(), err e
 // CreateWorktreeIn 在 baseDir 下创建 worktree；baseDir 为空时退化为系统临时目录。
 //
 // baseDir 非空时必须位于「会被挂载进容器的宿主 workDir」之内（调用方负责判定，
-// 见 agent.worktreeBaseDir）：只有这样容器内才能看到 worktree 的源码。
+// 见 agent.WorktreeBaseDir）：只有这样容器内才能看到 worktree 的源码。
 //
 // 返回的 cleanup 幂等，失败路径也会清理，保证不残留临时目录。
 func CreateWorktreeIn(workDir, relFile, baseDir string) (root string, cleanup func(), err error) {
