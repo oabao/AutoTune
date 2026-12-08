@@ -466,9 +466,36 @@ func TestAllApplyFailuresAbortWithoutClaimingDependency(t *testing.T) {
 		t.Fatalf("全部 apply 失败被误报成依赖问题 —— 用户会去查集群，而该改的是那次配置: %v", err)
 	}
 	// 必须点名真实原因：这条用例的**全部理由**是「不许误归因」，不是「不许中止」。
-	if !strings.Contains(msg, "应用失败") && !strings.Contains(msg, "未声明参数") &&
-		!strings.Contains(msg, "UNCLASSIFIED") && !strings.Contains(msg, "PARAM_KEY_NOT_FOUND") {
-		t.Fatalf("文案必须点名真实原因（apply 阶段失败），实际：%v", err)
+	//
+	// ★ 这里原本是四选一的自指断言，P1c 收口时修掉了：
+	//
+	//	!Contains(msg,"应用失败") && !Contains(msg,"未声明参数") &&
+	//	!Contains(msg,"UNCLASSIFIED") && !Contains(msg,"PARAM_KEY_NOT_FOUND")
+	//
+	// 「应用失败」来自夹具自己的 Error 文案（applyFailsAdapter，本文件 :435
+	// "测试夹具：应用失败"），由生产原样回显 —— **生产对该 token 贡献为零**。
+	// 实测：只把夹具文案改成「随便什么」，原断言立刻红 ⇒ 它测的只是「原文被回显」。
+	//
+	// 另外三个 token 在本用例里**结构上永不可能命中**（实测均为 False）：
+	// 夹具返回的 Result **不带 SkipCause** ⇒ 生产正确地判「未归因」，
+	// 而 UNCLASSIFIED / 未声明参数 / PARAM_KEY_NOT_FOUND 都是「已归因」场景的码。
+	// 所以直接删掉「应用失败」会让断言恒真（永不响），比自指更糟。
+	//
+	// 改法：断言生产的**未归因路径必须显形**。下面两个片段都是生产侧字面量
+	// （skip_report.go:331 的「未归因×%d」与 :302 的「第一条未归因的原因：」），
+	// **与夹具文案无关** —— 这正是它不再是自指的证据（N2：夹具文案随便改，本断言仍绿）。
+	//
+	// 它守的两件事都与用例标题同向：
+	//  ① 生产若把 apply 失败误归因成任何**已归因**类 ⇒ 走「码×N」分支 ⇒「未归因×1」消失 ⇒ 红
+	//  ② 生产若静默丢掉未归因计数 ⇒ 红（skip_report.go:158 明写的风险：
+	//     「这一版忘了统计未归因」不能被「未归因 0 个」的措辞掩盖）
+	if !strings.Contains(msg, "未归因×1") {
+		t.Fatalf("未归因的 apply 失败必须显形为「未归因×1」——生产把已归因码渲染成「码×N」，"+
+			"未归因单独渲染成中文标签。此处没命中说明：apply 失败被误归因成某个已归因类，"+
+			"或未归因计数被静默丢弃。实际：%v", err)
+	}
+	if !strings.Contains(msg, "第一条未归因的原因：") {
+		t.Fatalf("未归因时必须带出原文（中止时没有报告可看，原文是唯一可执行信息）：%v", err)
 	}
 }
 
