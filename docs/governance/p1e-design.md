@@ -1,11 +1,17 @@
 # P1e 可实现规格：`internal/model/` + `internal/agent/` + `internal/codingagent/` 去产品化
 
 > 状态：**P1e 产出物**（架构师 高见远）
-> 分支：`feat/p1e-model-agent`（自 `main` @ `82577e2`，含 #209/#210 的规则 6b 更正）
-> 注：开工时 `main` 为 `a9077fb`；期间 `main` 前进到 `82577e2`（仅 AGENTS.md 文档提交）。已在 `82577e2` 上复核守卫基线仍为 **98 / 4**、指纹仍 `9917e827358cac4f` ⇒ 本文全部数字在新基线上依然成立。
+> 分支：`feat/p1e-model-agent`；基线提交 **`1756ae9`**（`git rev-parse HEAD` 当场核，见 §6.0.4）
+> 注：开工时 `main` 为 `a9077fb`，期间前进 `82577e2` → `1756ae9`（均为 AGENTS.md 文档提交）。已在 **`1756ae9`** 上复核守卫基线仍为 **98 / 4**、指纹仍 `9917e827358cac4f` ⇒ 本文全部数字仍成立。
 >
 > **修订 r2**：team-lead 已裁定拆批（P1e-A 立即开工 / P1e-B 另开规格），并否掉 B1、B2，改提 **B4**。
 > 新增 **§7 R4.1（B4 可行性判定 → 结论 B4′）**；**§5.2 已改写为决策留痕**（含我撤回原 B2 推荐的理由）。
+>
+> **修订 r3**（team-lead 四决策全批后落地）：
+> 新增 **§6.0**（基线有效期 / 判据成对 a+b / c 人工证据 / 引用 commit 当场核）；
+> **§6.4 重写**（删 `git stash` 判据、删 `-p 1`、`<120s` 升为主检测器、`internal/agent` 测试标为**不阻塞**）；
+> **撤回全文「11%」表述**（改为「1/9 负载混合样本」，不套用任何基率，与 `AGENTS.md` 规则 6b 同口径）；
+> **§2.2.3 补 `agent.go:1875` 的性质确认**（函数体内注释，非 doc comment，不进 godoc）。
 > 上游：`docs/governance/p1-pre-batch-inventory.md` §2/§4/§5.1、`docs/governance/p1c-design.md`、`docs/governance/p1d-design.md`
 > 守卫基线：违规 **98** / 依赖边 **4** / 口径指纹 `9917e827358cac4f`
 
@@ -206,9 +212,52 @@ internal/agent/worktree_source_test.go:12       jsadapter    ← 造边
 
 **为什么保留「890 个参数」**：这条注释的**全部价值**是解释「参数空间大 ⇒ 补全默认值会踩到不可变静态参数」。删掉数量就只剩「参数空间大」这个空话。产品名是可替换的，**数量级是论据**。只删产品名，论据完整保留。
 
-### 2.3 必须 `gofmt -w`
+#### 2.2.3.1 ★ `agent.go:1875` 的性质确认（team-lead 提问：是注释还是 doc comment？会不会进 godoc？）
 
-三个文件都改后执行。`internal/agent/agent.go` 与 `internal/model/program_registry.go` 在 P1a–P1d 期间可能已有既有格式漂移 —— 若 `gofmt -l` 在改动前就报这两个文件，**不要顺手格式化别处**（会把纯注释 diff 与格式 diff 混在一起，破坏 review）。只 `gofmt -w` 本次改动的 3 个文件。
+**结论：是「函数体内的普通注释」，不是 doc comment；不进 godoc；不用户可见。按原改法即可，无需更谨慎。**
+（`p1a-fix2` 那类「用户可见文案」的风险**不适用**。）
+
+实测证据（`sed -n '1869,1880p' internal/agent/agent.go`，缩进为 1 个 tab）：
+
+```go
+// ---- 归一化与兜底 ----                                    ← 1870 分节注释
+
+// normalizeConfig 将模型输出的配置归一化到搜索空间（类型/范围钳制，丢弃未知参数）。  ← 1871 doc comment
+func normalizeConfig(raw map[string]interface{}, space *optimizer.SearchSpace) map[string]interface{} {  ← 1872 声明
+	// 只保留候选明确要改的参数，未提到的参数保持系统当前值。   ← 1873 函数体内注释
+	//                                                      ← 1874
+	// 之前会把全部参数用默认值补全，导致大参数空间（如 StarRocks 890 个参数）  ← 1875 ★ 命中行（体内）
+	// 的候选在 ApplyConfiguration 时把不可变静态参数也一并下发而失败。   ← 1876
+	out := make(map[string]interface{}, len(raw))          ← 1877
+```
+
+三条判据，逐条排除「用户可见」：
+
+| 判据 | 实测 | 结论 |
+|---|---|---|
+| 是否 doc comment | doc comment 是 **1871**（`// normalizeConfig …`），紧随其后就是 **1872 的函数声明**。**1875 在声明之后、函数体内** ⇒ 它是 body comment | 不是 doc comment |
+| godoc 会不会展示 | godoc 只把 **紧邻声明的** doc comment 作为函数说明。1875 不在 doc 组内 ⇒ 不进函数的 godoc 页 | 不进 godoc |
+| 所属函数是否导出 | `normalizeConfig` 首字母**小写** ⇒ 未导出。即使 1871 的 doc 也只对包内可见（`godoc -u` 才显示） | 连 doc 层都不对外 |
+
+⇒ **三重排除**：非 doc comment + 不在 doc 组 + 所属函数未导出。**这条改动的可见性为零**，与 `program_registry.go` 的两处（导出类型字段的 doc comment，但那也只对 Go 开发者可见、不进任何 API 响应/前端）都属「源码可读性」层面，**都不进用户界面**。
+
+> 对照 `p1a-fix2` 处理过的「用户可见文案」：那类是**运行期字符串**（告警、错误、事件消息），会进入 API 响应或前端展示。本批 8 处**全部是编译期丢弃的注释**，两者性质不同，风险等级不同。
+
+### 2.3 必须 `gofmt -w`（**只格式化这 5 个文件**）
+
+只 `gofmt -w` 本批改动的 5 个文件：
+
+```bash
+/Users/zmb/rsi-toolchain/go/bin/gofmt -w \
+  internal/model/program_registry.go internal/agent/agent.go \
+  internal/agent/candidate_skip_test.go internal/agent/domain_unknown_test.go \
+  internal/agent/rollback_qualification_test.go
+```
+
+**★ 不要整目录格式化**：实测基线 `1756ae9` 上 `internal/agent` 有 **2 个既有漂移文件**
+（`adapter_identity_test.go`、`source_stage.go`，详见 §6.5.1）。整目录 `gofmt -w` 会把它们一并格式化，
+**产生非注释行改动 ⇒ 判据 a 直接红**，并把纯注释 PR 变成混入无关格式化的 PR。
+**这 5 个目标文件本身都是 gofmt 干净的**（实测），所以对它们 `gofmt -w` 是**无操作**，留着只为兜底。
 
 ---
 
@@ -387,6 +436,86 @@ rustadapter 边的 4 个持有人：concurrency(净) / rollback_docker(净) / so
 
 > 规则 6：每条判据给 **对象 / 层次 / 口径**。规则 6b：追加「谁定期执行」。
 
+### 6.0 前置：基线有效期 + 判据必须成对
+
+#### 6.0.1 基线有效期（team-lead 决策 2）
+
+> **本文的 `98 → 90`、`边 4 → 4` 是判据，只在 P1e-A 自己的 commit 上成立。**
+> **`internal/agent` 的用例数（177 = 171 PASS + 6 SKIP）只是「建档记录」，不是判据 —— 本批它不阻塞（§6.4）。**
+> **P1e-B 会推翻以上全部，必须重新定基线。**
+
+| 量 | 性质 | 在 P1e-A 的 commit 上 | P1e-B 之后 |
+|---|---|---|---|
+| 违规 `98 → 90` | **判据** | ✅ 有效 | ❌ **失效**，需重算（B 可能新增/减少文件） |
+| 依赖边 `4 → 4` | **判据** | ✅ 有效（A 不动边） | ❌ **归零目标**，基线必须同步更新 |
+| `internal/agent` 用例数 / 是否跑真 node | **仅建档，非判据** | ✅ 记录（不阻塞） | ❌ **失效**（B 会迁走/改桩 8 个文件，用例数与非确定性特性都会变） |
+
+**为什么必须前置写清**：P1e-B 完成后，若 QA 拿**本文的 90/4** 去复验 P1e-A 的结论，
+会**莫名红**，而且会被误判成「A 有回归」。**这是判据口径的时效问题，不是代码问题。**
+（用例数这一行同理：B 之后 177 必然不再成立，若有人当日志里的硬指标去对，同样会误判。）
+
+**⇒ 硬要求**：P1e-B 的规格必须自带新基线；**不得复用本文的任何数字**。
+
+#### 6.0.2 判据必须成对（team-lead 决策 1）
+
+P1e-A 的「没有改坏行为」由**两条必须同时满足**的判据承担，**不接受单独用 a**：
+
+| # | 判据 | 空 commit（什么都没改）时会怎样 |
+|---|---|---|
+| **a** | 非注释行改动 = **0** | ✅ **绿 —— 但它什么都没做** |
+| **b** | 守卫 `98 → 90`、边 `4 → 4` 不变 | ❌ **红**，暴露未做事 |
+
+> **单独用 a 会被空 commit 蒙过。** a 只证明「没改代码」，b 才证明「确实做了事」。
+> 两条**成对**才能同时排除「改坏了」与「没改」。
+
+**判据 a 怎么取（机械，本文已在合成 diff 上验过过滤器语义）**：
+```bash
+# 只看「非注释行」的增删。
+git diff -U0 <base> -- internal/model internal/agent internal/codingagent \
+  | grep -E '^[+-]' | grep -vE '^(\+\+\+|---)' | grep -vE '^[+-][[:space:]]*//'
+# 期望：输出为空，且退出码 = 1（grep 无命中）
+# 判定写法要带退出码：`输出为空` 在 shell 里对应 `退出码 1`，不要写成「退出码 0」。
+```
+
+**过滤器语义已实测**（合成 diff，两种输入）：
+
+| 输入 | 输出 | 退出码 |
+|---|---|---|
+| 纯注释改动（2 行 `//`） | **空** | **1** ✅ 判据通过 |
+| 混入 1 行代码（`if !ok \|\| v == nil {`） | 该行 `-`/`+` 两条 | **0** ❌ 判据失败 |
+
+**两条已知边界（故意失败安全）**：
+1. **块注释 `/* */` 不在此过滤内** ⇒ 改块注释会被**误报为违规**。本批 8 处**全是 `//`**（§0.3 已逐条核），不触发。
+2. **字符串字面量不在此过滤内** ⇒ 改字符串会**被报出**。这正是我们要的（本批禁止改字符串）。
+
+#### 6.0.3 判据 c：论证结构保留 —— **人工 + 证据，不做机械判据**（team-lead 决策 1 的 c）
+
+机械判据分不出「语义等价改写」与「掏空论证」：
+
+| 改写 | 判定 | diff |
+|---|---|---|
+| `// StarRocks FE 的 /varz 不告诉你边界` → `// 配置接口不告诉你边界` | ✅ **合格**（根因仍在：接口不暴露边界） | 都是 1 行 |
+| `// StarRocks FE 的 /varz 不告诉你边界` → `// 参见配置` | ❌ **不合格**（根因被掏空） | 都是 1 行 |
+
+⇒ **c 只能人工 + 留证**。**开工前**生产/测试各出「before/after 注释对照表」，**每条必须写**：
+1. **原论证结构**：这条注释在解释什么事故/根因；
+2. **替换后如何仍完整表达同一根因**。
+
+**对照表本身是交付物**，进 PR 描述。缺对照表 ⇒ c 未通过。
+
+#### 6.0.4 引用 commit 前当场核（team-lead 新增纪律，将写进 AGENTS.md 规则 7）
+
+```bash
+git rev-parse HEAD          # 引用前当场执行，不要复用上下文里的旧值
+```
+
+本仓库是**多 agent 共用同一 worktree**，`HEAD` 与当前分支会被他人改变（本文写作期间 `main` 从
+`a9077fb` → `82577e2` → `1756ae9`，且本分支曾被他人切换过）。
+**任何引用了 commit 的结论，都必须在同一段落内用 `git rev-parse HEAD` 复核过。**
+
+> 本文自身的基线数字复核记录：在 `1756ae9` 上重跑守卫，仍为 **98 / 4**、指纹 `9917e827358cac4f`。
+
+
 ### 6.1 本批范围违规 = 0
 
 ```bash
@@ -464,44 +593,91 @@ TestRealDocker_RunSourceOptimization
 TestRealDocker_SourceWorktreeVisibleInContainer
 ```
 
-**★ 但复跑同一命令得到 `FAIL ... 308.092s`。** 这就是 `AGENTS.md` 规则 6b 记录的 11% flake：
+**★ 但复跑同一命令得到 `FAIL ... 308.092s`。** 这是 `AGENTS.md` 规则 6b 记录的 **300s 超时**：
 `defaultProgramTimeoutSeconds = 300`（`internal/adapter/jsadapter/tool.go:24`）在机器被占用时把
 `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` 砍在 300s，`308.092s` = 300s + 其余用例。
+
+> **不写「11%」**（口径已随 `AGENTS.md` 一并撤回）：QA 的 `1/9` 是**负载混合样本**，不是可外推的基率。
+> **分母不干净时算出来的概率没有意义** —— 所以本文只说「1/9 次观测中失败 1 次」，不据此推「连过 2 次的概率」。
 
 **⇒ 口径决定（这是简报问的「恒等式还是 ≥」）：**
 
 | 包 | 口径 | 理由 |
 |---|---|---|
-| `internal/model`、`internal/codingagent` | **恒等式**：`ok` + 计数与基线一致 | 确定性包，无 flake、无 docker 依赖 |
-| `internal/agent` | **`≥` 171 PASS / 0 FAIL，且必须 `-p 1` 单独调用**，并把**耗时上界**作为附加判据（`< 120s`） | 有 11% flake（`-p 1` 只挡并发包，**挡不住机器上其他进程**，规则 6b 明示「对 agent 是必要但未必充分」）。**不允许**用「计数不等就重跑」的方式蒙过去 —— 重跑只会再撞一次 300s |
+| `internal/model`、`internal/codingagent` | **恒等式**：`ok` + 计数与基线一致 | 确定性包，无 flake、无 docker 依赖；成本极低（各 <1s），留作免费保险 |
+| `internal/agent` | **不阻塞**（默认不跑，见下） | 本批改动**全是注释**（判据 a 已证「非注释行改动 = 0」）⇒ 跑它不可能提供新信息，只会撞 300s 噪声 |
+
+**★ `internal/agent` 的测试在 P1e-A 标为「不阻塞」**（team-lead 决策 4(2) 的替代方案）：
+
+- **理由**：判据 a（非注释行改动 = 0）已经**机械证明**了行为未变；再跑行为测试是**重复证明**。
+  而该包有已知 300s flake，跑它产生的红**无法区分「本批引入」与「既有 flake」** ⇒ 只会制造需要人解释的噪声。
+- **因此本批 Tier A 只跑**：`go build` + `go vet` + `gofmt` + 守卫 + 另两个确定包的测试。
+- 若有人仍想跑 `internal/agent`：**它红不是阻塞项**，只需记录；**并且不用计数判据、不用 `-p 1`**，用下面的耗时上界。
+
+**★ `< 120s` 升为主检测器；`-p 1` 已删除（它在这里是无效保障）：**
+
+- `-p 1` 限的是**同一次 `go test` 调用内的包级并发**。单包命令**没有包并发可限** ⇒ 它在这里
+  **什么都没做**。写上去会产生「已经防住了」的**虚假保障感**，比不写更糟（有人看到它就不再查真实成因）。
+- 已知 flake 的触发因子是**机器上其他进程**（规则 6b：「`-p 1` 对 agent 是必要但未必充分」），
+  `-p 1` 对此**完全无效**。
+- ⇒ 若跑 `internal/agent`，判据是**单次调用的墙钟耗时**：`< 120s` 为健康；接近或超过 300s
+  ⇒ 命中已知超时，**记录后不阻塞**。
 
 ```bash
-# Tier A（本批接触的三个包 + 守卫门禁包）
+# P1e-A 的 Tier A（agent 测试默认不跑，见上）
 GO=/Users/zmb/rsi-toolchain/go/bin/go
 CGO_ENABLED=0 $GO test ./internal/model ./internal/codingagent -count=1
-CGO_ENABLED=0 $GO test -p 1 ./internal/agent -count=1          # 含 flake，见上
 CGO_ENABLED=0 $GO test ./tests -run TestNoProductNamesInCoreHygiene -count=1
+# 可选（不阻塞）：
+#   time CGO_ENABLED=0 $GO test ./internal/agent -count=1     # 判据是 <120s，不是 PASS 数
 ```
 
-**★ `internal/agent` 若在 300s 处 FAIL**：这是**既有 flake、非本批引入**（本批只改 3 行注释，其中 1 行在 `agent.go` 的注释里）。判据是：**必须先提供「基线也复现同一 FAIL」的证据**，即：
-```bash
-git stash && CGO_ENABLED=0 $GO test -p 1 ./internal/agent -count=1   # 基线
-git stash pop && CGO_ENABLED=0 $GO test -p 1 ./internal/agent -count=1  # 改动后
-```
-两侧 FAIL 的用例名必须**完全相同**，否则按本批引入处理。
+**★ 已删除「`git stash` 对照」判据**（team-lead 决策 4(1)）：
+`git stash` 作用于**整个 worktree**，会把这个共用工作目录里**别人未提交的改动一起 stash 走** ——
+在本仓库（多 agent 共用同一 worktree）这是**破坏性操作**。且有了判据 a+b，这一格**根本不需要跑测试对照**。
+
 
 ### 6.5 构建 / vet / gofmt
 
 ```bash
 GO=/Users/zmb/rsi-toolchain/go/bin/go
 CGO_ENABLED=0 $GO build ./... && CGO_ENABLED=0 $GO vet ./internal/model ./internal/agent ./internal/codingagent
+
+# ① 只检查本批改动的 5 个文件 —— 期望：输出为空
+/Users/zmb/rsi-toolchain/go/bin/gofmt -l \
+  internal/model/program_registry.go internal/agent/agent.go \
+  internal/agent/candidate_skip_test.go internal/agent/domain_unknown_test.go \
+  internal/agent/rollback_qualification_test.go
+
+# ② 目录级（会报 2 个既有漂移文件，见下）—— 期望：恰好这 2 个，不多不少
 /Users/zmb/rsi-toolchain/go/bin/gofmt -l internal/model internal/agent internal/codingagent
-# 期望：输出为空
 ```
 
 - **对象**：3 个目录的全部 `.go`
 - **层次**：编译 / 静态检查 / 格式
-- **口径**：`CGO_ENABLED=0`（简报硬要求）、`gofmt -l` 空输出
+- **口径**：`CGO_ENABLED=0`（简报硬要求）
+
+#### 6.5.1 ★ 两个**既有** gofmt 漂移文件（实测，别当成本批引入）
+
+在基线 `1756ae9` 上实测 `gofmt -l` 会列出**恰好 2 个**文件，且它们**与本批无关**：
+
+```
+internal/agent/adapter_identity_test.go
+internal/agent/source_stage.go
+```
+
+**已核实为既有**：这两个文件在工作区是干净的（`git status` 无输出）⇒ 漂移在 `HEAD` 就存在，不是任何人这轮改坏的。
+**本批的 5 个目标文件全部 `gofmt` 干净**（实测 `gofmt -l <5 files>` 输出为空）。
+
+**⇒ 三条硬要求：**
+
+1. **判据写法改成「恰好这 2 个，不多不少」**，不是「输出为空」。写成「空」会让工程师以为是自己弄坏的。
+2. **绝对不要 `gofmt -w internal/agent`（整目录）** —— 那会把这两个既有漂移文件一起格式化，
+   产生**非注释行改动** ⇒ **判据 a 直接红**，而且把一个纯注释 PR 变成「混入无关格式化」的 PR。
+   **只 `gofmt -w` 上面那 5 个文件**。
+3. 这两个文件的漂移**登记为遗留，本批不修**（修它属于格式专项，不属于去产品化）。
+
+> 这条是「判据活性」的反面教训：**如果规格把期望写成「输出为空」，一个正确施工的 PR 会红在一条与本批无关的既有缺陷上。** 判据必须**锚在可控集合**（本批 5 文件）上，而不是锚在「整个目录干净」这个本批无法保证的状态上。
 
 ### 6.6 基线（shrink-only + 同 commit）
 
@@ -563,11 +739,17 @@ Name: "compaction_threads", Scope: "be"
 **本批不改**（改成通用参数会牵动 `clamp` 边界用例的覆盖，该文件 L24-27 已把该巧合写成意图）。
 **归属**：登记为遗留，交 P1f 统一处置 S 类，或另开专项。**不建议在 P1e-A 里顺手改** —— 那会把「纯注释 diff」变成「夹具语义 diff」，破坏本批的零风险性质。
 
-### R3（中）：`internal/agent` 的 11% flake 让「测试计数」不可作硬判据
+### R3（中）：`internal/agent` 的 300s flake 让「测试计数」不可作硬判据
 
-§6.4 已定口径：`internal/agent` 用 `≥` + `-p 1` + 耗时上界。
-**必须诚实登记的事**：`AGENTS.md` 规则 6b 明确「`-p 1` 对 agent 是必要但未必充分」，因为触发因子含「同机有其他人在跑测试」。**所以 `internal/agent` 的全绿证明强度天然低于另两个包。** 结项报告里要写成「✅ 已验证（本次人工，`-p 1`，含已知 flake 说明）」，**不许**写成「已自动回归」。
-**另注**：flake 的那个用例 `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` 正好住在 `internal/agent/dependency_gate_test.go` —— 也就是 **P1e-B 的 8 个造边文件之一**。若 P1e-B 采用「改桩」，该用例的 flake 会消失（不再跑真 node）；若采用 B2/B3，它会跑 `Run()` 的完整链路 ⇒ **flake 概率可能上升**。这条必须写进 P1e-B 的规格。
+§6.4 已定口径：**`internal/agent` 在 P1e-A 标为「不阻塞」**（判据 a 已机械证明行为未变），
+若仍要跑则只认 `< 120s` 耗时上界 —— **不用计数、不用 `-p 1`**（单包里它是空操作，见 §6.4）。
+
+**必须诚实登记的事**：QA 的 `1/9` 是**负载混合样本**，不是基率 —— **分母不干净，概率没有意义**，
+所以本文**不**给出「连过 N 次的概率」，也**不**给出任何百分比。`AGENTS.md` 规则 6b 已同步撤回了那类表述。
+**所以 `internal/agent` 的全绿证明强度天然低于另两个包。** 结项报告里要写成
+「✅ 已验证（本次人工，含已知 300s 超时说明）」或「⚠️ 本批未跑，理由见 §6.4」，**不许**写成「已自动回归」。
+
+**另注**：flake 的那个用例 `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` 正好住在 `internal/agent/dependency_gate_test.go` —— 也就是 **P1e-B 的 8 个造边文件之一**。若 P1e-B 采用「改桩」，该用例的 flake 会消失（不再跑真 node）；若采用 B3 抽包，它会跑完整链路 ⇒ **flake 特性会变**。这条必须写进 P1e-B 的规格（与 §6.0.1 的「基线失效」是同一件事的两个面）。
 
 ### R4（高，阻塞）：两条依赖边在本批不可清 → 见 §4 / §5
 
@@ -715,6 +897,26 @@ func (r *Runner) RunSourceOptimization(
 
 ⇒ 三句里两句对一句错，混在一起读就会产生简报那个误读。**建议在 P1f 收口时修正 `p1-pre` §1 的括号内文字**（`C2=注释、C3=字符串` → `C2=字符串、C3=注释`）。本批不改历史文档（避免范围蔓延），但登记在此。
 
+### R8（中）：`internal/agent` 有 **2 个既有 gofmt 漂移文件**，会误伤判据 a
+
+**实测**（基线 `1756ae9`，工作区干净 ⇒ 漂移在 HEAD 就存在）：
+
+```
+internal/agent/adapter_identity_test.go
+internal/agent/source_stage.go
+```
+
+**风险**：只要有人对本批目标目录执行**整目录** `gofmt -w`，这两个无关文件会被重排 ⇒
+产生**非注释行改动** ⇒ **判据 a 直接红**，而红的成因与去产品化毫无关系。
+更糟的是「红在一条既有缺陷上」，容易被误判成「本批改坏了」。
+
+**缓解**（已写进 §2.3 / §6.5.1）：
+1. `gofmt -w` **只作用于本批 5 个文件**（它们实测本来干净，对它们 `gofmt -w` 是无操作）；
+2. §6.5 的判据从「输出为空」改为「**恰好这 2 个既有文件，不多不少**」，锚在可控集合上；
+3. 这 2 个文件的漂移**登记为遗留，本批不修**（属格式专项）。
+
+> 这条是规格自查抓到的：**我初稿把 §6.5 的期望写成「输出为空」，那会让一个正确施工的 PR 红在无关缺陷上。** 判据必须锚在「本批能控制的集合」，不是锚在「整个目录干净」这种本批无法保证的状态。
+
 ---
 
 ## 8. 施工顺序（P1e-A，可直接照做）
@@ -727,17 +929,23 @@ func (r *Runner) RunSourceOptimization(
 | 4 | 改测试注释 | `internal/agent/domain_unknown_test.go:29` | §3.2 |
 | 5 | 改测试注释 | `internal/agent/rollback_qualification_test.go:43` | §3.3 |
 | 6 | `gofmt -w` 上述 5 个文件 | — | `gofmt -l` 空输出 |
-| 7 | `CGO_ENABLED=0 go build ./... && go vet <3 包>` | — | §6.5 |
-| 8 | 跑 Tier A（3 包 + 守卫门禁） | — | §6.4 |
-| 9 | 跑守卫活性实验（§6.7 a/b），改回 | — | `FAIL` → `PASS` |
-| 10 | `--update-baseline`（同 commit） | `docs/governance/core-hygiene-baseline.json` | §6.6：98→90，边仍 4，digest 不变 |
-| 11 | 提交 | — | `git show --stat` 含基线文件 |
+| 7 | **出「before/after 注释对照表」**（判据 c，6 条逐条写根因） | — | §6.0.3；缺表 = c 未通过 |
+| 8 | **判据 a**：非注释行改动 = 0 | — | §6.0.2 的命令，输出为空 |
+| 9 | `CGO_ENABLED=0 go build ./... && go vet <3 包>` | — | §6.5 |
+| 10 | Tier A：`model` + `codingagent` 恒等式 + 守卫门禁（**agent 不跑/不阻塞**） | — | §6.4 |
+| 11 | 跑守卫活性实验（§6.7 a/b），改回 | — | `FAIL` → `PASS` |
+| 12 | **判据 b**：`--update-baseline`（同 commit） | `docs/governance/core-hygiene-baseline.json` | §6.6：98→90，边仍 4，digest 不变 |
+| 13 | 提交（`git rev-parse HEAD` 当场核后再引用） | — | `git show --stat` 含基线文件；§6.0.4 |
+
+> **判据 a 与 b 必须成对出现**（§6.0.2）：只有 a 的 PR 可能是**空 commit**；只有 b 的 PR 可能**动到了非注释行**。
 
 **禁止**：
 - ❌ 不要顺手迁任何文件（那是 P1e-B）
 - ❌ 不要改 `domain_unknown_test.go` 的 `Scope: "be"` / `compaction_threads`（R2）
-- ❌ 不要为清边导出任何生产符号（§4.4 B1 已否）
+- ❌ 不要为清边导出任何生产符号（§4.4 B1 已否；B4′ 属 P1e-B）
 - ❌ 不要在改动前 `gofmt -w` 整包（会制造与注释无关的 diff）
+- ❌ **不要跑 `git stash`**（共用 worktree，会 stash 走别人未提交的改动；§6.4 已删该判据）
+- ❌ **不要把 `internal/agent` 的测试红当作阻塞项**（§6.4，本批它不阻塞）
 
 ---
 
