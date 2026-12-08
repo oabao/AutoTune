@@ -1,0 +1,371 @@
+# P1f 设计：`internal/knowledge/domain` + `internal/worker` 去产品化
+
+> **本规格的 base 是 `ea714e7`。** 本文所有数字都写成 `<值> @<base>`（`AGENTS.md` 7m）。
+> 引用位置一律「行号 + 该行原文」，或改用可 grep 的标识符作主锚点。
+
+## §0 现状与范围
+
+### 0.1 守卫实测（`@ea714e7`）
+
+> **★ 两层必须分开写（QA 提出，我采纳）** —— 它们是**两个事实**，不是同一个数：
+>
+> | 层 | 值 | 谁核过 | 依据 |
+> |---|---|---|---|
+> | **基线记录** | `violations` 数组 **31 条**、`dependency_edges` **4**、`files_scanned` **486**、`core_dir_digest` `9917e827358cac4f` | **QA 离线核对**（JSON 是数据文件，无需 toolchain） | `git show ea714e7:docs/governance/core-hygiene-baseline.json` |
+> | **守卫运行值** | `status=PASS` / `当前违规=31` / `当前依赖边=4` | **架构师运行，QA 未复核**（本机无 Go toolchain） | 运行 `corehygiene` |
+>
+> **理由**：「基线里写着 31」与「守卫算出 31」若合成一个数，将来出问题时**无法判断是基线错了还是守卫没跑**。
+>
+> 注：基线里 `violations` 是**数组**（31 个条目），不是标量 `31` —— 引用时应写「数组 31 条」。
+
+```
+status=PASS  基线违规=31  当前违规=31  基线依赖边=4  当前依赖边=4   文件 486
+```
+
+| 文件 | ident / comment / string | 小计 |
+|---|---|---:|
+| PROD `internal/knowledge/domain/domain.go` | 2 / 6 / 7 | **15** |
+| TEST `internal/knowledge/domain/domain_test.go` | 6 / 0 / 4 | **10** |
+| TEST `internal/worker/adapter_identity_test.go` | 0 / 1 / 4 | **5** |
+| PROD `internal/worker/executor.go` | 0 / 1 / 0 | **1** |
+| **合计** | C1=8 / C2=15 / C3=8 | **31** |
+
+依赖边 4 条（本批目标 0）：
+
+| 边 | 归属 |
+|---|---|
+| `internal/agent → internal/adapter/jsadapter` (test) | **P1e-B**，未做 |
+| `internal/agent → internal/adapter/rustadapter` (test) | **P1e-B**，未做 |
+| `internal/worker → internal/adapter/bootstrap` (test) | **P1f** |
+| `internal/worker → internal/adapter/goadapter` (test) | **P1f** |
+
+### 0.2 与派单数字的差异（必须写明）
+
+team-lead 派单时给的是「90 违规 / global 59 处」。**该数字在 `ea714e7` 已不成立**：
+`#230`（P1f-1）已把 `internal/global` 的 59 处清零，基线 90 → 31。
+
+- `90 @f9fcbda` 与 `31 @ea714e7` **都对**，裸写「90」即错。
+- 派单给的本批逐文件数字（`domain.go` 15、`executor.go` 1）**仍然准确**，本规格沿用。
+
+---
+
+## §1 核心判据：产品名在**扮演什么**
+
+### 1.1 判据
+
+> **产品名是「任意标签」⇒ 中性化；产品名是「语义主体」⇒ 迁出 Core。**
+
+**这条不是主张，本批两侧都有实例**（`#230` 已实践验证了一半）：
+
+| 位置 | 产品名扮演什么 | 处置 | 证据 |
+|---|---|---|---|
+| `internal/global` 59 处 | **任意标签** —— 两个程序各占 6 CPU，与 Pulsar/StarRocks 无关 | ✅ 中性化（`#230` 已完成） | `#230` diff：`ID:"pulsar"` → `ID:"prog-a"` |
+| `worker/adapter_identity_test.go` 5 处 | **任意标签** —— 测「`Type=domain` 不被当成语言类」，用哪家产品都一样 | **中性化** | `:337-340` |
+| `worker/executor.go` 1 处 | **举例** —— 论证主体是「告警只挂成功结果」 | **中性化** | `:335` |
+| **`knowledge/domain/domain.go` 15 处** | **语义主体** —— BE / Broker / Compaction / 投递语义**就是知识本身** | **★ 迁出 Core** | §2 |
+| `knowledge/domain/domain_test.go` 10 处 | 测 `domain.go` 的知识 | **随迁** | §3 |
+
+### 1.2 为什么 `domain.go` 不能中性化（关键论证）
+
+条目「降低 Compaction 并发可降低 **BE** CPU 峰值」—— 把产品名换掉后得到
+「某系统 Compaction 并发降低可降低 **BE** CPU 峰值」。**「BE」这个词本身就只对 StarRocks 成立**（存算一体架构的 Backend 节点）。
+⇒ 中性化会产出**「看起来通用、实际只对一家成立」的假知识条目**，比现在更糟：现在至少诚实。
+
+**同理**：`Pulsar Broker` 的 Broker、`投递语义` 都是消息中间件概念，不是通用调度概念。
+
+### 1.3 决策单元是**知识条目**，不是违规计数
+
+`domain.go` 的 15 条违规来自 **7 个知识条目 + 2 个导出函数 + 6 处文件/函数级注释**。
+**逐条判定必须以「知识条目」为单位** —— 因为一个条目的 ID、Title、Description 三处产品名是同一件事，
+按违规逐条决策会得出「这条 ID 迁、Title 留」这种自相矛盾的结论。
+
+---
+
+## §2 `domain.go`：7 个知识条目逐条判定（全部迁出）
+
+### 2.0 ★★ 前置发现：整个包**没有生产调用方**（只有自测调用）
+
+```
+$ grep -rn "StarRocksKnowledge\|PulsarKnowledge" --include=*.go .
+./internal/knowledge/domain/domain.go:13   （注释）
+./internal/knowledge/domain/domain.go:16   （定义）
+./internal/knowledge/domain/domain.go:62   （注释）
+./internal/knowledge/domain/domain.go:65   （定义）
+./internal/knowledge/domain/domain_test.go:10/37/50   ← 只有测试调用
+
+$ grep -rn "knowledge/domain" --include=*.go . | grep -v "^./internal/knowledge/domain/"
+./internal/governance/corehygiene/deps.go:312   （仅注释，非 import）
+```
+
+⇒ **`internal/knowledge/domain` 没有任何生产调用方，唯一引用是它自己的测试。**
+文件头写「plan.md P6-03」，说明是**为未来接线预先写好的知识沉淀**，当前尚未接入。
+
+**⇒ 这使 Q1 从「怎么迁」变成「迁还是删」，是一个必须由 team-lead 拍板的选择：**
+
+| 方案 | 违规 | 代价 | 适用前提 |
+|---|---|---|---|
+| **A. 删除整个包** | 25 → 0 | **丢掉已写好的 D07 §11/§12 知识**，P6-03 接线时需重写 | 若 P6-03 已取消或知识会重做 |
+| **B. 迁到产品包** | 25 → 0 | 把**当前无人使用的代码**搬进 `adapter/starrocks` + `adapter/pulsar` | 若 P6-03 仍要做，知识要留 |
+
+**我的建议：B（迁），不删。** 理由：
+1. 知识内容本身是对的（D07 §11/§12 的案例沉淀），删了要重写；
+2. 迁到产品包后，**它成为 Adapter 层的一部分** —— 这正是「产品知识属 Adapter」的正确归属，不是「死码搬家」；
+3. 删除会让 P1f 的判据变成「删了 25 条」，**与「去产品化」的语义不符** —— 本批目的是把产品知识放到正确位置，不是消灭它。
+
+**⇒ 但这是决策，不是事实。若 team-lead 选 A，§2.1 的迁移清单整体作废，改为删除清单。**
+
+---
+
+**结论：7 条全部产品专属，全部迁出。无一条可中性化后留 Core。**
+
+| # | 条目 ID | 内容摘要 | 产品专属？ | 处置 |
+|---|---|---|---|---|
+| 1 | `sr-bottleneck-compaction-cpu` | Title「StarRocks Compaction CPU 高会干扰查询」；Desc「存算一体 **BE** 上 Compaction CPU 占用高，会推高 BE CPU 峰值」 | ✅ **专属** —— 存算一体 + BE 是 StarRocks 架构 | 迁 `adapter/starrocks/knowledge/` |
+| 2 | `sr-constraint-compaction-backlog` | Compaction 积压约束 | ✅ **专属** —— Compaction 是 StarRocks 存储引擎概念 | 同上 |
+| 3 | `sr-hypothesis-reduce-compaction-concurrency` | Title「降低 Compaction 并发可降低 **BE** CPU 峰值」 | ✅ **专属** —— 假设对象是 BE | 同上 |
+| 4 | （StarRocks 数据一致性条目） | Title「StarRocks 优化必须保持数据一致性」 | ⚠️ 表述通用，**但挂在 StarRocks 知识集下** | **同上（随集迁，不拆）** |
+| 5 | `pulsar-bottleneck-broker-cpu` | Title「Pulsar **Broker** 单位消息 CPU 消耗高」 | ✅ **专属** —— Broker / 消息语义 | 迁 `adapter/pulsar/knowledge/` |
+| 6 | `pulsar-hypothesis-batching` | 攒批降 CPU | ✅ **专属** —— 消息系统特有 | 同上 |
+| 7 | `pulsar-constraint-delivery-semantics` | Title「Pulsar 优化不能破坏**投递语义**」 | ✅ **专属** —— 投递语义是消息中间件概念 | 同上 |
+
+**第 4 条为何不单独留 Core**：它与 1–3 同属一个知识集，拆开会让知识集不完整
+（StarRocks 的优化假设离开「必须保持数据一致性」这条约束就不成立）。**整集迁，不拆。**
+
+### 2.1 迁移目标与函数归属
+
+| 现位置 | 目标 | 说明 |
+|---|---|---|
+| `StarRocksKnowledge()`（`:16`） | `internal/adapter/starrocks/knowledge/` | 导出函数随知识集迁 |
+| `PulsarKnowledge()`（`:65`） | `internal/adapter/pulsar/knowledge/` | 同上 |
+| 文件头注释 `:1` `:3` `:13` `:62` | 随迁并改写为指向新位置 | 见 §6.3 判据 c |
+
+**⇒ `internal/knowledge/domain` 包在本批后应不再存在**（或退化为不含产品知识的空壳/接口）。
+**调用方处置见 §3.2** —— 这是本批最容易漏的地方。
+
+### 2.2 迁移必须证明「纯移动」
+
+用 `git diff --find-renames` 验证：条目内容（ID / Title / Description）**逐字节不变**，
+只有包名与 import 变。任何条目内容被顺手改写 ⇒ 迁出判据不通过。
+
+---
+
+## §3 `domain_test.go`：10 处随迁
+
+### 3.1 处置
+
+与 `domain.go` **同一提交、同一目录**迁走（`internal/adapter/{starrocks,pulsar}/knowledge/*_test.go`）。
+理由：它断言的是知识条目的内容与约束，离开被测对象无意义。
+
+### 3.2 调用方实测结果：**为空**
+
+```
+$ grep -rn "StarRocksKnowledge\|PulsarKnowledge" --include=*.go . | grep -v "^./internal/knowledge/domain/"
+（空）
+```
+
+⇒ **迁移不需要改任何调用方。** 这是好消息（无编译风险），但它同时暴露了 §2.0 的问题：**该包当前无人使用。**
+
+**施工时仍须重跑此命令**并贴进 PR —— 若届时输出非空，说明期间有人接了线，需按 §3.2 原判据处置。
+
+---
+
+## §4 `worker` 6 处：全部中性化（无迁移）
+
+### 4.1 `executor.go:335`（PROD，1 处）
+
+```diff
+-// 刻意**不搬** `applied.Warnings`：告警只挂在**成功**结果上（StarRocks FE 的静态参数），
++// 刻意**不搬** `applied.Warnings`：告警只挂在**成功**结果上（如静态参数被拒时的告警），
+ // 而本函数只在失败分支被调用 ⇒ 那样搬进来的永远是空切片，是个「两端皆死」的字段。
+```
+
+**论证检查**：主体是「告警只挂成功结果 ⇒ 本函数只在失败分支被调用 ⇒ 搬进来永远为空」。
+产品名只是**举例**，删掉后论证完整、无数值丢失。**无生产逻辑改动。**
+
+### 4.2 `adapter_identity_test.go` 5 处（TEST）
+
+现状（`:337-340`）：
+
+```go
+AdapterID: "starrocks-adapter", Version: "1.0", SDKVersion: "1.0",
+Type: adapter.AdapterTypeDomain, Language: "starrocks",
+SupportedLanguages: []string{"starrocks"},
+```
+
+**该测试测的是「`Type=domain` 的适配器不会被算成语言类适配器」** —— 用哪家产品名都一样。
+⇒ 换成 `AdapterID: "domain-adapter"`、`Language: "domain-x"`、`SupportedLanguages: []string{"domain-x"}`，
+断言（`Type == AdapterTypeDomain` 不进语言列表）不变。
+
+**注意**：`:322` / `:350` 的注释同样含产品名，一并改，并保持「支持 X 领域能力 ≠ 支持 X 语言」这个论证结构。
+
+---
+
+## §5 依赖边 4 → 0
+
+### 5.1 P1f 的两条（`worker → bootstrap` / `worker → goadapter`）
+
+造边文件：`executor_test.go`、`adapter_identity_test.go`（均在 `internal/worker`）。
+
+**处置**：整文件迁 `tests/workerwiring`（与 P1c/P1d 先例同型）。
+判据：它们测的是 worker 与**真实 adapter**的接线，不是 worker 内部单元逻辑。
+
+### 5.2 P1e-B 的 8 个文件（`agent → jsadapter/rustadapter`）—— **B4′，唯一路径**
+
+**障碍**：`runSourceOptimization` 未导出（`agent.go:1397`），包外不可达。
+
+**B4′ 可行性证据**（决定性）：
+
+```go
+// agent.go:469 / :474   跨轮累加，不是局部变量
+var evals []*optimizer.EvaluatedCandidate
+var skips []optimizer.SkipRecord
+// agent.go:795          通过指针传入
+if err := r.runSourceOptimization(..., &evals, mode, &skips); err != nil {
+// agent.go:525          evals 驱动预算门
+for round := ...; len(evals) < goal.MaxExperiments; round++ {
+```
+
+⇒ **`Run` 确实消费这两个出参** ⇒ 导出后**不是「只为测试导出」**。
+
+**唯一做法**（不给选项）：
+
+1. `runSourceOptimization(...)` → `RunSourceOptimization(...) (*SourceOptimizationOutcome, error)`，
+   `Outcome` 携带 `Evals []*optimizer.EvaluatedCandidate` / `Skips []optimizer.SkipRecord`。
+2. `Run` 内改为 `out, err := r.RunSourceOptimization(...)`，再 `evals = append(evals, out.Evals...)`、`skips = append(skips, out.Skips...)`。
+3. **删掉 `skipSink ...*[]optimizer.SkipRecord` 变参**（全仓仅 `:795` 一处传它）。
+
+**8 个文件整文件迁 `tests/agentwiring`**（不是 fake 替换）：
+
+| 文件 | 依据 |
+|---|---|
+| `concurrency_docker_test.go` / `rollback_docker_test.go` / `source_optimization_docker_test.go` | 真机集成（docker + 真实 adapter），与 P1d 迁 serve 同型 |
+| `config_isolation_test.go` / `dependency_gate_test.go` / `reason_surface_test.go` / `worktree_test.go` / `worktree_source_test.go` | import 真实 adapter 做接线断言 |
+
+**为什么不用 fake**：fake 会让「真实 adapter 能否被 `Runner` 正确驱动」这条断言消失 ——
+而那正是这些文件的价值（`dependency_gate_test.go:31` 明写它测的是「adapter 不支持源码优化」这条真实分支）。
+
+**迁移后可达性**：仅 **2 个**文件直接调 `RunSourceOptimization`（`config_isolation_test.go:129`、`dependency_gate_test.go:82`）；
+其余 6 个用 `r.Run(...)` 或构造 `Runner` 即可。
+**`source_significance_wiring_test.go:74` 也调它，但不在 8 个造边文件内**（不 import jsadapter/rustadapter）⇒ **留包内，无需迁**。
+
+---
+
+## §6 验收判据
+
+> **本批不是纯注释**（有 `domain.go` 迁移 + 1 行生产注释 + 导出改造）⇒
+> **判据 a 不能写成「非注释 diff = 0」**。以下为替代组合。
+
+### 6.1 判据 a′：非注释 diff 必须**逐行映射到白名单**
+
+```
+非注释 diff 的每一行 ∈ {
+  ① 迁移清单内的文件（§2.1 白名单：路径 + 纯移动证明）
+  ② executor.go:335 那一行注释
+  ③ agent.go 的 B4′ 导出改造（§5.2 第 1–3 步，逐处列出）
+}
+```
+
+**任一行落在白名单外 ⇒ a′ 不通过。** 白名单必须写在 PR 描述里，逐条对应。
+**理由**：原来的 a（=0）能成立是因为「本批只改注释」；本批不成立，所以把「0」换成「全量可枚举」。
+
+### 6.2 判据 b：守卫两段式（先 FAIL 核对身份，再重生基线）
+
+1. **改完、不动基线**跑守卫 ⇒ 期望 **FAIL**，`removed` **恰好 31 条**，身份与 §0.1 的四个文件逐一对上；
+2. `RSI_COREHYGIENE_UPDATE=1 go test ./internal/governance/corehygiene -run TestRegenerateBaselineShrinkOnly`（只减不增）；
+3. 复跑 ⇒ **PASS，基线 0 / 当前 0 / 边 0 / 0**。
+
+**第 1 步的 `removed` 是施工核对器**：身份对不上 ⇒ 删错或改超范围，立即停。
+
+> ⚠️ **`removed` 的期望集合必须按「文件 + 指纹」列全**，不能只写「31 条」。
+> 施工前用 `corehygiene --by-file` 生成清单贴进 PR（注意：`--by-file` 的列序是 ident/comment/string，不是 C1/C2/C3）。
+
+### 6.3 判据 c：事实保真（本批重点 = **注释被搬动后是否仍指向同一个事实**）
+
+本批有大量注释**换位置**，这是与 P1e-A 不同的风险：P1e-A 是「原地改」，本批是「搬走」。
+
+**每条被搬动的注释必须回答两句**：
+
+1. 它陈述的是什么事实（指向哪个代码行为 / 架构约束）？
+2. 搬走后，这个事实的**指称对象还在不在原处**？
+
+**已知需逐条核的注释**（`domain.go` 文件头 `:1` `:3` `:13` `:62`）：
+
+| 原文 | 搬走后的问题 |
+|---|---|
+| `:3` 「领域知识来自 D07 §11（StarRocks 4.0.11 优化搜索案例）与 §12（Pulsar 优化搜索案例）」 | 迁出后 StarRocks 与 Pulsar 分属两个包，**这一句不能再留在同一个文件里** |
+| `:13` / `:62` 函数级注释 | 随函数迁，但「D07 §11/§12」的引用在新位置是否还有意义？ |
+| `executor.go:335` | 见 §4.1 |
+
+**判据**：PR 里必须有「原位置 → 新位置 → 该注释陈述的事实 → 指称对象是否仍在」四列表。
+**缺表 ⇒ c 未通过。**
+
+### 6.4 迁移判据（本批新增，P1e 没有）
+
+```
+git diff --find-renames --stat <base>..<head>
+```
+
+- 迁移文件必须被识别为 rename（相似度 100% 或内容逐字节相同），**不是「删一个 + 加一个」**；
+- 条目内容（ID / Title / Description）**逐字节不变**；
+- 若某条目内容被顺手改写 ⇒ 迁移判据不通过（那是内容变更，需单独说明理由）。
+
+### 6.5 范围判据
+
+- **base 用 `ea714e7`**（本批施工基线），不是 merge commit 的 parent（`AGENTS.md` 7i）。
+- 范围 = `ea714e7..<本批 head>`，期望文件集合 = §2.1 迁移清单 + `worker` 2 文件 + `agent.go`（B4′）+ `tests/workerwiring` + `tests/agentwiring` + 基线 JSON。
+
+### 6.6 证据口径（7m + 本批新增）
+
+- **数字带 base**：`31 @ea714e7`，不写裸数字。
+- **命令原文必须含 flag**：`-i` / `-o` / `-c` 属「命令原文」不属「模式原文」。
+  实测同一模式同一 base，只差 `-i`：行 23 → 30、次 43 → 52（`starrocks|pulsar` @291762e 单文件）。
+  ⇒ **带 base 而漏 flag，仍然复现不出来。**
+- **证据须注明来源**：来自封装函数 / 临时手写管道。**手写的标 `adhoc`。**
+  （本批实证：QA 一边读「要机械化」一边写了 `grep -cE | wc -l`，得 `行=1`。）
+
+  **★ `adhoc` 的边界（QA 补正，比「一律不得引用」更准）**：
+
+  | 阶段 | 允许？ | 说明 |
+  |---|---|---|
+  | **探索 / 发现** | ✅ **必要** | 本批 `-i` 导致 23/43 vs 30/52 这个发现，**最初就是随手写的管道** —— 它当时还不知道自己是不是证据 |
+  | **作为结论引用** | ❌ **禁止** | 未复现的数字不得流出去 |
+
+  ⇒ **措辞**：**`adhoc` 可用于发现，不可用于结论；把它写成证据时必须先改成封装形式重跑一次。**
+  这样既不禁试，也不让未复现的数字进入交付物。
+
+- **★ 关键判据的结果必须落一份机器可读产物（QA 提出，我采纳）**
+
+  守卫把结果写进 `core-hygiene-baseline.json`（而非只打 stdout），使「结论」与「执行」分离 ——
+  于是**没有 toolchain 的人也能离线复核**：记录值、`core_dir_digest` 口径、`files_scanned` 规模、字段间算术一致性（本批 90−59=31 对得上）。
+
+  **判据设计原则**：凡关键判据，结果落 JSON，不只打 stdout。
+  **理由不是「方便 QA」**，而是**它让结论可以被离线、事后、无工具链的人复核** —— 对 `#23`（无可用自动门禁）同样适用。
+
+---
+
+## §7 施工顺序（建议）
+
+| 步 | 动作 | 判据 |
+|---:|---|---|
+| 1 | 核调用方：`grep -rn "StarRocksKnowledge\|PulsarKnowledge"` | §3.2，输出须为空或全在白名单 |
+| 2 | 迁 `domain.go` + `domain_test.go` → `adapter/{starrocks,pulsar}/knowledge/` | §6.4 纯移动 |
+| 3 | 改调用方（若有） | 不得内联字面量 |
+| 4 | `worker` 6 处中性化（`executor.go:335` + `adapter_identity_test.go`） | §4 |
+| 5 | `worker` 两个测试文件迁 `tests/workerwiring` | 边 4 → 2 |
+| 6 | B4′ 导出改造 + 8 文件迁 `tests/agentwiring` | 边 2 → 0 |
+| 7 | 守卫第一段：FAIL + `removed` 31 条身份核对 | §6.2 |
+| 8 | 重生基线（只减不增） | §6.2 |
+| 9 | 守卫第二段：PASS 0/0/0/0 | §6.2 |
+| 10 | 出 c 对照表（四列）+ a′ 白名单 | §6.3 / §6.1 |
+
+---
+
+## §8 未决与风险
+
+| # | 项 | 状态 |
+|---|---|---|
+| **0** | **`internal/knowledge/domain` 无生产调用方 ⇒ 迁（B）还是删（A）** | **★ 需 team-lead 拍板** —— 见 §2.0。选 A 则 §2.1 迁移清单作废 |
+| 1 | `internal/knowledge` 包迁空后**留不留**（退化为接口 or 整个删除） | **需 team-lead 定** —— 若留，必须保证它是「无产品知识的抽象层」，否则 P1f 后又会沉淀 |
+| 2 | B4′ 是**生产改动**（导出 + 签名变更） | 超出「纯注释/纯迁移」范围，**需显式批准**（P1e §9 已标记同类事项） |
+| 3 | `source_significance_wiring_test.go:74` 调用 `RunSourceOptimization` | 留包内，但**签名变了**（变参删除 + 返回 Outcome），该文件也要改 |
+| 4 | `#230` 已确立「任意标签 ⇒ 中性化」，本规格引用为先例 | 若 `#230` 的改法后续被推翻，§1 判据需重审 |
