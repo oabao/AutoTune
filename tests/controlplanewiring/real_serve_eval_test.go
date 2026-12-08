@@ -88,30 +88,30 @@ func requireRealServeChain(t *testing.T) {
 	t.Logf("压测客户端产物: %s", artifact.Path)
 }
 
-// waitTaskSettled 轮询 Runner.Get 直到任务离开非终态（或超时）。
+// waitTaskSettled 轮询 Runner.Get 直到任务进入终态，返回**Create 注册的那个实例**。
 //
 // 为什么要轮询而不是一次 Get：Create 是**异步**入口（返回 TaskID 后由后台 goroutine
 // 执行），而真机一次 serve 评测要跑 3 轮窗口 —— 直接 Get 只会读到 CREATED/RUNNING。
-func waitTaskSettled(t *testing.T, r *controlplane.Runner, taskID string) *controlplane.Task {
+//
+// ★ created 必须是 Create 的返回值：身份基准只能是「注册时的那个对象」。
+//
+// 基准若取自**第一次 Get**，那条断言只证明「连续 Get 返回同一指针」——
+// 若 Get 从一开始就返回同一个替代实例（例如内存未命中、每次都读同一份 DB 副本），
+// 它照样通过，而 runner 真正改写的那个对象一次都没被看过。
+// 更隐蔽的是：首次 Get 已终态时，原先「首次只赋值、从第二次才比较」的写法
+// **一次比较都不会执行**（真机 serve 用例恰恰可能首次 Get 就接近/已是终态）。
+// P1b 第三轮复审指出，两处都成立。
+func waitTaskSettled(t *testing.T, r *controlplane.Runner, taskID string, created *controlplane.Task) *controlplane.Task {
 	t.Helper()
-	var registered *controlplane.Task
 	deadline := time.Now().Add(realServeTaskTimeout)
 	for {
 		task, ok := r.Get(taskID)
 		if !ok {
 			t.Fatalf("任务 %s 不存在（Create 返回了 ID 但注册表里没有）", taskID)
 		}
-		// ★ 必须断言「拿到的是 runner 正在改写的那个实例」。
-		//
-		// 同 runReconcileNode 那处是同一类风险：Runner.Get 在内存未命中且配了 persister 时
-		// 会返回**从 DB 读出的历史任务副本**。本用例 persister 为 nil 所以只会命中内存，
-		// 但一旦有人给这个 Runner 接上 persister，后面的全部断言就会读一份静态副本 ——
-		// 报告字段永远是最新落库的那份，与「任务真的跑完了吗」脱钩。
-		// 指针身份断言让这个前提显式化，而不是靠「现在恰好没接 persister」。
-		if registered == nil {
-			registered = task
-		} else if task != registered {
-			t.Fatalf("Runner.Get 返回了另一个 *Task 实例（期望始终是注册时的那个对象）：" +
+		// ★ 从**第一次** Get 起就比身份，不设「首次跳过」的豁免。
+		if task != created {
+			t.Fatalf("Runner.Get 返回了另一个 *Task 实例（期望始终是 Create 返回的那个对象）：" +
 				"后续断言会读静态副本而不是 runner 正在改写的任务")
 		}
 		switch task.Status {
@@ -176,7 +176,10 @@ func TestRealServeModeActivatesThroughControlplane(t *testing.T) {
 	}
 	taskID := task.TaskID
 
-	settled := waitTaskSettled(t, r, taskID)
+	// 传 Create 的返回值作为身份基准：它正是 runner 存进 tasks 并交给后台 goroutine
+	// 改写的那个实例（runner.go 的 Create 末尾 `r.tasks[id] = task` + `go r.run(task, req)`）。
+	// 因此 settled 与 task 指针相同 —— 下游全部断言读的就是 runner 一直在改写的那个对象。
+	settled := waitTaskSettled(t, r, taskID, task)
 	status, errMsg, baseline, candidates := settled.Status, settled.Error, settled.Baseline, settled.Candidates
 	msgs := eventMessages(settled)
 	// 事件历史走导出 API（证明「用户能在前端看到同样的证据」）。
