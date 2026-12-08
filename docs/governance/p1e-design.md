@@ -291,12 +291,39 @@ func normalizeConfig(raw map[string]interface{}, space *optimizer.SearchSpace) m
 #### 3.1 `internal/agent/candidate_skip_test.go:51`
 
 ```diff
--	// 与 8 个内置 demo 同形。真实的 php/csharp/pulsar/starrocks 都实现了
-+	// 与 8 个内置 demo 同形。真实的 php/csharp/java/go 都实现了
- 	// DependencyObserver —— 不实现反而不像它们。
+-// 与 8 个内置 demo 同形。真实的 php/csharp/pulsar/starrocks 都实现了
+-// DependencyObserver —— 不实现反而不像它们。
++// 与 8 个内置 demo 同形。语言类适配器都实现了 DependencyObserver，
++// 不实现的话，这个桩就不像它要模拟的那一类。
 ```
 
-**为什么是 php/csharp/java/go**：原句的论点是「**真实的适配器都实现了 `DependencyObserver`**，所以这个假适配器也必须实现」。论证强度取决于列举**真实适配器的数量**，与它们是不是产品无关。换成 4 个真实语言适配器（`php-adapter`/`csharp-adapter`/`java-adapter`/`go-adapter` 全部实测存在）后：① 论点强度不变（仍是 4 个真实适配器）；② 零产品名。**不减少列举数量**是刻意的：减到 2 个会削弱「都实现了」这个全称判断的说服力。
+**采用 team-lead 的「语言类适配器」定稿（选项 A），不是「列举 8 个 + 都」也不是「绝大多数」。**
+
+**改动范围是第 51–52 行（共 2 行注释）。** 第 52 行本身不含产品词（无违规），但它是同一句话的后半
+（「—— 不实现反而不像它们」），**论证结构一变就必须连它一起改**；两行都是注释，判据 a 仍为 0。
+
+**事实基础已逐目录核实（8/8 成立）**：
+
+| 目录 | 实现 `ObserveDependencies` |
+|---|:---:|
+| cppadapter / csharpadapter / goadapter / javaadapter / jsadapter / phpadapter / pyadapter / rustadapter | **8/8 全部实现** |
+
+**为什么不用「列举 8 个 + 都实现了」**：那个句式会被读成「真实适配器的全集就是这 8 个」，
+而 `internal/adapter/remote` **也是真实适配器**且**不实现** `ObserveDependencies`
+（`remote_adapter.go:13` `RemoteAdapter`，生产接线可达：`cmd/rsi-web/main.go:523` → `remote/manager.go` → `NewRemoteAdapter`，`grep ObserveDependencies internal/adapter/remote/` 为空）。
+⇒ **只要存在这一个反例，「不实现反而不像它们」这个论证就永远不成立**，列 8 个还是 4 个都一样。
+
+**为什么不选「绝大多数真实适配器」（选项 B）**：它虽然有 10/11 支撑、可证伪，
+但仍是**库存断言** —— 这类断言每次 adapter 增删都会重新过期。团队已定规律：
+**「X 里有哪些 Y」这类枚举不该写进注释；写「为什么需要这个 fixture」比写「生产里谁是这样」稳定。**
+
+**新论证为什么成立且稳定**：它把主语从「生产里有哪些适配器」换成「这个桩要模拟哪一类」——
+`语言类适配器` 是一个**能力类别**（8/8 都实现），不是一份名单；即使将来新增语言类 adapter，
+只要它实现 `DependencyObserver`，这句话照旧成立。
+
+> ⚠️ **另有一条既有缺陷（不在本批范围）**：`internal/adapter/dependency_reconcile.go:66` 写
+> 「现有 Rust/C++ Adapter 都没实现 DependencyObserver」，而 `rustadapter/dependency.go` 与
+> `cppadapter/dependency.go` **现在都实现了**。同属「陈述漂移」，已登记为遗留（`internal/adapter` 属 P1a，已 merge；不含产品词故守卫不报）。
 
 #### 3.2 `internal/agent/domain_unknown_test.go:29`
 
@@ -313,10 +340,47 @@ func normalizeConfig(raw map[string]interface{}, space *optimizer.SearchSpace) m
 
 ```diff
 -// 这正是当前生产里 php / csharp / pulsar / starrocks 的形态。
-+// 这正是当前生产里 php / csharp / java / go 的形态。
++// 模拟「能回滚、但不提供核验」的适配器形状 —— 平台必须如实标 ROLLBACK_UNVERIFIED，
++// 不能因为回滚「看起来成功了」就当作已核验。
 ```
 
-**为什么保留「php / csharp / java / go」**：原句论点是「**当前生产里多数适配器都没有回滚核验能力**（`VerifyRolledBack` 未实现）」。改成 4 个真实语言适配器后论点不变：它们同样不实现 `VerifyRolledBack`。删成「部分适配器」会让读者无法判断这是个例还是常态 —— 而这正是这条注释要防止的误读。
+**★ 只替换第 43 行，不要连第 42 行一起写。** 第 42 行**已经**是
+`// 用 flakyAdapter（实现 RollbackConfig、不实现 VerifyRolledBack）：`（实测 `sed -n '42,43p'`）。
+若把「用 flakyAdapter…」那句一起放进替换块，会**变成连续两行同文**：
+
+```go
+// 用 flakyAdapter（实现 RollbackConfig、不实现 VerifyRolledBack）：   ← 第 42 行，已存在，不动
+// 模拟「能回滚、但不提供核验」的适配器形状 —— 平台必须如实标 ROLLBACK_UNVERIFIED，
+// 不能因为回滚「看起来成功了」就当作已核验。
+```
+
+⇒ 改完后这段读作「用 flakyAdapter（…）：模拟「…」的形状 —— 平台必须如实标…」，语义连贯、无重复。
+
+**★ 这条不能靠「换一批名字」修 —— 原命题本身就假。** 原文描述的形态是
+「**实现 `RollbackConfig`、不实现 `VerifyRolledBack`**」。两个能力全仓实测：
+
+| Adapter | `RollbackConfig` | `VerifyRolledBack` | 符合该形态？ |
+|---|:---:|:---:|:---:|
+| **phpadapter** | ✅ | ❌ | **唯一符合**（且 `phpadapter/verify.go:71` 有 `RollbackConfigIsVerifiableNoop() bool { return true }`，声明回滚无需核验） |
+| csharpadapter | ✅ | ✅ | ❌ 它有核验（`verify.go:148`） |
+| pulsar | ✅ | ✅ | ❌（`verify.go:47`） |
+| rustadapter | ✅ | ✅ | ❌（`verify.go:65`） |
+| starrocks | ✅ | ✅ | ❌（`verify.go:55`） |
+| cpp / go / java / js / py | ❌ 连 `RollbackConfig` 都没有 | — | ❌ 完全不同形态 |
+
+**⇒ 原文「这正是当前生产里 php / csharp / pulsar / starrocks 的形态」里，只有 `php` 符合，其余 3 个早已实现 `VerifyRolledBack`。**
+**这条事实必须留在规格里** —— 否则后来人看到改后的注释，会以为原文本来就这样。
+
+**⇒ 我上一版 §3.3 的处方（`php / csharp / java / go`）比原文更假**：
+`csharp` 有核验、`java`/`go` 连 `RollbackConfig` 都没有（是「完全不支持回滚」，与 fixture 的
+「有回滚、无核验」是**两种不同缺陷面**，混列举会把两件事糊成一件）。该处方已废止，本文更正。
+
+**为什么不写「phpadapter 是唯一符合的」**：那是最新的库存断言，**同样会过期** ——
+php 一旦补上 `verify.go`，这句话立刻变假；而且它把 Core 注释绑在一个具体 adapter 的能力上。
+**新写法把断言对象从「生产里谁是这样」换成「这个 fixture 要模拟什么」**，因此不会随 adapter 演进而过期。
+
+**为什么比「部分适配器的形态」好**：那版虽不假，但把论证从「这是生产真实现象」降成「有这种现象」，信息量掉一半；
+新版**说清了为什么必须单列 `ROLLBACK_UNVERIFIED` 这一态**（「看起来成功了」≠「已核验」），论证反而更完整。
 
 ---
 
