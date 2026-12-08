@@ -1,4 +1,4 @@
-package optimizer
+package optimizerwiring
 
 import (
 	"strings"
@@ -8,6 +8,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/rustadapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/optimizer"
 )
 
 // 本文件守住「指标声明的实际效应量门槛真的从 Adapter 传到了 Evaluator」这条**接线**。
@@ -69,7 +70,7 @@ func TestEngineThreadsMetricPracticalEffectsIntoEvaluation(t *testing.T) {
 	// 因此声明 200% 一定把它挡在「有实际意义」之外，而平台缺省 5% 一定判退化。
 	const declaredThreshold = 2.0
 
-	run := func(t *testing.T, a adapter.Adapter) (*Report, []Event) {
+	run := func(t *testing.T, a adapter.Adapter) (*optimizer.Report, []optimizer.Event) {
 		t.Helper()
 		dir := newSignificanceFixture(t)
 		actx := &adapter.Context{
@@ -77,7 +78,7 @@ func TestEngineThreadsMetricPracticalEffectsIntoEvaluation(t *testing.T) {
 			WorkDir:       dir,
 			Configuration: map[string]interface{}{"size": 1000, "workers": 2},
 		}
-		engine := NewEngine(
+		engine := optimizer.NewEngine(
 			a,
 			benchmark.NewEngineWithRounds(3),
 			fixedSearcher{configs: []map[string]interface{}{{"opt_level": "z"}}},
@@ -89,14 +90,14 @@ func TestEngineThreadsMetricPracticalEffectsIntoEvaluation(t *testing.T) {
 		)
 		var (
 			mu     sync.Mutex
-			events []Event
+			events []optimizer.Event
 		)
-		engine.SetObserver(func(ev Event) {
+		engine.SetObserver(func(ev optimizer.Event) {
 			mu.Lock()
 			defer mu.Unlock()
 			events = append(events, ev)
 		})
-		report, err := engine.Run(&Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}, actx)
+		report, err := engine.Run(&optimizer.Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}, actx)
 		if err != nil {
 			t.Fatalf("Engine.Run 失败: %v", err)
 		}
@@ -105,13 +106,13 @@ func TestEngineThreadsMetricPracticalEffectsIntoEvaluation(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		return report, append([]Event(nil), events...)
+		return report, append([]optimizer.Event(nil), events...)
 	}
 
 	t.Run("对照：未声明阈值时 100% 的显著退化判 REGRESSION", func(t *testing.T) {
 		report, events := run(t, rustadapter.New())
 		ev := report.Candidates[0].Evaluation
-		if ev.Classification != ClassRegression {
+		if ev.Classification != optimizer.ClassRegression {
 			t.Fatalf("平台缺省 5%% 下 100%% 的显著退化必须判 REGRESSION，实际 %s（reason=%q）",
 				ev.Classification, ev.Reason)
 		}
@@ -135,7 +136,7 @@ func TestEngineThreadsMetricPracticalEffectsIntoEvaluation(t *testing.T) {
 		// 不判退化 ⇒ 评价层给 VALID，Engine 第 6 步的 Pareto 排序会把它改写成
 		// PARETO_OPTIMAL（唯一候选必然非支配）。两者都表示「没有阻断」，都要接受 ——
 		// 断言具体分类名只会把测试钉在 Pareto 的实现细节上。
-		if ev.Classification != ClassValid && ev.Classification != ClassParetoOptimal {
+		if ev.Classification != optimizer.ClassValid && ev.Classification != optimizer.ClassParetoOptimal {
 			t.Fatalf("声明 200%% 门槛后 100%% 的退化未达门槛，应判 VALID/PARETO_OPTIMAL（不阻断），"+
 				"实际 %s（reason=%q）。\n"+
 				"若分类仍是 REGRESSION，说明 Adapter 的阈值声明没有传到 Evaluator —— "+
@@ -153,7 +154,7 @@ func TestEngineThreadsMetricPracticalEffectsIntoEvaluation(t *testing.T) {
 }
 
 // hasEventMessage 判断事件流里是否有一条消息包含 substr。
-func hasEventMessage(events []Event, substr string) bool {
+func hasEventMessage(events []optimizer.Event, substr string) bool {
 	for _, ev := range events {
 		if strings.Contains(ev.Message, substr) {
 			return true
@@ -163,7 +164,7 @@ func hasEventMessage(events []Event, substr string) bool {
 }
 
 // dumpEvents 把事件流摊成可读文本，失败时用于定位「到底哪条没出来」。
-func dumpEvents(events []Event) string {
+func dumpEvents(events []optimizer.Event) string {
 	var sb strings.Builder
 	for _, ev := range events {
 		sb.WriteString("  [" + ev.Role + "/" + ev.Type + "] " + ev.Message + "\n")

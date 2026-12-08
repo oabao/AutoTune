@@ -1,4 +1,4 @@
-package optimizer
+package optimizerwiring
 
 // 本文件是 P1-3 T04 的**核心验收**：依赖门禁接入后，正常程序不被误伤。
 //
@@ -32,6 +32,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/goadapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/optimizer"
 )
 
 // buildGoDemoForGate 构建 go-demo 示例程序，返回二进制路径；无工具链则 skip。
@@ -61,7 +62,7 @@ func TestEngineRunNoDependenciesKeepsCandidatesInFront(t *testing.T) {
 			"command": bin, "workers": 1, "size": 2000000,
 		},
 	}
-	engine := NewEngine(
+	engine := optimizer.NewEngine(
 		g,
 		benchmark.NewEngineWithRounds(3),
 		fixedSearcher{configs: []map[string]interface{}{{"workers": 32}}},
@@ -69,11 +70,11 @@ func TestEngineRunNoDependenciesKeepsCandidatesInFront(t *testing.T) {
 		benchmark.RunSpec{ExperimentID: "exp-t04", TaskID: "task-t04-e2e", ProgramID: "go-demo", AdapterID: "go-adapter"},
 	)
 	var messages []string
-	engine.SetObserver(func(e Event) {
+	engine.SetObserver(func(e optimizer.Event) {
 		messages = append(messages, e.Stage+"|"+e.Message)
 	})
 
-	report, err := engine.Run(&Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1}, actx)
+	report, err := engine.Run(&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1}, actx)
 	if err != nil {
 		t.Fatalf("纯计算程序不该因依赖门禁失败: %v\n事件:\n%s", err, strings.Join(messages, "\n"))
 	}

@@ -1,4 +1,4 @@
-package optimizer
+package optimizerwiring
 
 import (
 	"context"
@@ -15,17 +15,21 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/jsadapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/optimizer"
 )
 
 // 本文件是 T05 验证矩阵 B：**负载矩阵 × serve（复用 vs 重启）** 的真机证据。
 //
-// # 为什么放在 optimizer 包（而不是 benchmark）
+// # 为什么断言主语在 optimizer（P1c：本文件从 internal/optimizer 迁来）
 //
 // 「一条 serve 句柄被多个 matrix case 复用」的判据是「Start 只被调用 1 次」，
 // 而 Start 的调用方是 `optimizer.ServeEvaluator`——benchmark.RunServe 拿到的是已经
 // 启好的句柄（它没有启动权限，见不变量 C10-3）。把用例放进 benchmark 包只能数到
 // 「RunServe 被调了几次」，数不到「容器起了几次」；而后者才是设计 B6 方案 A
 // （一次 serve 跑所有 case）要证明的东西。
+//
+// 它同时是 J1（内容判据）命中：需要真 docker + 真镜像，属于产品级验收，故住在
+// `tests/optimizerwiring` 而不是 Core 包。
 //
 // # 判据（两条，缺一不可）
 //
@@ -35,8 +39,11 @@ import (
 //
 // 门禁：RSI_REAL_DOCKER=1（缺依赖 SKIP 并写明原因，不静默 PASS）。
 //
-//	RSI_REAL_DOCKER=1 CGO_ENABLED=0 go test ./internal/optimizer/ \
+//	RSI_REAL_DOCKER=1 CGO_ENABLED=0 go test ./tests/optimizerwiring/ \
 //	    -run TestRealServeMatrixReusesOneHandle -v -timeout 20m
+//
+// 注：本文件与迁出前同处 repo 下第 2 层目录（internal/optimizer → tests/optimizerwiring），
+// 因此 `../../bin` / `../../examples/js-demo` 的相对路径**语义不变**。
 
 // countStartAdapter 在真实 js 适配器外面只加两个观测点：Start 次数、压测命令。
 //
@@ -171,7 +178,7 @@ func TestRealServeMatrixReusesOneHandle(t *testing.T) {
 
 	recorder := &commandRecorder{}
 	counting := &countStartAdapter{Adapter: jsadapter.New(), recorded: recorder}
-	eval := ServeEvaluator{
+	eval := optimizer.ServeEvaluator{
 		Adapter: counting,
 		Runner:  benchmark.NewServeEngine(),
 		TaskID:  taskID,

@@ -742,7 +742,7 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			e.emit("experiment", "status", "EVALUATING", CandidateApplyFailed(cause, detail))
 			continue
 		}
-		// ★ N45-d §1.3：适配器在**成功**路径上报的告警（今天唯一来源：StarRocks FE 的
+		// ★ N45-d §1.3：适配器在**成功**路径上报的告警（今天的来源：配置中心式目标的
 		// 「实验前是静态参数」）。它们不影响放行，但限定「这份测量结果能不能当证据」：
 		// 静态参数改完可能没在运行时生效 ⇒ 指标等于基线时不能判「这个参数没用」。
 		// 静默丢弃等于让读者把「可能没生效」当成「已经生效」，所以必须进事件流。
@@ -1143,4 +1143,3 @@ func (e *Engine) attachRollbackQualification(ev *EvaluatedCandidate) {
 		e.emit("evaluator", "status", "EVALUATING", msg)
 	}
 }
-

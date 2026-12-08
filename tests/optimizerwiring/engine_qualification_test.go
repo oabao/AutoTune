@@ -1,4 +1,4 @@
-package optimizer
+package optimizerwiring
 
 import (
 	"os"
@@ -9,6 +9,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/rustadapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/optimizer"
 )
 
 // 本文件是 N32 P0-2 第 4 步的**端到端**验收：资格限定必须真的出现在报告里，
@@ -60,14 +61,14 @@ func (w *rollbackWithoutVerify) ObserveDependencyStatus() adapter.DependencyObse
 }
 
 // runEngineWithAdapter 用给定适配器跑一次 Engine.Run（1 个候选），返回报告与事件。
-func runEngineWithAdapter(t *testing.T, dir string, ad adapter.Adapter) (*Report, []string, error) {
+func runEngineWithAdapter(t *testing.T, dir string, ad adapter.Adapter) (*optimizer.Report, []string, error) {
 	t.Helper()
 	actx := &adapter.Context{
 		ProgramID:     "rust-demo",
 		WorkDir:       dir,
 		Configuration: map[string]interface{}{"size": 1000, "workers": 2},
 	}
-	engine := NewEngine(
+	engine := optimizer.NewEngine(
 		ad,
 		benchmark.NewEngineWithRounds(3),
 		fixedSearcher{configs: []map[string]interface{}{{"opt_level": "z"}}},
@@ -75,8 +76,8 @@ func runEngineWithAdapter(t *testing.T, dir string, ad adapter.Adapter) (*Report
 		benchmark.RunSpec{ExperimentID: "exp-qual", TaskID: "task-qual", ProgramID: "rust-demo", AdapterID: "rust-adapter"},
 	)
 	var messages []string
-	engine.SetObserver(func(e Event) { messages = append(messages, e.Stage+"|"+e.Message) })
-	report, err := engine.Run(&Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}, actx)
+	engine.SetObserver(func(e optimizer.Event) { messages = append(messages, e.Stage+"|"+e.Message) })
+	report, err := engine.Run(&optimizer.Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}, actx)
 	return report, messages, err
 }
 
@@ -109,14 +110,14 @@ func TestEngineRun_UnverifiedRollbackBarsQualification(t *testing.T) {
 	// 那样的断言是空的（这条测试的第一版就踩过：夹具只跑 1 轮，分类是 PROMISING，
 	// 「不在前沿」的断言永远成立且什么都没证明）。夹具固定 3 轮（minRoundsForStatisticalVerdict）
 	// 才能让分类落到 VALID，使下面的前沿断言真正有内容。
-	if ev.Evaluation.Classification != ClassValid {
+	if ev.Evaluation.Classification != optimizer.ClassValid {
 		t.Fatalf("夹具前提不成立：分类应为 %s（否则前沿断言无效），实际 %s",
-			ClassValid, ev.Evaluation.Classification)
+			optimizer.ClassValid, ev.Evaluation.Classification)
 	}
 
 	// ③ 资格剥夺
-	if len(ev.Qualifications) != 1 || ev.Qualifications[0].Code != QualRollbackUnverified {
-		t.Fatalf("候选应带 %s 限定，实际 %+v", QualRollbackUnverified, ev.Qualifications)
+	if len(ev.Qualifications) != 1 || ev.Qualifications[0].Code != optimizer.QualRollbackUnverified {
+		t.Fatalf("候选应带 %s 限定，实际 %+v", optimizer.QualRollbackUnverified, ev.Qualifications)
 	}
 	if ev.Qualified() {
 		t.Fatal("未核验的回滚不得让候选具备评价资格")
@@ -161,9 +162,9 @@ func TestEngineRun_VerifiedRollbackKeepsQualificationEmpty(t *testing.T) {
 	}
 	// 与上面那条互为对照：同一 fixture、同为 VALID 起点的候选，只差「有没有核验能力」，
 	// 前沿成员资格必须相反。没有这条对照，「前沿恒为空」也能让上一条通过。
-	if ev.Evaluation.Classification != ClassParetoOptimal {
+	if ev.Evaluation.Classification != optimizer.ClassParetoOptimal {
 		t.Fatalf("资格未受限的候选应走完 Pareto 排序成为 %s，实际 %s",
-			ClassParetoOptimal, ev.Evaluation.Classification)
+			optimizer.ClassParetoOptimal, ev.Evaluation.Classification)
 	}
 	if len(report.ParetoFront) != 1 || report.ParetoFront[0].Candidate.ID != ev.Candidate.ID {
 		t.Fatalf("资格未受限的 VALID 候选必须进入 Pareto 前沿，实际前沿 %d 个", len(report.ParetoFront))

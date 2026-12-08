@@ -182,7 +182,7 @@ func contains(s, sub string) bool {
 	return false
 }
 
-// warningAdapter 是「apply 成功但带告警」的适配器替身（StarRocks FE 静态参数的形态）。
+// warningAdapter 是「apply 成功但带告警」的适配器替身（配置中心式目标的静态参数形态）。
 type warningAdapter struct {
 	*fakeAdapter
 }

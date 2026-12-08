@@ -31,16 +31,16 @@ import (
 // 没有码）。补上 TARGET_REJECTED_VALUE 之后改为断言具体码 —— 链没变，只是这句话
 // 从「需人工判断」变成了可执行的一句话。
 //
-// # 为什么用替身而不是真的 StarRocks
+// # 为什么用替身而不是真的领域适配器
 //
 // 这里要验的是**平台侧的处置**（跳过记录、是否进测量、本轮是否失败），不需要真集群。
-// 替身的 ApplyConfiguration 与 internal/adapter/starrocks/starrocks.go 的写失败路径
+// 替身的 ApplyConfiguration 与真实领域适配器的写失败路径
 // **同形**：返回 (StatusFailed, nil) 且不带码 —— 目标拒绝取值时它就是那样返回的。
 
 // rejectingDomainAdapter 是「目标侧有自己的合法范围」的适配器替身。
 //
 // 参数发现给的是配置中心式形态（有当前值、没有边界），而 apply 时目标按自己的能力
-// 上限拒绝过大的值 —— 这正是真实 StarRocks BE 的行为：/varz 不告诉你边界，
+// 上限拒绝过大的值 —— 这正是真实配置面的行为：它不告诉你边界，
 // 但你写一个它不接受的值，它会拒绝。
 type rejectingDomainAdapter struct {
 	*fakeAdapter
@@ -67,7 +67,7 @@ func (a *rejectingDomainAdapter) ApplyConfiguration(ctx *adapter.Context, cfg ma
 			return adapter.NewFailedResult(fmt.Sprintf("参数 %s 的取值 %v 不是整数", key, cfg[key])), nil
 		}
 		if int64(n) < 1 || int64(n) > a.maxAccepted {
-			// ★ 与 starrocks.go 的 BE 写失败同形：目标回了响应并拒绝。
+			// ★ 与真实领域适配器的写失败同形：目标回了响应并拒绝。
 			// 生产实现（setBEConfig）用 adapter.NewTargetRejection 承载这个事实，
 			// 上层据此带上 TARGET_REJECTED_VALUE（N45-g 下游）。
 			msg := fmt.Sprintf("BE 参数变更失败: invalid value %d for %s (allowed 1..%d)", n, key, a.maxAccepted)
