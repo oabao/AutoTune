@@ -331,6 +331,55 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 ⇒ **这条断言可对机械检查**：`grep -rn AdapterTypeLanguage internal/adapter/*/` = 8 个，与「8/8 实现观察器」逐一对上。
 对照组：`pulsar` / `starrocks` 声明的是 `AdapterTypeDomain`（`pulsar.go:463` / `starrocks.go:760`）。
 
+**★★ 更强的一层：这 8 个的实现是「编译期保证」—— 但量词只到「现有集合」，不含新增（QA 收窄，我复核）**
+
+**10 个 adapter 都有编译期接口断言**（QA 检出、我复核到全量）：
+
+```go
+// 例：internal/adapter/rustadapter/dependency.go:20-24
+// 编译期断言：漏实现就编译不过，而不是运行期退化成 UNOBSERVED。
+var (
+	_ adapter.DependencyObserver            = (*Adapter)(nil)
+	_ adapter.DependencyObservationReporter = (*Adapter)(nil)
+)
+```
+
+| 有 `var _ adapter.DependencyObserver` 的 10 个 | 位置 |
+|---|---|
+| cpp / csharp / go / java / js / php / py / rust（**8 个语言类，全覆盖**） | 各自 `dependency.go:21~32` |
+| pulsar | `pulsar/dependency.go:46` |
+| starrocks | `starrocks/dependency.go` |
+
+**`internal/adapter/remote` 既无实现、也无断言** —— 与本节下面的边界完全一致。
+
+**⇒ 对现有这 8 个**：删掉实现就**编译不过** ⇒ ① 不是「本次人工核过的库存断言」，而是**被编译器钉住的性质**。这比「8/8 核过」强一个数量级。
+
+**★ 但量词必须收窄 —— 新增适配器不受约束（QA software-qa-engineer-5 实测，这是本轮最后一次纠正）**：
+
+`DependencyObserver` 是**可选接口**（`dependency.go:133`，不在 `sdk.go` 的 `Adapter` 方法集里）。全仓**没有任何机制**要求新增适配器实现它：
+
+```
+$ grep -rn "AllAdapters\|AdapterContract\|EveryAdapter\|所有适配器" --include=*_test.go .
+→ 只有 2 条，主题都不是 DependencyObserver：
+   config_shape_test.go:55              TestAllAdaptersUseApplyConfig
+   evidence_chain_experiment_test.go:233 TestEveryAdapterEmitsOutputHash
+```
+
+⇒ **一个新增的第 9 个语言类适配器，可以既不实现观察器、也不写断言，而什么都不红。**
+
+**So ① 的准确量词是**：
+
+| 说法 | 对不对 |
+|---|---|
+| 「语言类适配器都实现了」= **永久不变量** | ❌ **过度** —— 只覆盖现有集合 |
+| 「**现有** 8 个语言类都实现了（删改自愈，新增不保证）」 | ✅ **准确** |
+
+**⇒ 残留缺口（登记为遗留，不在本批修）**：若要让 ① 成为不变量，需要一个**自维护**的判据 ——
+遍历 `internal/adapter/*/`，凡声明 `AdapterTypeLanguage` 的目录，其生产文件必须含 `_ adapter.DependencyObserver`。
+**不能写成硬编码清单**：现成先例 `config_shape_test.go` 的 `adapterApplyConfigFiles` 就是硬编码 8 个 ——
+**新增适配器不会自动进列表，测试照样绿**（列表型判据自己会过期）。
+**判据的主语必须由代码自己产出，不能由人维护清单** —— 与 ① 用 `AdapterTypeLanguage` 而不用「8 个目录名」是同一条理由。
+
 > **一个必须记下的边界（否则这句话将来会被推翻）**：`internal/adapter/remote` **没有静态声明 Type** ——
 > 它用 `adapter.AdapterType(em.Type)`（`external_manifest.go:57`）/ `row.Type`（`manager.go:462`）
 > **从运行期 manifest 动态取得类型**。所以远程代理**在运行期可以自称任意类型（含 `language`）却不实现观察器**。
@@ -454,8 +503,16 @@ php 一旦补上 `verify.go`，这句话立刻变假；而且它把 Core 注释�
 
 #### 3.3.1 ★ 该用例是**防御断言**，不许以「生产不可达」为由删掉（QA 保留意见 + 工程师定位）
 
-**事实（QA software-qa-engineer-5 保留意见）**：`ROLLBACK_UNVERIFIED` 这条路径**在当前生产里没有可达实例** ——
+**事实（QA software-qa-engineer-5 保留意见）**：`ROLLBACK_UNVERIFIED` 这条路径**当前（今天）在生产里没有可达实例** ——
 `php` 有 `RollbackConfig` 但用 `RollbackConfigIsVerifiableNoop() = true` 声明「无需核验」，其余 4 个都实现了 `VerifyRolledBack`。
+
+**★ 措辞必须带时间限定，不能写成永恒的「不可达」**（QA 补正）：
+该代码路径（`rollback_verify.go` 的 `default:` 分支）**存在，是为将来**某个适配器加了 `RollbackConfig`
+却忘了声明 Noop 时报警。所以准确表述是：
+
+> **「当前生产中不可达；该路径为未来适配器保留，是防御性护栏。」**
+
+只写「不可达」会让人以为可以连测试一起删 —— 那正好落进规则 2 的坑。
 
 **这**不**意味着 `TestUnverifiedRollbackYieldsCandidateQualification` 该删。** 按 `AGENTS.md` **规则 2** 原文：
 
@@ -715,6 +772,21 @@ git diff -U0 <base> -- internal/model internal/agent internal/codingagent \
 2. **替换后如何仍完整表达同一根因**。
 
 **对照表本身是交付物**，进 PR 描述。缺对照表 ⇒ c 未通过。
+
+**★ 对照表列格式固定（QA software-qa-engineer-5 提出，避免每人粒度不同无法横比）**：
+
+| 位置（行号 + 原文） | 原文 | 现文 | 判定 | 查证记录（`file:line`） |
+|---|---|---|---|---|
+
+- **「位置」列必须带原文片段**，不许只写行号（见下条）。
+- **「查证记录」列必须给 `file:line`** —— 判定依据要能复核，不接受「我查过了」。
+  > 本批实证：QA 对 ② 的判定写成「查 `VerifyRolledBack` 接口归属 + 全量普查 + `RollbackConfigIsVerifiableNoop`」，
+  > 并给出具体行号，才能让第三人独立复现结论。
+- **判「不合格」时必须写清缺了什么**（根因被掏空 / 前提已假 / 举例不全），不能只写「不合格」。
+- **比较两个 commit 时必须写清「相对哪个基点」** —— 同一个目标 commit 会因为基点不同得出完全不同的数字。
+  > 本批实证（同一文件、同一目标 `ae03873`）：
+  > `git diff --numstat 53d7002 ae03873` = **96/6**；而 `git diff --numstat 905d46c ae03873` = **57/48**。
+  > **两个都对，差在基点。** 不写基点，双方会各拿一个数互相「纠正」—— 本批真发生过。
 
 **★ 输出格式要求（team-lead 新增，源自本批「行号差一」连错两次）**：
 对照表里引用位置时，**必须「行号 + 该行原文」一起贴**，不许只给数字。
