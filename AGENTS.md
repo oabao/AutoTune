@@ -313,8 +313,19 @@ agent 那 11% 仍会偶发。**两句话回答不同问题，缺一不可。**
 > 它跑的时候会触发 300s。下一个加好 pulsar 门禁的人以为绿了，
 > `./...` 还是会在满载机器上被 ② 打红 —— 又是一轮「单独绿、全量红」。
 
-> ⚠️ jsadapter 的报错**说「evidence 文件未落盘」是错位**，真因是被 300s 砍了没跑完。
-> 查这个问题的人会误入 evidence 逻辑白查半天。
+### 报错错位是**三处**，分属三个子系统 —— 没有一处写「程序超时」
+
+| 用例 | 报错指向 | 真因 |
+|---|---|---|
+| jsadapter `TestCollectEvidenceOnWorkerProgram` | 「证据文件 `runtime-instrumented.json` 未落盘」→ **evidence 生成逻辑** | 300s 超时，程序没跑完 ⇒ 文件自然不落盘 |
+| agent `TestSourceOptimizationMetrics…` | 「未定位到热点函数 / profile 未命中」→ **profiling / 热点定位** | 同上 |
+| agent `TestSourceCandidateBlocked…` | 包级 timeout panic → **依赖门禁** | 同上 |
+
+**⇒ 这不是「某条用例文案写得不好」，而是「副作用缺失」类错误结构性地指向错误模块：**
+任何人从任一条入手，都会被引向一个**没坏**的模块。
+
+> 这也解释了 `TestSourceOptimizationMetrics…` 的 flake 率为何更高（20% vs 11%）：
+> 它要**交替跑 6 次**真 node（A/B × 3 轮取中位数），累计耗时是普通用例的 6 倍。
 
 ### `-p 1` 实测：救不了 pulsar，但能救 jsadapter
 
