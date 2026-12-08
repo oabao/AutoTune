@@ -60,6 +60,11 @@ func TestP5KnowledgeExtraction(t *testing.T) {
 
 	// 不变量：三态断言（有定论 / 无定论 / 无定论且零知识）见 p5KnowledgeInvariantViolations。
 	for _, violation := range p5KnowledgeInvariantViolations(report, store) {
+		// 「归因不明」是 fatal：它意味着这份报告连自己为什么是零都说不清，
+		// 后面「知识必须有证据」之类的断言都建立在「报告说得清自己」之上。
+		if violation.Code == p5UnexplainedZeroKnowledge {
+			t.Fatalf("%v", violation)
+		}
 		t.Error(violation)
 	}
 
@@ -83,6 +88,8 @@ func TestP5KnowledgeExtraction(t *testing.T) {
 // 顺带钉住两个容易写错的边界：
 //
 //	① 「VALID 但资格剥夺」**不算**有定论（它不入知识库，见 engine.go:909-911）；
+//	   这一形态**不手搓计数**，而是走生产函数链（SelectFrontInputs → ParetoFront →
+//	   BuildReport）造出来 —— 见 p5DisqualifiedOnlyReport 的理由。
 //	② 「候选全被证伪」那一轮知识库非空但零 K4 —— 归因明确，不许报「归因不明」。
 func TestP5KnowledgeInvariantTable(t *testing.T) {
 	// p5StoreWith 按分类造知识库：走生产抽取器，避免手搓 Knowledge 与校验规则漂移。
@@ -120,57 +127,77 @@ func TestP5KnowledgeInvariantTable(t *testing.T) {
 	}
 
 	cases := []struct {
-		name   string
-		report *optimizer.Report
-		store  *knowledge.Store
-		want   []p5InvariantCode
+		name        string
+		report      *optimizer.Report
+		store       *knowledge.Store
+		wantDecided int // 「有定论」的候选数（p5DecidedCount 的输出），与 want 分开断言
+		want        []p5InvariantCode
 	}{
 		{
-			name:   "有定论且沉淀出 K4（合法）",
-			report: p5ReportWith(map[string]int{optimizer.ClassParetoOptimal: 2, optimizer.ClassDominated: 3}, 0),
-			store:  p5StoreWith(t, optimizer.ClassParetoOptimal, optimizer.ClassParetoOptimal),
-			want:   nil,
+			name:        "有定论且沉淀出 K4（合法）",
+			report:      p5ReportWith(map[string]int{optimizer.ClassParetoOptimal: 2, optimizer.ClassDominated: 3}, 0),
+			store:       p5StoreWith(t, optimizer.ClassParetoOptimal, optimizer.ClassParetoOptimal),
+			wantDecided: 2,
+			want:        nil,
 		},
 		{
-			name:   "有定论却没有 K4（沉淀链路断）",
-			report: p5ReportWith(map[string]int{optimizer.ClassParetoOptimal: 2}, 0),
-			store:  p5StoreWith(t),
-			want:   []p5InvariantCode{p5MissingValidatedPattern},
+			name:        "有定论却没有 K4（沉淀链路断）",
+			report:      p5ReportWith(map[string]int{optimizer.ClassParetoOptimal: 2}, 0),
+			store:       p5StoreWith(t),
+			wantDecided: 2,
+			want:        []p5InvariantCode{p5MissingValidatedPattern},
 		},
 		{
-			name:   "无定论：全未决 + 零知识（合法）",
-			report: p5ReportWith(map[string]int{optimizer.ClassPromising: 4}, 0),
-			store:  p5StoreWith(t, optimizer.ClassPromising, optimizer.ClassPromising),
-			want:   nil,
+			name:        "无定论：全未决 + 零知识（合法）",
+			report:      p5ReportWith(map[string]int{optimizer.ClassPromising: 4}, 0),
+			store:       p5StoreWith(t, optimizer.ClassPromising, optimizer.ClassPromising),
+			wantDecided: 0,
+			want:        nil,
 		},
 		{
-			name:   "无定论：全资格剥夺 + 零知识（合法，VALID 不算有定论）",
-			report: p5ReportWith(map[string]int{optimizer.ClassValid: 3}, 3),
-			store:  p5StoreWith(t),
-			want:   nil,
+			// ★ 这一格专门防「decided 用 VALID 计数」的错：生产函数链造出来的报告里
+			// VALID:3、disq:3、零前沿、零知识。若 decided 含 ClassValid ⇒ 3 > 0 ⇒ 误报
+			// MISSING_VALIDATED_PATTERN（「沉淀链路断了」），而真因是资格剥夺、按设计不产知识。
+			name:        "无定论：全候选 VALID 但全被资格剥夺（生产函数链构造）",
+			report:      p5DisqualifiedOnlyReport(3),
+			store:       p5StoreWith(t),
+			wantDecided: 0,
+			want:        nil,
 		},
 		{
-			name:   "无定论：全被证伪 + 只有 K1 负向知识（合法，归因明确）",
-			report: p5ReportWith(map[string]int{"INVALID": 2, "REGRESSION": 1}, 0),
-			store:  p5StoreWith(t, "INVALID", "INVALID", "REGRESSION"),
-			want:   nil,
+			name:        "无定论：全被证伪 + 只有 K1 负向知识（合法，归因明确）",
+			report:      p5ReportWith(map[string]int{"INVALID": 2, "REGRESSION": 1}, 0),
+			store:       p5StoreWith(t, "INVALID", "INVALID", "REGRESSION"),
+			wantDecided: 0,
+			want:        nil,
 		},
 		{
-			name:   "无定论却产出 K4（知识库被污染）",
-			report: p5ReportWith(map[string]int{optimizer.ClassPromising: 1}, 0),
-			store:  p5StoreWith(t, optimizer.ClassParetoOptimal),
-			want:   []p5InvariantCode{p5PollutedValidatedPattern},
+			name:        "无定论却产出 K4（知识库被污染）",
+			report:      p5ReportWith(map[string]int{optimizer.ClassPromising: 1}, 0),
+			store:       p5StoreWith(t, optimizer.ClassParetoOptimal),
+			wantDecided: 0,
+			want:        []p5InvariantCode{p5PollutedValidatedPattern},
 		},
 		{
-			name:   "零定论 + 零 PROMISING + 零资格剥夺 + 零知识（归因不明）",
-			report: p5ReportWith(map[string]int{}, 0),
-			store:  p5StoreWith(t),
-			want:   []p5InvariantCode{p5UnexplainedZeroKnowledge},
+			name:        "零定论 + 零 PROMISING + 零资格剥夺 + 零知识（归因不明）",
+			report:      p5ReportWith(map[string]int{}, 0),
+			store:       p5StoreWith(t),
+			wantDecided: 0,
+			want:        []p5InvariantCode{p5UnexplainedZeroKnowledge},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Logf("分类计数=%v；资格剥夺=%d；「有定论」=%d；知识库 %d 条",
+				tc.report.ClassificationCount, tc.report.QualificationsDisqualified,
+				p5DecidedCount(tc.report), tc.store.Count())
+			// 先钉住「有定论」的判定本身：不变量只是它的下游消费者，
+			// 判定口径错了（例如把 VALID 算进来），下游断言全都会跟着错。
+			if got := p5DecidedCount(tc.report); got != tc.wantDecided {
+				t.Fatalf("「有定论」候选数不符：got %d，want %d（分类计数=%v，资格剥夺=%d）",
+					got, tc.wantDecided, tc.report.ClassificationCount, tc.report.QualificationsDisqualified)
+			}
 			got := p5Codes(p5KnowledgeInvariantViolations(tc.report, tc.store))
 			if len(got) != len(tc.want) {
 				t.Fatalf("违反项数量不符：got %v，want %v", got, tc.want)
@@ -225,6 +252,60 @@ func p5Codes(violations []p5Violation) []p5InvariantCode {
 	return codes
 }
 
+// p5DisqualifiedOnlyReport 用**生产函数链**造出「全候选 VALID 但全被资格剥夺」那一轮的报告：
+//
+//	Evaluation{VALID} × n → SelectFrontInputs → ParetoFront → BuildReport
+//
+// # 为什么这里不能手搓 ClassificationCount
+//
+// 这一格的语义恰恰在于**报告时点 VALID 的含义已经变了**：
+// SelectFrontInputs（qualification.go:232）会把每个「VALID && Qualified」原地改写为
+// DOMINATED，只有「VALID 但 !Qualified」还保留 VALID。所以「VALID 计数」在这一格
+// 天然虚高 —— 手搓 `map[string]int{ClassValid: 3}` 只是把结论抄一遍，证明不了
+// 生产链路真的会产生它。走一遍生产函数，夹具的合法性由产品代码自己给出。
+//
+// 期望结果（由产品语义决定，不是由断言决定）：
+//
+//	ClassificationCount = {VALID: n}     —— 全部留在 VALID 因为全都不合格
+//	ParetoFront         = 空
+//	QualificationsDisqualified = n
+//	⇒ p5DecidedCount = 0（只数 PARETO_OPTIMAL）
+//
+// 这正是「decided 若含 ClassValid 就会误报沉淀链路断」的现场。
+func p5DisqualifiedOnlyReport(n int) *optimizer.Report {
+	const (
+		cpuMetric    = "cpu_seconds"
+		memoryMetric = "memory_bytes"
+	)
+	goal := &optimizer.Goal{ID: "goal-fixture", Minimize: []string{cpuMetric, memoryMetric}}
+	evals := make([]*optimizer.EvaluatedCandidate, 0, n)
+	for i := 0; i < n; i++ {
+		evals = append(evals, &optimizer.EvaluatedCandidate{
+			Candidate: &optimizer.Candidate{
+				ID:     fmt.Sprintf("cand-%d", i),
+				Config: map[string]interface{}{"workers": 2 * (i + 1)},
+			},
+			Evaluation: &optimizer.Evaluation{
+				Classification: optimizer.ClassValid,
+				Correctness:    true,
+				Metrics: map[string]float64{
+					cpuMetric:    float64(i+1) * 0.001,
+					memoryMetric: float64(1000 * (i + 1)),
+				},
+			},
+			// ROLLBACK_FAILED 是**剥夺**资格的码（disqualifyingCodes 里为 true）：
+			// 它表达「清理环节没核验完，这份数据不能拿来下结论」，与候选本身好坏无关。
+			Qualifications: []optimizer.Qualification{{
+				Code:   optimizer.QualRollbackFailed,
+				Reason: "夹具：回滚失败且环境状态未知 ⇒ 数据不具备评价资格",
+			}},
+		})
+	}
+	valid := optimizer.SelectFrontInputs(evals)          // 全 !Qualified ⇒ 返回空，且不改分类
+	front := optimizer.ParetoFront(valid, goal.Minimize) // 空
+	return optimizer.BuildReport(goal, map[string]float64{}, evals, front)
+}
+
 // p5DecidedCount 返回「本轮取得统计定论」的候选数。
 //
 // # 为什么只有 PARETO_OPTIMAL，不含 VALID，也不含 DOMINATED
@@ -245,6 +326,19 @@ func p5Codes(violations []p5Violation) []p5InvariantCode {
 //	   知识 ID 为 k-<ExperimentID>-<CandidateID>，逐候选唯一 ⇒ 一条候选恰好一条 K4。
 //
 // 于是「K4 条数 == PARETO_OPTIMAL 计数」是构造性等式，不变量断言才有意义。
+//
+// # ★ 「有定论 ⇒ 有 K4」只能读成**存在性**
+//
+// knowledge.ExtractKnowledge 的 `default: return nil`（extractor.go:52）同时覆盖
+// **PROMISING 和 DOMINATED**：这两类都不产知识，而它们都真实地出现在一届运行里
+// （DOMINATED 就是「统计上有定论、但被支配」的候选）。所以不变量那条
+// 「有定论 ⇒ 必须产出 K4」只断言 **len(valid) != 0（存在至少一条）**，
+// 而不是「每个有定论的候选都要有一条 K4」。
+//
+// 上面 ③ 的 1:1 等式**只对 PARETO_OPTIMAL 成立**（分子只有它）。若哪天有人把
+// DOMINATED 也算进分子，等式立刻不成立 —— 此时**正确做法是退回存在性断言**，
+// 绝不能反过来「给被支配候选补一条 K4」：那是把未验证的优化结论写进已验证知识库，
+// 正是 AGENTS.md 明令禁止的事。这也是 DOMINATED 不许进分子的第二个理由。
 func p5DecidedCount(report *optimizer.Report) int {
 	if report == nil {
 		return 0
@@ -285,29 +379,29 @@ func p5KnowledgeInvariantViolations(report *optimizer.Report, store *knowledge.S
 			return []p5Violation{{
 				Code: p5MissingValidatedPattern,
 				Detail: fmt.Sprintf(
-					"有 %d 个候选取得统计定论（PARETO_OPTIMAL），却没有产出任何已验证模式（K4）——沉淀链路断了",
+					"有 %d 个候选进入 Pareto 前沿，却没有产出任何已验证模式（K4）——沉淀链路断了",
 					decided),
 			}}
 		}
 		return nil
 	}
 
-	// 以下为「本轮无候选取得统计定论」：这一刻零 K4 是**正确结果**，不是缺陷。
+	// 以下为「本轮无候选进入前沿」：这一刻零 K4 是**正确结果**，不是缺陷。
 	violations := make([]p5Violation, 0, 2)
 	if len(k4) != 0 {
 		violations = append(violations, p5Violation{
 			Code: p5PollutedValidatedPattern,
 			Detail: fmt.Sprintf(
-				"本轮无候选取得统计定论，却产出了 %d 条已验证模式（K4）——知识库被污染", len(k4)),
+				"本轮无候选进入前沿，却产出了 %d 条已验证模式（K4）——知识库被污染", len(k4)),
 		})
 	}
 
-	// 零 K4 必须能归因。零 K4 时 store.Count() 就是 K1 负向知识的条数（③）。
+	// 零 K4 必须能归因。零 K4 时 store.Count() 就是 K1 负向知识的条数（见③）。
 	promising := report.ClassificationCount[optimizer.ClassPromising]
 	if promising == 0 && report.QualificationsDisqualified == 0 && store.Count() == 0 {
 		violations = append(violations, p5Violation{
 			Code:   p5UnexplainedZeroKnowledge,
-			Detail: "既无统计定论、也无 PROMISING、也无资格剥夺、也无任何知识——归零原因不明",
+			Detail: "既无前沿成员、也无 PROMISING、也无资格剥夺，却没有任何知识——归因不明",
 		})
 	}
 	return violations
