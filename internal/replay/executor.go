@@ -81,6 +81,20 @@ type ReplayResult struct {
 	// ★ 判读这条字段时别只看"基础设施"三个字：② 的真因是 Adapter 提供不了
 	// 可核验/可观测的数据，③ 的真因是采样轮次/环境噪声不足以形成统计结论，
 	// 都不是沙箱或编译问题。用户可见的解释在 Notices 里。
+	//
+	// ★ notice 文案必须带实测数字（P1-fix）。
+	//
+	// 三条「无法评价」的门（R2 全跳过 / R3 全未决 / T06 全剥夺）各生成一句 notice，
+	// 而那句话同时是**判定依据**与**用户可见解释**（Error 与 Notices 同文同源）。
+	// 要求文案把判据里用到的计数原样打出来：判据条件若被改坏，**输出会自相矛盾**，
+	// 不需要额外断言就能被发现。
+	//
+	// 实证（V4b）：去掉 R2 的 `PROMISING > 0` 后，文案打出
+	// 「…但没有任何候选取得可用于评价策略优劣的定论（前沿为空，其中 **0** 个判定为
+	// 「尚需更多实验」）」—— 一句「未达定论」的结论配着「0 个未决」的数字，
+	// 读的人立刻能看出条件坏了。若只写「未达定论」不写数字，这个错会静默通过。
+	//
+	// ⇒ 新增/修改任何一条门的文案时先问：**条件是错的，这句话会不会自己露馅？**
 	Error string `json:"error,omitempty"`
 
 	// PracticalEffects 是本次回放判定**实际生效**的指标门槛表（含平台缺省），
@@ -632,6 +646,10 @@ func skipCauseCodesOf(report *optimizer.Report) string {
 //
 // 开头不写「回放」二字（与 practicalEffectsFallbackNotice 同一理由）：
 // 这条文案会被 controlplane 原样嵌进「回放任务 <id>：…」里。
+//
+// ★ 本文案必须带「测完几个 / 未决几个」的实测数字，理由见 `ReplayResult.Error` 的注释：
+// 去掉 R3 的 `PROMISING > 0`（或 R2 的同类条件）后，文案会打出
+// 「其中 0 个判定为尚需更多实验」，由输出自证条件已坏（V4b 实测）。
 func undecidedSkippedNotice(art *ReplayArtifact, report *optimizer.Report) string {
 	measured, promising := 0, 0
 	if report != nil {

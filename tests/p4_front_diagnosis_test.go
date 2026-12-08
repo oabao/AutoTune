@@ -87,9 +87,20 @@ func TestFrontDiagnosis(t *testing.T) {
 			wantProblems: []string{"改善率应为 0"},
 		},
 		{
-			// ★ 这一格是「记账不同步」的**主用例**：`PARETO_OPTIMAL` 只在遍历前沿时被打上，
-			// 前沿为空却有它 ⇒ 分类与前沿记账不同步。删除 `frontPassed` 判据后本格必须红
-			// （见 #16 的变异验收：只跑绿不算验收，必须有能变红的反向证明）。
+			// ② 的活性用例（变异 M4 删掉 ② 后本格必红）。
+			// `{VALID:N>0}, disq==0` 在真实流水线上产不出来（合格 VALID 必被改写成 DOMINATED），
+			// 但它正是「SelectFrontInputs 该改写却没改写」这一半接线缺陷的形状 —— ① 抓不到它
+			// （改写没发生就不会留下 DOMINATED），所以必须由 ② 单独守。
+			name: "空前沿 + 无剥夺却残留 VALID ⇒ SelectFrontInputs 未处理它们",
+			report: &optimizer.Report{
+				ClassificationCount: map[string]int{optimizer.ClassValid: 5, optimizer.ClassPromising: 1},
+				Improvement:         map[string]float64{"cpu": 0},
+			},
+			wantProblems: []string{"未处理"},
+		},
+		{
+			// ★ ① 的主用例：`PARETO_OPTIMAL` 只在遍历前沿时被打上，前沿为空却有它 ⇒ 记账不同步。
+			// 变异 M1（删 ①）与 M3（只删 `+ cc[ParetoOptimal]`）都让本格变红。
 			name: "空前沿 + 有 PARETO_OPTIMAL 且无剥夺 ⇒ 记账不同步",
 			report: &optimizer.Report{
 				ClassificationCount: map[string]int{optimizer.ClassParetoOptimal: 3},
@@ -98,8 +109,8 @@ func TestFrontDiagnosis(t *testing.T) {
 			wantProblems: []string{"记账不同步"},
 		},
 		{
-			// `DOMINATED` 是 `frontPassed` 相对旧判据**新增**的覆盖面：
-			// `SelectFrontInputs` 对合格 VALID 打 DOMINATED，所以它同样只在筛选跑过时出现。
+			// ★ 新增 A：`DOMINATED` 是 ① 相对旧判据**新增**的覆盖面，也是 M2 的专属用例
+			// （只删 `+ cc[Dominated]` 时只有本格会红）—— 证明它不是恒等价加法。
 			name: "空前沿 + 有 DOMINATED 且无剥夺 ⇒ 记账不同步",
 			report: &optimizer.Report{
 				ClassificationCount: map[string]int{optimizer.ClassDominated: 3},
@@ -108,26 +119,23 @@ func TestFrontDiagnosis(t *testing.T) {
 			wantProblems: []string{"记账不同步"},
 		},
 		{
-			// 「有定论但同时有剥夺」⇒ 不许报记账不同步（真因在资格侧，归 T06）。
-			// 注意这里刻意用 `PARETO_OPTIMAL` 而不是 `VALID`：后者在报告时点只代表
-			// 「资格不合格」，用它当「有定论」的代理是 P1-fix review 抓到的假红。
-			name: "有前沿记账但同时有剥夺 ⇒ 不许报记账不同步（真因在资格侧）",
+			// ★ 别删也别改这一格：它是 ② 的 `disq` 守卫**唯一**的用例（变异 M6 靠它变红）。
+			// 「无剥夺却残留 VALID」与「有剥夺所以允许残留 VALID」是两件事，守卫就是这条分界。
+			name: "有 VALID 但同时有剥夺 ⇒ 不许报未处理（真因在资格侧）",
 			report: &optimizer.Report{
-				ClassificationCount:        map[string]int{optimizer.ClassParetoOptimal: 5},
+				ClassificationCount:        map[string]int{optimizer.ClassValid: 5},
 				QualificationsDisqualified: 2,
 				Improvement:                map[string]float64{"cpu": 0},
 			},
 			wantClean: true,
 		},
 		{
-			// 记录一条**故意不设判据**的形态：`{VALID:N>0}, disq==0, front==0` 在生产路径上
-			// 产不出来（残留 VALID 必资格不合格 ⇒ disq>0），所以本函数对它**静默**。
-			// 留这一格是为了让下一个人看到「这里不报」是**已知决定**，而不是漏了 ——
-			// 但**不许**为此加回 `ClassValid` 判据：那个量在报告时点已被污染。
-			name: "空前沿 + 只有 VALID 且无剥夺 ⇒ 静默（生产不可达，且不许加 ClassValid 兜底）",
+			// ★ 新增 B：① 的 `disq` 守卫用例（变异 M5 去掉守卫后本格变红）。
+			name: "有 PARETO_OPTIMAL 但同时有剥夺 ⇒ 不许报记账不同步",
 			report: &optimizer.Report{
-				ClassificationCount: map[string]int{optimizer.ClassValid: 5, optimizer.ClassPromising: 1},
-				Improvement:         map[string]float64{"cpu": 0},
+				ClassificationCount:        map[string]int{optimizer.ClassParetoOptimal: 3},
+				QualificationsDisqualified: 2,
+				Improvement:                map[string]float64{"cpu": 0},
 			},
 			wantClean: true,
 		},
@@ -138,6 +146,15 @@ func TestFrontDiagnosis(t *testing.T) {
 				Improvement:         map[string]float64{"cpu": 0.2},
 			},
 			wantProblems: []string{"改善率应为 0", "记账不同步"},
+		},
+		{
+			// ①② 与 ④ 同时命中 ⇒ 三条都报（覆盖「多个 problems 互不掩盖」的极端格）。
+			name: "① 与 ② 与 ④ 同时命中 ⇒ 三条都报",
+			report: &optimizer.Report{
+				ClassificationCount: map[string]int{optimizer.ClassDominated: 2, optimizer.ClassValid: 1},
+				Improvement:         map[string]float64{"cpu": 0.3},
+			},
+			wantProblems: []string{"改善率应为 0", "记账不同步", "未处理"},
 		},
 	}
 

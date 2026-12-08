@@ -79,58 +79,70 @@ func TestP4EndToEndOptimization(t *testing.T) {
 // 用 e2e 跑很难稳定构造出来 —— 删掉守卫的下一次改动不会被任何人拦住。
 // 抽出来之后 `TestFrontDiagnosis` 用手搓 report 把**每个方向**都钉住（含「不许假红」）。
 //
-// # 本函数的判据依赖两条**外部不变量**（改坏了等于关掉这些断言）
+// # 分层：真实生产路径不可达，函数层面可达
 //
-//	① 前沿非空时 `ParetoFront` 必返回 ≥1（支配关系反对称 ⇒ 有限集合极大元不被支配）
-//	   ⇒ **本函数只在 `len(ParetoFront) == 0` 的 report 上执行**。所以下面的计数判据
-//	   全部只在「前沿为空」这个前提下成立，**不能搬到「前沿非空」的场景去用**：
-//	   那时 `PARETO_OPTIMAL` 恒 ≥1，任何「> 0」判据都会变成永远报警的假红。
-//	② `SelectFrontInputs` 只对 `Qualified()` 的候选赋 `DOMINATED`（`qualification.go:230-232`）。
-//	   这正是不许用 `ClassValid` 当「有定论」代理的原因（见下），
-//	   也是为什么改成 `DOMINATED/PARETO_OPTIMAL` 之后那个形态会**静默**（不再报）：
-//	   `{VALID:N>0}, disq==0, front==0` 在生产路径上产不出来，但若 ② 被改坏，它会静默通过。
-//	   **不许多加一条 `ClassValid` 判据去兜底** —— 那会把报告时点被污染的取值重新引进判据。
+// 本函数见的是**已生成**的报告：`ParetoFront` 对非空输入必返回 ≥1 非支配点
+// （支配关系反对称 ⇒ 有限集合极大元不被支配），而 `engine.go:897-898` 先
+// `SelectFrontInputs` 再 `ParetoFront` ⇒ `front == 0` ⟺ 本轮没给任何候选打过
+// `DOMINATED`/`PARETO_OPTIMAL`。所以下面两条在真实流水线上抓不到东西；
+// 它们守的是**接线缺陷**（有人改了 `SelectFrontInputs` / 前沿记账 / 分类落库），
+// 活性由 `TestFrontDiagnosis` 的手搓 report 保证。**别**据此认为
+// 「生产触发不了的断言都该删」—— 那是比原缺陷更坏的一条通则。
+//
+// # 为什么 `disq == 0` 三条都保留
+//
+// 守卫的意义是「**前提被改坏时要能发现**」，不是「按当前实现推出来的多余条件」。
+// 若哪天 `SelectFrontInputs` 对未 Qualified 的候选也赋分类，`disq > 0 && frontPassed > 0`
+// 会同时成立 —— 删掉守卫就会误报「记账不同步」。①②③ 都出现 `disq` 不是重复，不要合并。
+//
+// # 为什么不能用 `ClassValid` 当「已取得定论」的代理
+//
+// `SelectFrontInputs` 把每个 `VALID && Qualified()` 原地改写成 DOMINATED，
+// ⇒ 报告时点残留的 `VALID` 只可能是「曾判 VALID 但 !Qualified()」，而 `engine.go:906-911`
+// 又不让它们进知识库 ⇒ 把它算进「有定论」必然虚高（P5 假红即由此来）。
+// **但**它可以做**直接不变量**（② 的形状）：`disq == 0 ⇒ count(VALID) == 0` 是流水线的
+// 必然结果。硬规则的准确表述是「不得把 ClassValid 当**定论代理**」，不是「绝不许出现」。
+//
+// # 前提依赖（抄用者必读）
+//
+// ①/② 依赖两件事：本函数**只在 `front == 0` 时**往下执行；`SelectFrontInputs`
+// **先 `continue` 不合格者、再赋 `DOMINATED`**。谁把这套判据抄进不早返回的场景（如 P5），
+// `frontPassed > 0` 在正常报告上恒真 ⇒ 变成**永远报警的假红**（与恒假同源，都是丢了前提）。
 func frontDiagnosis(report *optimizer.Report) (fatal string, problems []string) {
 	if report == nil || len(report.ParetoFront) > 0 {
 		return "", nil
 	}
 	cc := report.ClassificationCount
-	promising := cc[optimizer.ClassPromising]
 	disq := report.QualificationsDisqualified
-
-	// frontPassed = 「候选曾被前沿筛选阶段处理过」的计数。
+	promising := cc[optimizer.ClassPromising]
+	// 前沿阶段分类：DOMINATED 由 SelectFrontInputs 赋（qualification.go:232），
+	// PARETO_OPTIMAL 由 ParetoFront 赋（engine.go:899-900）——两者**共同**定义「前沿筛选跑过」。
 	//
-	// 这两个分类**只在 `SelectFrontInputs` / `ParetoFront` 跑过时才被赋值**
-	// （`qualification.go:232` 打 `DOMINATED`、`engine.go:899` 打 `PARETO_OPTIMAL`）。
-	// 所以在「本函数前提 `front == 0`」下它们非零 ⇒ 分类与前沿**记账不同步**
-	// —— 这是接线缺陷，比「漏筛某个候选」更准确（漏筛是其中一个成因）。
-	//
-	// ★ 不能用 `ClassValid` 当「有定论」的代理：报告时点残留的 `VALID` 只可能是
-	// 「判 VALID 但资格不合格」那批（合格的 VALID 已被原地改写成 DOMINATED），
-	// 而那批按设计不入知识库。用它会在「全 VALID 但全被剥夺」那格**假红**，
-	// 并给出错误的归因（真因在资格侧，归 T06）。
-	//
-	// ★ `disq == 0` 守卫**不能省**：本判据依赖上述不变量 ②。若哪天 `SelectFrontInputs`
-	// 改成对不合格候选也标分类，`disq > 0 && frontPassed > 0` 就会同时成立，
-	// 没有守卫就会报一句错误的「记账不同步」。按**今天的实现**推，这个守卫恒真无害；
-	// 但防御断言的目的是挡住「前提被改坏」，所以留着。
+	// ★ 只取 PARETO_OPTIMAL 会漏掉另一半：「DOMINATED 已赋值而前沿为空」同样是记账不同步
+	// （变异 M2 专门证明这一项承重，见 TestFrontDiagnosis 的 DOMINATED 用例）。
 	frontPassed := cc[optimizer.ClassParetoOptimal] + cc[optimizer.ClassDominated]
 
-	// 先判「记账不同步」：它比「给不出理由」更**具体**，归因指向前沿筛选/分类记账，
-	// 而不是让读者去查归因链。与 R2/R3 那条「不许抢判定」同一纪律：更具体的先出面。
-	if frontPassed > 0 && disq == 0 {
+	// ① 记账同步：前沿为空 ⇒ 不该有候选带着「前沿筛选阶段」的分类。
+	if disq == 0 && frontPassed > 0 {
 		problems = append(problems, fmt.Sprintf(
-			"前沿为空但有 %d 个候选已带 DOMINATED/PARETO_OPTIMAL ⇒ 分类与前沿记账不同步"+
-				"（候选不可能既过前沿筛选又不在前沿里）：classes=%v", frontPassed, cc))
+			"前沿为空但仍有 %d 个候选带前沿阶段分类（PARETO_OPTIMAL/DOMINATED）⇒ 分类与前沿记账不同步",
+			frontPassed))
 	}
-	// 既没有未决、也没有前沿记账、也没有剥夺 ⇒ 报告真的给不出任何理由。
-	// 这是本缺陷的正面形态（P4 失败时 `classes={PROMISING:12 REGRESSION:8}` 就走这里放过）。
-	if promising == 0 && frontPassed == 0 && disq == 0 {
-		return fmt.Sprintf("前沿为空但报告给不出理由（PROMISING=%d，"+
-			"DOMINATED/PARETO_OPTIMAL=%d，资格剥夺=%d）：这正是 replay 把「无法评价」"+
-			"读成「退化」的那个洞", promising, frontPassed, disq), nil
+	// ② 资格改写：SelectFrontInputs 只改写 Qualified() 的 VALID ⇒ 无剥夺却仍有 VALID =
+	// 改写没跑全（① 抓不到的另一半：改写根本没发生，所以也不会留下 DOMINATED）。
+	if disq == 0 && cc[optimizer.ClassValid] > 0 {
+		problems = append(problems, fmt.Sprintf(
+			"无资格剥夺却残留 %d 个 VALID 分类 ⇒ SelectFrontInputs 未处理它们（分类与资格记账不同步）",
+			cc[optimizer.ClassValid]))
 	}
-	// 空前沿却声称有改善 ⇒ 自相矛盾（改善率只从 frontier 取）。
+	// ③ 一点理由都没有 —— 本缺陷的正面形态
+	// （P4 失败时 `classes={PROMISING:12 REGRESSION:8}` 就走这里放过）。
+	if promising == 0 && disq == 0 && frontPassed == 0 && cc[optimizer.ClassValid] == 0 {
+		return fmt.Sprintf("前沿为空但报告给不出理由（PROMISING=%d，前沿阶段分类=%d，VALID=%d，资格剥夺=%d）："+
+			"这正是 replay 把「无法评价」读成「退化」的那个洞",
+			promising, frontPassed, cc[optimizer.ClassValid], disq), nil
+	}
+	// ④ 空前沿却声称有改善 ⇒ 自相矛盾（改善率只从 frontier 取）。
 	for m, v := range report.Improvement {
 		if v != 0 {
 			problems = append(problems, fmt.Sprintf("前沿为空时 %s 的改善率应为 0，实际 %v", m, v))
