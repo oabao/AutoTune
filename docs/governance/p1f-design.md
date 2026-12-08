@@ -5,6 +5,26 @@
 
 ## §0 现状与范围
 
+### 0.0 ★★ 本批是**收口批次**（P1a–P1f 的最后一批）
+
+```
+当前剩余 = 25（knowledge/domain）+ 6（worker）= 31 @ea714e7
+生产仅 16 条（domain.go 15 + executor.go 1）；4 条依赖边全部 kind=test（生产 Core→Adapter 边 = 0）
+```
+
+⇒ **P1f 完成后，Core 的产品名违规与依赖边均为 0，P7b 可切 fail 模式。**
+
+**这改变了本批的性质** —— 它不是「又一批清理」，是**收口**。
+
+**★★ 因此验收标准必须写成「0/0」，不是「PASS」**：
+
+| 写法 | 含义 | 够不够 |
+|---|---|---|
+| `status=PASS  基线 0 / 当前 0` | 当前等于基线，且基线为 0 | ✅ **P7b 要的是这个** |
+| `status=PASS  基线 31 / 当前 31` | 等于基线，但基线非 0 | ❌ 这只是「没新增」 |
+
+⇒ **「0」和「PASS」是两件事**：前者是「没有违规」，后者是「等于基线」。**P7b 要的是前者。**
+
 ### 0.1 守卫实测（`@ea714e7`）
 
 > **★ 两层必须分开写（QA 提出，我采纳）** —— 它们是**两个事实**，不是同一个数：
@@ -293,10 +313,42 @@ SupportedLanguages: []string{"starrocks"},
 **处置**：整文件迁 `tests/workerwiring`（与 P1c/P1d 先例同型）。
 判据：它们测的是 worker 与**真实 adapter**的接线，不是 worker 内部单元逻辑。
 
-### 5.2 P1e-B 的 8 个文件（`agent → jsadapter/rustadapter`）—— **⚠️ 待批准，方案未定**
+### 5.2 P1e-B 的 8 个文件（`agent → jsadapter/rustadapter`）—— **✅ 已批准：B4′**
 
-> **本节状态：`待批准`。** team-lead 要求先评估「fake 就地替换」这个更省的替代，再决定是否走 B4′。
-> **不要把本节当成既定方案施工。**
+> **决策：走 B4′（迁移 + 导出），不用 fake。**
+> **理由不是成本，是 fake 会产生一个「无信号的失效面」** —— 它把「改一个方法签名」换成「维护一个近似实现」，
+> 后者会随时间分叉，**且分叉时不报错**。而「错了但不报」正是本批的核心病族
+> （块注释假绿 / `grep` 返 0 / `-c|wc -l` / `26` 冒充 23）。
+> **fake 会再开一个同族新洞，而且是在测试层 —— 比前三次更难发现。**
+
+**决定性证据**（不是「可能有问题」，是**已付过三次代价**）：`dependency_gate_test.go:29-35`
+「内嵌接口会把所有可选能力收窄掉…（同一坑在本项目已出现三次：回滚 fixture、replay 夹具、这里）」。
+
+#### 5.2.0 ★ B4′ 的三条约束（team-lead 批准时附加，必须遵守）
+
+| # | 约束 | 判据 |
+|---|---|---|
+| **①** | **只能导出，不许顺手改语义** —— `RunSourceOptimization` 必须是 `runSourceOptimization` 的**等价改名 + 出参结构化**，不许顺带调整逻辑、不许改 `Run` 行为 | `Run` 现有用例全过且**事件序列不变** |
+| **②** | **`skipSink` 变参删除须全仓核实**（见下，附命令与结果） | 见 §5.2.0.1 |
+| **③** | **导出必须有非测试消费点** —— `Run` 是第一个消费点 ⇒ 这是「本来就应该导出」，**不是「为测试开洞」** | 规格须这么写，否则后人会把它当测试需要而关掉 |
+
+**§5.2.0.1 `skipSink` 全仓核实（约束 ② 的实证）**
+
+```
+$ grep -rn "skipSink" --include=*.go .
+internal/agent/agent.go:1397   （定义，第 10 个变参）
+internal/agent/agent.go:1414   （内部使用）
+internal/agent/agent.go:1417   （内部使用）
+
+$ grep -rn "runSourceOptimization(" --include=*.go . | wc -l
+13                              （全仓 13 个调用点）
+
+$ grep -rn "runSourceOptimization(" --include=*.go . | grep -c "skips"
+1                               （只有 1 个调用点传该变参 = agent.go:795）
+```
+
+⇒ **13 个调用点中仅 1 个传 `skipSink`** ⇒ 删除变参只需改 `agent.go:795` 一处。
+**这正是「新机制上线后旧调用点没迁完」的历史坑，故必须给命令与结果，不写「已核实」四个字。**
 
 **障碍**：`runSourceOptimization` 未导出（`agent.go:1397`），包外不可达。
 
@@ -416,10 +468,19 @@ fmt.Fprintf(h, "corehygiene/v1\n%s\n%s\n%s\n%s\n%s\n%s",
 | `worker/adapter_identity_test.go` | 5 | **路径变 + NormText 变**（中性化 + 迁 `tests/workerwiring`） | removed 5 / added 0 |
 | **合计** | **31** | | **removed 31 / added 0** |
 
-**★★ `added` 必须为 0。若出现 `added`，说明迁移后的文件仍带产品名** ——
-最可能的两种原因：
-1. 迁移目标目录**仍在 Core 扫描范围内**（`internal/adapter/*` 不应在 Core；若在，说明 core 目录清单写错了）；
-2. 某个条目**没改干净**（例如 Title 改了但 Description 里还有）。
+**★★ `added` 必须为 0。若出现 `added`，说明迁移后的文件仍带产品名** —— 三种成因：
+
+1. 迁移目标目录**仍在 Core 扫描范围内**；
+2. 某个条目**没改干净**（例如 Title 改了但 Description 里还有）；
+3. **★ 迁移目标目录也被 Core 扫描**（最隐蔽）：例如把 knowledge 迁到 `internal/adapter/starrocks/` 后，
+   若 Core 的扫描目录清单里含 `internal/adapter/**`，这些条目**只是换了个 path 继续被算成违规**
+   （表现为「没消失」，而不是 `added`）。
+
+**⇒ 判据：迁移后在新位置 `grep -c` 那 15 条必须为 0。**
+
+**★ 由此得出一条施工事实：本批「迁移」与「中性化」是同时发生的，不是「先迁后改」。**
+把产品知识迁到 `internal/adapter/starrocks/knowledge/` 后，**该目录不在 Core 扫描范围**，
+所以那些产品名不再计违规 —— 但若迁移目标落在扫描范围内，就必须同时中性化文本，否则「迁了但还违规」。
 
 ⇒ **`added > 0` 时不得重生基线**，先定位。
 
