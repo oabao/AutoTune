@@ -20,7 +20,7 @@ import (
 // 「基线样本不足 ⇒ PROMISING」，而报告表面完全正常（有分类、有指标、有事件）。
 // 这种接线缺陷不会崩、不会报警，只有端到端跑一次并断言「显著退化必须判 REGRESSION」
 // 才能发现。规则化 Engine 侧由 engine_significance_wiring_test.go 守住，
-// agent 侧的源码候选（runSourceOptimization → EvaluateWithBaselineStats）由本文件守住。
+// agent 侧的源码候选（RunSourceOptimization → EvaluateWithBaselineStats）由本文件守住。
 
 // newSourceSignificanceFixture 与 newSourceE2E 同构，但采样轮次为 3（统计判定的前提）。
 func newSourceSignificanceFixture(t *testing.T) (*Runner, *sourceE2EAdapter, string) {
@@ -71,7 +71,7 @@ func TestRunSourceOptimizationThreadsBaselineDistribution(t *testing.T) {
 		"cpu_seconds": metricStatsFixture(0.0008, 0.0010, 0.0012),
 	}
 
-	if err := r.runSourceOptimization(context.Background(), goal, baseline, baselineStats,
+	if err := r.RunSourceOptimization(context.Background(), goal, baseline, baselineStats,
 		nil, actx, cm, &evals, benchmark.EvalModeOnce); err != nil {
 		t.Fatalf("源码优化失败: %v", err)
 	}

@@ -60,7 +60,7 @@ type Runner struct {
 
 	// depBaseQuals 是**基线期**依赖门禁产出的资格限定（描述整轮运行的环境）。
 	//
-	// 为什么存字段而不是给 runSourceOptimization 加参数：加参数要改 9 处测试调用点，
+	// 为什么存字段而不是给 RunSourceOptimization 加参数：加参数要改 9 处测试调用点，
 	// 而那些调用点构造的是「源码优化」的局部场景，与基线无关 —— 为一次传递
 	// 让 9 个测试跟着改，会把不相关的耦合带进测试。
 	//
@@ -792,7 +792,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。
 	// 源码候选与参数候选必须用同一份带阈值的目标：否则「源码改动」这条路径会退回
 	// 平台缺省门槛，而报告里两条路径的 REGRESSION 看起来同样权威 —— 静默降级。
-	if err := r.runSourceOptimization(ctx, evalGoal, baseline, baselineStats, baselineConfig, actx, cm, &evals, mode, &skips); err != nil {
+	if err := r.RunSourceOptimization(ctx, evalGoal, baseline, baselineStats, baselineConfig, actx, cm, &evals, mode, &skips); err != nil {
 		routeSourceOutcome(err, &skips, func(msg string) {
 			r.emit("optimizer", "status", "OPTIMIZING", 0, msg)
 		})
@@ -1384,7 +1384,16 @@ func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseli
 	return &out, nil
 }
 
-// runSourceOptimization 执行 L3 源码优化（D02 §7.2「源码级优化 = LLM Hypothesis + Patch Search」）。
+// RunSourceOptimization 执行 L3 源码优化（D02 §7.2「源码级优化 = LLM Hypothesis + Patch Search」）。
+//
+// # 为什么导出
+//
+// 本阶段是一条可独立驱动的完整流程（读源码 → worktree → 采集证据 → 改码 → 验证 → 评价）。
+// `tests/` 侧的接线用例需要从**包外**驱动**同一条**路径；若不导出，那些用例只能各自
+// 复刻一份等价流程，而「复刻的测试通过」与「生产路径通过」会变成两件事 —— 这正是
+// 本仓反复禁止的「三处拷贝看起来完全等价」。
+//
+// ⇒ 导出的是**阶段本身**（它本来就是 Runner 的一个真实步骤），不是为测试开的洞。
 //
 // 流程：读源码 → 创建独立 worktree → **采集性能证据** → 委托编码 agent 自主诊断并改码
 // （无 agent 时回退 optimizer_source 生成函数 Patch）→ 在 worktree 副本上构建/正确性验证/
@@ -1394,7 +1403,7 @@ func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseli
 // mode 必须传进来：源码候选和参数候选必须用**同一套打分口径**。serve 模式下若源码候选
 // 仍走 once 自测量，它的指标名（latency_ms / memory_bytes）与基线（latency_p99_ms 等）
 // 完全对不上，evaluator 的回归判定会整段跳过 —— 一个明显变慢的源码候选会被判 VALID。
-func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, baselineStats map[string]benchmark.MetricStats, baselineConfig map[string]interface{}, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode, skipSink ...*[]optimizer.SkipRecord) error {
+func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, baselineStats map[string]benchmark.MetricStats, baselineConfig map[string]interface{}, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode, skipSink ...*[]optimizer.SkipRecord) error {
 	// recordSkip 是本路径的「跳过记录」出口（N45）。
 	//
 	// # 为什么是变参而不是必选参数
@@ -1583,7 +1592,7 @@ func (r *Runner) runSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	// 「足以定位是哪个候选」的最小配置，用于跳过记录（N45）。
 	//
 	// 为什么允许 CandidateID 为空：源码候选的登记点在本函数末尾，前移会改动
-	// runSourceOptimization 的错误语义与 worktree 清理时机；而 source_patch
+	// RunSourceOptimization 的错误语义与 worktree 清理时机；而 source_patch
 	// （函数名 / coding-agent）+ rationale 足以让人定位。
 	skipConfig := func() map[string]interface{} {
 		return map[string]interface{}{"source_patch": candidateLabel, "rationale": "源码优化候选"}
@@ -1846,7 +1855,7 @@ var worktreeDirName = filepath.Join(".rsi", "worktrees")
 // cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根。
 //
 // config 非 nil 时用它覆盖副本的 Configuration —— 源码优化必须传「任务开始时的原始配置」，
-// 不能沿用 actx 当前值（当前值可能带着最后一个参数候选的改动）。见 runSourceOptimization。
+// 不能沿用 actx 当前值（当前值可能带着最后一个参数候选的改动）。见 RunSourceOptimization。
 func cloneContext(actx *adapter.Context, workDir string, clearSourceDir bool, config map[string]interface{}) adapter.Context {
 	wt := *actx
 	wt.WorkDir = workDir

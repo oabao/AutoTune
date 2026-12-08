@@ -20,7 +20,7 @@ import (
 //
 // 它盯的是两件最容易悄悄坏掉的事：
 //  1. 源码候选的评价口径必须跟着 serve/once 走（P2）。整链路跑一遍才能证明
-//     runSourceOptimization 真的调到了 evaluateSourceCandidate，而不是各自为政；
+//     RunSourceOptimization 真的调到了 evaluateSourceCandidate，而不是各自为政；
 //  2. 整链路绝不触碰分布式分发（worktree 只在宿主）。
 //
 // 桩的层次：适配器只实现被用到的方法；模型用本地 OpenAI 兼容 stub 返回一个
@@ -204,7 +204,7 @@ func TestRunSourceOptimizationUsesServeEvaluationInServeMode(t *testing.T) {
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
 
-	if err := r.runSourceOptimization(context.Background(), goal,
+	if err := r.RunSourceOptimization(context.Background(), goal,
 		map[string]float64{"latency_p99_ms": 10}, nil, nil,
 		actx, cm, &evals, benchmark.EvalModeServe); err != nil {
 		t.Fatalf("源码优化失败: %v\n事件:\n%s", err, strings.Join(events, "\n"))
@@ -253,7 +253,7 @@ func TestRunSourceOptimizationOnceModeKeepsSelfMeasurement(t *testing.T) {
 
 	// onceStub 的行为由适配器决定；这里用真实 jsadapter 不合适（无 node 依赖），
 	// 因此只断言「不触达 serve」这条硬约束：自测量具体产出什么由 benchmark 决定。
-	if err := r.runSourceOptimization(context.Background(), goal,
+	if err := r.RunSourceOptimization(context.Background(), goal,
 		map[string]float64{"cpu_seconds": 0.01}, nil, nil,
 		actx, cm, &evals, benchmark.EvalModeOnce); err != nil {
 		t.Fatalf("once 模式源码优化失败: %v", err)
@@ -286,7 +286,7 @@ func TestRunSourceOptimizationWithoutHotspotsFailsClearly(t *testing.T) {
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
 
-	err := r2.runSourceOptimization(context.Background(),
+	err := r2.RunSourceOptimization(context.Background(),
 		&optimizer.Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1},
 		map[string]float64{"cpu_seconds": 0.01}, nil, nil,
 		actx, cm, &evals, benchmark.EvalModeOnce)

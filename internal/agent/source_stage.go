@@ -4,7 +4,7 @@ package agent
 //
 // # 之前为什么没有记录（N45 实施时如实登记为缺口）
 //
-// `runSourceOptimization` 用 `fmt.Errorf("解析源码失败")` / `"编译失败: …"` /
+// `RunSourceOptimization` 用 `fmt.Errorf("解析源码失败")` / `"编译失败: …"` /
 // `"正确性验证失败: …"` 这类**拼出来的字符串**返回错误，调用方只有
 // 「emit 一条 '源码优化跳过: ' 事件」这一个出口。于是：
 //
@@ -20,7 +20,7 @@ package agent
 // # 本文件怎么满足这两条
 //
 //	① `sourceStageError` 只在「解析之后」的失败上构造；「未启用」四类
-//	   （适配器不支持 / 模型未配置）在 `runSourceOptimization` 里**提前返回**，
+//	   （适配器不支持 / 模型未配置）在 `RunSourceOptimization` 里**提前返回**，
 //	   调用方用 `IsSourceNotEnabled` 识别并**不**记跳过。
 //	② 码由产生方（本文件）直接给，不看文案；`Cause` 与 `Reason` 并列保留，
 //	   Reason 里仍然带原始错误原文（排障第一手信息不丢）。
@@ -267,7 +267,7 @@ func classifySourceOutcome(err error) (sourceOutcomeKind, *sourceStageError) {
 //
 // # 为什么 Config 只放一个定位串
 //
-// 源码候选的 CandidateID 在登记点之后才存在（见 runSourceOptimization 的 recordSkip
+// 源码候选的 CandidateID 在登记点之后才存在（见 RunSourceOptimization 的 recordSkip
 // 注释），这里无法拿到。放 `source: source_optimization` 而不留空 map：
 // 空 map 在 JSON 里会消失，读者将无法区分「源码候选」与「参数候选」的记录。
 func routeSourceOutcome(err error, skips *[]optimizer.SkipRecord, emit func(string)) {

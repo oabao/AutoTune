@@ -126,7 +126,7 @@ func TestSourceOptimizationMetricsIndependentOfCandidatePollution(t *testing.T) 
 		cm := optimizer.NewCandidateManager()
 		var evals []*optimizer.EvaluatedCandidate
 		// ★ 传 baseCfg 作为基线配置：无论 actx 当前被改成什么，源码压测都必须用它。
-		err := r.runSourceOptimization(context.Background(),
+		err := r.RunSourceOptimization(context.Background(),
 			&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1},
 			map[string]float64{"latency_ms": 20}, nil,
 			adapter.CloneConfiguration(baseCfg), actx, cm, &evals, benchmark.EvalModeOnce)
@@ -159,7 +159,7 @@ func TestSourceOptimizationMetricsIndependentOfCandidatePollution(t *testing.T) 
 	if denom <= 0 {
 		t.Fatalf("指标异常：M1=%.4f M2=%.4f", m1, m2)
 	}
-	// 说明：本用例的**主判据**其实是第 3 层断言（配置不一致时 runSourceOptimization 直接
+	// 说明：本用例的**主判据**其实是第 3 层断言（配置不一致时 RunSourceOptimization 直接
 	// 返回错误，用例随即失败），它是确定性的、不受机器负载影响。下面这条数值比较是
 	// 第二道防线：万一有人把断言删了，指标上的量级差异（污染时约 95%）仍然能被抓住。
 	rel := math.Abs(m1-m2) / denom
