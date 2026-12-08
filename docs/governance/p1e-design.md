@@ -1,7 +1,8 @@
 # P1e 可实现规格：`internal/model/` + `internal/agent/` + `internal/codingagent/` 去产品化
 
 > 状态：**P1e 产出物**（架构师 高见远）
-> 分支：`feat/p1e-model-agent`（自 `main` @ `a9077fb`）
+> 分支：`feat/p1e-model-agent`（自 `main` @ `82577e2`，含 #209/#210 的规则 6b 更正）
+> 注：开工时 `main` 为 `a9077fb`；期间 `main` 前进到 `82577e2`（仅 AGENTS.md 文档提交）。已在 `82577e2` 上复核守卫基线仍为 **98 / 4**、指纹仍 `9917e827358cac4f` ⇒ 本文全部数字在新基线上依然成立。
 > 上游：`docs/governance/p1-pre-batch-inventory.md` §2/§4/§5.1、`docs/governance/p1c-design.md`、`docs/governance/p1d-design.md`
 > 守卫基线：违规 **98** / 依赖边 **4** / 口径指纹 `9917e827358cac4f`
 
