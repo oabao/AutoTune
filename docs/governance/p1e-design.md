@@ -350,9 +350,27 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 `语言类适配器` 是 `manifest.go:18` 的**枚举值 `AdapterTypeLanguage`**，不是一份名单；
 新增语言类 adapter 必然要声明该类型，只要它按约定实现 `DependencyObserver`，这句话照旧成立。
 
-> ⚠️ **另有一条既有缺陷（不在本批范围）**：`internal/adapter/dependency_reconcile.go:66` 写
-> 「现有 Rust/C++ Adapter 都没实现 DependencyObserver」，而 `rustadapter/dependency.go` 与
-> `cppadapter/dependency.go` **现在都实现了**。同属「陈述漂移」，已登记为遗留（`internal/adapter` 属 P1a，已 merge；不含产品词故守卫不报）。
+> ⚠️ **同类既有缺陷（不在本批范围）—— 共 3 处，全部已登记为遗留**：
+>
+> | # | 位置 | 原文 | 为什么现在是假的 |
+> |---|---|---|---|
+> | 1 | `internal/adapter/dependency_reconcile.go:66` | 「现有 Rust/C++ Adapter 都没实现 DependencyObserver」 | `rustadapter/dependency.go` 与 `cppadapter/dependency.go` **现在都实现了** |
+> | 2 | `internal/controlplane/reconcile_stage_test.go:303` | 「无法观测（codex B1：真实 Adapter 都没实现 DependencyObserver）」 | 同上，所有 adapter 都实现了 |
+> | 3 | `internal/controlplane/reconcile_stage_test.go:325-327` | 「为什么不一律 BLOCKED：现有 Rust/C++ Adapter 都没实现…」 | 同上 |
+>
+> **★ 第 3 处不是「改字」能解决的 —— 它是一个设计决策的理由，必须先重定理由。**
+> 它论证的是「宽松模式为什么不一律 `BLOCKED`」。现在所有 adapter 都实现了 `DependencyObserver`，
+> **这个前提没了**。但「宽松模式该不该保留」是另一个问题 —— 可能仍然该保留
+> （外部 / remote / 第三方接入可能不实现），只是**理由必须换掉**。
+> ⇒ 若有人只把「都没实现」改成「部分未实现」，会把真问题掩盖过去。**这条必须先定设计理由，再改文本。**
+>
+> **共性是：这 3 处都不含产品词 ⇒ `corehygiene` 全绿。** 这正是 §6.0.3「c 存在的唯一理由」——
+> **「陈述漂移」是一类不会触发任何机械判据的缺陷**，只能靠 c（事实保真）+ 人工查证发现。
+> 本轮 c 抓到 3 处（① ② ③ 三处修正）+ 遗留 3 处 = **6 处，全部未触发任何守卫**。
+>
+> **另一处判为不需要改**：`tests/controlplanewiring/dependency_observer_e2e_test.go:7` 的
+> 「本任务的核心缺陷正是『8 个 Adapter 全都没实现接口』」是**历史陈述**（该缺陷是这条测试存在的原因），
+> 不是「现在仍如此」，读作历史背景自洽。**改了反而丢掉「为什么必须用真 Adapter」这个理由。**
 
 #### 3.2 `internal/agent/domain_unknown_test.go:29`
 
@@ -642,6 +660,33 @@ git diff -U0 <base> -- internal/model internal/agent internal/codingagent \
 逐个候选标 ✅ 采用 / ❌ 否决 **并写明理由**。
 > 本批 ② 讨论过 5 个版本；没有这张表，第 6 个人会提第 6 个版本。
 > 详见 §3.3 的表（含我自己的被否决版本）。
+
+#### 6.0.3b 保留：`TestUnverifiedRollbackYieldsCandidateQualification` 是**防御断言**（QA + 工程师共同发现）
+
+**全量普查结果（5 个有 `RollbackConfig` 的适配器，逐个查 Verdict 落点）**：
+
+| 适配器 | `VerifyRolledBack` | 声明 `Noop()=true` | 实际 Verdict |
+|---|:---:|:---:|---|
+| csharpadapter | 有 | — | `RollbackVerified / Failed` |
+| phpadapter | 无 | 有 | **`RollbackVerifiedNoop`** ← 按设计免核验 |
+| pulsar | 有 | — | `RollbackVerified / Failed` |
+| rustadapter | 有 | — | `RollbackVerified / Failed` |
+| starrocks | 有 | — | `RollbackVerified / Failed` |
+
+`rollback_verify.go` 的 `default:` 分支（→ `RollbackUnverified`）**只有「既无 `VerifyRolledBack`、又未声明 `RollbackConfigIsVerifiableNoop`」的适配器才会进**。
+
+⇒ **生产里 0 个，只有测试桩 `flakyAdapter` 走这条路。**
+
+**因此这条测试的定位是「防御断言」，不是「现有行为回归」**：它能证明的是
+「**如果将来**有适配器加了 `RollbackConfig` 但既不实现核验、也不声明免核验，平台会如实标
+`ROLLBACK_UNVERIFIED` 并剥夺评价资格」。
+
+> ⚠️ **将来重构时「这个分支生产里没人走」不能成为删除它的理由** ——
+> 它恰恰是防「以后有人加了回滚却忘了声明」的护栏。
+> 按 `AGENTS.md` 规则 2，这属于「生产不可达、函数可达」的**防御断言**，活性由手搓输入（`flakyAdapter`）证明。
+
+**这不影响 ② 的措辞合格性**：② 说的是「支持配置回滚的适配器的一种形态」，php 确实属于
+「实现 `RollbackConfig` + 声明免核验」这一类 —— 字面为真。
 
 #### 6.0.4 引用 commit 前当场核（team-lead 新增纪律，将写进 AGENTS.md 规则 7）
 
