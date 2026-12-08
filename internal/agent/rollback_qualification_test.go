@@ -40,7 +40,7 @@ func runWithAdapterRounds(t *testing.T, ad adapter.Adapter, rounds int) (*optimi
 // 必须让候选带上 ROLLBACK_UNVERIFIED 限定，且不进 Pareto 前沿。
 //
 // 用 flakyAdapter（实现 RollbackConfig、不实现 VerifyRolledBack）：
-// 这正是当前生产里 php / csharp / pulsar / starrocks 的形态。
+// 这正是当前生产里多数适配器（含 php / csharp）的形态。
 func TestUnverifiedRollbackYieldsCandidateQualification(t *testing.T) {
 	ad := &flakyAdapter{} // 回滚成功，但没有任何核验能力
 
