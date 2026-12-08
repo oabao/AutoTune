@@ -333,9 +333,23 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 
 > **一个必须记下的边界（否则这句话将来会被推翻）**：`internal/adapter/remote` **没有静态声明 Type** ——
 > 它用 `adapter.AdapterType(em.Type)`（`external_manifest.go:57`）/ `row.Type`（`manager.go:462`）
-> **从运行期 manifest 动态取得类型**。所以远程代理**在运行期可能冒充任意类型（含 `language`）却不实现观察器**。
+> **从运行期 manifest 动态取得类型**。所以远程代理**在运行期可以自称任意类型（含 `language`）却不实现观察器**。
 > ⇒ 「语言类适配器都实现了」在**包内静态声明**的意义上为真；对**远程动态类型**不成立。
-> 该边界不影响本句的用途（它解释的是「本包内的桩为什么必须像语言类适配器」），但登记在此以免后人误当成全称。
+
+**★ 这是「结构性可能」，不是「理论边角」—— 两道关卡都拦不住（工程师 software-engineer-8 补验，我复核）**：
+
+| 关卡 | 实际行为 | 拦得住吗 |
+|---|---|:---:|
+| **manifest 校验** `registry.go` | `switch m.Type` 接受 `generic` / `language` / `domain` 三者；`Type == language` 时**只要求 `Language` 非空** | ❌ **拦不住** —— 外部 manifest 填 `Type=language` + `Language=xxx` 即通过 |
+| **接口约束** `sdk.go` 的 `Adapter` | `ObserveDependencies` **不在 `Adapter` 的接口方法集里**（它是可选的 `DependencyObserver`，`dependency.go:133`） | ❌ **拦不住** —— 校验通过 ≠ 实现了观察器 |
+
+⇒ **一个 `Type=language` 却不实现 `DependencyObserver` 的适配器可以合法存在。** 这条边界因此必须留档。
+
+> **★ 定位：这是 `remote` 的设计使然，不是缺陷，不要「修」它。**
+> `remote` 的类型本来就由**外部 manifest** 决定（本包不校验外部 manifest，`remote/` 内无 `ValidateManifest` 调用），
+> 这正是「远程代理」的意义。**本句的主语是「包内静态声明的语言类适配器」**（即 8 个内置的），
+> 远程代理运行期自称 `language` 属于**另一个层面**的问题。
+> ⚠️ 若有人把这条边界当成待修缺陷去改 `remote` 或给注释加限定，会把本句原有论证削弱 —— **不要那样做**。
 
 **为什么不用「列举 8 个 + 都实现了」**：那个句式会被读成「真实适配器的全集就是这 8 个」，
 而 `internal/adapter/remote` **也是真实适配器**且**不实现** `ObserveDependencies`
