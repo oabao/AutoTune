@@ -94,11 +94,25 @@ func requireRealServeChain(t *testing.T) {
 // 执行），而真机一次 serve 评测要跑 3 轮窗口 —— 直接 Get 只会读到 CREATED/RUNNING。
 func waitTaskSettled(t *testing.T, r *controlplane.Runner, taskID string) *controlplane.Task {
 	t.Helper()
+	var registered *controlplane.Task
 	deadline := time.Now().Add(realServeTaskTimeout)
 	for {
 		task, ok := r.Get(taskID)
 		if !ok {
 			t.Fatalf("任务 %s 不存在（Create 返回了 ID 但注册表里没有）", taskID)
+		}
+		// ★ 必须断言「拿到的是 runner 正在改写的那个实例」。
+		//
+		// 同 runReconcileNode 那处是同一类风险：Runner.Get 在内存未命中且配了 persister 时
+		// 会返回**从 DB 读出的历史任务副本**。本用例 persister 为 nil 所以只会命中内存，
+		// 但一旦有人给这个 Runner 接上 persister，后面的全部断言就会读一份静态副本 ——
+		// 报告字段永远是最新落库的那份，与「任务真的跑完了吗」脱钩。
+		// 指针身份断言让这个前提显式化，而不是靠「现在恰好没接 persister」。
+		if registered == nil {
+			registered = task
+		} else if task != registered {
+			t.Fatalf("Runner.Get 返回了另一个 *Task 实例（期望始终是注册时的那个对象）：" +
+				"后续断言会读静态副本而不是 runner 正在改写的任务")
 		}
 		switch task.Status {
 		case "COMPLETED", "FAILED", "CANCELED":

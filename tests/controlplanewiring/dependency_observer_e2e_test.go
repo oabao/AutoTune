@@ -44,10 +44,25 @@ func runReconcileNode(t *testing.T, deps controlplane.ReconcileDeps) (*controlpl
 	})
 	carried := &controlplane.StageOutput{}
 	raw, status, code, reason := handler(carried, experiment.NodeReconcileDependencies)
-	// handler 会把 input 转成 *StageOutput（同一实例）再返回；这里重新断言，
-	// 保证断言的是「节点真的写进了传入的那个 StageOutput」而不是一份新对象。
-	if out, ok := raw.(*controlplane.StageOutput); ok && out != nil {
-		carried = out
+
+	// ★ 验的是「节点把结论写进**传入的**那个 StageOutput」，所以判据必须是指针身份。
+	//
+	// 为什么要专门守着这件事：节点的契约是「就地写 carried」，下游（报告组装）拿的
+	// 就是自己传进去的那个对象。若节点改成返回新对象、原对象不写，报告里就看不到
+	// 观测证据 —— 而**返回值里什么都有**，所以「读返回值」的写法会照样通过。
+	//
+	// 迁移时这里曾写成 `carried = out`（把返回值覆盖回输入），等于把这条契约静默丢掉：
+	// 断言全部改读返回值，节点怎么写都不影响结论。P1b 二次复审发现。
+	// 注意用 `out != carried`（指针身份）而不是内容相等 —— 内容相等抓不到「写了新对象」。
+	if raw != nil {
+		out, ok := raw.(*controlplane.StageOutput)
+		if !ok {
+			t.Fatalf("handler 返回值类型应为 *controlplane.StageOutput，实际 %T", raw)
+		}
+		if out != carried {
+			t.Errorf("节点必须把结论写回**传入的** StageOutput 实例，实际返回了新对象"+
+				"（传入对象的内容：%+v）—— 下游拿的是自己传进去的那个对象，新对象里的结论会丢", carried)
+		}
 	}
 	return carried, status, code, reason
 }
