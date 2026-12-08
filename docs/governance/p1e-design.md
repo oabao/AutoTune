@@ -1,0 +1,631 @@
+# P1e 可实现规格：`internal/model/` + `internal/agent/` + `internal/codingagent/` 去产品化
+
+> 状态：**P1e 产出物**（架构师 高见远）
+> 分支：`feat/p1e-model-agent`（自 `main` @ `a9077fb`）
+> 上游：`docs/governance/p1-pre-batch-inventory.md` §2/§4/§5.1、`docs/governance/p1c-design.md`、`docs/governance/p1d-design.md`
+> 守卫基线：违规 **98** / 依赖边 **4** / 口径指纹 `9917e827358cac4f`
+
+---
+
+## 0. 已完成的自查（写规格前实际跑过的验证）
+
+### 0.1 我实测过的数字与符号
+
+| 项 | 命令 | 实测结果 |
+|---|---|---|
+| 守卫基线 | `corehygiene` | `status=PASS 基线违规=98 当前违规=98 基线依赖边=4 当前依赖边=4`，指纹 `9917e827358cac4f` |
+| 扫描文件数 | 同上 | **485**（p1-pre 记的 503 是 P1a 前口径；指纹未变 ⇒ 口径没漂，只是文件被删/合并） |
+| 按类别 | `--by-file` 汇总 | `C1 8 条（2 文件）/ C2 67 条（6 文件）/ C3 23 条（10 文件）` |
+| 按目录 | 同上 | `global 3/59`、`knowledge/domain 2/25`、**`agent 4/6`**、`worker 2/6`、**`model 1/2`** |
+| P1e 逐文件 | `--by-file \| grep -E 'internal/(model\|agent\|codingagent)/'` | 见 §0.3，**5 文件 / 8 条，全部落在 `comment` 列** |
+| `codingagent` | `grep -rniE 'starrocks\|pulsar'` + `grep -rn 'internal/adapter'` | **违规 0 / adapter import 0**（连 `internal/adapter` 都不 import） |
+| 违规原文 | `grep -niE 'starrocks\|pulsar'` 逐文件 | 8 条全是 `//` 行注释，见 §0.3 |
+| `internal/agent` 测试基线 | `go test ./internal/agent -count=1 -v` | **177 = 171 PASS + 6 SKIP + 0 FAIL**（一次全绿）；**复跑 308.092s FAIL**（见 §6.4） |
+| `internal/model` / `codingagent` 基线 | `go test ./internal/model ./internal/codingagent -count=1` | `ok 0.485s` / `ok 0.548s` |
+| `runSourceOptimization` 扇入 | `grep -rn 'runSourceOptimization(' internal/agent/*_test.go` | **11 处调用，跨 7 个测试文件** |
+| 造边文件逐个的未导出符号依赖 | 逐文件 `grep` + 逐个 `grep -n 'func .*<sym>'` 确认定义位置 | 见 §4.2 矩阵（**`prompt` 是假阳性，已剔除**） |
+
+`scan.go:20-23` 的类别定义（**这是本文全部结论的口径基准**）：
+
+```go
+classIdent   = "C1" // 标识符
+classString  = "C2" // 字符串字面量（含 struct tag）
+classComment = "C3" // 注释（按 *ast.Comment 单行统计）
+```
+
+`--by-file` 的 TSV 列序是 **`ident / comment / string`**（`scan.go` 表头自证）。**列序不是 C1/C2/C3 顺序**，这正是简报误读的来源，见 §0.2 修正 ①。
+
+### 0.2 我对简报的 **6 处修正**（全部实测，不是估算）
+
+#### ① ★ 8 处违规全是 **C3 注释**，不是 **C2 字符串** —— 风险等级从「可能改行为」降到「零行为变更」
+
+简报写「**全是 C2 字符串，0 个 C1/C3**」「本批是 C2 字符串，风险等级不同」。
+
+实测 `--by-file` 原始输出（逐字）：
+
+```
+PROD	internal/agent/agent.go	0	1	0
+TEST	internal/agent/candidate_skip_test.go	0	2	0
+TEST	internal/agent/domain_unknown_test.go	0	1	0
+TEST	internal/agent/rollback_qualification_test.go	0	2	0
+PROD	internal/model/program_registry.go	0	2	0
+```
+
+按 `ident/comment/string` 读：`string` 列**全 0**，`comment` 列合计 8 ⇒ **8 条 C3 注释，0 条 C2 字符串，0 条 C1**。
+
+三重独立佐证：
+
+1. **代码口径**：`scan.go:21` `classString = "C2"`，`scan.go:22` `classComment = "C3"`。C2 是字符串、C3 是注释，与简报的「C2=字符串」标签一致；但**值是 0**。
+2. **类别总数自洽**：全仓 `C3 23 条（10 文件）`。P1e 占 5 文件 / 8 条 ⇒ 全是 C3。若 P1e 是 8 条 C2，则 C2 总数 67 里含这 8 条，而 C2 只有 6 个文件（global 系 + knowledge 系），**装不下 agent/model 的 5 个文件**。
+3. **原文自证**：8 条命中行逐条 `grep` 出来，全部是 `//` 开头（§0.3）。**没有任何一处是引号内的字符串字面量。**
+
+> **为什么这条修正重要**：简报据此判断「本批是 C2 字符串 ⇒ 风险等级高于 P1c，需先查清是否参与判定/序列化/用户可见」。实测这 8 处既不参与判定、也不序列化、更不用户可见 —— 它们**与 P1c 的 4 处生产注释完全同性质**。所以 §2 的结论是「零行为变更」，与 P1c 同级，而不是更高。
+>
+> `p1-pre` §2 的 P1e 行本来就写对了：`C1=0, C2=0, C3=8`。简报是把它读成了「C2=8」。**p1-pre §3 的列标题（`C1/C2/C3=字符串/注释`）与 §1 的警告（`C2=注释、C3=字符串`）自相矛盾，两处都别引用；以 `scan.go:20-23` 为唯一准绳。**
+
+#### ② 造边文件是 **8 个**，不是 11 个
+
+简报写「涉及 11 个 agent 文件（10 test + 1 生产 `source_evidence.go`）」，「4 处 adapter/sourceutil ← 白名单」。
+
+实测 `grep -rn 'adapter/(jsadapter|rustadapter|sourceutil)' internal/{model,agent,codingagent}/`：
+
+```
+internal/agent/agent.go:28                      sourceutil   ← 生产，白名单
+internal/agent/source_evidence.go:8             sourceutil   ← 生产，白名单
+internal/agent/source_evidence_test.go:9        sourceutil   ← 测试，白名单
+internal/agent/worktree_test.go:9               rustadapter  ← 造边
+internal/agent/worktree_test.go:10              sourceutil   ← 白名单
+internal/agent/concurrency_docker_test.go:12    jsadapter    ← 造边
+internal/agent/concurrency_docker_test.go:13    rustadapter  ← 造边
+internal/agent/config_isolation_test.go:12      jsadapter    ← 造边
+internal/agent/dependency_gate_test.go:21       jsadapter    ← 造边
+internal/agent/reason_surface_test.go:10        jsadapter    ← 造边
+internal/agent/rollback_docker_test.go:14       rustadapter  ← 造边
+internal/agent/source_optimization_docker_test.go:14  rustadapter ← 造边
+internal/agent/worktree_source_test.go:12       jsadapter    ← 造边
+```
+
+`deps.go:195-205` 的 `isForbiddenTarget`：`internal/adapter/sourceutil` **明确豁免**（`return sub != "sourceutil"`）。所以：
+
+| 集合 | 文件数 | 明细 |
+|---|---:|---|
+| import 了 jsadapter | **5** | concurrency_docker / config_isolation / dependency_gate / reason_surface / worktree_source |
+| import 了 rustadapter | **4** | concurrency_docker / rollback_docker / source_optimization_docker / worktree_test |
+| 造边文件（并集） | **8** | 上面 5 ∪ 4，concurrency 重叠 ⇒ 5+4−1 = **8** ✓ 与 p1-pre §4「P1e｜2｜8」逐字吻合 |
+| 只 import sourceutil（**不造边**） | **3** | `agent.go`（生产）、`source_evidence.go`（生产）、`source_evidence_test.go`（测试） |
+| 简报口径的并集 | 11 | 8 造边 + 3 个 sourceutil-only。**多算 3 个** |
+
+⇒ 简报的「11 个」= 8 个真造边 + 3 个白名单-only。**P1e 的造边工作量是 8 个文件，不是 11 个。**
+
+#### ③ 「`source_evidence.go` 生产文件 import 了产品包」—— **不成立，无生产产品依赖**
+
+简报要我核实：「`source_evidence.go` **生产文件**也 import 了产品包？若是，比测试依赖严重得多」。
+
+**实测结论：不是产品包。** `source_evidence.go:8` 与 `agent.go:28` import 的都是 `internal/adapter/sourceutil`，而 `sourceutil` 是 `naming.go:70` 显式登记的**语言无关中性共享包**（`exemptDirs`），并被 `deps.go:202` 在依赖边判定里**明确豁免**。
+
+⇒ **`internal/agent` 的生产代码零产品依赖**。所有 JS/Rust 接触点都在 `*_test.go` 里。这是本批最好的一条消息：**不存在「生产依赖」这个严重情形**。
+
+#### ④ 真实范围 = **13 个文件**，且 5∪8 **零重叠**
+
+| 集合 | 文件 |
+|---|---|
+| 有文本违规（5） | `agent.go`(P)、`program_registry.go`(P)、`candidate_skip_test.go`、`domain_unknown_test.go`、`rollback_qualification_test.go` |
+| 造边（8） | `concurrency_docker_test.go`、`config_isolation_test.go`、`dependency_gate_test.go`、`reason_surface_test.go`、`rollback_docker_test.go`、`source_optimization_docker_test.go`、`worktree_source_test.go`、`worktree_test.go` |
+| **交集** | **∅（0 个）** |
+| **并集** | **13** |
+
+⇒ 简报问「真实范围可能远大于 5+11，请自己算清」：**是 13**，不是 16。因为造边集是 8（不是 11），且两集不相交（5+8=13）。`codingagent` 贡献 0。
+
+#### ⑤ `codingagent` **早已在扫描根内**，且已达标
+
+简报要我「核实它是否真已在守卫扫描根内」。
+
+`naming.go:45`：`checkedPackages` 含 `"internal/codingagent"`（递归扫描）。⇒ **已在口径内，无需任何登记改动。**
+实测：违规 0、`internal/adapter` import 0。⇒ **本批对 `codingagent` 零动作**，它是「证明口径已覆盖」的样本，不是工作项。
+
+#### ⑥ ★ 两条依赖边**无法在「不动生产 API / 不改生产行为」的前提下清零** —— 本批唯一阻塞
+
+这是本次分析最重要的结论，简报预期「4 → 2」在技术上不可达。详见 §4。**按简报的硬要求「若发现要改生产 API 或生产行为，先停下报告」，本项已停并在 §5 给出拆批方案。**
+
+### 0.3 8 条违规原文（逐行，行号已 `grep -n` 确认）
+
+| # | 文件:行 | 类别 | 原文 |
+|---|---|---|---|
+| 1 | `internal/model/program_registry.go:25` | C3 | `// AdapterID 是解析程序的适配器 ID（如 go-adapter / starrocks-adapter）。` |
+| 2 | `internal/model/program_registry.go:37` | C3 | `// DomainAdapter 是可选的领域适配器 ID（如 starrocks-adapter）。` |
+| 3 | `internal/agent/agent.go:1875` | C3 | `// 之前会把全部参数用默认值补全，导致大参数空间（如 StarRocks 890 个参数）` |
+| 4 | `internal/agent/candidate_skip_test.go:51` | C3 | `// 与 8 个内置 demo 同形。真实的 php/csharp/pulsar/starrocks 都实现了` |
+| 5 | `internal/agent/domain_unknown_test.go:29` | C3 | `// unknownDomainParam 是 StarRocks BE 参数的真实形态：有当前值，没有边界。` |
+| 6 | `internal/agent/rollback_qualification_test.go:43` | C3 | `// 这正是当前生产里 php / csharp / pulsar / starrocks 的形态。` |
+
+**计数校验**：#1 含 1 token（starrocks）；#2 含 1（starrocks）；#3 含 1（StarRocks）；#4 含 2（pulsar + starrocks）；#5 含 1（StarRocks）；#6 含 2（pulsar + starrocks）。
+合计 `1+1+1+2+1+2 = 8` ✓ 与守卫 8 条逐条吻合。**这同时证明了守卫「每个节点 × 每个 token = 1 条」的口径**（`scan.go:490-493`）：#4/#6 一行两词 ⇒ 两处违规。
+
+---
+
+## 1. 一句话结论
+
+**P1e 必须拆成两批**，因为两半的性质完全不同：
+
+1. **P1e-A（文本，可立即开工）**：8 处违规 **全是注释**，逐处中性化即清零。**生产行为零变更、生产 API 零变更**。违规 `98 → 90`。工作量 ≈ P1c 的 2 倍（8 vs 4 处），但**风险与 P1c 同级**（纯注释）。
+2. **P1e-B（依赖边，**被阻塞**）**：8 个造边文件里有 **6 个依赖 `internal/agent` 的未导出生产符号**，其中 4 个依赖 `runSourceOptimization`（190 行 `*Runner` 方法，全仓 11 处测试调用点）。这 4 个文件是**两条边的共同持有人** ⇒ 边清不掉的根因是**一个方法**。不动生产就无法清边；要动就是要么导出生产 API（`AGENTS.md` 明令禁止「只为测试导出」），要么把这 1101 行测试改写到 `Runner.Run` 上（P1b 先例，但断言面会变）。
+
+**本批（P1e-A）交付文本部分；P1e-B 需要 team-lead 在 §5 的三选一里做一个决定后再单独开规格。**
+
+---
+
+## 2. 生产代码 2 处：纯注释中性化（唯一方案）
+
+### 2.1 先回答简报的问题：它们是什么语义
+
+简报问：「是注释、字符串、还是标识符？如果是字符串：参与判定 / 序列化 / 用户可见？」
+
+| 问题 | `program_registry.go:25/37` | `agent.go:1875` |
+|---|---|---|
+| 形态 | **`//` 行注释（doc comment）** | **`//` 行注释（函数体内说明）** |
+| 是否字符串字面量 | ❌ 否（`string` 列为 0） | ❌ 否 |
+| 是否标识符 | ❌ 否（`ident` 列为 0） | ❌ 否 |
+| 参与判定 | ❌ 否。`AdapterID`/`DomainAdapter` 字段本身是 `string`，但产品名只出现在**注释里的举例** | ❌ 否 |
+| 序列化 / 用户可见 | ❌ 否。GORM `json:"adapter_id"` 序列化的是**字段值**，不是注释 | ❌ 否。注释不进 `emit()` 事件、不进报告 |
+| 编译产物 | 不参与（`go build` 丢弃） | 不参与 |
+
+⇒ **结论：改这 3 处注释 = 零行为变更、零生产 API 变更。不需要停机报告，可以按 §2.2 直接施工。**
+这正是简报担心的「生产 2 处」的真实结论：**不是字符串，是注释，风险等级与 P1c 相同。**
+
+### 2.2 逐处改法（唯一方案，行号为改动前原文行号）
+
+#### 2.2.1 `internal/model/program_registry.go:25`
+
+```diff
+-	// AdapterID 是解析程序的适配器 ID（如 go-adapter / starrocks-adapter）。
++	// AdapterID 是解析程序的适配器 ID（如 go-adapter / java-adapter）。
+```
+
+**为什么选 `java-adapter`**：`AdapterID` 的语义是「**解析程序的**语言适配器」。原文举的 `go-adapter` 是语言适配器，`starrocks-adapter` 是**领域**适配器 —— 原文第二个例子其实举错了类别。改用 `java-adapter`（全仓真实注册 ID，实测 `grep -rhoE '"[a-z]+-adapter"'` 命中）后：① 去掉产品名；② 两个例子**同类别**（都是语言适配器），语义比原文更准；③ **不是悬空引用**（P1c 纪律：注释指向不存在的符号与悬空指针同性质）。
+
+#### 2.2.2 `internal/model/program_registry.go:37`
+
+```diff
+-	// DomainAdapter 是可选的领域适配器 ID（如 starrocks-adapter）。
++	// DomainAdapter 是可选的领域适配器 ID（领域适配器由 Composition Root 提供，Core 不感知具体领域）。
+```
+
+**为什么不换成另一个产品 ID**：`DomainAdapter` 的取值域**在语义上就是产品**（`p1-pre` §8 的 S1/S2：领域适配器的方法集本身就是产品结构）。换成任何具体领域 ID 都只是把产品名从一个换成另一个 ⇒ **删掉举例，改为陈述「谁提供它」**。这同时把 positioning §10.1 的口径写进了注释：Core 不感知领域，领域由 Composition Root 注入。
+
+#### 2.2.3 `internal/agent/agent.go:1875`
+
+```diff
+-	// 之前会把全部参数用默认值补全，导致大参数空间（如 StarRocks 890 个参数）
++	// 之前会把全部参数用默认值补全，导致大参数空间（如 890 个参数）
+ 	// 的候选在 ApplyConfiguration 时把不可变静态参数也一并下发而失败。
+```
+
+**为什么保留「890 个参数」**：这条注释的**全部价值**是解释「参数空间大 ⇒ 补全默认值会踩到不可变静态参数」。删掉数量就只剩「参数空间大」这个空话。产品名是可替换的，**数量级是论据**。只删产品名，论据完整保留。
+
+### 2.3 必须 `gofmt -w`
+
+三个文件都改后执行。`internal/agent/agent.go` 与 `internal/model/program_registry.go` 在 P1a–P1d 期间可能已有既有格式漂移 —— 若 `gofmt -l` 在改动前就报这两个文件，**不要顺手格式化别处**（会把纯注释 diff 与格式 diff 混在一起，破坏 review）。只 `gofmt -w` 本次改动的 3 个文件。
+
+---
+
+## 3. 测试文件 3 处违规：纯注释中性化（唯一方案）
+
+这 3 个文件**只改注释，不迁、不改桩、不动 import**。它们的造边属性全部归 P1e-B（§4）。
+
+#### 3.1 `internal/agent/candidate_skip_test.go:51`
+
+```diff
+-	// 与 8 个内置 demo 同形。真实的 php/csharp/pulsar/starrocks 都实现了
++	// 与 8 个内置 demo 同形。真实的 php/csharp/java/go 都实现了
+ 	// DependencyObserver —— 不实现反而不像它们。
+```
+
+**为什么是 php/csharp/java/go**：原句的论点是「**真实的适配器都实现了 `DependencyObserver`**，所以这个假适配器也必须实现」。论证强度取决于列举**真实适配器的数量**，与它们是不是产品无关。换成 4 个真实语言适配器（`php-adapter`/`csharp-adapter`/`java-adapter`/`go-adapter` 全部实测存在）后：① 论点强度不变（仍是 4 个真实适配器）；② 零产品名。**不减少列举数量**是刻意的：减到 2 个会削弱「都实现了」这个全称判断的说服力。
+
+#### 3.2 `internal/agent/domain_unknown_test.go:29`
+
+```diff
+-// unknownDomainParam 是 StarRocks BE 参数的真实形态：有当前值，没有边界。
++// unknownDomainParam 是「领域参数」的真实形态：有当前值，没有边界。
+```
+
+⚠️ **本文件有守卫抓不到的遗留，登记为 R2（§7）**：函数体 `internal/agent/domain_unknown_test.go:31-33` 的
+`Name: "compaction_threads"` / `Scope: "be"` 是**产品专属载体**（BE = 领域后端；`compaction_threads` 是该领域独有参数），但**不含 `starrocks`/`pulsar` 词 ⇒ 守卫抓不到**。这正是 `p1-pre` §8 记录的 S 类问题形态（「改完还是产品结构」）。
+**本批不改它**：改 `Scope: "be"` 会改变这个夹具所模拟的参数形态，进而可能改变 `clamp` 边界用例的覆盖（该文件 L24-27 明确写着「巧合必须写成意图」）。**改注释不改代码**是唯一不引入风险的做法，语义残留登记交 P1f 或后续专项。
+
+#### 3.3 `internal/agent/rollback_qualification_test.go:43`
+
+```diff
+-// 这正是当前生产里 php / csharp / pulsar / starrocks 的形态。
++// 这正是当前生产里 php / csharp / java / go 的形态。
+```
+
+**为什么保留「php / csharp / java / go」**：原句论点是「**当前生产里多数适配器都没有回滚核验能力**（`VerifyRolledBack` 未实现）」。改成 4 个真实语言适配器后论点不变：它们同样不实现 `VerifyRolledBack`。删成「部分适配器」会让读者无法判断这是个例还是常态 —— 而这正是这条注释要防止的误读。
+
+---
+
+## 4. ★ 依赖边：为什么本批清不掉（唯一阻塞）
+
+### 4.1 先确认「边」的口径
+
+`deps.go:82` 的 `packageOf(rel)` 取**目录**，`deps.go:83` 的 `isTest` 只看**文件名后缀**。
+⇒ **边的归属是「包目录」，与文件是 `package agent` 还是 `package agent_test` 无关。**
+
+这条口径有一个直接推论，它否掉了 Go 界最常用的解法：
+> **`export_test.go` 方案不可行。** 把 8 个文件改成同目录下的 `package agent_test` + 加一个 `export_test.go` 转发未导出符号，确实能拿到未导出访问权 —— 但文件**仍在 `internal/agent/` 目录里**，`packageOf` 仍返回 `internal/agent` ⇒ **边一条都不减**。
+
+⇒ **要减边，文件必须物理离开 `internal/agent/`。而一旦离开，`export_test.go` 不跟随（它只对本目录的测试二进制生效）⇒ 未导出符号全部不可见。**
+
+这就是本批全部困难的来源。
+
+### 4.2 8 个造边文件 × 未导出生产符号依赖矩阵（逐条实测）
+
+方法：抽出 `internal/agent/*.go`（排除 `*_test.go`）的全部未导出顶层函数/方法（123 个），与每个造边文件的标识符做交集，再**逐个 `grep -n 'func .*<sym>'` 确认确为生产定义、且确为真实调用**。
+
+| # | 文件 | 行数 | 造哪条边 | 依赖的未导出**生产**符号 | 可否在目标包内消解 |
+|---|---|---:|---|---|---|
+| 1 | `concurrency_docker_test.go` | 231 | js + rust | **无** | — |
+| 2 | `rollback_docker_test.go` | 197 | rust | **无** | — |
+| 3 | `worktree_test.go` | 126 | rust | `worktreeBaseDir`、`cloneContext` | ✅ 两者都可**逐字复制**（8 行 / 14 行，纯函数） |
+| 4 | `reason_surface_test.go` | 107 | js | `evaluationSummary` | ✅ 可逐字复制（+ 其依赖 `formatMetrics`） |
+| 5 | `dependency_gate_test.go` | 346 | js | **`runSourceOptimization`** | ❌ 见 §4.3 |
+| 6 | `config_isolation_test.go` | 234 | js | **`runSourceOptimization`**、`applyCandidateConfig` | ❌ 前者；后者 4 行可复制 |
+| 7 | `source_optimization_docker_test.go` | 247 | rust | **`runSourceOptimization`**、`worktreeBaseDir` | ❌ 前者；后者可复制 |
+| 8 | `worktree_source_test.go` | 274 | js | **`runSourceOptimization`**、`createSourceWorktree`、`sourceProjectRoot` | ❌ 前者；后两者见下 |
+
+**已剔除的假阳性**：`source_optimization_docker_test.go` 的 `prompt` —— 实为 `hotspotOf(prompt string)` 的**形参名**（L151），不是 `agentStage.prompt`。若不清除，会误判该文件依赖生产符号。
+
+**逐符号可复制性实测**：
+
+| 符号 | 定义 | 体积 | 可复制性判据 |
+|---|---|---:|---|
+| `worktreeBaseDir` | `agent.go:1822` | 8 行 | 只用 `adapter.NeedsContainerPaths`（导出）+ `actx.BuildEnvironment()`（导出）+ `worktreeDirName`（常量） ⇒ ✅ 逐字复制 |
+| `cloneContext` | `agent.go:1850` | 14 行 | 只用 `adapter.CloneConfiguration`（导出） ⇒ ✅ 逐字复制 |
+| `applyCandidateConfig` | `agent_bridge.go:273` | 4 行 | 只用 `adapter.ResetConfiguration` + `a.ApplyConfiguration`（导出） ⇒ ✅ 逐字复制 |
+| `sourceProjectRoot` | `agent.go:1686` | 25 行 | 只用 stdlib + `actx` 字段 ⇒ ✅ 逐字复制 |
+| `evaluationSummary` + `formatMetrics` | `agent.go:2008` / `:2021` | ~25 行 | 纯格式化 ⇒ ✅ 逐字复制 |
+| `createSourceWorktree` | `agent.go:1654` | 30 行 | 还调 `r.emit(...)`（未导出方法，写 observer） ⇒ ⚠️ 复制须**丢弃事件发射**，是行为偏差 |
+| **`runSourceOptimization`** | `agent.go:1397` | **~190 行** | `*Runner` 方法，读 `r.adapter` / `r.depBaseQuals` / `r.emit` / `r.skips` … ⇒ ❌ **不可复制**（复制 = 重写生产） |
+
+### 4.3 唯一的根因：`runSourceOptimization`
+
+**它一个人卡住两条边。**
+
+```
+jsadapter 边的 5 个持有人：concurrency(净) / config_isolation(卡) / dependency_gate(卡) / reason_surface(净) / worktree_source(卡)
+rustadapter 边的 4 个持有人：concurrency(净) / rollback_docker(净) / source_optimization_docker(卡) / worktree_test(净)
+                                                        ↑                         ↑
+                                            config_isolation / dependency_gate / worktree_source / source_optimization_docker
+                                                            = 全部 4 个都栽在 runSourceOptimization
+```
+
+去掉这 4 个「卡住」的文件，两条边各剩 0 个持有人。**所以：清边的充要条件是「把 `runSourceOptimization` 的包外访问问题解决」。**
+
+而它的扇入是 **11 处调用 / 7 个测试文件**（`agent.go:63` 的生产注释自己承认「加参数要改 9 处测试调用点」）。其中 3 个文件（`agent_bridge_test.go` / `source_e2e_test.go` / `source_significance_wiring_test.go`）**不造边、要留下** ⇒ 即使迁走 4 个，这个方法仍需留在生产、仍被 3 处包内测试直接调用。**这意味着「把它整个搬到新包」也不成立。**
+
+### 4.4 三条路，每条都要动生产或动 1101 行测试
+
+| 方案 | 具体做法 | 代价 | 是否改生产 |
+|---|---|---|---|
+| **B1 导出** | 给 `Runner` 加 `RunSourceOptimization(...)`（+ `CreateSourceWorktree` / `SourceProjectRoot` / `WorktreeBaseDir` / `CloneContext` / `EvaluationSummary` / `ApplyCandidateConfig` 共 7 个导出符号） | 新增 7 个导出符号，消费者**只有测试** ⇒ 直接违反 `AGENTS.md`「不得只为测试导出生产 API」；此判据是 P1c 否掉 `pinnedPracticalEffects` 访问器、P1d 否掉 `ServeMaxConsecutiveWindowFailures` 导出的**同一条** | ❌ **是**（生产 API 变更） |
+| **B2 改走导出入口** | 4 个文件改调 `Runner.Run(goal, actx)`（`agent.go:286`，它在 `:795` 内部就调 `runSourceOptimization`） | 这是 P1b 先例（`r.execute` → `r.Create`/`r.Get`）。但 `Run` 会**先跑参数阶段**，4 个用例的「只测源码阶段」隔离性消失；`dependency_gate_test.go` 现在断言的是**返回的 `err`**，经 `Run` 后门禁跳过变成**事件/跳过记录** ⇒ 断言必须改写（有削弱风险，P1b R1 同类）。合计 **1101 行**测试重写 | ❌ 否（纯测试改动） |
+| **B3 抽包** | 把源码阶段提到新的导出包（如 `internal/sourceopt`），`internal/agent` 的 `runSourceOptimization` 变薄壳 | 真正的架构解法，建立审计想要的**缝**。但等于把 190 行生产逻辑搬家 + 改 11 处调用点 + 新增一个包 ⇒ 本批范围的 3~5 倍 | ❌ **是**（生产结构调整） |
+
+**「留 + 改桩」为什么不成立**（J3 的第三条出路）：P1d 判据 J3 允许「留 + 改桩」，但前提是桩不毁掉被验性质。逐个查：
+
+| 文件 | 桩可行性 | 依据 |
+|---|---|---|
+| `dependency_gate_test.go` | ✅ 可行 | 门禁只看 `Manifest.Dependencies`；`missingDepAdapter`（L34-36）已在包内覆写 `Describe`/`ObserveDependencies`，换个基座即可 |
+| `config_isolation_test.go` | ❌ 不行 | 核心断言是「同一份源码，先跑过参数候选后源码候选指标必须一致」；桩造假指标 ⇒ 断言**变绿但失效**（P1b R1）。原文 L90 明确依赖真 js-demo 的 `workers=4` vs `1` 相差约 20 倍 |
+| `source_optimization_docker_test.go` | ❌ 不行 | 真 docker 内 build+run rust（L38-78）；桩无法产出容器语义 |
+| `worktree_source_test.go` | ❌ 不行 | L101-102 断言的是「**适配器**必须声明工程根 `examples/js-demo`」—— 用桩就是在断言桩自己，命题失效 |
+
+⇒ 4 个里只有 1 个可改桩，**且改桩只削减 1 个持有人，js 边仍有 2 个持有人 ⇒ 边仍不减**。
+
+### 4.5 所以：本批不动边
+
+**结论：`4 → 2` 在不改生产的前提下不可达。** 我不自行决定 B1/B2/B3 中的任何一个（B1、B3 改生产 API/结构，B2 要重写 1101 行并可能削弱断言，两者都超出「架构师自决」的边界）。
+
+**已按简报硬要求「先停下报告」。** 决策项与推荐见 §5。
+
+---
+
+## 5. 拆批方案（需 team-lead 决定）
+
+### 5.1 推荐：拆成 P1e-A + P1e-B，P1e-A 立即开工
+
+| 批次 | 范围 | 违规 | 依赖边 | 风险 | 可开工 |
+|---|---|---:|---:|---|---|
+| **P1e-A**（本文档即为其规格） | 8 处注释中性化，5 文件（2 生产 3 测试） | `98 → 90` | `4 → 4`（不动） | **低**（纯注释，与 P1c 同级） | ✅ **是** |
+| **P1e-B**（另开规格） | 8 个造边文件（其中 6 个依赖未导出符号） | `90 → 90` | `4 → 2` | **高**（1101 行测试 + 断言面变化） | ❌ 待 §5.2 决策 |
+
+**为什么必须拆**（三条，都可机械核验）：
+
+1. **两半的风险等级差一个数量级**：A 是 8 行注释（改错也不进编译产物）；B 是要么动生产 API、要么重写 1101 行测试。
+2. **两半的可验收性不同**：A 的判据是「守卫 98→90 + Tier A 全绿」，全自动可验；B 的判据含「断言强度未削弱」，**没有自动化兜底**（`AGENTS.md` 规则 6b：全仓零 CI，`tests/*wiring` 只有人显式跑）。混在一批里，B 的不确定性会污染 A 的确定性结论。
+3. **B 阻塞在 team-lead 决策上**，A 不阻塞。绑在一起会让 A 无谓等待。
+
+### 5.2 P1e-B 的决策项（三选一，我推荐 B2）
+
+| 选项 | 一句话 | 我的评估 |
+|---|---|---|
+| B1 导出 7 个符号 | 最快，但直接违反 `AGENTS.md`「不得只为测试导出」 | ❌ **不建议**：与 P1c/P1d 已两次援引的判据正面冲突；且这 7 个符号的语义（`runSourceOptimization` 是内部编排）不适合作为公开契约 |
+| **B2 改走 `Runner.Run`** | 4 个文件改写为用导出入口驱动 | ✅ **推荐**：唯一既不动生产、又有 P1b 先例（`r.execute`→`r.Create`/`r.Get`）的路。代价是 1101 行重写 + 断言面变化 ⇒ 必须先定「哪些断言不许削弱」的清单，再动手 |
+| B3 抽 `internal/sourceopt` | 架构最正，建立审计要的缝 | ⚠️ **技术上最好但超出本批**：等于一次独立重构（190 行搬家 + 11 处调用点）。建议作为 P1 之后的专项，而不是塞进 P1e-B |
+
+**我的推荐**：**B2**，并在 P1e-B 规格里逐文件写明「原断言 → 新断言」的对照表，禁止任何一条断言消失（只许换成等价可观测面）。若 team-lead 认为 1101 行重写风险过高，则退到 **B3 单独立项**，P1e-B 延后。
+
+### 5.3 与 P1c / P1d 的对照（简报 §4 的问题）
+
+| 批次 | 迁违规 | 迁边 | 文件 | 生产改动 | 难度定位 |
+|---|---:|---:|---:|---|---|
+| P1c | 22 处 | 4 条 | 13 | 4 处注释 + `fixedSearcher` 拆分 | 中（有 S5 单点） |
+| P1d | 0 处 | 1 条 | 1（711 行） | **0 行** | 小（单文件 + 2 符号） |
+| **P1e-A** | **8 处** | 0 | 5 | **3 处注释** | **小**（纯文本，零行为） |
+| **P1e-B** | 0 | **2 条** | **8**（1101+ 行） | 取决于 §5.2 | **大** —— 见下 |
+
+**P1e-B 的难度高于 P1c，与 P1b 相当。** 理由：
+
+- P1c 的 `fixedSearcher` 是**测试辅助**（复制 9 行零逻辑即可）；P1e-B 的 `runSourceOptimization` 是**190 行生产编排方法**，不可复制。
+- P1d 只有 1 个文件，且 2 个符号都可「复制 / 用生产文案观测」消解；P1e-B 有 4 个文件共享同一个不可消解符号。
+- P1b 的 `r.execute` 有现成的导出替代（`r.Create`/`r.Get`）；P1e-B 的 `runSourceOptimization` 的替代（`Run`）**会同时跑参数阶段**，等价性弱于 P1b。
+
+⇒ **简报问「工作量级别」：A 是「半天」级，B 是「P1b 级」。这就是必须拆批的定量理由。**
+
+---
+
+## 6. 验收判据（P1e-A，可机械执行）
+
+> 规则 6：每条判据给 **对象 / 层次 / 口径**。规则 6b：追加「谁定期执行」。
+
+### 6.1 本批范围违规 = 0
+
+```bash
+cd /Users/zmb/study/RSIPlateform
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go run \
+  ./internal/governance/corehygiene/cmd/corehygiene --by-file \
+  | awk -F'\t' '$1=="PROD"||$1=="TEST"' \
+  | grep -E 'internal/(model|agent|codingagent)/'
+```
+
+- **对象**：`internal/model/`、`internal/agent/`、`internal/codingagent/` 三个目录的**全部** `.go`（含 `_test.go`）
+- **层次**：源码文本（C1/C2/C3 三类的多重集）
+- **口径**：`corehygiene --by-file`，列序 `ident/comment/string`
+- **期望**：**输出为空**（0 行）
+
+另给直接证据（比看总数硬：把「8 处」落到「零 grep 命中」）：
+
+```bash
+grep -rniE "starrocks|pulsar" internal/model/ internal/agent/ internal/codingagent/ | wc -l
+# 期望：0
+```
+
+### 6.2 守卫账本口径（self-check 验算）
+
+```bash
+CGO_ENABLED=0 .../go run ./internal/governance/corehygiene/cmd/corehygiene
+# 期望：status=PASS  基线违规=90  当前违规=90  基线依赖边=4  当前依赖边=4
+```
+
+**验算（我自己算，施工者复核）**：
+
+| 量 | 改前 | 本批 | 改后 | 算式 |
+|---|---:|---:|---:|---|
+| 违规总数 | 98 | −8 | **90** | `98 − 8`（§0.3 的 8 条逐条归零，无新增） |
+| 　C1 标识符 | 8 | 0 | 8 | 本批无 C1 |
+| 　C2 字符串 | 67 | 0 | 67 | 本批无 C2（§0.2 ①） |
+| 　C3 注释 | 23 | −8 | **15** | `23 − 8` |
+| 含违规文件 | — | −5 | — | `internal/agent` 4→0 文件、`internal/model` 1→0 文件 |
+| 依赖边 | 4 | 0 | **4** | 本批不动边（§4.5） |
+
+**PASS 的充要条件是 `added` 与 `removed` 都为空**（`naming.go:11`：只拦新增不够）。所以**必须同一 commit 内重生成基线**，见 §6.6。
+
+### 6.3 依赖边：本批**不要求**归零，但要证明没新增
+
+```bash
+CGO_ENABLED=0 .../go run ./internal/governance/corehygiene/cmd/corehygiene --by-file 2>/dev/null | head -3
+# 另用基线 JSON 核对 from 前缀的边：
+python3 -c "
+import json;b=json.load(open('docs/governance/core-hygiene-baseline.json'))
+print([ (e['from'],e['to']) for e in b['dependency_edges'] if e['from'].startswith(('internal/model','internal/agent','internal/codingagent'))])"
+```
+
+- **对象**：基线 JSON 的 `dependency_edges`
+- **层次**：包级去重后的边
+- **口径**：`from` ∈ {`internal/model`, `internal/agent`, `internal/codingagent`}
+- **期望**：仍是 **2 条**（`internal/agent → internal/adapter/jsadapter`、`internal/agent → internal/adapter/rustadapter`），**且 `kind` 均为 `test`**（无 `prod` 边 —— §0.2 ③ 已证生产零产品依赖）
+
+### 6.4 测试计数：**先测基线，再定口径** —— 结论是「`internal/agent` 只能用 ≥，且必须单跑」
+
+**我实测的基线（本批改动前）**：
+
+| 包 | 命令 | 基线 |
+|---|---|---|
+| `internal/model` | `go test ./internal/model -count=1` | `ok 0.485s` |
+| `internal/codingagent` | `go test ./internal/codingagent -count=1` | `ok 0.548s` |
+| `internal/agent` | `go test ./internal/agent -count=1 -v` | **177 = 171 PASS + 6 SKIP + 0 FAIL**（一次全绿） |
+
+`internal/agent` 的 6 个 SKIP（全部是真 docker 用例，无 docker 时跳过）：
+```
+TestRealDocker_ConcurrentSameProgramRestoresProjectFiles
+TestRealDocker_DifferentProgramsRunInParallel
+TestRealDocker_ParamOptimizationRestoresProjectFiles
+TestRealDocker_ReapTaskServeRemovesOrphan
+TestRealDocker_RunSourceOptimization
+TestRealDocker_SourceWorktreeVisibleInContainer
+```
+
+**★ 但复跑同一命令得到 `FAIL ... 308.092s`。** 这就是 `AGENTS.md` 规则 6b 记录的 11% flake：
+`defaultProgramTimeoutSeconds = 300`（`internal/adapter/jsadapter/tool.go:24`）在机器被占用时把
+`TestSourceCandidateBlockedWhenDeclaredDependencyMissing` 砍在 300s，`308.092s` = 300s + 其余用例。
+
+**⇒ 口径决定（这是简报问的「恒等式还是 ≥」）：**
+
+| 包 | 口径 | 理由 |
+|---|---|---|
+| `internal/model`、`internal/codingagent` | **恒等式**：`ok` + 计数与基线一致 | 确定性包，无 flake、无 docker 依赖 |
+| `internal/agent` | **`≥` 171 PASS / 0 FAIL，且必须 `-p 1` 单独调用**，并把**耗时上界**作为附加判据（`< 120s`） | 有 11% flake（`-p 1` 只挡并发包，**挡不住机器上其他进程**，规则 6b 明示「对 agent 是必要但未必充分」）。**不允许**用「计数不等就重跑」的方式蒙过去 —— 重跑只会再撞一次 300s |
+
+```bash
+# Tier A（本批接触的三个包 + 守卫门禁包）
+GO=/Users/zmb/rsi-toolchain/go/bin/go
+CGO_ENABLED=0 $GO test ./internal/model ./internal/codingagent -count=1
+CGO_ENABLED=0 $GO test -p 1 ./internal/agent -count=1          # 含 flake，见上
+CGO_ENABLED=0 $GO test ./tests -run TestNoProductNamesInCoreHygiene -count=1
+```
+
+**★ `internal/agent` 若在 300s 处 FAIL**：这是**既有 flake、非本批引入**（本批只改 3 行注释，其中 1 行在 `agent.go` 的注释里）。判据是：**必须先提供「基线也复现同一 FAIL」的证据**，即：
+```bash
+git stash && CGO_ENABLED=0 $GO test -p 1 ./internal/agent -count=1   # 基线
+git stash pop && CGO_ENABLED=0 $GO test -p 1 ./internal/agent -count=1  # 改动后
+```
+两侧 FAIL 的用例名必须**完全相同**，否则按本批引入处理。
+
+### 6.5 构建 / vet / gofmt
+
+```bash
+GO=/Users/zmb/rsi-toolchain/go/bin/go
+CGO_ENABLED=0 $GO build ./... && CGO_ENABLED=0 $GO vet ./internal/model ./internal/agent ./internal/codingagent
+/Users/zmb/rsi-toolchain/go/bin/gofmt -l internal/model internal/agent internal/codingagent
+# 期望：输出为空
+```
+
+- **对象**：3 个目录的全部 `.go`
+- **层次**：编译 / 静态检查 / 格式
+- **口径**：`CGO_ENABLED=0`（简报硬要求）、`gofmt -l` 空输出
+
+### 6.6 基线（shrink-only + 同 commit）
+
+```bash
+CGO_ENABLED=0 $GO run ./internal/governance/corehygiene/cmd/corehygiene --update-baseline
+git show --stat HEAD   # 必须同时含 docs/governance/core-hygiene-baseline.json
+```
+
+- **对象**：`docs/governance/core-hygiene-baseline.json`
+- **层次**：守卫账本
+- **口径**：**shrink-only**（只许减，不许新增/改口径）
+- **期望**：`violations` 98→90，`dependency_edges` **不变**（4），`core_dir_digest` **不变**（`9917e827358cac4f`）。**digest 若变了就是口径漂移 ⇒ 立即停下排查**（本批没有增删目录，digest 不该动）。
+
+### 6.7 判据活性（规则 3）：证明既有守卫对这批**活着**
+
+本批**不新增守卫代码**，只需证明守卫真的会抓：
+
+```bash
+# (a) 文本守卫活性：把产品词塞回生产注释 → 必须 FAIL
+#     临时改 internal/model/program_registry.go:25 为「（如 go-adapter / starrocks-adapter）」
+CGO_ENABLED=0 $GO run ./internal/governance/corehygiene/cmd/corehygiene | grep status=
+# 期望：status=FAIL，且 added 里出现 internal/model/program_registry.go（token=starrocks）
+# ★ 若塞回去仍然 PASS ⇒ 守卫或口径失效，立即停下排查（不要继续改代码）
+```
+
+- **对象**：`internal/model/program_registry.go:25`
+- **层次**：文本守卫（C3 分支）
+- **口径**：`added` 非空 ⇒ FAIL
+- **执行者**：本次人工（**无 CI ⇒ 不可写成「已自动回归」**）
+
+```bash
+# (b) 依赖边守卫活性：往留下的测试文件加一句产品 import → 必须 FAIL 且新增 1 条边
+#     临时在 internal/agent/candidate_skip_test.go 的 import 块加：
+#       _ "rsi-platform/internal/adapter/jsadapter"
+# 期望：status=FAIL，新增 1 条 internal/agent → internal/adapter/jsadapter 的边
+# 改回后必须重新 PASS
+```
+
+### 6.8 规则 3b 自查：本批**不新建任何夹具**
+
+本批只改注释，不引入 fixture、不建桩、不造生产链。**规则 3b（夹具能造生产链的就不要手搓）在本批不适用** —— 因为本批**零夹具**。这不是规避，而是 P1e-A 的范围性质：它连一个 `if` 都不碰。
+
+---
+
+## 7. 风险与遗留（如实写）
+
+### R1（低）：注释中性化会让 3 条注释失去「具体产品」这个锚点
+
+§2.2.1 / §3.1 / §3.3 都把产品名换成了真实语言适配器。**风险**：后来人读注释时，不再知道当初触发这个坑的是哪个产品。
+**缓解**：`agent.go:1875` 的论据（890 个参数）保留了，坑的**触发条件**仍可读。其余两处换了同类别真实适配器，论点不损。
+**接受理由**：这是 positioning §10.1 的明确取舍 —— Core 不得出现具体产品名。审计线索让位。
+
+### R2（中）：`domain_unknown_test.go:31-33` 的**产品语义残留**，守卫抓不到
+
+```
+Name: "compaction_threads", Scope: "be"
+```
+`compaction_threads` 与该领域的 `be` 作用域都是**产品专属载体**，但不含 `starrocks`/`pulsar` ⇒ 守卫**永不报**。这正是 `p1-pre` §8 的 S 类形态（S1/S2/S4 同一性质：「改完还是产品结构」）。
+**本批不改**（改成通用参数会牵动 `clamp` 边界用例的覆盖，该文件 L24-27 已把该巧合写成意图）。
+**归属**：登记为遗留，交 P1f 统一处置 S 类，或另开专项。**不建议在 P1e-A 里顺手改** —— 那会把「纯注释 diff」变成「夹具语义 diff」，破坏本批的零风险性质。
+
+### R3（中）：`internal/agent` 的 11% flake 让「测试计数」不可作硬判据
+
+§6.4 已定口径：`internal/agent` 用 `≥` + `-p 1` + 耗时上界。
+**必须诚实登记的事**：`AGENTS.md` 规则 6b 明确「`-p 1` 对 agent 是必要但未必充分」，因为触发因子含「同机有其他人在跑测试」。**所以 `internal/agent` 的全绿证明强度天然低于另两个包。** 结项报告里要写成「✅ 已验证（本次人工，`-p 1`，含已知 flake 说明）」，**不许**写成「已自动回归」。
+**另注**：flake 的那个用例 `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` 正好住在 `internal/agent/dependency_gate_test.go` —— 也就是 **P1e-B 的 8 个造边文件之一**。若 P1e-B 采用「改桩」，该用例的 flake 会消失（不再跑真 node）；若采用 B2/B3，它会跑 `Run()` 的完整链路 ⇒ **flake 概率可能上升**。这条必须写进 P1e-B 的规格。
+
+### R4（高，阻塞）：两条依赖边在本批不可清 → 见 §4 / §5
+
+- 根因单一：`runSourceOptimization`（`agent.go:1397`，190 行 `*Runner` 方法，11 处测试调用点）。
+- 不可用 `export_test.go` 绕过：边的归属是**目录**（`deps.go:82`），不是 package 子句。
+- 三条出路（B1 导出 / B2 改走 `Run` / B3 抽包）**全部需要 team-lead 决策**，其中 B1、B3 触及生产。
+- **已按「若需要改生产 API 或生产行为，先停下报告」停在此处。**
+
+### R5（低）：`tests/optimizerwiring/dependency_gate_test.go` 与 `internal/agent/dependency_gate_test.go` **重名**
+
+两个文件同名、同包功能族（都测依赖门禁），但属于不同批次：前者是 P1c 已 merge 的产物，后者是 P1e-B 要动的 8 个造边文件之一。
+**风险**：review 时极易混淆，也容易把 task #21 的改动打到错的文件上。
+**缓解**：P1e-B 迁移时目标包内**建议改名**为 `source_dependency_gate_test.go`（避免 `tests/agentwiring/dependency_gate_test.go` 与 `tests/optimizerwiring/dependency_gate_test.go` 撞名）。
+
+### R6（低）：task #21（`dg:465` 自指断言）的批次归属 —— **我判断应挂 P1f，不挂 P1e**
+
+简报要我判断该放本批还是 P1f。**结论：P1f。**
+
+三条理由，都可核验：
+
+1. **文件不重叠**：task #21 的目标是 `tests/optimizerwiring/dependency_gate_test.go:465`（属 P1c 已交付的 `tests/optimizerwiring/`）。P1e 的范围是 `internal/{model,agent,codingagent}/`。**零重叠。**
+2. **对 P1e 的验收数字零贡献**：P1e-A 的判据是「违规 98→90」。task #21 是**在 `tests/` 里加一条注释**（任务描述明写「代码零改动」），`tests/` 不在扫描口径内（`naming.go:66-74` 的 `exemptDirs` 含 `tests`）⇒ **对 90 这个数字和 4 条边都无影响**。混进 P1e 的 PR 会让 diff 出现无法归因的改动。
+3. **反例（为什么更不能放 P1e）**：P1e 要动的 8 个造边文件里**有一个就叫 `dependency_gate_test.go`**（`internal/agent/`）。task #21 的简称是 `dg:465`。两个 `dependency_gate_test.go` 同处一个 PR，`dg` 这个简称会指向两个文件 ⇒ **正是 R5 那个混淆的放大器**。
+
+⇒ **建议**：task #21 挂 **P1f**（收口批，把跨批遗留注释一次补齐）。若 P1f 范围已过重，则它**应当是第一个可以安全外置的项**（因为它是纯注释，và 不依赖任何批次的代码状态）。
+
+### R7（低）：`p1-pre` 文档自身的口径自相矛盾，后续引用需谨慎
+
+- `p1-pre` §1 的警告说「C2=注释、C3=字符串」——**错**（`scan.go:21-22`：C2=字符串、C3=注释）。
+- `p1-pre` §3 的列标题说「C1 标识符 / C2 字符串 / C3 注释」——**这一处是对的**。
+- 但 §1 那句「列序是 ident/comment/string，不是 C1/C2/C3 字面顺序」——**对的，且是关键**。
+
+⇒ 三句里两句对一句错，混在一起读就会产生简报那个误读。**建议在 P1f 收口时修正 `p1-pre` §1 的括号内文字**（`C2=注释、C3=字符串` → `C2=字符串、C3=注释`）。本批不改历史文档（避免范围蔓延），但登记在此。
+
+---
+
+## 8. 施工顺序（P1e-A，可直接照做）
+
+| 步 | 动作 | 文件:行 | 校验 |
+|---:|---|---|---|
+| 1 | 改生产注释 | `internal/model/program_registry.go:25`、`:37` | §2.2.1 / §2.2.2 |
+| 2 | 改生产注释 | `internal/agent/agent.go:1875` | §2.2.3 |
+| 3 | 改测试注释 | `internal/agent/candidate_skip_test.go:51` | §3.1 |
+| 4 | 改测试注释 | `internal/agent/domain_unknown_test.go:29` | §3.2 |
+| 5 | 改测试注释 | `internal/agent/rollback_qualification_test.go:43` | §3.3 |
+| 6 | `gofmt -w` 上述 5 个文件 | — | `gofmt -l` 空输出 |
+| 7 | `CGO_ENABLED=0 go build ./... && go vet <3 包>` | — | §6.5 |
+| 8 | 跑 Tier A（3 包 + 守卫门禁） | — | §6.4 |
+| 9 | 跑守卫活性实验（§6.7 a/b），改回 | — | `FAIL` → `PASS` |
+| 10 | `--update-baseline`（同 commit） | `docs/governance/core-hygiene-baseline.json` | §6.6：98→90，边仍 4，digest 不变 |
+| 11 | 提交 | — | `git show --stat` 含基线文件 |
+
+**禁止**：
+- ❌ 不要顺手迁任何文件（那是 P1e-B）
+- ❌ 不要改 `domain_unknown_test.go` 的 `Scope: "be"` / `compaction_threads`（R2）
+- ❌ 不要为清边导出任何生产符号（§4.4 B1 已否）
+- ❌ 不要在改动前 `gofmt -w` 整包（会制造与注释无关的 diff）
+
+---
+
+## 9. 本文不决定的事
+
+| 事项 | 归属 |
+|---|---|
+| 8 个造边文件怎么处置（迁 / 改桩 / 改走 `Run`） | **P1e-B**，待 §5.2 决策 |
+| `runSourceOptimization` 是否抽成 `internal/sourceopt` | §5.2 B3，建议独立立项 |
+| `domain_unknown_test.go` 的产品语义残留（R2） | P1f 的 S 类统一处置 |
+| `tests/optimizerwiring/dependency_gate_test.go:465` 的注释（task #21） | **P1f**（R6） |
+| `p1-pre` §1 的口径笔误（R7） | P1f 收口时修正 |
+| `internal/agent` 的 300s flake 是否加门禁 | `AGENTS.md` 规则 6b 已定性，修法（`-p 1` / Makefile）归 P1-env 或独立项；**本批只登记，不改** |
