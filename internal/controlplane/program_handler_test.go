@@ -11,15 +11,19 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"rsi-platform/internal/adapter"
-	"rsi-platform/internal/adapter/bootstrap"
+	"rsi-platform/internal/model"
 	"rsi-platform/internal/store"
 )
 
-// newProgramTestEnv 构造「已注册内置 Adapter 的 Registry + 纯内存 Handler + 路由」。
+// newProgramTestEnv 构造「桩 Adapter 集合的 Registry + 纯内存 Handler + 路由」。
+//
+// 刻意**不注入** ProgramDecl：本文件的断言以「内置程序数量 == builtinPrograms()」
+// 为基准（6 处），注入领域声明会让那个基准失效。需要领域程序的用例用
+// newStubRegistry（见 component_test.go / load_dimensions_exposure_test.go）。
 func newProgramTestEnv(t *testing.T) (*Registry, *gin.Engine) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	reg := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	r := gin.New()
 	NewProgramHandler(reg, nil).Register(r)
 	return reg, r
@@ -454,12 +458,61 @@ func TestEnvironmentWarnings(t *testing.T) {
 
 // TestSyncProgramsWithoutDB 验证 DB 不可用时保持内置程序可用（降级不丢 demo）。
 func TestSyncProgramsWithoutDB(t *testing.T) {
-	reg := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	if err := SyncPrograms(reg, nil); err != nil {
 		t.Fatalf("repo 为 nil 时应静默降级，实际错误: %v", err)
 	}
 	if got, want := len(reg.Programs()), len(builtinPrograms()); got != want {
 		t.Fatalf("降级后内置程序应仍为 %d 个，实际 %d", want, got)
+	}
+}
+
+// TestSyncProgramsPersistsInjectedDomainPrograms 钉住 p1b-design §2.2(1) 的静默回归点。
+//
+// SyncPrograms 曾遍历 builtinPrograms()（代码里的字面量函数）。P1b 把领域程序外置成
+// Composition Root 注入的 adapter.ProgramDecl 之后，那些程序**不在**那个函数里 ——
+// 若仍用 builtinPrograms()，全新 DB 上它们不再落库：用户给它们配的容器环境无法持久化，
+// BuildSpec 回填表里也没有它们。
+//
+// 这条不会红（没有症状）、守卫也看不见（不含产品 token），所以必须由测试显式钉住。
+// 断言用中性桩程序（stub-domain-program），不引入产品名。
+func TestSyncProgramsPersistsInjectedDomainPrograms(t *testing.T) {
+	db := cpTestDB(t)
+	if err := store.Migrate(db); err != nil {
+		t.Fatalf("Migrate 失败: %v", err)
+	}
+	if err := store.ResetDB(db); err != nil {
+		t.Fatalf("ResetDB 失败: %v", err)
+	}
+	repo := store.NewRepository(db)
+
+	reg := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t), stubProgramDecls()...)
+	if err := SyncPrograms(reg, repo); err != nil {
+		t.Fatalf("同步失败: %v", err)
+	}
+
+	records, err := repo.ListRegistryPrograms()
+	if err != nil {
+		t.Fatalf("ListRegistryPrograms 失败: %v", err)
+	}
+	byID := map[string]model.ProgramRegistry{}
+	for _, rec := range records {
+		byID[rec.ID] = rec
+	}
+	// 落库的条数必须是「语言 demo + 注入的领域程序」的并集（漏掉任一来源都不对）。
+	if got, want := len(records), len(builtinPrograms())+len(stubProgramDecls()); got != want {
+		t.Fatalf("应落库 %d 条内置程序（9 语言 + 1 注入），实际 %d", want, got)
+	}
+	rec, ok := byID["stub-domain-program"]
+	if !ok {
+		t.Fatal("注入的领域程序没有被 SyncPrograms 落库（说明取数口径还是 builtinPrograms()）")
+	}
+	if !rec.Builtin {
+		t.Error("注入的领域程序应标记 builtin")
+	}
+	// program_type / source_type 必须原样落库：这两列是资源链与组合的取值来源。
+	if rec.ProgramType != "distributed" || rec.SourceType != "docker" {
+		t.Errorf("注入程序的类型字段落库错误: program_type=%q source_type=%q", rec.ProgramType, rec.SourceType)
 	}
 }
 
@@ -477,7 +530,7 @@ func TestProgramPersistenceRoundTrip(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	// 第一次启动：内置同步 + 用户注册
-	reg1 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg1 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	if err := SyncPrograms(reg1, repo); err != nil {
 		t.Fatalf("首次同步失败: %v", err)
 	}
@@ -488,7 +541,7 @@ func TestProgramPersistenceRoundTrip(t *testing.T) {
 	}
 
 	// 模拟重启：全新 Registry + 从 DB 同步
-	reg2 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg2 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	if err := SyncPrograms(reg2, repo); err != nil {
 		t.Fatalf("重启同步失败: %v", err)
 	}
@@ -519,7 +572,7 @@ func TestProgramPersistenceRoundTrip(t *testing.T) {
 	if code, body := doProgramJSON(t, r2, http.MethodDelete, "/programs/persisted-svc", nil); code != http.StatusNoContent {
 		t.Fatalf("删除期望 204，实际 %d: %s", code, string(body))
 	}
-	reg3 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg3 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	if err := SyncPrograms(reg3, repo); err != nil {
 		t.Fatalf("第三次同步失败: %v", err)
 	}
@@ -544,7 +597,7 @@ func TestBuiltinEnvironmentSurvivesRestart(t *testing.T) {
 	repo := store.NewRepository(db)
 	gin.SetMode(gin.TestMode)
 
-	reg1 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg1 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	if err := SyncPrograms(reg1, repo); err != nil {
 		t.Fatalf("首次同步失败: %v", err)
 	}
@@ -564,7 +617,7 @@ func TestBuiltinEnvironmentSurvivesRestart(t *testing.T) {
 		t.Fatalf("配置内置程序环境期望 200，实际 %d: %s", code, string(body))
 	}
 
-	reg2 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg2 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	if err := SyncPrograms(reg2, repo); err != nil {
 		t.Fatalf("重启同步失败: %v", err)
 	}
@@ -606,7 +659,7 @@ func TestSyncProgramsPersistsBuiltinBuildSpec(t *testing.T) {
 	repo := store.NewRepository(db)
 
 	// 1. 首次同步：js-demo 的 SourceDir 必须已经落库。
-	reg := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	if err := SyncPrograms(reg, repo); err != nil {
 		t.Fatalf("首次同步失败: %v", err)
 	}
@@ -623,7 +676,7 @@ func TestSyncProgramsPersistsBuiltinBuildSpec(t *testing.T) {
 	if uerr := repo.UpdateRegistryProgramBuildSpec("js-demo", nil); uerr != nil {
 		t.Fatalf("构造空 build_spec 失败: %v", uerr)
 	}
-	reg2 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg2 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	if err := SyncPrograms(reg2, repo); err != nil {
 		t.Fatalf("第二次同步失败: %v", err)
 	}
@@ -640,7 +693,7 @@ func TestSyncProgramsPersistsBuiltinBuildSpec(t *testing.T) {
 	if uerr := repo.UpdateRegistryProgramBuildSpec("js-demo", custom); uerr != nil {
 		t.Fatalf("写入用户构建契约失败: %v", uerr)
 	}
-	reg3 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", bootstrap.Builtins())
+	reg3 := NewRegistryWithAdapters(t.TempDir(), "/tmp/go-demo", stubAdapterRegistry(t))
 	if err := SyncPrograms(reg3, repo); err != nil {
 		t.Fatalf("第三次同步失败: %v", err)
 	}

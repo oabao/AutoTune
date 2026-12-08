@@ -216,7 +216,7 @@ func (s *MetaService) runShadowReplay(candidate *meta.Strategy) (replay.Comparis
 	if s.recorder == nil || s.executor == nil || s.evaluator == nil {
 		return replay.ComparisonResult{}, 0, nil, fmt.Errorf("回放组件未装配（recorder/executor/evaluator）")
 	}
-	// P0 只回放 SourceType==binary 的工件：docker 型 domain（starrocks/pulsar）不纳入，
+	// P0 只回放 SourceType==binary 的工件：docker 型 domain（多节点服务型目标）不纳入，
 	// 避免对真实集群做 ApplyConfiguration/benchmark 产生外部状态副作用（设计 §1.4-⑤）。
 	artifacts := s.recorder.ListBySourceType("binary")
 	if len(artifacts) == 0 {

@@ -1,17 +1,27 @@
-package controlplane
+package controlplanewiring
+
+// 本文件是「程序接入单元解析」的产品接线验收：内置的领域程序（含版本号的真实产品声明）
+// 必须能解析出「语言 Adapter × 领域 Adapter」的正确组合（P0-3）。
+//
+// 为什么不能留在 internal/controlplane：断言里必须点名具体产品的 Adapter ID ——
+// 而那条 ID 的存在性、以及它是否真是 domain 类型，都只有真实 Adapter 能回答（J1+J2）。
 
 import (
 	"testing"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/bootstrap"
+	"rsi-platform/internal/controlplane"
 )
 
-// newRegistryWithBuiltins 构造已注册全部内置 Adapter 的 controlplane.Registry。
-func newRegistryWithBuiltins(t *testing.T) *Registry {
+// newRegistryWithBuiltins 构造已注册全部内置 Adapter + 全部出厂程序声明的 Registry。
+//
+// 这里允许（也必须）import bootstrap：本包是产品接线验收层（见 doc.go）。
+// 注意：迁出包必须用限定名 controlplane.*（不再有包内可见性）。
+func newRegistryWithBuiltins(t *testing.T) *controlplane.Registry {
 	t.Helper()
-	areg := bootstrap.Builtins()
-	return NewRegistryWithAdapters(t.TempDir(), t.TempDir(), areg)
+	return controlplane.NewRegistryWithAdapters(t.TempDir(), t.TempDir(),
+		bootstrap.Builtins(), bootstrap.Programs()...)
 }
 
 func TestResolveStarrocks(t *testing.T) {
@@ -97,12 +107,18 @@ func TestResolveCaches(t *testing.T) {
 	}
 }
 
+// TestInvalidateResolutions 验证「停用 Adapter + 清缓存 ⇒ 程序解析失败」。
+//
+// 迁出后不再能访问 r.registry（未导出字段），因此显式持有构造用的 areg 变量：
+// 这反而是更好的写法 —— 用例自己知道「我改的是哪个注册中心」，
+// 而不是从 Registry 里反查内部字段。
 func TestInvalidateResolutions(t *testing.T) {
-	r := newRegistryWithBuiltins(t)
+	areg := bootstrap.Builtins()
+	r := controlplane.NewRegistryWithAdapters(t.TempDir(), t.TempDir(), areg, bootstrap.Programs()...)
 	if _, err := r.Resolve("starrocks"); err != nil {
 		t.Fatalf("Resolve(starrocks) 失败: %v", err)
 	}
-	if err := r.registry.SetStatus("starrocks-adapter", adapter.StatusDisabled); err != nil {
+	if err := areg.SetStatus("starrocks-adapter", adapter.StatusDisabled); err != nil {
 		t.Fatalf("SetStatus 失败: %v", err)
 	}
 	r.InvalidateResolutions()

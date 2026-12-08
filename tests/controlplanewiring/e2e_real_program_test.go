@@ -1,4 +1,18 @@
-package controlplane
+package controlplanewiring
+
+// 本文件做 **L3 端到端验证**：真实适配器 + 真实程序 + 真实 Worker 执行器。
+//
+// 迁出理由（J2）：整个用例的前提就是「真适配器 + 真二进制」，桩一换就什么都不验了。
+//
+// 为什么必须有它（codex 反复强调）：前面所有测试都用夹具，
+// 而夹具是「我以为的适配器」，不是真适配器。真实 Adapter 返回什么字段、
+// 要不要 command 注入、能不能 SetSandboxLimits —— 只有真跑才知道。
+// 历史上 N12（ConfigApplier 自造接口）就是夹具掩盖的。
+//
+// 本测试用 bin/go-demo（真实二进制），走：
+//
+//	RegistryJobSpecSource → NewJobSpec → worker.Executor.Execute
+//	→ 真跑 go-demo → BenchmarkResult → 事实翻译 → 投影
 
 import (
 	"context"
@@ -10,27 +24,18 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/bootstrap"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/controlplane"
 	"rsi-platform/internal/experiment"
 	"rsi-platform/internal/sandbox"
 	"rsi-platform/internal/worker"
 )
 
-// 本文件做 **L3 端到端验证**：真实适配器 + 真实程序 + 真实 Worker 执行器。
-//
-// 为什么必须有它（codex 反复强调）：前面所有测试都用夹具，
-// 而夹具是「我以为的适配器」，不是真适配器。真实 Adapter 返回什么
-// 字段、要不要 command 注入、能不能 SetSandboxLimits —— 只有真跑
-// 才知道。历史上 N12（ConfigApplier 自造接口）就是夹具掩盖的。
-//
-// 本测试用 bin/go-demo（真实二进制），走：
-//
-//	RegistryJobSpecSource → NewJobSpec → worker.Executor.Execute
-//	→ 真跑 go-demo → BenchmarkResult → 事实翻译 → 投影
-
 // demoBinPath 定位仓库内的 bin/go-demo（相对测试文件向上找）。
+//
+// 路径层级与本文件迁出前一致（internal/controlplane 与 tests/controlplanewiring
+// 都在仓库根下两级），因此候选列表无需调整。
 func demoBinPath(t *testing.T) string {
 	t.Helper()
-	// go test 的工作目录是包目录：internal/controlplane
 	candidates := []string{
 		"../../bin/go-demo",
 		"../../../bin/go-demo",
@@ -72,7 +77,7 @@ func TestEndToEndRealProgramWithRealAdapter(t *testing.T) {
 		t.Fatalf("建工作区: %v", err)
 	}
 
-	req := ExperimentRequest{
+	req := controlplane.ExperimentRequest{
 		ExperimentID: "e2e-1", CandidateID: "c1", WorkspaceRoot: ws,
 		CandidateHash: "h", ContractHash: "k", EnvFingerprint: "env", DatasetVersion: "d",
 	}
@@ -160,12 +165,12 @@ func TestEndToEndRealProgramWithRealAdapter(t *testing.T) {
 	}
 	// go-adapter 不实现 RollbackConfig ⇒ 无回滚能力，
 	// 必须**显式声明**（不能从 Attempted=false 推断）。
-	facts := FactsFromExecutionWithCapability(
+	facts := controlplane.FactsFromExecutionWithCapability(
 		metrics, res.Benchmark.Correctness.Passed, res.Rollback,
 		res.Rollback.Attempted && res.Rollback.Succeeded,
 		adapterHasRollback(areg, "go-adapter"))
 
-	state, reason := ProjectWithFacts(experiment.ExperimentCompleted, facts)
+	state, reason := controlplane.ProjectWithFacts(experiment.ExperimentCompleted, facts)
 	t.Logf("投影结果: state=%s reason=%q facts=%+v", state, reason, facts)
 
 	// 有指标 ⇒ 至少不能是 NO_METRICS
@@ -241,8 +246,8 @@ func TestEndToEndThroughProductionAssembly(t *testing.T) {
 	ws := t.TempDir()
 
 	// 生产装配：注册表 → JobSpec
-	reg := NewRegistry(ws, demoBin)
-	src := &RegistryJobSpecSource{
+	reg := controlplane.NewRegistry(ws, demoBin)
+	src := &controlplane.RegistryJobSpecSource{
 		Registry:  reg,
 		ProgramID: "go-demo",
 		TaskID:    "task-e2e2",
@@ -253,13 +258,14 @@ func TestEndToEndThroughProductionAssembly(t *testing.T) {
 		},
 	}
 
-	// 后端适配器：把真实 Executor 桥成 workerDispatcherBackend
+	// 后端适配器：把真实 Executor 桥成 workerDispatcherBackend（未导出接口，
+	// 但方法集是导出的 ⇒ 外部类型可以直接满足它，不需要命名接口类型）。
 	backend := &executorBackend{exec: exec}
-	d := ConnectProduction(backend, src)
+	d := controlplane.ConnectProduction(backend, src)
 	// 回滚能力必须**显式声明**（见 FactsFromExecutionWithCapability 注释）
 	d.SetRollbackCapability(adapterHasRollback(areg, "go-adapter"))
 
-	req := ExperimentRequest{
+	req := controlplane.ExperimentRequest{
 		ExperimentID: "e2e-2", CandidateID: "c1", WorkspaceRoot: ws,
 		CandidateHash: "h", ContractHash: "k", EnvFingerprint: "env", DatasetVersion: "d",
 	}
@@ -287,6 +293,7 @@ type executorBackend struct {
 	exec *worker.Executor
 }
 
+// DispatchAndWait 同步执行一个 JobSpec 并返回压测结果。
 func (b *executorBackend) DispatchAndWait(ctx context.Context, spec worker.JobSpec) (*benchmark.BenchmarkResult, error) {
 	res := b.exec.Execute(spec)
 	if err := res.Err(); err != nil {

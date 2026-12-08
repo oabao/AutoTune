@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"rsi-platform/internal/adapter"
-	"rsi-platform/internal/adapter/bootstrap"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
@@ -27,7 +25,7 @@ import (
 // 手法：
 //   - 回收顺序用包级 seam（reapTaskServeContainers / removeTaskEvalNetwork）记录调用序列，
 //     不需要 docker；
-//   - 路径注入用**真实**的 bootstrap 适配器注册表 + 假 docker（RSI_DOCKER_BIN），
+//   - 路径注入用**中性桩**适配器注册表 + 假 docker（RSI_DOCKER_BIN），
 //     让 execute 真的走完「模式判定 → 事件 → 基线」再失败，从而能断言事件流。
 
 // jsDemoProject 在临时目录里铺一个「能被 js 适配器分析」的最小工程。
@@ -49,13 +47,15 @@ func jsDemoProject(t *testing.T) string {
 
 // newServeCapableRunner 构造一个「js-demo 可走 serve」的 Runner（默认无模型 = 回退路径）。
 //
-// 为什么用真实适配器而不是桩：本文件要证明的是**组装处真的把 ServeRunner 塞进了两条路径**，
-// 用桩替换适配器就绕开了 bootstrap 注册、能力声明（LoadDriver + ServeEndpoint）与
-// runtime 环境解析，等于把要验证的接线换成了自己写的假货。
+// 为什么用桩而不是真实 js 适配器：Core 不得 import 具体 Adapter（positioning §10.1），
+// 因此包内只能用桩。**但桩必须满足 serve 三重条件**（LoadDriver + ServeEndpoint +
+// runtime=docker），否则这些用例会静默退化成 once 路径而仍然 PASS ——
+// 这是本批最危险的改桩点，反向验证见 p1b-design §6.7(b)。
+// 真实适配器上的同型证据在 tests/controlplanewiring（real_serve_eval_test.go）。
 func newServeCapableRunner(t *testing.T, resolver llm.Resolver) (*Runner, *Task) {
 	t.Helper()
 	workDir := jsDemoProject(t)
-	reg := NewRegistryWithAdapters(workDir, filepath.Join(t.TempDir(), "demo"), bootstrap.Builtins())
+	reg := NewRegistryWithAdapters(workDir, filepath.Join(t.TempDir(), "demo"), stubAdapterRegistry(t))
 	// runtime 是容器 ⇒ 满足 serve 的第三道条件。
 	reg.SetProgramEnvironments("js-demo", &adapter.ProgramEnvironments{
 		Runtime: &adapter.Environment{Kind: adapter.EnvDocker, Image: "node:20-alpine"},
@@ -242,7 +242,7 @@ func TestExecuteInjectsServeRunnerOnLLMPath(t *testing.T) {
 func TestExecuteOnceModeEmitsReason(t *testing.T) {
 	// 不配 runtime 环境 ⇒ ResolveEvalMode 给出 ReasonNoRuntimeEnv。
 	installFakeGCDocker(t)
-	reg := NewRegistryWithAdapters(jsDemoProject(t), filepath.Join(t.TempDir(), "demo"), bootstrap.Builtins())
+	reg := NewRegistryWithAdapters(jsDemoProject(t), filepath.Join(t.TempDir(), "demo"), stubAdapterRegistry(t))
 	r := NewRunner(reg, nil, nil, nil)
 	task := &Task{TaskID: "task-once-reason", ProgramID: "js-demo", Status: "CREATED", Events: []AgentEvent{}}
 	r.mu.Lock()
@@ -260,144 +260,5 @@ func TestExecuteOnceModeEmitsReason(t *testing.T) {
 	msgs := eventMessages(task)
 	if !strings.Contains(msgs, "once 自测量") || !strings.Contains(msgs, benchmark.ReasonNoRuntimeEnv) {
 		t.Fatalf("once 判定必须 emit 具体原因 %q，实际事件:\n%s", benchmark.ReasonNoRuntimeEnv, msgs)
-	}
-}
-
-// realServeImage 是真机用例的被测程序镜像（本机已存在的 node 镜像）。
-const realServeImage = "docker.1ms.run/library/node:20-alpine"
-
-// requireRealServeChain 校验真机链路的前置条件，缺任何一项都明确 SKIP（绝不静默 PASS）。
-//
-// 四个前置：
-//  1. RSI_REAL_DOCKER=1（常规 go test 不该拉起容器）；
-//  2. docker CLI 与 daemon 可用；
-//  3. 本地已有 node 镜像（真机验证不自动拉取，避免卡在网络上）；
-//  4. bin/ 下有当前平台的 rsi-loadgen 产物（压测客户端）。
-func requireRealServeChain(t *testing.T) {
-	t.Helper()
-	if strings.TrimSpace(os.Getenv("RSI_REAL_DOCKER")) != "1" {
-		t.Skip("需 RSI_REAL_DOCKER=1 才跑真机 serve 链路验证（常规 go test 不应拉起容器）")
-	}
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skipf("找不到 docker CLI，跳过真机验证: %v", err)
-	}
-	if out, err := exec.Command("docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
-		t.Skipf("docker daemon 不可用，跳过真机验证: %v\n%s", err, out)
-	}
-	if out, err := exec.Command("docker", "image", "inspect", "--format", "{{.Id}}", realServeImage).CombinedOutput(); err != nil {
-		t.Skipf("本地缺少镜像 %s（真机验证不自动拉取）: %v\n%s", realServeImage, err, out)
-	}
-	binDir, err := filepath.Abs(filepath.Join("..", "..", "bin"))
-	if err != nil {
-		t.Fatalf("解析仓库 bin 目录失败: %v", err)
-	}
-	t.Setenv(adapter.LoadgenDirEnv, binDir)
-	artifact, resolveErr := adapter.ResolveLoadgen(nil)
-	if resolveErr != nil {
-		t.Skipf("压测器产物不可用（%v）：先执行 make build-loadgen", resolveErr)
-	}
-	if artifact == nil {
-		t.Skip("bin/ 下没有当前平台的 rsi-loadgen 产物（bin 不入库）：先执行 make build-loadgen")
-	}
-	t.Logf("压测客户端产物: %s", artifact.Path)
-}
-
-// TestRealServeModeActivatesThroughControlplane 是**生产路径真的能激活 serve** 的证据。
-//
-// 它跑的不是单元级注入，而是完整的生产装配：
-//
-//	controlplane.execute（模式判定 + 注入 ServeRunner）→ optimizer.Engine.Run
-//	  → ServeEvaluator（建网络判定 / Start / 句柄 / defer Stop）
-//	  → benchmark.Engine.RunServe（真 rsi-loadgen 发压 + 真 cgroup 采样）
-//	  → Evaluate → Report → task.Baseline / task.Candidates
-//
-// 断言的核心是**指标名**：serve 模式的指标由平台独立产出（latency_p99_ms / throughput /
-// cpu_seconds），once 模式由被测程序自报（latency_ms / memory_bytes）。因此基线里出现
-// serve 指标名，等价于「这条链真的走到了 serve 采样」，而不是「判定 serve 却按 once 跑」。
-//
-// 门禁：RSI_REAL_DOCKER=1（缺项明确 SKIP）。
-//
-//	RSI_REAL_DOCKER=1 CGO_ENABLED=0 go test ./internal/controlplane/ \
-//	    -run TestRealServeModeActivatesThroughControlplane -v -timeout 20m
-func TestRealServeModeActivatesThroughControlplane(t *testing.T) {
-	requireRealServeChain(t)
-	// 窗口时长 / 预热压到开发调试口径（F-补6：环境变量是显式覆盖，允许短于默认）：
-	// Rounds 仍必须是 3（C10-2 硬门槛，不可下调），单窗口 2s 让真机跑得快。
-	t.Setenv(benchmark.ServeWarmupEnv, "1")
-	t.Setenv(benchmark.ServeWindowEnv, "2")
-
-	// 被测工程用仓库内的 examples/js-demo（真程序，不是伪服务）：它的 / 返回
-	// correctness + checksum，满足 serve 探针「确定性 + 业务自校验」的强制契约。
-	// registry 的 workDir 是**仓库根**：内置程序的 BuildSpec.SourceDir（examples/js-demo）
-	// 由适配器自行拼接，这里直接给 js-demo 目录会得到重复路径。
-	workDir, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatalf("解析仓库根目录失败: %v", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(workDir, "examples", "js-demo", "index.js")); statErr != nil {
-		t.Fatalf("examples/js-demo/index.js 不存在（真机验证需要仓库完整检出）: %v", statErr)
-	}
-
-	reg := NewRegistryWithAdapters(workDir, filepath.Join(t.TempDir(), "demo"), bootstrap.Builtins())
-	// 被测程序在容器里跑（serve 的第三道条件）；客户端留 nil = 平台本机执行，
-	// 目标地址走 127.0.0.1:<HostPort>（不变量 C10-1 的唯一入口）。
-	reg.SetProgramEnvironments("js-demo", &adapter.ProgramEnvironments{
-		Runtime: &adapter.Environment{Kind: adapter.EnvDocker, Image: realServeImage, MemLimitMB: 512},
-	})
-	r := NewRunner(reg, nil, nil, nil) // resolver = nil ⇒ 走无模型回退路径（默认部署路径）
-
-	const taskID = "task-real-serve-eval"
-	task := &Task{TaskID: taskID, ProgramID: "js-demo", Status: "CREATED", Events: []AgentEvent{}}
-	r.mu.Lock()
-	r.tasks[taskID] = task
-	r.brokers[taskID] = newEventBroker()
-	r.mu.Unlock()
-
-	r.execute(task, CreateTaskRequest{
-		ProgramID: "js-demo",
-		// minimize 用 serve 侧指标名：这是「真的按 serve 口径采到了数据」的直接证据。
-		Goal:   Goal{Minimize: []string{"latency_p99_ms"}, MaxExperiments: 1},
-		Rounds: 3,
-	}, nil)
-
-	r.mu.RLock()
-	status, errMsg, baseline, candidates := task.Status, task.Error, task.Baseline, task.Candidates
-	r.mu.RUnlock()
-
-	if status != "COMPLETED" {
-		t.Fatalf("任务应 COMPLETED，实际 %s（错误：%s）\n事件:\n%s", status, errMsg, eventMessages(task))
-	}
-	// ① 基线必须是 serve 口径（平台独立采样产出），不是 once 的自报指标。
-	for _, name := range []string{"latency_p99_ms", "throughput", benchmark.MetricCPUSeconds} {
-		if _, ok := baseline[name]; !ok {
-			t.Fatalf("基线缺少 serve 指标 %q（说明没走 serve 采样），实际基线: %v", name, baseline)
-		}
-	}
-	if _, isOnce := baseline["latency_ms"]; isOnce {
-		t.Fatalf("基线出现了 once 自报指标 latency_ms（说明基线走的是 once 路径），实际基线: %v", baseline)
-	}
-	// ② 候选也必须拿到 serve 指标（同口径）。
-	if len(candidates) == 0 {
-		t.Fatalf("应至少产出 1 个候选，实际 0\n事件:\n%s", eventMessages(task))
-	}
-	if _, ok := candidates[0].Metrics["latency_p99_ms"]; !ok {
-		t.Fatalf("候选缺少 serve 指标 latency_p99_ms，实际: %v", candidates[0].Metrics)
-	}
-	// ③ 事件流必须体现「判定 serve」且没有接线缺陷。
-	msgs := eventMessages(task)
-	if !strings.Contains(msgs, "serve 长驻") {
-		t.Fatalf("事件流缺少 serve 模式判定事件:\n%s", msgs)
-	}
-	if strings.Contains(msgs, optimizer.ReasonNoServeRunner) {
-		t.Fatalf("事件流出现接线缺陷（未注入 ServeRunner）:\n%s", msgs)
-	}
-
-	t.Logf("★ 生产路径 serve 激活成功：baseline=%v", baseline)
-	t.Logf("   候选指标=%v 分类=%s", candidates[0].Metrics, candidates[0].Classification)
-
-	// ④ 收尾干净：任务结束后不该残留本任务的 serve 容器。
-	out, _ := exec.Command("docker", "ps", "-a", "--filter", "label=rsi.task="+taskID, "--format", "{{.Names}}").Output()
-	if leftover := strings.TrimSpace(string(out)); leftover != "" {
-		t.Fatalf("任务结束后仍有 serve 容器残留（回收链没生效）: %s", leftover)
 	}
 }

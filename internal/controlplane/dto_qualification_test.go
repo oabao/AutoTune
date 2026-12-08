@@ -61,7 +61,7 @@ func TestCandidateQualificationsJSONShape(t *testing.T) {
 		Qualifications: []CandidateQualification{
 			{
 				Code:          optimizer.QualDependencyPartiallyUnprobed,
-				Reason:        "已核对的 1 条声明依赖均健康；另有 1 条未做探测（starrocks-be）",
+				Reason:        "已核对的 1 条声明依赖均健康；另有 1 条未做探测（svc-be）",
 				Disqualifying: false,
 			},
 		},

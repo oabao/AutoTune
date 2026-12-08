@@ -20,7 +20,7 @@ import (
 //
 // 它把一个「必须看到目标目录」的约束变成可断言的：看到 ⇒ 回滚成功；
 // 看不到 ⇒ 回滚失败并说明原因。真实适配器里（例如读回 runtimeconfig.json 的
-// csharp、读回 admin values 的 pulsar）形状与此一致。
+// csharp、读回远端配置的服务端）形状与此一致。
 type workDirDependentAdapter struct {
 	applied  map[string]interface{}
 	sawWork  string

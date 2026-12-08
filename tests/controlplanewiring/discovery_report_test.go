@@ -1,13 +1,18 @@
-package controlplane
+package controlplanewiring
+
+// 本文件是「发现报告字段」的产品接线验收：领域程序的 domain_adapter / 领域能力数量
+// 与「L4 受限提示」都由真实领域 Adapter 的 Manifest 决定，只有真实实现能回答（J1+J2）。
 
 import (
 	"testing"
+
+	"rsi-platform/internal/controlplane"
 )
 
 func TestDiscoveryReportFieldsRegression(t *testing.T) {
 	r := newRegistryWithBuiltins(t)
 
-	reports := map[string]*DiscoveryReport{}
+	reports := map[string]*controlplane.DiscoveryReport{}
 	for _, id := range []string{"go-demo", "py-demo", "cpp-demo", "java-demo", "starrocks", "pulsar"} {
 		rep, err := r.Discover(id)
 		if err != nil {
@@ -52,6 +57,7 @@ func TestDiscoveryReportFieldsRegression(t *testing.T) {
 	}
 }
 
+// containsStr 判断字符串列表是否包含指定值（测试断言辅助）。
 func containsStr(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {

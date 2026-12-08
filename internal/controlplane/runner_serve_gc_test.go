@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"rsi-platform/internal/adapter"
-	"rsi-platform/internal/adapter/bootstrap"
 )
 
 // 本文件钉住一个**回归缺口**：serve 容器回收必须发生在「两条执行路径的汇合点」。
@@ -76,8 +75,9 @@ func TestExecuteFallbackPathReapsServeContainers(t *testing.T) {
 	t.Setenv("RSI_FAKE_INSPECT_OUT", "other-host/12345|0|task-fallback-gc")
 
 	const taskID = "task-fallback-gc"
-	// 真实内置适配器注册表（go-demo 需要能解析到 go-adapter）。
-	reg := NewRegistryWithAdapters(t.TempDir(), filepath.Join(t.TempDir(), "go-demo"), bootstrap.Builtins())
+	// 桩适配器注册表：go-demo 的 Language 是 "Go"，桩集合里的 go-adapter 声明
+	// 同一个归一化语言，因此 Resolve 链路与真实集合完全同构（p1b-design §3.7）。
+	reg := NewRegistryWithAdapters(t.TempDir(), filepath.Join(t.TempDir(), "go-demo"), stubAdapterRegistry(t))
 	// 让 go-demo 的运行环境是容器 —— ReapServeContainers 只在容器环境下才会碰 docker。
 	reg.SetProgramEnvironments("go-demo", &adapter.ProgramEnvironments{
 		Runtime: &adapter.Environment{Kind: adapter.EnvDocker, Image: "golang:1.22"},
@@ -118,7 +118,7 @@ func TestExecuteFallbackPathReapsServeContainers(t *testing.T) {
 func TestExecuteFallbackPathSkipsReapForLocalEnv(t *testing.T) {
 	logPath := installFakeGCDocker(t)
 	const taskID = "task-local-gc"
-	reg := NewRegistryWithAdapters(t.TempDir(), filepath.Join(t.TempDir(), "go-demo"), bootstrap.Builtins())
+	reg := NewRegistryWithAdapters(t.TempDir(), filepath.Join(t.TempDir(), "go-demo"), stubAdapterRegistry(t))
 
 	r := NewRunner(reg, nil, nil, nil)
 	task := &Task{TaskID: taskID, Status: "CREATED", Events: []AgentEvent{}}

@@ -259,11 +259,11 @@ func TestRunIterationFiltersDockerArtifacts(t *testing.T) {
 	rec := replay.NewRecorder(nil)
 	captureGoDemoArtifact(t, rec, "task-bin") // binary 工件
 
-	// docker 工件（starrocks）不应被纳入 P0 回放任务集。
+	// docker 工件（多节点服务型目标）不应被纳入 P0 回放任务集。
 	if _, err := rec.Capture(replay.CaptureSpec{
 		TaskID:         "task-docker",
-		ProgramID:      "starrocks",
-		AdapterID:      "starrocks-adapter",
+		ProgramID:      "svc-docker-program",
+		AdapterID:      "svc-domain-adapter",
 		AdapterVersion: "1.0.0",
 		SourceType:     "docker",
 		Rounds:         3,

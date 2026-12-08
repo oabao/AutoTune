@@ -1,14 +1,17 @@
-package controlplane
+package controlplanewiring
 
 // 本文件是执行期依赖采集的**端到端**验收：用真实 Adapter 实例跑通
 // 「Adapter → CollectLiveFacts → ReconcileDependencies → 节点 13」整条链。
 //
-// 为什么必须用真实 Adapter 而不是测试替身：本任务的核心缺陷正是
+// 为什么必须用真实 Adapter 而不是测试替身（J2）：本任务的核心缺陷正是
 // 「8 个 Adapter 全都没实现接口」，而测试替身恰好是实现了接口的那个假对象 ——
 // 它永远不会暴露「真实 Adapter 漏实现」这个 bug。
 //
-// 依赖方向说明：controlplane 已通过 adapter/bootstrap 间接引用全部 Adapter，
-// 这里直接引用不会引入新的依赖层次。
+// 归属（p1b-design §7 R4）：被测对象是 controlplane 的 CollectLiveFacts /
+// ReconcileDependencies / 节点 13 分派，因此归 controlplanewiring 而不是 adapterwiring。
+//
+// 节点 13 的调用方式已从 nodeReconcileDependencies（未导出）改为
+// NewStageHandler（导出，且是生产入口）—— 等价且额外覆盖了分派 switch。
 
 import (
 	"context"
@@ -24,8 +27,30 @@ import (
 	"rsi-platform/internal/adapter/pyadapter"
 	"rsi-platform/internal/adapter/rustadapter"
 	"rsi-platform/internal/adapter/starrocks"
+	"rsi-platform/internal/controlplane"
 	"rsi-platform/internal/experiment"
 )
+
+// runReconcileNode 用生产入口（NewStageHandler）驱动节点 13。
+//
+// 为什么不用未导出的 nodeReconcileDependencies：跨包不可见。用导出的 StageHandler
+// 不只是绕开可见性 —— 它同时验证了「节点码确实被分派到这个实现」，
+// 证据强度比直调节点函数更高。
+func runReconcileNode(t *testing.T, deps controlplane.ReconcileDeps) (*controlplane.StageOutput, experiment.NodeStatus, string, string) {
+	t.Helper()
+	handler := controlplane.NewStageHandler(context.Background(), controlplane.StageDeps{
+		Reconcile: deps,
+		// Orchestration 留零值：NewStageHandler 会补默认的 no-op 清理注册与默认清理超时。
+	})
+	carried := &controlplane.StageOutput{}
+	raw, status, code, reason := handler(carried, experiment.NodeReconcileDependencies)
+	// handler 会把 input 转成 *StageOutput（同一实例）再返回；这里重新断言，
+	// 保证断言的是「节点真的写进了传入的那个 StageOutput」而不是一份新对象。
+	if out, ok := raw.(*controlplane.StageOutput); ok && out != nil {
+		carried = out
+	}
+	return carried, status, code, reason
+}
 
 // TestCollectLiveFactsFromRealGoAdapter 验证真实 go-adapter 能采到「零事实」。
 //
@@ -34,7 +59,7 @@ import (
 // 两个断言必须同时成立 —— 只测 len==0 的实现可以返回 observed=false 蒙混过关，
 // 而那正是本任务要消灭的误报。
 func TestCollectLiveFactsFromRealGoAdapter(t *testing.T) {
-	facts, observed := CollectLiveFacts(goadapter.New())
+	facts, observed := controlplane.CollectLiveFacts(goadapter.New())
 	if !observed {
 		t.Fatal("真实 go-adapter 已实现观测能力，observed 必须为 true" +
 			"（false 会让节点 13 退化成 UNOBSERVED，把「确实没有依赖」误报成「不知道有没有依赖」）")
@@ -53,14 +78,14 @@ func TestCollectLiveFactsFromRealGoAdapter(t *testing.T) {
 // 而**不是** UNOBSERVED（该对但没法对）。后者会让每一个 go 实验的报告上
 // 都挂着「未核对依赖现状」—— 一条永远不会消失的假限定条件。
 func TestRealGoAdapterYieldsSkippedNotUnobserved(t *testing.T) {
-	live, observed := CollectLiveFacts(goadapter.New())
+	live, observed := controlplane.CollectLiveFacts(goadapter.New())
 	for _, allowUnobserved := range []bool{false, true} {
-		out := ReconcileDependencies(ReconcileInput{
+		out := controlplane.ReconcileDependencies(controlplane.ReconcileInput{
 			Live:            live,
 			Observed:        observed,
 			AllowUnobserved: allowUnobserved,
 		})
-		if out.Status != ReconcileSkipped {
+		if out.Status != controlplane.ReconcileSkipped {
 			t.Fatalf("无期望依赖应 SKIPPED（allowUnobserved=%v），实际 %s（原因：%s）",
 				allowUnobserved, out.Status, out.Reason)
 		}
@@ -82,18 +107,18 @@ func TestRealGoAdapterYieldsSkippedNotUnobserved(t *testing.T) {
 //
 // 只有这两条合起来，才能证明「确实没有依赖」没有被误报成「不知道有没有依赖」。
 func TestRealGoAdapterWithExpectedIsBlockedNotUnobserved(t *testing.T) {
-	live, observed := CollectLiveFacts(goadapter.New())
-	out := ReconcileDependencies(ReconcileInput{
+	live, observed := controlplane.CollectLiveFacts(goadapter.New())
+	out := controlplane.ReconcileDependencies(controlplane.ReconcileInput{
 		Expected:        []string{"redis"},
 		Live:            live,
 		Observed:        observed,
 		AllowUnobserved: true, // 宽松模式：若 observed 被误报为 false，这里会退化成 UNOBSERVED
 	})
-	if out.Status != ReconcileBlocked {
+	if out.Status != controlplane.ReconcileBlocked {
 		t.Fatalf("观测过但事实为空 ⇒ 依赖不可用，应 BLOCKED，实际 %s（%s）",
 			out.Status, out.Reason)
 	}
-	if out.Status == ReconcileUnobserved {
+	if out.Status == controlplane.ReconcileUnobserved {
 		t.Fatal("不得退化为 UNOBSERVED：真实的 go-adapter 有观测能力")
 	}
 	if len(out.Missing) != 1 {
@@ -103,18 +128,14 @@ func TestRealGoAdapterWithExpectedIsBlockedNotUnobserved(t *testing.T) {
 
 // TestNodeReconcileDependenciesWithRealGoAdapter 验证节点 13 的接线。
 //
-// 走的是真实节点函数（stage_nodes_sampling.go），确认 Adapter 的观测结论
-// 能被节点消费并映射成 NodeSkipped —— 而不是在节点里被吞掉或错判。
+// 走的是**生产分派入口**（NewStageHandler → nodeReconcileDependencies），
+// 确认 Adapter 的观测结论能被节点消费并映射成 NodeSkipped —— 而不是在节点里被吞掉或错判。
 func TestNodeReconcileDependenciesWithRealGoAdapter(t *testing.T) {
-	carried := &StageOutput{}
-	deps := StageDeps{
-		Reconcile: ReconcileDeps{
-			Required: true,
-			Observer: goadapter.New(),
-			// Expected 为空：go-demo 没有外部依赖
-		},
-	}
-	_, status, code, reason := nodeReconcileDependencies(carried, deps, context.Background(), nil, nil)
+	carried, status, code, reason := runReconcileNode(t, controlplane.ReconcileDeps{
+		Required: true,
+		Observer: goadapter.New(),
+		// Expected 为空：go-demo 没有外部依赖
+	})
 	if status != experiment.NodeSkipped {
 		t.Fatalf("无外部依赖应 NodeSkipped，实际 %s（code=%s reason=%s）", status, code, reason)
 	}
@@ -124,7 +145,7 @@ func TestNodeReconcileDependenciesWithRealGoAdapter(t *testing.T) {
 	if carried.Reconcile == nil {
 		t.Fatal("节点必须把对账结论写进 StageOutput（否则报告里看不到观测证据）")
 	}
-	if carried.Reconcile.Status != ReconcileSkipped {
+	if carried.Reconcile.Status != controlplane.ReconcileSkipped {
 		t.Fatalf("落库状态应为 SKIPPED，实际 %s", carried.Reconcile.Status)
 	}
 }
@@ -134,23 +155,19 @@ func TestNodeReconcileDependenciesWithRealGoAdapter(t *testing.T) {
 //
 // 这是反向验证：Adapter 不实现接口时绝不能静默通过。
 func TestNodeReconcileDependenciesUnobservedWhenNoObserver(t *testing.T) {
-	carried := &StageOutput{}
-	deps := StageDeps{
-		Reconcile: ReconcileDeps{
-			Required:        true,
-			Observer:        struct{}{}, // 不实现 DependencyObserver
-			Expected:        []string{"redis"},
-			AllowUnobserved: true,
-		},
-	}
-	_, status, code, _ := nodeReconcileDependencies(carried, deps, context.Background(), nil, nil)
+	carried, status, code, _ := runReconcileNode(t, controlplane.ReconcileDeps{
+		Required:        true,
+		Observer:        struct{}{}, // 不实现 DependencyObserver
+		Expected:        []string{"redis"},
+		AllowUnobserved: true,
+	})
 	if status != experiment.NodePassed {
 		t.Fatalf("宽松模式下 UNOBSERVED 应继续执行，实际 %s", status)
 	}
 	if code != "DEPENDENCY_UNOBSERVED" {
 		t.Fatalf("机器码应为 DEPENDENCY_UNOBSERVED，实际 %q", code)
 	}
-	if carried.Reconcile == nil || carried.Reconcile.Status != ReconcileUnobserved {
+	if carried.Reconcile == nil || carried.Reconcile.Status != controlplane.ReconcileUnobserved {
 		t.Fatalf("落库状态应为 UNOBSERVED，实际 %+v", carried.Reconcile)
 	}
 }
@@ -160,7 +177,7 @@ func TestNodeReconcileDependenciesUnobservedWhenNoObserver(t *testing.T) {
 // 这是 UNOBSERVED 的**唯一来源**，丢了它「无法观测」就无从表达 ——
 // 所有 Adapter 都会被当成「观测过」，对账变成摆设。
 func TestCollectLiveFactsRejectsNonObserver(t *testing.T) {
-	facts, observed := CollectLiveFacts(struct{}{})
+	facts, observed := controlplane.CollectLiveFacts(struct{}{})
 	if observed {
 		t.Fatal("不实现接口却返回 observed=true")
 	}
@@ -175,7 +192,7 @@ func TestCollectLiveFactsRejectsNonObserver(t *testing.T) {
 // 随后要么 panic，要么返回空事实被当成「确认无依赖」。必须判成不知道。
 func TestCollectLiveFactsTypedNilObserverIsUnobserved(t *testing.T) {
 	var nilGo *goadapter.GoAdapter
-	facts, observed := CollectLiveFacts(nilGo)
+	facts, observed := controlplane.CollectLiveFacts(nilGo)
 	if observed {
 		t.Fatal("类型化 nil 指针不该被当成有效观测者")
 	}
@@ -186,17 +203,17 @@ func TestCollectLiveFactsTypedNilObserverIsUnobserved(t *testing.T) {
 
 // TestCollectLiveFactsNilObserver 验证 nil 观测者。
 func TestCollectLiveFactsNilObserver(t *testing.T) {
-	if _, observed := CollectLiveFacts(nil); observed {
+	if _, observed := controlplane.CollectLiveFacts(nil); observed {
 		t.Fatal("nil 不该被判成支持采集")
 	}
 }
 
 // TestAllBuiltinAdaptersObserveDependencies 逐个验收 10 个 Adapter。
 //
-// 分三类，期望值不同，都如实写在表里：
+// 分两类，期望值不同，都如实写在表里：
 //
 //	pureCompute：内置 demo 纯计算 ⇒ observed=true + 零事实（不是 UNOBSERVED）
-//	configured  ：domain Adapter 没配地址 ⇒ observed=false（不知道连哪）
+//	configured ：domain Adapter 没配地址 ⇒ observed=false（不知道连哪）
 //
 // 这张表就是「哪些 Adapter 实现了、语义如何」的可执行清单。
 func TestAllBuiltinAdaptersObserveDependencies(t *testing.T) {
@@ -219,7 +236,7 @@ func TestAllBuiltinAdaptersObserveDependencies(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			facts, observed := CollectLiveFacts(c.observer)
+			facts, observed := controlplane.CollectLiveFacts(c.observer)
 			if observed != c.wantObserv {
 				t.Fatalf("observed 期望 %v，实际 %v", c.wantObserv, observed)
 			}
@@ -233,11 +250,11 @@ func TestAllBuiltinAdaptersObserveDependencies(t *testing.T) {
 				t.Fatalf("纯计算 demo 不该有外部依赖事实: %v", facts)
 			}
 			// 纯计算 + 零事实 ⇒ 期望为空时必须是 SKIPPED，不能是 UNOBSERVED。
-			out := ReconcileDependencies(ReconcileInput{
+			out := controlplane.ReconcileDependencies(controlplane.ReconcileInput{
 				Live:     facts,
 				Observed: observed,
 			})
-			if out.Status != ReconcileSkipped {
+			if out.Status != controlplane.ReconcileSkipped {
 				t.Fatalf("应为 SKIPPED，实际 %s（%s）", out.Status, out.Reason)
 			}
 		})

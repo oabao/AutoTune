@@ -416,29 +416,33 @@ func A() {}
 
 // TestFingerprintIgnoresCoreHygieneLineDrift 是 MN10（反向：必须绿）。
 //
-// 用真实文件的内容做 fixture（不修改仓库里的文件）：只插入 20 个空行，
+// 用**注入违规的合成内容**做 fixture（不修改仓库里的文件）：只插入 20 个空行，
 // 指纹必须逐字节不变、判定必须仍然 PASS。
 //
-// ★ fixture 源为什么从 controlplane/component.go 换成 controlplane/programs.go（P1a）：
-// 本变异需要「一份**含违规**的真实文件内容」才有东西可测（下面的前置断言就是这条）。
-// 原 fixture 源 component.go 正是 P1a 要清零的文件，去产品化完成后它**一条违规都没有**，
-// 前置断言必然红 —— 那是「fixture 失效」，不是本变异失效。
-// 换成同包、同属 P1b 范围、当前仍含违规的 programs.go，断言与变异逻辑**一字未改**。
-// 若哪天连它也清零了，前置断言会再次显式报「应当含违规」——**不许改成沉默跳过**：
-// 那时应把 fixture 指向任意仍含违规的真实 Core 文件，或改成注入违规的合成内容。
+// ★ fixture 的两次换代，都是「前置断言显式报错」逼出来的，不是沉默跳过：
+//
+//	P1a：原 fixture 源 controlplane/component.go 被 P1a 清零 ⇒ 换成 controlplane/programs.go
+//	     （同包、同属当时范围、仍含违规）。当时就写明：「若哪天连它也清零了……
+//	     那时应把 fixture 指向任意仍含违规的真实 Core 文件，或改成注入违规的合成内容」。
+//	P1b：programs.go 也被清零（本批目标）。于是按那句话的后半句执行 ——
+//	     **换成合成内容**，而不是再挑一个「暂时还没被清」的真实文件：
+//	     挑真实文件会把本变异偷偷绑到别的批次的进度上（P1c–P1f 每清一批就再红一次），
+//	     而本变异要测的是「行号不进指纹」，它只需要「一份能被扫出违规的 Go 源码」。
+//
+// 断言与变异逻辑一字未改；下面的前置断言仍然保留 —— 它守的是「fixture 真的含违规，
+// 否则本变异测不到东西」，换成合成内容后这条守卫反而更强（内容就在本文件里，
+// 谁把它改成合规内容，立刻红）。
 func TestFingerprintIgnoresCoreHygieneLineDrift(t *testing.T) {
-	realPath := filepath.Join(repoRoot(t), "internal", "controlplane", "programs.go")
-	blob, err := os.ReadFile(realPath)
-	if err != nil {
-		t.Fatalf("读取 %s 失败: %v", realPath, err)
-	}
+	// 合成 fixture：必须含至少一条**当前口径**下的违规（一个产品 token 的字符串字面量）。
+	// 保持最小：一个 package 声明 + 一条含 token 的常量，避免与其它变异用例的期望耦合。
+	blob := []byte("package core\n\n// 合成 fixture（P1b）：用于「行号不进指纹」的反向变异。\nconst violationFixtureToken = \"starrocks\"\n")
 
 	root := t.TempDir()
 	cfg := fixtureConfig("internal/core")
 	writeFixture(t, root, "internal/core/component.go", string(blob))
 	before := scanFixture(t, root, cfg)
 	if len(before.Violations) == 0 {
-		t.Fatalf("fixture 里的真实文件应当含违规（否则本变异测不到东西）")
+		t.Fatalf("fixture 里的内容应当含违规（否则本变异测不到东西）—— 检查 violationFixtureToken 是否还是产品 token")
 	}
 	baselineFromScan(t, root, cfg)
 

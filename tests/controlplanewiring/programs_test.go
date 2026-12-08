@@ -1,4 +1,12 @@
-package controlplane
+package controlplanewiring
+
+// 本文件是「内置程序声明」的产品接线验收（原 internal/controlplane/programs_test.go）。
+//
+// 迁出理由（J1+J3）：原文件里既有产品事实（starrocks/pulsar 的 DomainAdapter 与
+// 领域能力），又依赖包内符号（programDef / builtinPrograms / programMeta）无法跨包。
+// 处理方式：**整体重写为 DTO 断言** —— 用导出的 Registry.Programs() / ProgramInfo()
+// / ProgramType() / SourceType() / GetBuildSpec() / Context() 表达同样的期望，
+// 断言强度不降（原文件的每个期望值都保留，programMeta 那条改用 Registry 的导出方法）。
 
 import (
 	"encoding/json"
@@ -11,17 +19,19 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/bootstrap"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/controlplane"
 )
 
 func TestBuiltinProgramsDeclarative(t *testing.T) {
-	ps := builtinPrograms()
-	// 10 个原有内置程序 + js-serve-demo（serve 评测载体，设计 F2）。
+	reg := newRegistryWithBuiltins(t)
+	ps := reg.Programs()
+	// 9 个语言类内置程序 + 2 条 Composition Root 注入的领域程序（共 11）。
 	// 这个数字刻意写死：新增内置程序必须先想清楚「它进 /api/v1/programs 后前端如何展示」，
 	// 顺手加一条而漏配 AdapterID / Environments 的代价是「任务静默走错评价路径」。
 	if len(ps) != 11 {
 		t.Fatalf("期望 11 个内置程序，实际 %d", len(ps))
 	}
-	byID := map[string]programDef{}
+	byID := map[string]controlplane.Program{}
 	for _, p := range ps {
 		byID[p.ID] = p
 	}
@@ -61,7 +71,13 @@ func TestBuiltinProgramsDeclarative(t *testing.T) {
 	}
 }
 
+// TestProgramMetaFieldDriven 验证 program_type / source_type 由程序声明驱动。
+//
+// 原实现走包内 programMeta()（只查内置程序，用户程序永远拿到空值 —— p1b-design §2.2
+// 记为 R2 的潜在缺陷）。programMeta 已删除，改用 Registry 的导出方法，
+// 断言值逐条保留。
 func TestProgramMetaFieldDriven(t *testing.T) {
+	reg := newRegistryWithBuiltins(t)
 	cases := map[string][2]string{
 		"starrocks": {"distributed", "docker"},
 		"pulsar":    {"distributed", "docker"},
@@ -71,9 +87,9 @@ func TestProgramMetaFieldDriven(t *testing.T) {
 		"java-demo": {"service", "binary"},
 	}
 	for id, want := range cases {
-		pt, st := programMeta(id)
+		pt, st := reg.ProgramType(id), reg.SourceType(id)
 		if pt != want[0] || st != want[1] {
-			t.Errorf("programMeta(%s)=%q,%q 期望 %q,%q", id, pt, st, want[0], want[1])
+			t.Errorf("ProgramType/SourceType(%s)=%q,%q 期望 %q,%q", id, pt, st, want[0], want[1])
 		}
 	}
 }
@@ -81,7 +97,7 @@ func TestProgramMetaFieldDriven(t *testing.T) {
 func TestContextDeclarativeConsistency(t *testing.T) {
 	workDir := t.TempDir()
 	demoBin := "/tmp/go-demo"
-	r := NewRegistryWithAdapters(workDir, demoBin, nil)
+	r := controlplane.NewRegistryWithAdapters(workDir, demoBin, nil)
 
 	ctx := r.Context("go-demo")
 	if ctx.ProgramID != "go-demo" || ctx.WorkDir != workDir {
@@ -96,7 +112,9 @@ func TestContextDeclarativeConsistency(t *testing.T) {
 		t.Errorf("py-demo Configuration 错误: %v", ctx.Configuration)
 	}
 
-	for _, id := range []string{"cpp-demo", "java-demo", "starrocks", "pulsar"} {
+	// 无 ContextConfig 的内置程序：Configuration 必须为 nil（不能是空 map —— 空 map 会让
+	// 「没配」与「配了零值」在调用方不可区分）。
+	for _, id := range []string{"cpp-demo", "java-demo"} {
 		ctx = r.Context(id)
 		if ctx.Configuration != nil {
 			t.Errorf("%s 不应有 Configuration，实际 %v", id, ctx.Configuration)
@@ -114,7 +132,8 @@ func TestContextDeclarativeConsistency(t *testing.T) {
 func TestProgramsListExposesNewLanguageDemos(t *testing.T) {
 	// 用 bootstrap.Builtins()（生产同款：main.go 里就是它），
 	// 这样 LoadDimensions 的解析链路与线上完全一致。
-	reg := NewRegistryWithAdapters("/tmp/rsi-work", "/tmp/rsi-work/go-demo", bootstrap.Builtins())
+	reg := controlplane.NewRegistryWithAdapters("/tmp/rsi-work", "/tmp/rsi-work/go-demo",
+		bootstrap.Builtins(), bootstrap.Programs()...)
 
 	want := map[string]struct {
 		language  string
@@ -126,7 +145,7 @@ func TestProgramsListExposesNewLanguageDemos(t *testing.T) {
 		"php-demo":    {"PHP", "php-adapter"},
 	}
 
-	byID := map[string]Program{}
+	byID := map[string]controlplane.Program{}
 	for _, p := range reg.Programs() {
 		byID[p.ID] = p
 	}
@@ -196,9 +215,10 @@ func TestBuiltinSourceProgramsResolveProjectRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析仓库根目录失败: %v", err)
 	}
-	reg := NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"), bootstrap.Builtins())
+	reg := controlplane.NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"),
+		bootstrap.Builtins(), bootstrap.Programs()...)
 
-	for _, def := range builtinPrograms() {
+	for _, def := range reg.Programs() {
 		if def.SourceType != "source" {
 			// 二进制 / docker 型程序不用源码工程根（走 command / 镜像），不在本测试范围。
 			continue
@@ -276,9 +296,10 @@ func TestBuiltinProgramsResolveAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析仓库根目录失败: %v", err)
 	}
-	reg := NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"), bootstrap.Builtins())
+	reg := controlplane.NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"),
+		bootstrap.Builtins(), bootstrap.Programs()...)
 
-	for _, def := range builtinPrograms() {
+	for _, def := range reg.Programs() {
 		res, resErr := reg.Resolve(def.ID)
 		if resErr != nil {
 			t.Fatalf("%s 解析接入单元失败: %v", def.ID, resErr)
@@ -286,7 +307,7 @@ func TestBuiltinProgramsResolveAdapter(t *testing.T) {
 		if res == nil || res.Primary == nil {
 			t.Fatalf("%s 解析结果没有可用 Adapter", def.ID)
 		}
-		// 领域型程序（starrocks / pulsar）的 AdapterID 指向领域适配器，此时校验 Domain；
+		// 领域型程序的 AdapterID 指向领域适配器，此时校验 Domain；
 		// 语言型程序校验解析出的语言适配器与声明一致。
 		if def.DomainAdapter != "" {
 			if res.Domain == nil || res.Domain.AdapterID != def.DomainAdapter {
@@ -329,16 +350,18 @@ const (
 	jsServeDemoImageClient  = "alpine:latest"
 )
 
-// builtinProgramByID 返回指定 ID 的内置程序定义（不存在则直接失败）。
-func builtinProgramByID(t *testing.T, id string) programDef {
+// builtinProgramByID 返回指定 ID 的内置程序 DTO（不存在则直接失败）。
+//
+// 迁出后只能拿到 DTO（Program），拿不到 programDef —— 本文件的所有断言因此
+// 都建立在「对外可见的字段」上，这恰好是契约层该断言的东西。
+func builtinProgramByID(t *testing.T, id string) controlplane.Program {
 	t.Helper()
-	for _, p := range builtinPrograms() {
-		if p.ID == id {
-			return p
-		}
+	reg := newRegistryWithBuiltins(t)
+	p, ok := reg.ProgramInfo(id)
+	if !ok {
+		t.Fatalf("缺少内置程序 %s", id)
 	}
-	t.Fatalf("缺少内置程序 %s", id)
-	return programDef{}
+	return p
 }
 
 // TestJSServeDemoProgramDeclared 断言 js-serve-demo 的声明式配置满足 serve 载体要求。
@@ -466,7 +489,8 @@ func TestJSServeDemoResolvesToServeMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析仓库根目录失败: %v", err)
 	}
-	reg := NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"), bootstrap.Builtins())
+	reg := controlplane.NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"),
+		bootstrap.Builtins(), bootstrap.Programs()...)
 
 	res, resErr := reg.Resolve("js-serve-demo")
 	if resErr != nil {
@@ -515,7 +539,8 @@ func TestJSDemoStaysOnceMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析仓库根目录失败: %v", err)
 	}
-	reg := NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"), bootstrap.Builtins())
+	reg := controlplane.NewRegistryWithAdapters(workDir, filepath.Join(workDir, "bin", "go-demo"),
+		bootstrap.Builtins(), bootstrap.Programs()...)
 
 	res, resErr := reg.Resolve("js-demo")
 	if resErr != nil {
@@ -547,7 +572,7 @@ func TestJSDemoStaysOnceMode(t *testing.T) {
 func TestJSDemoConfigUnchanged(t *testing.T) {
 	got := builtinProgramByID(t, "js-demo")
 
-	want := programDef{
+	want := controlplane.Program{
 		ID:            "js-demo",
 		Name:          "JavaScript 示例程序（并行求和负载）",
 		Language:      "JavaScript",

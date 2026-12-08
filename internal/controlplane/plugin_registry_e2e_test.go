@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"rsi-platform/internal/adapter"
-	"rsi-platform/internal/adapter/bootstrap"
 	"rsi-platform/internal/store"
 )
 
@@ -23,11 +22,15 @@ func newPluginE2ERepo(t *testing.T) *store.Repository {
 
 // TestPluginRegistryE2E 覆盖端到端闭环：
 // 启动落库 → 停用 → Resolve 降级 → 缓存失效 → 重启读 status → 重新启用恢复。
+//
+// 用桩集合而不是真实内置集合：这里被测的是**状态机**，Adapter ID 只是「哪个被停用
+// 与被解析」的键，产品身份不参与任何语义（p1b-design §3.9）。真实内置集合的
+// 组成事实由 tests/controlplanewiring 的用例继续钉住。
 func TestPluginRegistryE2E(t *testing.T) {
 	repo := newPluginE2ERepo(t)
 
-	// 启动：内置 Adapter（数量随语言支持增长）→ upsert 落库 + DB status 覆盖内存态。
-	areg := bootstrap.Builtins()
+	// 启动：桩 Adapter 集合 → upsert 落库 + DB status 覆盖内存态。
+	areg := stubAdapterRegistry(t)
 	svc := NewAdapterService(areg, repo)
 	if err := svc.SyncFromRegistry(); err != nil {
 		t.Fatalf("SyncFromRegistry 失败: %v", err)
@@ -37,7 +40,7 @@ func TestPluginRegistryE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAdapterStatuses 失败: %v", err)
 	}
-	if want := len(bootstrap.Instances()); len(statuses) != want {
+	if want := len(stubAdapterRegistry(t).List()); len(statuses) != want {
 		t.Fatalf("应落库 %d 个 Adapter，实际 %d", want, len(statuses))
 	}
 	for id, st := range statuses {
@@ -46,50 +49,50 @@ func TestPluginRegistryE2E(t *testing.T) {
 		}
 	}
 
-	// 缓存生效：先解析 starrocks 成功。
-	reg := NewRegistryWithAdapters(t.TempDir(), t.TempDir(), areg)
-	if _, err := reg.Resolve("starrocks"); err != nil {
-		t.Fatalf("停用前 Resolve(starrocks) 应成功: %v", err)
+	// 缓存生效：先解析桩领域程序成功。
+	reg := NewRegistryWithAdapters(t.TempDir(), t.TempDir(), areg, stubProgramDecls()...)
+	if _, err := reg.Resolve("stub-domain-program"); err != nil {
+		t.Fatalf("停用前 Resolve(stub-domain-program) 应成功: %v", err)
 	}
 
-	// 停用 starrocks-adapter 并失效缓存。
-	if err := svc.SetStatus("starrocks-adapter", adapter.StatusDisabled); err != nil {
+	// 停用 stub-domain-adapter 并失效缓存。
+	if err := svc.SetStatus("stub-domain-adapter", adapter.StatusDisabled); err != nil {
 		t.Fatalf("停用失败: %v", err)
 	}
 	reg.InvalidateResolutions()
 
 	// 停用后 Resolve 应降级报错。
-	if _, err := reg.Resolve("starrocks"); err == nil {
-		t.Fatalf("停用后 Resolve(starrocks) 应报错")
+	if _, err := reg.Resolve("stub-domain-program"); err == nil {
+		t.Fatalf("停用后 Resolve(stub-domain-program) 应报错")
 	}
 	// 纯语言程序不受影响。
 	if _, err := reg.Resolve("go-demo"); err != nil {
-		t.Fatalf("停用 starrocks 后 go-demo 仍应成功: %v", err)
+		t.Fatalf("停用领域 Adapter 后 go-demo 仍应成功: %v", err)
 	}
 
 	// DB 持久化 status 应为 disabled。
-	if st, err := repo.GetAdapterStatus("starrocks-adapter"); err != nil || st != "disabled" {
+	if st, err := repo.GetAdapterStatus("stub-domain-adapter"); err != nil || st != "disabled" {
 		t.Fatalf("DB status 应为 disabled，实际 %s err=%v", st, err)
 	}
 
 	// 重启：新建内存态 + 重新 SyncFromRegistry，DB status 覆盖内存态。
-	areg2 := bootstrap.Builtins()
+	areg2 := stubAdapterRegistry(t)
 	svc2 := NewAdapterService(areg2, repo)
 	if err := svc2.SyncFromRegistry(); err != nil {
 		t.Fatalf("重启 SyncFromRegistry 失败: %v", err)
 	}
-	st, err := areg2.Status("starrocks-adapter")
+	st, err := areg2.Status("stub-domain-adapter")
 	if err != nil || st != adapter.StatusDisabled {
-		t.Fatalf("重启后 starrocks-adapter status 应为 disabled，实际 %s err=%v", st, err)
+		t.Fatalf("重启后 stub-domain-adapter status 应为 disabled，实际 %s err=%v", st, err)
 	}
 
 	// 重新启用后恢复解析。
-	if err := svc2.SetStatus("starrocks-adapter", adapter.StatusEnabled); err != nil {
+	if err := svc2.SetStatus("stub-domain-adapter", adapter.StatusEnabled); err != nil {
 		t.Fatalf("启用失败: %v", err)
 	}
-	reg2 := NewRegistryWithAdapters(t.TempDir(), t.TempDir(), areg2)
+	reg2 := NewRegistryWithAdapters(t.TempDir(), t.TempDir(), areg2, stubProgramDecls()...)
 	reg2.InvalidateResolutions()
-	if _, err := reg2.Resolve("starrocks"); err != nil {
-		t.Fatalf("启用后 Resolve(starrocks) 应成功: %v", err)
+	if _, err := reg2.Resolve("stub-domain-program"); err != nil {
+		t.Fatalf("启用后 Resolve(stub-domain-program) 应成功: %v", err)
 	}
 }
