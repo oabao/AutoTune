@@ -12,16 +12,16 @@ import (
 //
 // # 缺陷（三张脸中的脸 1 与范围）
 //
-// StarRocks / Pulsar 这类「配置中心式」目标，参数只有 key→当前值，**没有边界**：
+// 配置中心式目标（运行期配置面），参数只有 key→当前值，**没有边界**：
 //
-//	FE: `admin show frontend config` 只给 Key/Value/IsMutable
-//	BE: /varz 只给 key=value
+//	配置接口: 只给 Key/Value/IsMutable
+//	指标接口: 只给 key=value
 //
 // 而 BuildSpace 用 `toFloat(s.Minimum)` 把「没有下界」压成 0，于是
 //
 //	Min=0, Max=0  ⇒  sampling span=0  ⇒  规则采样返回 Min = **0**
 //
-// 结果：StarRocks 一次 grid 搜索会把**发现到的全部数值参数（FE ~500 + BE ~700）
+// 结果：一次 grid 搜索会把**发现到的全部数值参数（数百个）
 // 一起写成 0**，再经 apply 路径真的下发到集群。
 //
 // 为什么这不是「参数没生效」（N42/N46 那一族）：那些是保守失败（指标=基线 ⇒ 结论
@@ -237,7 +237,7 @@ func (a *domainlessAdapter) DiscoverParameters(*adapter.Context) (*adapter.Resul
 //
 // # 为什么必须在采基线之前失败
 //
-// 基线是一次完整压测（StarRocks 上是真的打流量）。注定失败的路径先把基线跑完，
+// 基线是一次完整压测（真的打流量）。注定失败的路径先把基线跑完，
 // 等于让用户白等一场压测再告诉他「跑不了」。
 func TestEngineRunFailsBeforeBaselineWhenNoDomainKnown(t *testing.T) {
 	ad := &domainlessAdapter{fakeAdapter: &fakeAdapter{}}

@@ -1,4 +1,4 @@
-package optimizer
+package optimizerwiring
 
 import (
 	"os"
@@ -9,6 +9,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/rustadapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/optimizer"
 )
 
 // 本文件覆盖「参数实验失败后仍然恢复用户工程文件」这条路径（D03 §3.3 原则二安全阀）。
@@ -23,21 +24,8 @@ import (
 //     精确模拟「候选配置一应用、程序就跑挂」这条失败路径；
 //   - 跑完整的 optimizer.Engine.Run（基线 → 应用候选 → 实验失败 → 回滚）。
 
-// fixedSearcher 返回预先给定的候选配置（确定性，不依赖随机数）。
-type fixedSearcher struct {
-	configs []map[string]interface{}
-}
-
-func (s fixedSearcher) Propose(space *SearchSpace, n int) []map[string]interface{} {
-	out := make([]map[string]interface{}, 0, len(s.configs))
-	for i, c := range s.configs {
-		if n > 0 && i >= n {
-			break
-		}
-		out = append(out, c)
-	}
-	return out
-}
+// fixedSearcher 的定义见本包 helpers_test.go（P1c：消费点被拆到 Core / 产品接线两侧，
+// 两侧各持一份；故本文件的消费点无需任何改动）。
 
 // newRollbackFixture 铺一个 rust 工程骨架 + 假产物脚本，返回项目根与 Cargo.toml 原文。
 func newRollbackFixture(t *testing.T, failOnCandidate bool) (dir string, originalToml string) {
@@ -94,15 +82,15 @@ func runEngineForRollback(t *testing.T, dir string) (messages []string, err erro
 		WorkDir:       dir,
 		Configuration: map[string]interface{}{"size": 1000, "workers": 2},
 	}
-	engine := NewEngine(
+	engine := optimizer.NewEngine(
 		rustadapter.New(),
 		benchmark.NewEngineWithRounds(1),
 		fixedSearcher{configs: []map[string]interface{}{{"opt_level": "z"}}},
 		benchmark.Workload{ID: "rollback-wl"},
 		benchmark.RunSpec{ExperimentID: "exp-rollback", TaskID: "task-rollback", ProgramID: "rust-demo", AdapterID: "rust-adapter"},
 	)
-	engine.SetObserver(func(e Event) { messages = append(messages, e.Stage+"|"+e.Message) })
-	goal := &Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}
+	engine.SetObserver(func(e optimizer.Event) { messages = append(messages, e.Stage+"|"+e.Message) })
+	goal := &optimizer.Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}
 	if _, runErr := engine.Run(goal, actx); runErr != nil {
 		return messages, runErr
 	}

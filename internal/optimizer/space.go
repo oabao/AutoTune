@@ -6,8 +6,8 @@ import (
 
 // Parameter 是搜索空间中的参数（D07 §3.1 统一参数模型）。
 type Parameter struct {
-	Name string `json:"name"`
-	Type string `json:"type"` // integer / float / boolean / enum
+	Name string  `json:"name"`
+	Type string  `json:"type"` // integer / float / boolean / enum
 	Min  float64 `json:"min,omitempty"`
 	Max  float64 `json:"max,omitempty"`
 
@@ -18,9 +18,9 @@ type Parameter struct {
 	// 参数来源有两种截然不同的形态：
 	//
 	//	程序内声明的参数（js/rust/python…）：适配器同时给出 Minimum 与 Maximum
-	//	配置中心式的目标（StarRocks FE/BE、Pulsar）：只给出「参数名 → 当前值」，
-	//	  数据源本身**没有边界**（FE 的 show config 只有 Key/Value/IsMutable，
-	//	  BE 的 /varz 只有 key=value，Pulsar 的 /configuration/values 只有 key→value）
+	//	配置中心式的目标（运行期配置面）：只给出「参数名 → 当前值」，
+	//	  数据源本身**没有边界**（配置接口只回 Key/Value/IsMutable，
+	//	  指标接口只有 key=value，配置中心只有 key→value）
 	//
 	// 旧实现用 `toFloat(s.Minimum)` 把「没有下界」压成 0，于是两种形态在 Parameter 里
 	// 长得一模一样（Min=0, Max=0），下游只能猜。猜错的后果不是「参数没生效」那种保守

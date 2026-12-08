@@ -1,4 +1,4 @@
-package optimizer
+package optimizerwiring
 
 import (
 	"os"
@@ -9,6 +9,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/rustadapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/optimizer"
 )
 
 // 本文件守住「基线采样分布真的被线程化到候选评价里」这条**接线**。
@@ -95,7 +96,7 @@ func TestEngineThreadsBaselineDistributionIntoEvaluation(t *testing.T) {
 		WorkDir:       dir,
 		Configuration: map[string]interface{}{"size": 1000, "workers": 2},
 	}
-	engine := NewEngine(
+	engine := optimizer.NewEngine(
 		rustadapter.New(),
 		benchmark.NewEngineWithRounds(3),
 		fixedSearcher{configs: []map[string]interface{}{{"opt_level": "z"}}},
@@ -105,7 +106,7 @@ func TestEngineThreadsBaselineDistributionIntoEvaluation(t *testing.T) {
 			ProgramID: "rust-demo", AdapterID: "rust-adapter",
 		},
 	)
-	goal := &Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}
+	goal := &optimizer.Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}
 	report, err := engine.Run(goal, actx)
 	if err != nil {
 		t.Fatalf("Engine.Run 失败: %v", err)
@@ -115,7 +116,7 @@ func TestEngineThreadsBaselineDistributionIntoEvaluation(t *testing.T) {
 	}
 
 	ev := report.Candidates[0].Evaluation
-	if ev.Classification != ClassRegression {
+	if ev.Classification != optimizer.ClassRegression {
 		t.Fatalf("cpu_seconds 从 ~0.0102 翻到 ~0.0204（相对退化 ~100%%、轮间有抖动）时必须判 REGRESSION，"+
 			"实际 %s（reason=%q）。\n若分类是 PROMISING 且 reason 提到「样本量不足」，"+
 			"说明 Engine 没有把基线采样分布传给 EvaluateWithBaselineStats —— "+
