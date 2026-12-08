@@ -133,6 +133,31 @@ edge: internal/worker -> internal/adapter/goadapter   | kind = test
 
 > **这与 §6.0.7（计数）和 7l ⑤（跨行）是同一维的失效：把「范围内的结论」写成「世界范围内的结论」。**
 
+**`dependency_edges == 0` 的准确定义（QA 给出，我复核）**：
+
+> **从任何一个 Core 包出发（起点可为生产或测试文件），沿生产 import 链（含经中间包装包的传递路径）
+> 可达的禁止目标（adapter）为零。**
+>
+> - **不包含**以非 Core 包为起点的 import —— `tests/*wiring` 正是为此存在，它们**应该** import adapter；
+> - **也不等于**「解除了架构耦合」—— 那 4 条边**全部 `kind="test"`**，生产侧本来就是 0。
+
+依据：`deps.go:241-244` 只遍历 `corePkgs`；`deps.go:295` 对非禁止目标沿 `g.prod` 继续展开（含传递路径）；
+`deps.go:307` 说明 Core 是**递归**口径。
+
+**★★ 「产品名清零」只能限定在 Core 范围内 —— 全仓永远做不到（QA 实测）**
+
+```
+本批 4 个文件：domain.go 13 行/17 次 + domain_test.go 9/10 + adapter_identity_test.go 5/6 + executor.go 1/1
+                                                                        = 28 行 / 34 次
+全仓（starrocks|pulsar，-i，*.go+*.md，排除 testdata）@base：1641 行 / 2286 次
+⇒ 末态应为：1613 行 / 2252 次
+```
+
+⇒ **报告只能写「Core 范围内清零 + 全仓减量 34 次」，不能写「产品名清零」** —— demo / docs 里还有 1600+ 行。
+
+**★ 末态对账必须比「键 + 重数」，不能只比键集合**：本批 31 条违规 / 30 个唯一指纹 / 15 组四元组、最高重数 ×5。
+只比键集合会漏掉重数变化 ⇒ **且 `added` 必须为空**。
+
 ### 0.1.5 ★ base 的写法：取样点清单，不是单一 base
 
 `ea714e7` 是 **P1e 的收尾点**，不是 P1f 的批次 base。7m ③ 说 base 有两个用途（定位 / 证明稳定），
@@ -539,19 +564,48 @@ fmt.Fprintf(h, "corehygiene/v1\n%s\n%s\n%s\n%s\n%s\n%s",
 | `worker/adapter_identity_test.go` | 5 | **路径变 + NormText 变**（中性化 + 迁 `tests/workerwiring`） | removed 5 / added 0 |
 | **合计** | **31** | | **removed 31 / added 0** |
 
-**★★ `added` 必须为 0。若出现 `added`，说明迁移后的文件仍带产品名** —— 三种成因：
+**★★ `added` 必须为 0。若出现 `added`，只有两种成因**：
 
-1. 迁移目标目录**仍在 Core 扫描范围内**；
-2. 某个条目**没改干净**（例如 Title 改了但 Description 里还有）；
-3. **★ 迁移目标目录也被 Core 扫描**（最隐蔽）：例如把 knowledge 迁到 `internal/adapter/starrocks/` 后，
-   若 Core 的扫描目录清单里含 `internal/adapter/**`，这些条目**只是换了个 path 继续被算成违规**
-   （表现为「没消失」，而不是 `added`）。
+1. 目标目录**仍在 Core 扫描范围**（本批两个目标 `internal/adapter/<product>/` 与 `tests/*wiring`
+   **都不在** —— 见下 `checkedPackages` 的 10 个目录）；
+2. **做了中性化的条目没改干净**（Title 改了但 Description 里还有）——
+   **只适用于 `adapter_identity_test.go` 与 `executor.go`；`domain.go` 不中性化，它带产品名是预期的。**
 
 **⇒ 判据：迁移后在新位置 `grep -c` 那 15 条必须为 0。**
 
-**★ 由此得出一条施工事实：本批「迁移」与「中性化」是同时发生的，不是「先迁后改」。**
-把产品知识迁到 `internal/adapter/starrocks/knowledge/` 后，**该目录不在 Core 扫描范围**，
-所以那些产品名不再计违规 —— 但若迁移目标落在扫描范围内，就必须同时中性化文本，否则「迁了但还违规」。
+**★ 「迁移」与「中性化」是两个独立的处置，不是一个动作。** 由 §1 的「产品名扮演什么」决定：
+
+| 文件 | 迁出 Core | 中性化 | 理由 |
+|---|---|---|---|
+| `domain.go` + `domain_test.go`（25） | ✅ 必须 | ❌ **不要** | 产品名是**语义主体**（知识本身）；目标目录 `internal/adapter/<product>/` **不在扫描范围** |
+| `worker/adapter_identity_test.go`（5） | ✅ 必须 | ✅ 要 | 产品名是**任意标签**（夹具），与知识无关 |
+| `worker/executor.go:335`（1） | ❌ 不迁 | ✅ 要 | 原地改，产品名只是举例 |
+
+⇒ **「迁了就要中性化」是错的** —— 迁移的目的是「让 Core 不再持有产品知识」，**不是「让产品名消失」**。
+**把知识迁到产品目录后保留产品名，才是「放对位置」的含义。**
+
+> ⚠️ **若按「先中性化再迁」施工，会抽空本批最大的价值**：
+> 7 条知识的产品名全换掉 → 得到「某系统 Compaction 并发降低可降低 **BE** CPU 峰值」→
+> 而这句除了 StarRocks 没有指称对象（§1.2 已论证）⇒ **迁移本要保住的「内容是真的」被自己毁掉**。
+
+**★★ 迁移目标必须**不在下列 10 个 Core 目录之内**（QA 核出，我复核）**
+
+```bash
+$ sed -n '/^var checkedPackages/,/^}/p' internal/governance/corehygiene/naming.go
+internal/controlplane / optimizer / benchmark / model / agent / worker
+internal/knowledge / meta / global / codingagent       ← 10 个，无 internal/adapter，无 tests
+```
+
+| 迁移目标 | 结果 |
+|---|---|
+| `internal/knowledge/knowledgebase/` | ❌ **仍是 Core**（`internal/knowledge` 递归口径）⇒ 25 条原地不动 |
+| `internal/adapter/<product>/` | ✅ 出 Core |
+| `tests/knowledgewiring/` | ✅ 出 Core |
+
+> **这个坑很隐蔽**：`domain` 现在就在 `internal/knowledge/` 里，「迁出 Core」的直觉是「挪到旁边」，
+> **而旁边的上级目录本身就是 Core**（`deps.go` 注释原文：「Core 是「递归」的概念，
+> 所以 `internal/knowledge/domain` 也是 Core」）。
+> **违反此约束 ⇒ 违规不会减少，但文件已经搬走，返工成本大于开工前检查成本。**
 
 ⇒ **`added > 0` 时不得重生基线**，先定位。
 
