@@ -71,14 +71,30 @@ type ReplayResult struct {
 	//
 	//	① 基础设施失败：重建上下文 / 编译 / 沙箱 / 领域配置副作用失败
 	//	② 资格被剥夺导致数据不可用：候选全部未进入 Pareto 前沿（T06）
+	//	③ 证据不足（P1-fix）：候选都测完了，但全部被判「未定论」（PROMISING）⇒ 前沿为空
 	//
-	// 两类在影子评估里**处置完全相同**（见 evaluator.go 的 validResults /
+	// 三类在影子评估里**处置完全相同**（见 evaluator.go 的 validResults /
 	// skippedTaskCount）：不进 SuccessRate 与 Regression 的分母、计入 SkippedTasks。
 	// 任何"必须与 Skipped 同样处理"的新取值都不该加成新状态 —— 那只是多一条
 	// 忘改就静默算进 regression 的路。
 	//
 	// ★ 判读这条字段时别只看"基础设施"三个字：② 的真因是 Adapter 提供不了
-	// 可核验/可观测的数据，不是沙箱或编译问题。用户可见的解释在 Notices 里。
+	// 可核验/可观测的数据，③ 的真因是采样轮次/环境噪声不足以形成统计结论，
+	// 都不是沙箱或编译问题。用户可见的解释在 Notices 里。
+	//
+	// ★ notice 文案必须带实测数字（P1-fix）。
+	//
+	// 三条「无法评价」的门（R2 全跳过 / R3 全未决 / T06 全剥夺）各生成一句 notice，
+	// 而那句话同时是**判定依据**与**用户可见解释**（Error 与 Notices 同文同源）。
+	// 要求文案把判据里用到的计数原样打出来：判据条件若被改坏，**输出会自相矛盾**，
+	// 不需要额外断言就能被发现。
+	//
+	// 实证（V4b）：去掉 R2 的 `PROMISING > 0` 后，文案打出
+	// 「…但没有任何候选取得可用于评价策略优劣的定论（前沿为空，其中 **0** 个判定为
+	// 「尚需更多实验」）」—— 一句「未达定论」的结论配着「0 个未决」的数字，
+	// 读的人立刻能看出条件坏了。若只写「未达定论」不写数字，这个错会静默通过。
+	//
+	// ⇒ 新增/修改任何一条门的文案时先问：**条件是错的，这句话会不会自己露馅？**
 	Error string `json:"error,omitempty"`
 
 	// PracticalEffects 是本次回放判定**实际生效**的指标门槛表（含平台缺省），
@@ -89,12 +105,14 @@ type ReplayResult struct {
 	PracticalEffects map[string]float64 `json:"practical_effects,omitempty"`
 	// PracticalEffectsOrigin 是上面那份门槛表的来源：artifact / manifest。
 	PracticalEffectsOrigin string `json:"practical_effects_origin,omitempty"`
-	// Notices 是本次回放中必须让用户知道的说明，目前有两类来源：
+	// Notices 是本次回放中必须让用户知道的说明，目前有三类来源：
 	//
 	//	门槛回落      —— 工件没记录 practical_effects，回落当前 Adapter 声明
 	//	                ⇒「可复现」降级为「可重跑」（见 PracticalEffectsOrigin）
 	//	资格剥夺说明  —— 有候选因资格被剥夺而未进前沿（T06）：全剥夺时同时置 Error，
 	//	                部分剥夺时照常判定、仅在此说明「结论只基于可用候选」
+	//	未定论说明    —— 候选都测完了但全部未达统计定论（P1-fix）：置 Error 走 Skipped，
+	//	                文案说清「测了几个 / 未达定论不是退化 / 加轮次或降噪声」
 	//
 	// ★ 这是用户可见原因的**唯一**出口：`controlplane.replayNoticesOf` 只读
 	// `Notices`，**完全不读 `Error`**。只写 `Error` 而不写这里，用户看到的是一片空白
@@ -117,10 +135,11 @@ type ReplayResult struct {
 
 // Execute 重建上下文 → 读取作用域内 ACTIVE 的 search_algorithm 构造 searcher → 跑引擎 → 归一化结果。
 //
-// 两类「无法评价」都会作为 ReplayResult.Error 返回（err 为 nil），供上层剔除该任务（Skipped）：
+// 三类「无法评价」都会作为 ReplayResult.Error 返回（err 为 nil），供上层剔除该任务（Skipped）：
 //
 //	① 基础设施失败：重建上下文 / 引擎执行 / 领域配置副作用
 //	② 资格被剥夺导致数据不可用：候选全部未进 Pareto 前沿（T06，见文件末尾的 notice 函数）
+//	③ 证据不足：候选都测完了但全部未定论（PROMISING）⇒ 前沿为空（P1-fix，同见 notice 函数）
 //
 // 只有编程性错误（nil 工件 / nil Adapter）才返回 error —— 那是调用方用错了，
 // 与「这次回放环境不可用」不是一回事。
@@ -238,25 +257,107 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 		}), nil
 	}
 
-	// ★ R2（N45）：全部候选都在**测量前**被跳过 ⇒ 什么都没测成，不是策略退化。
+	// ★ R3（P1-fix）：候选**测完了**，但与基线的差异**未达统计定论** ⇒ 前沿为空。
+	//
+	// 这是「无法评价」被读成「评价为退化」的**第三道门**（前两道：上面的全跳过 R2、
+	// 下面的全剥夺 T06）。三者终局完全相同 —— `ParetoFront` 空、`Improvement` 全 0 ——
+	// 而照常判定会把「还没定论」读成「策略退化」，平台据此降级策略。
+	//
+	// ★ 与 R2 的分工：按 `SkipsTotal` 的**两个互斥取值**切分，不是按顺序切分。
+	//
+	//	SkipsTotal == 0 ⇒ 本门（R3）：一个候选都没被跳过，前沿却是空的
+	//	SkipsTotal >  0 ⇒ R2        ：有候选没测成，前沿也是空的
+	//
+	// 两项按构造互斥（0 与 >0），因此**谁写在前面都不改变命中结果**。本门放在 R2 之前
+	// 只是**阅读顺序**（先读「什么都没被跳过」这个更简单的处境），不构成因果。
+	//
+	// ★ 别把这里写成「本门条件更强、所以必须先命中」：本门要求 `SkipsTotal == 0`，
+	// 它对「跳过一部分」那一格**根本不命中**，谈不上抢判定。（R2 注释里那条 ③
+	// 「不许抢判定」讲的是**同一终局下谁给文案**；这里讲的是**不同终局谁负责**。）
+	//
+	// # 判据是四项，每一项都在挡一个具体的错误归因
+	//
+	//	① SkipsTotal == 0                   —— 没有任何候选是「没测成」的
+	//	② len(front) == 0                   —— 而且一个都没进前沿
+	//	③ QualificationsDisqualified == 0  —— 且不是「测了但数据不可用」（那是 T06）
+	//	④ ClassificationCount[PROMISING] > 0 —— 且确实有候选被判「未定论」
+	//
+	// ★ ④ 是本门的**存在理由**，不是修饰：没有它，判据就退化成「前沿为空且没跳过也没
+	// 剥夺 ⇒ Skipped」，那会把「候选全都测完了、都真实退化到被判 REGRESSION」这种
+	// **真退化**谎报成「无法评价」—— 方向比原缺陷更糟（原缺陷多报退化，改错漏报退化）。
+	// 这一格由 `qualification_skip_test.go` 的
+	// `TestReplayJudgesRegressionWhenFrontEmptyWithoutDisqualification` 守着
+	// （去掉 ④ 后它立刻红：那条用例构造的正是「front 空、无跳过、无剥夺、全判 REGRESSION」）。
+	//
+	// ★ 也绝不放宽成「有 PROMISING 就 Skipped」：PROMISING 与 VALID 可以并存（多目标里
+	// 一个指标定论、另一个未定论时按 compareWithBaseline 的优先级取 REGRESSION/PROMISING，
+	// 但 VALID 候选确实可能与 PROMISING 同时出现在一次报告里）。只有「前沿为空」
+	// 才意味着**没有任何候选**可供评价，此时 PROMISING 才具备归因意义。
+	//
+	// # 为什么处置与上面两道门一模一样（Error 走 Skipped，不加第三态）
+	//
+	// 见 `ReplayResult.Error` 的注释与 `skippedResult` 的注释：影子评估的
+	// `validResults` / `skippedTaskCount` 只认「Error 是否为空」。任何「必须与 Skipped
+	// 同样处理」的新取值，都是多一条忘改就静默算进 regression 的路。
+	if report.SkipsTotal == 0 && len(report.ParetoFront) == 0 &&
+		report.QualificationsDisqualified == 0 &&
+		report.ClassificationCount[optimizer.ClassPromising] > 0 {
+		msg := undecidedSkippedNotice(art, report)
+		notices = append(notices, msg)
+		e.emitNotice(art.TaskID, msg)
+		return &ReplayResult{
+			TaskID:                 art.TaskID,
+			StrategyID:             strategyID,
+			StrategyVersion:        strat.Version,
+			ExperimentsUsed:        experimentsUsed(report),
+			Baseline:               CloneFloatMap(report.Baseline),
+			PracticalEffects:       CloneFloatMap(report.PracticalEffects),
+			PracticalEffectsOrigin: origin,
+			Notices:                notices,
+			// Error 非空 = Skipped：不进 SuccessRate/Regression 的分母，并计入 SkippedTasks。
+			// **不加第三态**：任何「必须与 Skipped 同样处理」的新取值，都是多一条
+			// 忘改就静默算进 regression 的路。
+			Error: msg,
+		}, nil
+	}
+
+	// ★ R2（N45；P1-fix 收口）：**有候选没测成**（`SkipsTotal > 0`），且没有任何候选
+	// 取得可用于评价策略优劣的定论 ⇒ Skipped，不是策略退化。
+	//
+	// 与 R3 是**按 `SkipsTotal` 互斥切分**的两格（见上面 R3 的注释），没有先后因果。
 	//
 	// 这与 T06 修掉的是同一个病，只是走过的是另一条门：T06 堵的是「资格剥夺后前沿为空」，
 	// 这里堵的是「跳过之后前沿为空」。两者都表现为 Improvement 全 0、ParetoFront 为空，
 	// 而回放若照常判定，就会把「**无法评价**」读成「**评价为退化**」并据此降级策略。
 	//
-	// 判据是**三项**，顺序重要（少一项就会抢别人的判定或漏报退化）：
+	// 判据是**四项**，每一项都在挡一个具体的错误归因：
 	//
-	//	① SkipsTotal > 0                   —— 确实有候选是被跳过的
-	//	② len(front) == 0                  —— 而且一个都没进前沿
-	//	③ QualificationsDisqualified == 0  —— 且不是「测了但数据不可用」
+	//	① SkipsTotal > 0                      —— 确实有候选没测成
+	//	② len(front) == 0                      —— 而且一个都没进前沿
+	//	③ QualificationsDisqualified == 0     —— 且不是「测了但数据不可用」（T06 更具体）
+	//	④ ClassificationCount[PROMISING] > 0  —— 且确实有候选被判「未定论」
 	//
 	// ★ ③ 不可省，理由不是「更精确」而是**不许抢判定**：
-	// 「全跳过」与「全剥夺」同时发生时，必须由下面 T06 那条**既有**的 Skipped 分支
+	// 「有跳过」与「全剥夺」同时发生时，必须由下面 T06 那条**既有**的 Skipped 分支
 	// 出面 —— 它已经有更准的文案（点名资格码、指向「Adapter 缺核验/可观测能力」）。
-	// 本项若能同时在那种情形下命中，就会用一句「候选全被跳过」盖掉一条更具体的结论，
+	// 本项若能同时在那种情形下命中，就会用一句「有候选被跳过」盖掉一条更具体的结论，
 	// 把用户送去查「为什么候选被跳过」，而真因在另一边。
 	// （变异实测：去掉 ③ 后原有全部用例仍绿 —— 所以这个方向有专门用例守着。）
-	if report.SkipsTotal > 0 && len(report.ParetoFront) == 0 && report.QualificationsDisqualified == 0 {
+	//
+	// ★ ④ 是 P1-fix 补的（原判据只有三项）。它堵的是一个**当时就在的漏报退化洞**：
+	// 补之前，只要「有跳过 + 前沿空 + 无剥夺」就判 Skipped，于是
+	// 「跳过一部分 + 其余测完且**全判 REGRESSION**」被读成「无法评价」——
+	// 明明已经测出一份完整的差结论，却被丢掉。补 ④ 后那一格落到照常判定（如实判退化）。
+	// 用例：`undecided_skip_test.go` 的 `TestReplayStillJudgesRegressionWhenPartiallySkipped`。
+	//
+	// ★ 补 ④ **不需要**担心「真全跳过」被放去照常判定（那是补之前唯一不敢收窄的理由）：
+	// 那一格**根本走不到这里** —— `engine.go` 的 `if len(evals) == 0 { return nil,
+	// NoMeasurementError(...) }` 让 replay 走上面 `engine.Run` 返回 err 的失败分支。
+	// 也就是说 N45-c 之后 R2 在唯一可命中形态下**不可能是「全跳过」**，
+	// 所以本门文案不再写「全部」「什么都没测成」（对可命中形态是假话，见 `allSkippedNotice`）。
+	if report.SkipsTotal > 0 && len(report.ParetoFront) == 0 &&
+		report.QualificationsDisqualified == 0 &&
+		report.ClassificationCount[optimizer.ClassPromising] > 0 {
 		msg := allSkippedNotice(art, report)
 		notices = append(notices, msg)
 		e.emitNotice(art.TaskID, msg)
@@ -456,13 +557,22 @@ func restoreComponentConfig(a adapter.Adapter, ctx *adapter.Context) {
 	}
 }
 
-// allSkippedNotice 是「全部候选都在测量前被跳过 ⇒ 本次回放什么都没测成」的文案。
+// allSkippedNotice 是「有候选没测成 + 其余虽测完但都没拿到定论 ⇒ 本次回放无法评价」的文案。
 //
-// 文案必须说清三件事，缺一条用户就会去错误的方向排障：
+// # 文案不许写「全部」「什么都没测成」（P1-fix 修正）
 //
-//	类别 —— 候选**没有被测量**（不是「测了但差」，也不是策略退化）
-//	数字 —— 有几个候选、按什么原因码分布
-//	动作 —— 按码不同：可重试的（环境）重跑；需对账的（声明）改代码/补声明
+// 本门现在的判据是「有跳过 + 前沿空 + 无剥夺 + 有未定论」，它在**唯一可命中形态**下
+// 从来不等于「全部候选都被跳过」：`engine.go` 的 `if len(evals) == 0 { return nil,
+// NoMeasurementError(...) }` 会把「一个都没测成」直接变成 `engine.Run` 的错误，
+// 走 replay 的失败分支（文案由 `NoMeasurementError` 出）。
+// 所以本门说的是「跳过一部分、其余也没拿到定论」—— 写「全部被跳过」「什么都没测成」
+// 是**假话**，而且会把排障方向带去查一个并不存在的「所有候选都没执行」。
+//
+// 文案因此用三个已有字段说实数，缺一条用户就会去错误的方向排障：
+//
+//	数字 —— 跳过了几个（`report.SkipsTotal`）、测完了几个（`len(report.Candidates)`）
+//	类别 —— 没有任何候选取得**可用于评价策略优劣**的定论（前沿为空），不是「测了但差」
+//	动作 —— 先查被跳过那批的原因码；再增加采样轮次或降低环境噪声，让其余候选拿到定论
 //
 // ★ 绝不写「策略退化」「无有效改善」：那会让平台按一条假结论降级策略。
 // ★ 也绝不写「基础设施失败」：跳过里有「候选参数被拒」这类**确定性**原因，
@@ -471,11 +581,18 @@ func restoreComponentConfig(a adapter.Adapter, ctx *adapter.Context) {
 // 开头不写「回放」二字（与 practicalEffectsFallbackNotice 同一理由）：
 // 这条文案会被 controlplane 原样嵌进「回放任务 <id>：…」里。
 func allSkippedNotice(art *ReplayArtifact, report *optimizer.Report) string {
+	measured, promising := 0, 0
+	if report != nil {
+		measured = len(report.Candidates)
+		promising = report.ClassificationCount[optimizer.ClassPromising]
+	}
 	return fmt.Sprintf(
-		"候选全部在测量前被跳过，本次**什么都没测成**（不是策略退化）：%d 个候选未进入测量（%s）；"+
+		"有 %d 个候选在测量前被跳过（%s）；其余 %d 个已完成测量，但没有任何候选取得"+
+			"可用于评价策略优劣的定论（前沿为空，其中 %d 个判定为「尚需更多实验」）；"+
 			"因此本次回放无法评价策略优劣，按 Skipped 计而不是判为退化 —— "+
-			"把它读成「策略退化」会让平台按一条假结论降级策略",
-		report.SkipsTotal, skipCauseCodesOf(report))
+			"把它读成「策略退化」会让平台按一条假结论降级策略；"+
+			"下一步：先按原因码排查被跳过的那批，再增加采样轮次或降低环境噪声让其余候选拿到定论",
+		report.SkipsTotal, skipCauseCodesOf(report), measured, promising)
 }
 
 // skipCauseCodesOf 汇总跳过记录的原因码（去重、排序，带计数）。
@@ -503,6 +620,49 @@ func skipCauseCodesOf(report *optimizer.Report) string {
 	}
 	sort.Strings(codes)
 	return strings.Join(codes, ", ")
+}
+
+// undecidedSkippedNotice 是「候选都测完了，但差异未达统计定论 ⇒ 本次回放无法评价」的文案。
+//
+// 与 allSkippedNotice / disqualifiedSkippedNotice 并列的第三条「无法评价」文案。
+// 三者说的**不是**同一件事，混用会把用户送去错误的方向：
+//
+//	allSkippedNotice          —— 有候选没**测**成、其余也都没拿到定论（机制：跳过），
+//	                            先查原因码，再补轮次/降噪声
+//	disqualifiedSkippedNotice —— 测了但数据**不可用**（机制：资格剥夺），去补核验/观测能力
+//	本函数                     —— 测了、数据也可用，但**统计上还没定论**（机制：证据不足），
+//	                            去加采样轮次或降噪声
+//
+// 文案必须说清三件事，缺一条用户就会去错误的方向排障：
+//
+//	数字 —— **测完了几个**（说清「测过」，绝不能说成「全被跳过」—— 那是假话）
+//	类别 —— 与基线的差异**未达统计定论**，既不是退化也不是改善
+//	动作 —— 增加采样轮次，或降低环境噪声
+//
+// ★ 绝不写「策略退化」「无有效改善」：那会让平台按一条假结论降级策略。
+// ★ 也绝不写「基础设施失败」：测量本身成功了，失败的是「证据够不够」。
+// ★ 更绝不写「跳过」：`SkipsTotal == 0` 是本函数的命中前提（见 R3 门），
+// 写「跳过」会把排障方向指向「候选为什么没被执行」。
+//
+// 开头不写「回放」二字（与 practicalEffectsFallbackNotice 同一理由）：
+// 这条文案会被 controlplane 原样嵌进「回放任务 <id>：…」里。
+//
+// ★ 本文案必须带「测完几个 / 未决几个」的实测数字，理由见 `ReplayResult.Error` 的注释：
+// 去掉 R3 的 `PROMISING > 0`（或 R2 的同类条件）后，文案会打出
+// 「其中 0 个判定为尚需更多实验」，由输出自证条件已坏（V4b 实测）。
+func undecidedSkippedNotice(art *ReplayArtifact, report *optimizer.Report) string {
+	measured, promising := 0, 0
+	if report != nil {
+		measured = len(report.Candidates)
+		promising = report.ClassificationCount[optimizer.ClassPromising]
+	}
+	return fmt.Sprintf(
+		"候选**已测量完成**（%d 个），但与基线的差异未达统计定论（既不是退化也不是改善）："+
+			"%d 个候选判定为「尚需更多实验」（PROMISING），因此没有任何候选进入 Pareto 前沿；"+
+			"本次回放无法评价策略优劣，按 Skipped 计而不是判为退化 —— "+
+			"把它读成「策略退化」会让平台按一条假结论降级策略；"+
+			"要拿到定论：增加采样轮次（当前轮次不足以形成统计结论），或降低被测环境噪声后重跑",
+		measured, promising)
 }
 
 // disqualifiedSkippedNotice 是「全部候选都因资格被剥夺而不可用 ⇒ 本次回放无法评价」的文案。
