@@ -30,10 +30,18 @@ import { api, ApiError } from '../../api/client';
 import type {
   CoreHygieneEdge,
   CoreHygienePackageStat,
-  CoreHygieneReport,
   CoreHygieneViolation,
 } from '../../api/types';
 import PageLoading from '../../components/PageLoading';
+import {
+  countsTrusted,
+  decideVerdict,
+  fmtInt,
+  normalizeReport,
+  scopeDigestLabel,
+  unknownVerdict,
+} from './coreHygieneVerdict';
+import type { Verdict, VerdictDetail } from './coreHygieneVerdict';
 
 const { Text, Paragraph } = Typography;
 
@@ -139,222 +147,25 @@ const MONO: CSSProperties = {
 const CARD_BODY: CSSProperties = { padding: 16 };
 
 /* ================================================================== *
- * 2. 响应归一化（后端并行开发，字段可能暂时缺失 / 类型漂移）
+ * 2. 响应归一化 / 判定
  *
- * ⚠️ 铁律：兜底只允许把「缺失」降级成「空 / 0」，**不允许**把缺失
- *    降级成 PASS。所有兜底结果最终都要过 decideVerdict()，而
- *    decideVerdict 对 0 文件、未知 status、errors 非空一律判 UNKNOWN。
+ * 全部搬到 `./coreHygieneVerdict.ts` 这个**无 JSX、无 React 依赖**的纯模块里，
+ * 目的是让 `web/tests/coreHygieneVerdict.test.ts` 能真正 import 并执行它们
+ * （判定逻辑埋在页面组件里就只能靠人眼看，改坏了没人拦）。
+ *
+ * ⚠️ 铁律（与原处一致，别在页面里重写一份）：兜底只允许把「缺失」降级成
+ *    「无法判定」，**不允许**把缺失降级成 PASS。
  * ================================================================== */
-
-function asString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
-}
-
-function asNumber(value: unknown, fallback = 0): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
-function asNumberMap(value: unknown): Record<string, number> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  const out: Record<string, number> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
-  }
-  return out;
-}
-
-function asStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string');
-}
-
-function normalizeViolation(raw: unknown): CoreHygieneViolation {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const line = typeof r['line'] === 'number' && Number.isFinite(r['line']) ? r['line'] : undefined;
-  const out: CoreHygieneViolation = {
-    fingerprint: asString(r['fingerprint']),
-    path: asString(r['path'], '(未知文件)'),
-    class: asString(r['class'], '?'),
-    token: asString(r['token'], '?'),
-    anchor_kind: asString(r['anchor_kind'], '?'),
-    anchor: asString(r['anchor']),
-    text: asString(r['text']),
-  };
-  if (line !== undefined) out.line = line;
-  return out;
-}
-
-function normalizeEdge(raw: unknown): CoreHygieneEdge {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return {
-    fingerprint: asString(r['fingerprint']),
-    from: asString(r['from'], '(未知来源)'),
-    to: asString(r['to'], '(未知目标)'),
-    kind: asString(r['kind'], '?'),
-    chain: asStringArray(r['chain']),
-    via_files: asStringArray(r['via_files']),
-  };
-}
-
-function normalizePackageStat(raw: unknown): CoreHygienePackageStat {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return {
-    package: asString(r['package'], '(未知目录)'),
-    files: asNumber(r['files']),
-    violations: asNumber(r['violations']),
-  };
-}
-
-/**
- * 把任意响应收敛成 CoreHygieneReport。
- *
- * 返回 `null` 表示「响应不是合法报告对象，或判定必需字段缺失 / 类型错误」。
- * 调用方必须把这种情况当「无法判定」，而不是当「零违规」。
- */
-function normalizeReport(raw: unknown): CoreHygieneReport | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  const edgesRaw = (r['dependency_edges'] && typeof r['dependency_edges'] === 'object'
-    ? r['dependency_edges']
-    : {}) as Record<string, unknown>;
-
-  // 判定必需字段缺失或类型错误时必须整份拒绝，不能静默降级成 0 / '' / [] 后判 PASS。
-  if (typeof r['status'] !== 'string' || r['status'].trim() === '') return null;
-  if (typeof r['files_scanned'] !== 'number' || !Number.isFinite(r['files_scanned'])) return null;
-  if (typeof r['violation_total'] !== 'number' || !Number.isFinite(r['violation_total'])) return null;
-  if (!Array.isArray(edgesRaw['current'])) return null;
-
-  return {
-    status: r['status'],
-    root: asString(r['root']),
-    core_dir_digest: asString(r['core_dir_digest']),
-    scope_digest_pinned: asString(r['scope_digest_pinned']),
-    files_scanned: asNumber(r['files_scanned']),
-    scope_files_by_dir: asNumberMap(r['scope_files_by_dir']),
-    duration_ms: asNumber(r['duration_ms']),
-    violation_total: asNumber(r['violation_total']),
-    by_class: asNumberMap(r['by_class']),
-    by_token: asNumberMap(r['by_token']),
-    by_package: Array.isArray(r['by_package']) ? r['by_package'].map(normalizePackageStat) : [],
-    violations: Array.isArray(r['violations']) ? r['violations'].map(normalizeViolation) : [],
-    dependency_edges: {
-      current: Array.isArray(edgesRaw['current']) ? edgesRaw['current'].map(normalizeEdge) : [],
-    },
-    errors: asStringArray(r['errors']),
-  };
-}
 
 /* ================================================================== *
  * 3. 判定（「不能假通过」的唯一实现点）
+ *
+ * 实现见 coreHygieneVerdict.decideVerdict()。页面只负责渲染。
  * ================================================================== */
-
-/**
- * 前端判定状态（四取值）：绿只属于零违规、零依赖边的 PASS；
- * FAIL 与 INVALID 用红；证据不足用灰红。
- * INVALID 表示后端契约违约，必须查后端，不得在前端兼容成绿色。
- */
-export type Verdict = 'PASS' | 'FAIL' | 'INVALID' | 'UNKNOWN';
-
-export interface VerdictDetail {
-  verdict: Verdict;
-  /** 徽章文案。**必须带数字**，禁止只写「通过」二字（原则见上）。 */
-  headline: string;
-  /** 判定理由（给运维看的一句话）。 */
-  reason: string;
-  /** 后端状态与自身数字互相矛盾（INVALID 专属，触发独立告警条）。 */
-  inconsistent: boolean;
-}
-
-export interface VerdictInput {
-  rawStatus: string;
-  errors: string[];
-  filesScanned: number;
-  violationTotal: number;
-  edgesCurrentCount: number;
-}
-
-/** 唯一的 UNKNOWN 构造器，保证 `reason` 永远非空（否则徽章会只剩四个字）。 */
-function unknownVerdict(reason: string, inconsistent = false): VerdictDetail {
-  return {
-    verdict: 'UNKNOWN',
-    headline: '无法判定（不是通过）',
-    reason: reason || '后端未给出原因',
-    inconsistent,
-  };
-}
-
-/** 四态判定。判决顺序不可调换；① 在渲染层短路。 */
-export function decideVerdict(i: VerdictInput): VerdictDetail {
-  const raw = i.rawStatus.trim().toUpperCase();
-
-  // ② errors 非空 ⇒ 无法判定。即使后端回了 PASS 也必须压掉。
-  if (i.errors.length > 0) {
-    return unknownVerdict(
-      `后端返回 ${i.errors.length} 条错误，本次判定无效：${i.errors[0] ?? ''}`,
-      raw === 'PASS',
-    );
-  }
-
-  // ③ 扫到 0 个文件 ⇒ 结论无效。
-  if (i.filesScanned <= 0) {
-    return unknownVerdict(`扫描到 ${i.filesScanned} 个 .go 文件，结论无效`, raw === 'PASS');
-  }
-
-  // ④ PASS 必须是绝对零，否则就是后端契约违约。
-  if (raw === 'PASS') {
-    if (i.violationTotal > 0 || i.edgesCurrentCount > 0) {
-      return {
-        verdict: 'INVALID',
-        headline: `无效：后端契约违约（违规 ${fmtInt(i.violationTotal)} 条 · 依赖边 ${fmtInt(i.edgesCurrentCount)} 条）`,
-        reason: `后端返回 PASS，但违规 ${fmtInt(i.violationTotal)} 条、依赖边 ${fmtInt(i.edgesCurrentCount)} 条；PASS 要求两者均为 0，需查后端判定分支`,
-        inconsistent: true,
-      };
-    }
-    return {
-      verdict: 'PASS',
-      headline: '通过：Core 目录零产品名（0 条违规 · 0 条依赖边）',
-      reason: `PASS、无错误、扫描文件 ${fmtInt(i.filesScanned)} 个、违规 0 条、依赖边 0 条`,
-      inconsistent: false,
-    };
-  }
-
-  // ⑤ FAIL 必须能拿出非零证据，否则就是后端契约违约。
-  if (raw === 'FAIL') {
-    if (i.violationTotal === 0 && i.edgesCurrentCount === 0) {
-      return {
-        verdict: 'INVALID',
-        headline: '无效：后端契约违约（违规 0 条 · 依赖边 0 条）',
-        reason: '后端返回 FAIL，但违规 0 条、依赖边 0 条；FAIL 要求至少一项非零，需查后端判定分支',
-        inconsistent: true,
-      };
-    }
-    const parts: string[] = [];
-    if (i.violationTotal > 0) parts.push(`${fmtInt(i.violationTotal)} 条违规`);
-    if (i.edgesCurrentCount > 0) parts.push(`${fmtInt(i.edgesCurrentCount)} 条依赖边`);
-    return {
-      verdict: 'FAIL',
-      headline: `不通过：${parts.join(' / ')}`,
-      reason: `当前违规 ${fmtInt(i.violationTotal)} 条、依赖边 ${fmtInt(i.edgesCurrentCount)} 条；绝对零判据未满足，必须修代码`,
-      inconsistent: false,
-    };
-  }
-
-  // ⑥ 其它 status ⇒ UNKNOWN。
-  if (raw === 'ERROR') {
-    return unknownVerdict('后端判定为 ERROR，未能给出可用结论');
-  }
-  return unknownVerdict(
-    raw ? `后端状态 "${i.rawStatus}" 不是 PASS / FAIL / ERROR 之一` : '响应里没有 status 字段',
-  );
-}
 
 /* ================================================================== *
  * 4. 小工具
  * ================================================================== */
-
-function fmtInt(v: number): string {
-  return v.toLocaleString('en-US');
-}
 
 /** 状态色：绿只属于 PASS，红属于 FAIL / INVALID，灰红属于 UNKNOWN。 */
 function accent(verdict: Verdict): string {
@@ -549,18 +360,16 @@ export default function CoreHygienePage() {
 
   const verdict = useMemo<VerdictDetail>(() => {
     if (!report) {
-      return {
-        verdict: 'UNKNOWN',
-        headline: '无法判定（不是通过）',
-        reason: '响应不是合法报告对象，或缺少判定必需字段（不得当作零违规）',
-        inconsistent: false,
-      };
+      return unknownVerdict('响应不是合法报告对象，或缺少判定必需字段（不得当作零违规）');
     }
     return decideVerdict({
       rawStatus: report.status,
       errors: report.errors,
       filesScanned: report.files_scanned,
       violationTotal: report.violation_total,
+      // 明细条数必须一起送进判定：只查 violation_total > 0 会漏掉
+      // 「汇总 0 条 + 明细 1 条」这种自相矛盾却判绿的报告。
+      violationListCount: report.violations.length,
       edgesCurrentCount: report.dependency_edges.current.length,
     });
   }, [report]);
@@ -903,12 +712,17 @@ export default function CoreHygienePage() {
   // 0 文件不是「零违规」；所有依赖扫描结果的展示都必须先回答是否真扫过。
   const nothingToCompare = report.files_scanned <= 0;
 
-  // 判定已完成且确有扫描文件时，违规与依赖边的 0 / 非零计数才是真实扫描结果。
-  // FAIL / INVALID 的非零证据必须照实显示；UNKNOWN 才显示「—」。
-  const countsScanned =
-    report.files_scanned > 0 &&
-    (verdict.verdict === 'PASS' || verdict.verdict === 'FAIL' || verdict.verdict === 'INVALID');
+  // 计数何时可信：只有「确实扫到文件」+「判定给出可信结论（PASS / FAIL）」。
+  // INVALID（后端状态与数字矛盾）与 UNKNOWN 都不算 —— 那两种情况下
+  // 数字只能说明「后端报了这些数」，证明不了真实零，展示成 0 就是假绿。
+  const countsScanned = countsTrusted(verdict.verdict, report.files_scanned);
+  const countsInconsistent = verdict.verdict === 'INVALID';
   const violationCountForDisplay = countsScanned ? report.violation_total : null;
+  /** 计数不可用时的统一说明：矛盾响应说「矛盾」，其余说「未完成」。 */
+  const countFootnote = countsInconsistent
+    ? '后端状态与数字矛盾，计数不可信'
+    : '判定未完成 —— 计数不可用';
+  const scopeDirs = Object.keys(report.scope_files_by_dir);
 
   return (
     <div className="page">
@@ -964,10 +778,15 @@ export default function CoreHygienePage() {
           style={{ marginBottom: 16 }}
           message="无效：后端状态与扫描数字矛盾"
           description={
-            <Text style={{ fontSize: 12 }}>
-              这是<b>后端契约违约</b>：PASS 要求违规 0 条且依赖边 0 条；FAIL 要求至少一项非零。
-              请查后端判定分支，不要在前端加兼容逻辑把它「修绿」。
-            </Text>
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              {/* 矛盾的那两个数字照实留在告警条里：KPI 会把它们显示成「—」，
+                  但「究竟是哪两个数打架」必须在这里看得到。 */}
+              <Text style={{ ...MONO, fontSize: 12 }}>{verdict.reason}</Text>
+              <Text style={{ fontSize: 12 }}>
+                这是<b>后端契约违约</b>：PASS 要求违规 0 条且依赖边 0 条；FAIL 要求至少一项非零；
+                违规汇总还必须等于明细条数。请查后端判定分支，不要在前端加兼容逻辑把它「修绿」。
+              </Text>
+            </Space>
           }
         />
       )}
@@ -982,7 +801,7 @@ export default function CoreHygienePage() {
             footnote={
               countsScanned
                 ? `当前扫描违规 ${fmtInt(report.violation_total)} 条`
-                : '判定未完成 —— 计数不可用'
+                : countFootnote
             }
           />
         </Col>
@@ -994,7 +813,9 @@ export default function CoreHygienePage() {
             footnote={
               countsScanned
                 ? `当前依赖边 ${fmtInt(edges.current.length)} 条`
-                : '未扫描 —— 不能把空列表当作零依赖边'
+                : countsInconsistent
+                  ? '后端状态与数字矛盾，计数不可信'
+                  : '未取得可信扫描结果 —— 空列表不能当作零依赖边'
             }
           />
         </Col>
@@ -1009,9 +830,14 @@ export default function CoreHygienePage() {
         <Col flex="1 1 180px">
           <KpiCard
             title="登记目录"
-            value={Object.keys(report.scope_files_by_dir).length}
+            // 报告没带 scope_files_by_dir 时显示「—」：拿不到口径映射 ≠ 登记目录为空。
+            value={scopeDirs.length > 0 ? scopeDirs.length : null}
             tone="#e6edf7"
-            footnote="本次报告返回的登记目录数，逐目录文件数见扫描口径 Scope"
+            footnote={
+              scopeDirs.length > 0
+                ? '本次报告返回的登记目录数，逐目录文件数见扫描口径 Scope'
+                : '未取得口径映射（报告未返回 scope_files_by_dir），不是「登记为空」'
+            }
           />
         </Col>
       </Row>
@@ -1185,13 +1011,16 @@ export default function CoreHygienePage() {
           scroll={{ x: 1020 }}
           locale={{
             emptyText: !countsScanned ? (
-              // 判定在 scanDeps 之前中止：这里的空是「没测」而不是「没有」
+              // 这里的空是「结果不可用」而不是「没有」。
+              // 注意：不能说「一定在 scanDeps 之前中止」—— 依赖边扫描可能**跑完之后**
+              // 才失败（例如口径校验 / 汇总阶段报错），那样 current 同样是 [] 或残缺。
+              // `[]` 本身也区分不了「没扫」和「扫了为零」，只能说明这一步没产出可信结果。
               <div style={{ padding: '12px 0' }}>
-                <Text style={{ color: COLOR.grayRed }}>依赖边未扫描</Text>
+                <Text style={{ color: COLOR.grayRed }}>依赖边结果不可用</Text>
                 <br />
                 <Text type="secondary">
-                  本次判定在依赖边扫描（scanDeps）之前中止，或扫描文件数为 0。
-                  空列表不代表「Core 没有耦合具体 Adapter」，只代表这一步没跑。
+                  判定未完成或依赖边扫描失败（也可能是本次扫到 0 个文件）。
+                  空列表不代表「Core 没有耦合具体 Adapter」，只代表没有可信的依赖边结果。
                 </Text>
               </div>
             ) : verdict.verdict === 'PASS' ? (
@@ -1211,13 +1040,9 @@ export default function CoreHygienePage() {
         style={PANEL_STYLE}
         styles={{ body: CARD_BODY }}
         extra={
-          <Tag>
-            {!report.core_dir_digest || !report.scope_digest_pinned
-              ? '—（后端未返回口径）'
-              : report.core_dir_digest === report.scope_digest_pinned
-                ? '与钉死口径一致'
-                : '与钉死口径不一致（本次已判 ERROR）'}
-          </Tag>
+          // 只陈述两个指纹是否一致这个后端事实：不一致时到底判了什么，
+          // 由判定链（StatusBanner / INVALID 告警条）回答，这里不越权下结论。
+          <Tag>{scopeDigestLabel(report.core_dir_digest, report.scope_digest_pinned)}</Tag>
         }
       >
         <Descriptions column={{ xs: 1, md: 2 }} size="small" bordered>
