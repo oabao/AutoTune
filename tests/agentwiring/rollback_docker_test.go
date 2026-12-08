@@ -1,4 +1,4 @@
-package agent
+package agentwiring
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/rustadapter"
+	"rsi-platform/internal/agent"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
@@ -63,7 +64,7 @@ func TestRealDocker_ParamOptimizationRestoresProjectFiles(t *testing.T) {
 	}
 
 	var events []string
-	runner := New(resolver, rustadapter.New(), benchmark.NewEngineWithRounds(1),
+	runner := agent.New(resolver, rustadapter.New(), benchmark.NewEngineWithRounds(1),
 		benchmark.Workload{ID: "param-wl"},
 		benchmark.RunSpec{ExperimentID: "exp-rb", TaskID: "task-rb", ProgramID: "rust-demo", AdapterID: "rust-adapter"})
 	runner.SetObserver(func(e optimizer.Event) { events = append(events, e.Role+"/"+e.Stage+": "+e.Message) })

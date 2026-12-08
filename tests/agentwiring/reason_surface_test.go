@@ -1,4 +1,4 @@
-package agent
+package agentwiring
 
 import (
 	"os"
@@ -8,6 +8,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/jsadapter"
+	"rsi-platform/internal/agent"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/optimizer"
 )
@@ -81,7 +82,7 @@ func TestEvaluationSummarySurfacesAdapterReason(t *testing.T) {
 	}
 
 	// 事件文案必须同时给出分类、指标口径与原因 —— 三者缺一都会让排查重新变成猜。
-	line := evaluationSummary("候选 cand-test", evaluation)
+	line := agent.EvaluationSummary("候选 cand-test", evaluation)
 	for _, want := range []string{"INVALID", "无指标", "原因：", "not allowed in NODE_OPTIONS"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("事件文案缺少 %q，实际：%s", want, line)
@@ -93,7 +94,7 @@ func TestEvaluationSummarySurfacesAdapterReason(t *testing.T) {
 // TestEvaluationSummaryOmitsReasonWhenAbsent 验证 VALID 候选不会带空的「原因：」尾巴。
 func TestEvaluationSummaryOmitsReasonWhenAbsent(t *testing.T) {
 	ev := &optimizer.Evaluation{Classification: optimizer.ClassValid, Metrics: map[string]float64{"cpu_seconds": 1}}
-	line := evaluationSummary("候选 cand-ok", ev)
+	line := agent.EvaluationSummary("候选 cand-ok", ev)
 	if strings.Contains(line, "原因：") {
 		t.Fatalf("没有原因时不应输出「原因：」：%s", line)
 	}
@@ -101,7 +102,7 @@ func TestEvaluationSummaryOmitsReasonWhenAbsent(t *testing.T) {
 		t.Fatalf("文案应含分类：%s", line)
 	}
 	// nil 评价不得 panic（防御性：调用方可能传 nil）。
-	if got := evaluationSummary("候选 x", nil); !strings.Contains(got, "无评价结果") {
+	if got := agent.EvaluationSummary("候选 x", nil); !strings.Contains(got, "无评价结果") {
 		t.Fatalf("nil 评价应给出可读文案，实际 %q", got)
 	}
 }

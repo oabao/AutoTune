@@ -265,12 +265,17 @@ func agentRunTimeout() time.Duration {
 	return d
 }
 
-// applyCandidateConfig 应用一个候选配置：**先恢复成任务原始配置**，再合并候选覆盖。
+// ApplyCandidateConfig 应用一个候选配置：**先恢复成任务原始配置**，再合并候选覆盖。
 //
 // 独立成函数而不是内联在 Run 的循环里，是为了让「基座必须是原始配置」这条语义
 // 有一个可测试的落点（见 config_isolation_test.go 的 TestApplyCandidateConfigStartsFromBaseline）。
 // 内联时这行一旦被误删，从任何报告上都看不出来 —— 只会让候选之间的差异悄悄变小。
-func applyCandidateConfig(a adapter.Adapter, actx *adapter.Context, baselineConfig, cfg map[string]interface{}) (*adapter.Result, error) {
+//
+// ApplyCandidateConfig 把候选配置应用到适配器（以基线为起点）。
+//
+// 为什么导出：`tests/agentwiring` 的配置隔离用例要在包外验证「从基线起算」这条语义。
+// 该语义内联后一旦被误删，从任何报告上都看不出来 —— 只会让候选间差异悄悄变小。
+func ApplyCandidateConfig(a adapter.Adapter, actx *adapter.Context, baselineConfig, cfg map[string]interface{}) (*adapter.Result, error) {
 	adapter.ResetConfiguration(actx, baselineConfig)
 	return a.ApplyConfiguration(actx, cfg)
 }

@@ -1,4 +1,4 @@
-package agent
+package agentwiring
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/rustadapter"
+	"rsi-platform/internal/agent"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
@@ -61,7 +62,7 @@ func TestRealDocker_RunSourceOptimization(t *testing.T) {
 	}
 	a := rustadapter.New()
 	be := benchmark.NewEngineWithRounds(1)
-	runner := New(resolver, a, be, benchmark.Workload{ID: "source-wl"}, benchmark.RunSpec{
+	runner := agent.New(resolver, a, be, benchmark.Workload{ID: "source-wl"}, benchmark.RunSpec{
 		ExperimentID: "exp-stub", TaskID: "task-stub", ProgramID: "rust-demo", AdapterID: "rust-adapter",
 	})
 
@@ -216,11 +217,11 @@ func TestLocalSourceWorktreeStaysOutOfProject(t *testing.T) {
 		Build:         &adapter.BuildSpec{SourceDir: filepath.Join("examples", "rust-demo")},
 		Configuration: map[string]interface{}{"size": 200000, "workers": 4, "iterations": 2},
 	}
-	if base := worktreeBaseDir(actx); base != "" {
+	if base := agent.WorktreeBaseDir(actx); base != "" {
 		t.Fatalf("本机模式 worktreeBaseDir 必须为空串，实际 %q", base)
 	}
 
-	runner := New(resolver, rustadapter.New(), benchmark.NewEngineWithRounds(1),
+	runner := agent.New(resolver, rustadapter.New(), benchmark.NewEngineWithRounds(1),
 		benchmark.Workload{ID: "source-wl"}, benchmark.RunSpec{TaskID: "task-local", ProgramID: "rust-demo", AdapterID: "rust-adapter"})
 	goal := &optimizer.Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}
 	cm := optimizer.NewCandidateManager()

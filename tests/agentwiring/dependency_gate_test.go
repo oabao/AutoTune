@@ -1,4 +1,4 @@
-package agent
+package agentwiring
 
 // 本文件覆盖 P1-3 T03 在 **LLM 执行体（Runner）**上的源码候选门禁。
 //
@@ -19,6 +19,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/jsadapter"
+	"rsi-platform/internal/agent"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
@@ -71,7 +72,7 @@ func TestSourceCandidateBlockedWhenDeclaredDependencyMissing(t *testing.T) {
 	}})
 
 	ad := &missingDepAdapter{Adapter: jsadapter.New()}
-	r := New(resolver, ad, benchmark.NewEngineWithRounds(2), benchmark.Workload{},
+	r := agent.New(resolver, ad, benchmark.NewEngineWithRounds(2), benchmark.Workload{},
 		benchmark.RunSpec{TaskID: "task-src-dep", ProgramID: "js-demo-copy"})
 	var events []string
 	r.SetObserver(func(e optimizer.Event) { events = append(events, e.Message) })
@@ -208,7 +209,7 @@ func twoCandidateLLM(t *testing.T) llm.Resolver {
 // runAgentProbing 用 2 候选/轮的 LLM 跑一次 agent.Run（rounds 轮、预算 maxExp）。
 func runAgentProbing(t *testing.T, ad adapter.Adapter, rounds, maxExp int) (*optimizer.Report, error, *[]string) {
 	t.Helper()
-	r := New(twoCandidateLLM(t), ad, benchmark.NewEngineWithRounds(3), benchmark.Workload{},
+	r := agent.New(twoCandidateLLM(t), ad, benchmark.NewEngineWithRounds(3), benchmark.Workload{},
 		benchmark.RunSpec{TaskID: "task-dep-probe"})
 	r.SetTaskID("task-dep-probe")
 	r.SetRounds(rounds)

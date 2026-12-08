@@ -1,4 +1,4 @@
-package agent
+package agentwiring
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/jsadapter"
+	"rsi-platform/internal/agent"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
@@ -102,8 +103,8 @@ func TestCreateSourceWorktreeWithSourceDir(t *testing.T) {
 		t.Fatalf("适配器必须声明工程根 examples/js-demo，实际 %q（缺了它 agent 只能猜基目录）", rootRel)
 	}
 
-	r := &Runner{}
-	root, cleanup, wtCtx, werr := r.createSourceWorktree(actx, parse.Data, file, nil)
+	r := &agent.Runner{}
+	root, cleanup, wtCtx, werr := r.CreateSourceWorktree(actx, parse.Data, file, nil)
 	if werr != nil {
 		t.Fatalf("创建 worktree 失败（这就是线上事故的直接症状）: %v", werr)
 	}
@@ -172,7 +173,7 @@ func TestSourceProjectRootResolution(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			base, flat, err := sourceProjectRoot(actx, tc.data)
+			base, flat, err := agent.SourceProjectRoot(actx, tc.data)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("应报错，实际 base=%s flat=%v", base, flat)
@@ -202,10 +203,10 @@ func TestSourceProjectRootResolution(t *testing.T) {
 // TestSourceProjectRootRejectsEmptyWorkDir 证明 work_dir 缺失时给出可读错误，
 // 而不是静默把相对路径解析到进程当前目录（那会把文件复制到工程之外）。
 func TestSourceProjectRootRejectsEmptyWorkDir(t *testing.T) {
-	if _, _, err := sourceProjectRoot(&adapter.Context{}, nil); err == nil {
+	if _, _, err := agent.SourceProjectRoot(&adapter.Context{}, nil); err == nil {
 		t.Fatalf("work_dir 为空时应报错")
 	}
-	if _, _, err := sourceProjectRoot(nil, nil); err == nil {
+	if _, _, err := agent.SourceProjectRoot(nil, nil); err == nil {
 		t.Fatalf("actx 为 nil 时应报错")
 	}
 }
@@ -236,7 +237,7 @@ func TestRunSourceOptimizationOnSourceDirProject(t *testing.T) {
 		BaseURL: stub.URL + "/v1", APIKey: "stub", Model: "stub", APIFormat: llm.FormatOpenAI,
 	}})
 
-	r := New(resolver, jsadapter.New(), benchmark.NewEngineWithRounds(1), benchmark.Workload{},
+	r := agent.New(resolver, jsadapter.New(), benchmark.NewEngineWithRounds(1), benchmark.Workload{},
 		benchmark.RunSpec{TaskID: "task-sourcedir-e2e", ProgramID: "js-demo-copy"})
 	r.SetTaskID("task-sourcedir-e2e")
 

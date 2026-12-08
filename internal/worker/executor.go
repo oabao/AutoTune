@@ -339,7 +339,7 @@ func applyFailureReason(res *adapter.Result, err error) string {
 //
 // 两条执行体都在**分发之前**就已经本地 apply 过、并把告警 emitNotes 出去了：
 //
-//	agent.Runner      applyCandidateConfig → emitNotes(applied.Warnings) → … → 分发
+//	agent.Runner      ApplyCandidateConfig → emitNotes(applied.Warnings) → … → 分发
 //	optimizer.Engine  e.adapter.ApplyConfiguration → emitNotes(applied.Warnings) → 测量
 //
 // 所以远端任务的告警**今天已经在事件流里**，来源是控制面那次 apply；worker 侧的 apply
