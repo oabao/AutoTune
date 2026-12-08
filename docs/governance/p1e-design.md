@@ -331,6 +331,55 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 ⇒ **这条断言可对机械检查**：`grep -rn AdapterTypeLanguage internal/adapter/*/` = 8 个，与「8/8 实现观察器」逐一对上。
 对照组：`pulsar` / `starrocks` 声明的是 `AdapterTypeDomain`（`pulsar.go:463` / `starrocks.go:760`）。
 
+**★★ 更强的一层：这 8 个的实现是「编译期保证」—— 但量词只到「现有集合」，不含新增（QA 收窄，我复核）**
+
+**10 个 adapter 都有编译期接口断言**（QA 检出、我复核到全量）：
+
+```go
+// 例：internal/adapter/rustadapter/dependency.go:20-24
+// 编译期断言：漏实现就编译不过，而不是运行期退化成 UNOBSERVED。
+var (
+	_ adapter.DependencyObserver            = (*Adapter)(nil)
+	_ adapter.DependencyObservationReporter = (*Adapter)(nil)
+)
+```
+
+| 有 `var _ adapter.DependencyObserver` 的 10 个 | 位置 |
+|---|---|
+| cpp / csharp / go / java / js / php / py / rust（**8 个语言类，全覆盖**） | 各自 `dependency.go:21~32` |
+| pulsar | `pulsar/dependency.go:46` |
+| starrocks | `starrocks/dependency.go` |
+
+**`internal/adapter/remote` 既无实现、也无断言** —— 与本节下面的边界完全一致。
+
+**⇒ 对现有这 8 个**：删掉实现就**编译不过** ⇒ ① 不是「本次人工核过的库存断言」，而是**被编译器钉住的性质**。这比「8/8 核过」强一个数量级。
+
+**★ 但量词必须收窄 —— 新增适配器不受约束（QA software-qa-engineer-5 实测，这是本轮最后一次纠正）**：
+
+`DependencyObserver` 是**可选接口**（`dependency.go:133`，不在 `sdk.go` 的 `Adapter` 方法集里）。全仓**没有任何机制**要求新增适配器实现它：
+
+```
+$ grep -rn "AllAdapters\|AdapterContract\|EveryAdapter\|所有适配器" --include=*_test.go .
+→ 只有 2 条，主题都不是 DependencyObserver：
+   config_shape_test.go:55              TestAllAdaptersUseApplyConfig
+   evidence_chain_experiment_test.go:233 TestEveryAdapterEmitsOutputHash
+```
+
+⇒ **一个新增的第 9 个语言类适配器，可以既不实现观察器、也不写断言，而什么都不红。**
+
+**So ① 的准确量词是**：
+
+| 说法 | 对不对 |
+|---|---|
+| 「语言类适配器都实现了」= **永久不变量** | ❌ **过度** —— 只覆盖现有集合 |
+| 「**现有** 8 个语言类都实现了（删改自愈，新增不保证）」 | ✅ **准确** |
+
+**⇒ 残留缺口（登记为遗留，不在本批修）**：若要让 ① 成为不变量，需要一个**自维护**的判据 ——
+遍历 `internal/adapter/*/`，凡声明 `AdapterTypeLanguage` 的目录，其生产文件必须含 `_ adapter.DependencyObserver`。
+**不能写成硬编码清单**：现成先例 `config_shape_test.go` 的 `adapterApplyConfigFiles` 就是硬编码 8 个 ——
+**新增适配器不会自动进列表，测试照样绿**（列表型判据自己会过期）。
+**判据的主语必须由代码自己产出，不能由人维护清单** —— 与 ① 用 `AdapterTypeLanguage` 而不用「8 个目录名」是同一条理由。
+
 > **一个必须记下的边界（否则这句话将来会被推翻）**：`internal/adapter/remote` **没有静态声明 Type** ——
 > 它用 `adapter.AdapterType(em.Type)`（`external_manifest.go:57`）/ `row.Type`（`manager.go:462`）
 > **从运行期 manifest 动态取得类型**。所以远程代理**在运行期可以自称任意类型（含 `language`）却不实现观察器**。
@@ -371,16 +420,23 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 > | 1 | `internal/adapter/dependency_reconcile.go:66` | 「现有 Rust/C++ Adapter 都没实现 DependencyObserver」 | `rustadapter/dependency.go` 与 `cppadapter/dependency.go` **现在都实现了** |
 > | 2 | `internal/controlplane/reconcile_stage_test.go:303` | 「无法观测（codex B1：真实 Adapter 都没实现 DependencyObserver）」 | 同上，所有 adapter 都实现了 |
 > | 3 | `internal/controlplane/reconcile_stage_test.go:325-327` | 「为什么不一律 BLOCKED：现有 Rust/C++ Adapter 都没实现…」 | 同上 |
+> | **4** | **`internal/controlplane/stage_handler.go:308`（生产文件）** | 「（Adapter **还没**实现 DependencyObserver）」—— 它是 `AllowUnobserved` 字段的**文档理由**（`// 设为 true 时判 UNOBSERVED 并标资格受限 —— 用于过渡期`） | 同上，**且所有 adapter 都实现了** ⇒ 「过渡期」的定性已过期 |
 >
-> **★ 第 3 处不是「改字」能解决的 —— 它是一个设计决策的理由，必须先重定理由。**
-> 它论证的是「宽松模式为什么不一律 `BLOCKED`」。现在所有 adapter 都实现了 `DependencyObserver`，
-> **这个前提没了**。但「宽松模式该不该保留」是另一个问题 —— 可能仍然该保留
-> （外部 / remote / 第三方接入可能不实现），只是**理由必须换掉**。
-> ⇒ 若有人只把「都没实现」改成「部分未实现」，会把真问题掩盖过去。**这条必须先定设计理由，再改文本。**
+> **★ 第 4 处是 QA 与我最初都漏掉的**：QA 的模式是「都没实现 / 都未实现 / 均未实现」，**漏了「还没实现」这种单数措辞**。
+> 扩大成 `还没实现|尚未实现|未实现 DependencyObserver|没实现 DependencyObserver` 才补到。
+> ⇒ **检索「某类假陈述」时，模式必须覆盖措辞变体，不能只覆盖自己想到的那几种。**
+> 它也是**生产代码里的**（不是测试注释），且给 `AllowUnobserved` 定了性为「过渡期」——
+> **若「过渡」已完成，这个字段是删还是重定理由，是个真问题。**
 >
-> **共性是：这 3 处都不含产品词 ⇒ `corehygiene` 全绿。** 这正是 §6.0.3「c 存在的唯一理由」——
+> **★ 第 3、4 处不是「改字」能解决的 —— 它们是设计决策的理由，必须先重定理由。**
+> 第 3 处论证的是「宽松模式为什么不一律 `BLOCKED`」；第 4 处是 `AllowUnobserved` **字段本身的定性**（「用于过渡期」）。
+> 现在所有 adapter 都实现了 `DependencyObserver`，**这两个前提都没了**。但「宽松模式该不该保留」是另一个问题 ——
+> 可能仍然该保留（外部 / remote / 第三方接入可能不实现），只是**理由必须换掉**（「现有适配器还没实现」→「外部/远程可能无法观测」）。
+> ⇒ 若有人只把「都没实现」改成「部分未实现」，会把真问题掩盖过去。**这两条必须先定设计理由，再改文本。**
+>
+> **共性是：这 4 处都不含产品词 ⇒ `corehygiene` 全绿。** 这正是 §6.0.3「c 存在的唯一理由」——
 > **「陈述漂移」是一类不会触发任何机械判据的缺陷**，只能靠 c（事实保真）+ 人工查证发现。
-> 本轮 c 抓到 3 处（① ② ③ 三处修正）+ 遗留 3 处 = **6 处，全部未触发任何守卫**。
+> 本轮 c 抓到 3 处（① ② ③ 三处修正）+ 遗留 **4** 处 = **7 处，全部未触发任何守卫**。
 >
 > **另一处判为不需要改**：`tests/controlplanewiring/dependency_observer_e2e_test.go:7` 的
 > 「本任务的核心缺陷正是『8 个 Adapter 全都没实现接口』」是**历史陈述**（该缺陷是这条测试存在的原因），
@@ -444,6 +500,39 @@ AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有
 
 **为什么不写「phpadapter 是唯一符合的」**：那是最新的库存断言，**同样会过期** ——
 php 一旦补上 `verify.go`，这句话立刻变假；而且它把 Core 注释绑在一个具体 adapter 的能力上。
+
+#### 3.3.1 ★ 该用例是**防御断言**，不许以「生产不可达」为由删掉（QA 保留意见 + 工程师定位）
+
+**事实（QA software-qa-engineer-5 保留意见）**：`ROLLBACK_UNVERIFIED` 这条路径**当前（今天）在生产里没有可达实例** ——
+`php` 有 `RollbackConfig` 但用 `RollbackConfigIsVerifiableNoop() = true` 声明「无需核验」，其余 4 个都实现了 `VerifyRolledBack`。
+
+**★ 措辞必须带时间限定，不能写成永恒的「不可达」**（QA 补正）：
+该代码路径（`rollback_verify.go` 的 `default:` 分支）**存在，是为将来**某个适配器加了 `RollbackConfig`
+却忘了声明 Noop 时报警。所以准确表述是：
+
+> **「当前生产中不可达；该路径为未来适配器保留，是防御性护栏。」**
+
+只写「不可达」会让人以为可以连测试一起删 —— 那正好落进规则 2 的坑。
+
+**这**不**意味着 `TestUnverifiedRollbackYieldsCandidateQualification` 该删。** 按 `AGENTS.md` **规则 2** 原文：
+
+| 判断 | 正确用法 |
+|---|---|
+| 生产路径可达 | 常态守卫 |
+| **生产不可达、函数可达** | **防御断言** —— 守接线缺陷，活性由**手搓输入**证明 |
+| 函数也不可达 | 装饰断言，删掉或改造成可达 |
+
+本用例属**第二行**：生产不可达、但函数（`ReconcileDependencies` / 资格判定）可达 ⇒ **防御断言，保留**；
+活性由 `flakyAdapter`（手搓输入）证明 —— 这正是它存在的方式。
+
+**删除的前提（工程师 software-engineer-8 给出）**：把 `RollbackConfig` 从可选能力变成**非可选接口方法**，
+**并**用编译期强制每个 adapter 显式声明「可核验 / 无需核验」。在那之前删掉它，等于把「声称能回滚但不提供核验」
+这条接线缺陷的守卫关掉。
+
+> **★ 关键禁令：不要把这个「生产不可达」写进代码注释。**
+> 规则 2 的收尾句就是这个教训：**「写进注释的『不可达』，会连带把可达的东西也关掉。」**
+> 本批 ② 的修正是**删掉**「生产里是这种形态」的**断言**；若反过来新增一句「生产里不可达」，
+> 是同一类伤害的镜像 —— 下一个人会拿它当删除依据。**事实记在规格/PR 里，不写进注释。**
 
 ---
 
@@ -663,6 +752,21 @@ git diff -U0 <base> -- internal/model internal/agent internal/codingagent \
 
 **对照表本身是交付物**，进 PR 描述。缺对照表 ⇒ c 未通过。
 
+**★ 对照表列格式固定（QA software-qa-engineer-5 提出，避免每人粒度不同无法横比）**：
+
+| 位置（行号 + 原文） | 原文 | 现文 | 判定 | 查证记录（`file:line`） |
+|---|---|---|---|---|
+
+- **「位置」列必须带原文片段**，不许只写行号（见下条）。
+- **「查证记录」列必须给 `file:line`** —— 判定依据要能复核，不接受「我查过了」。
+  > 本批实证：QA 对 ② 的判定写成「查 `VerifyRolledBack` 接口归属 + 全量普查 + `RollbackConfigIsVerifiableNoop`」，
+  > 并给出具体行号，才能让第三人独立复现结论。
+- **判「不合格」时必须写清缺了什么**（根因被掏空 / 前提已假 / 举例不全），不能只写「不合格」。
+- **比较两个 commit 时必须写清「相对哪个基点」** —— 同一个目标 commit 会因为基点不同得出完全不同的数字。
+  > 本批实证（同一文件、同一目标 `ae03873`）：
+  > `git diff --numstat 53d7002 ae03873` = **96/6**；而 `git diff --numstat 905d46c ae03873` = **57/48**。
+  > **两个都对，差在基点。** 不写基点，双方会各拿一个数互相「纠正」—— 本批真发生过。
+
 **★ 输出格式要求（team-lead 新增，源自本批「行号差一」连错两次）**：
 对照表里引用位置时，**必须「行号 + 该行原文」一起贴**，不许只给数字。
 
@@ -730,6 +834,32 @@ git rev-parse HEAD          # 引用前当场执行，不要复用上下文里�
 | `internal/agent` **不阻塞**（未跑或仅记录） | §6.4 | — | **无需双人** | 本批它不构成判据（§6.0.1），故不进报告数字 |
 
 **⇒ 每条写进报告的数字，报告里必须同时出现验证者姓名 + 该验证者自己的命令输出。** 缺一项即视为「仅本次人工执行」。
+
+#### 6.0.6 ★ 范围判据用哪个 diff —— **不要用合并提交自身的 diff**（QA 实测踩到）
+
+**本批是「两条线合到一起」进的 main，所以合并提交的 parent 不是 P1e-A 的基线。**
+
+```
+$ git rev-parse --short 53d7002^
+1756ae9                                        ← 不是 d8847b9
+
+$ git diff --numstat 53d7002^ 53d7002 | wc -l
+8                                              ← 6 个 P1e-A + p1e-design.md + AGENTS.md
+
+$ git diff --numstat d8847b9 619cfef | wc -l
+6                                              ← P1e-A 的正确范围
+```
+
+⇒ **拿合并提交自身的 diff 判「必须正好 6 文件」，会得到「8 ≠ 6 ⇒ 不通过」的假红。**
+
+| 目的 | 用哪个范围 |
+|---|---|
+| 判 **P1e-A 范围/越界** | **`d8847b9..619cfef` = 6 文件**（基线 → 施工末态） |
+| 判 **合并是否保真** | `619cfef` 与 `origin/main` 的**内容相等**（逐字节 diff = 0），不是「再跑一遍碰巧一样」 |
+| 判 **入 main 后是否还有别的改动** | 合并提交自身 diff 的**非 P1e-A 部分**（`p1e-design.md` / `AGENTS.md`），确认它们不是本批的越界 |
+
+**一般化**：**范围判据必须锚在「施工基线 → 施工末态」，不能锚在「上一个提交 → 这个提交」** ——
+后者会把合并/重写基线带进来的无关文件算成越界。这与 §6.0.4「引用 commit 当场核」是同一类问题的两面。
 
 ### 6.1 本批范围违规 = 0
 
