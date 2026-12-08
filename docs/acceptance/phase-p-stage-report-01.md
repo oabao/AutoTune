@@ -7,10 +7,12 @@
 > **`docs/governance/p7b-design.md`（PR #241，唯一施工依据）** /
 > `docs/governance/p7b-design-errata.md`（7 条勘误） / `global-development-plan.md` P7b 行
 > 施工基线：`main` = `493ebf1`（工作区干净）；实现提交 `04f3d3f` → `93f747f` → `515f602` →
-> `1b9e7a6` → **`e576cc3`（本分支最终提交）**
+> `1b9e7a6` → `e576cc3` → `630c788` → **`82d0303`（本分支最终提交）**
+> **PR：https://github.com/oabao/AutoTune/pull/244**（7 个 commit，由主理人合入，不自合）
 > 结论：**codex 第二轮判定返工，7 条「必须改」已由主理人逐条复核 + 实测闭环；
 > 第三轮因 codex 额度耗尽未产出结论（§5.4，不冒充已通过）**。
-> PR：`[待填]`（由主理人合入，不自合）。
+> PR：**https://github.com/oabao/AutoTune/pull/244**（已创建，由主理人合入，不自合）。
+> 最终 commit：**`82d0303b9866e9971d3ec0439185042d5f05a811`**。
 > ⚠️ 阶段状态保持 🟡 进行中、不标 ACCEPTED，直到主理人合入并补评。
 > 本报告区分「单元测试通过」与「生产链路已接线」，未完成项一律写「未解，转 XX」。
 
@@ -486,7 +488,7 @@ QA / 主理人的独立实跑与变异（§4.6、§5.3），**不是** codex 第
 
 1. ✅ 完成 codex「必须改」7 条，重跑全部测试与变异，四态用真实 Chrome for Testing 151 有头重拍。
 2. ✅ 更新本报告 §4.6 / §6、`global-development-plan.md` P7b 行状态与描述（做完一个更新一个）。
-3. 创建 PR，报告里贴 **PR URL + commit hash**；**由主理人合入，不自合**。
+3. ✅ 创建 PR **https://github.com/oabao/AutoTune/pull/244**，最终 commit `82d0303`；**由主理人合入，不自合**。
 4. **codex 第三轮补评**（额度恢复后 21:11 起），若有新「必须改」则回到实现者修复，不许合入后补记。
 5. 合入后 `git checkout main && git pull --ff-only`，再按执行顺序取下一项（P2）。
 6. 遗留项 8（4 条有测试无变异）与 7（dist 不入库 / CI 部署）按「下一轮必须清」执行，不许连挂三轮。
