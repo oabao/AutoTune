@@ -1,29 +1,8 @@
 {
   "schema_version": 1,
   "core_dir_digest": "9917e827358cac4f",
-  "generated_at": "2026-12-08T07:05:57Z",
-  "files_scanned": 483,
+  "generated_at": "2026-12-08T07:33:10Z",
+  "files_scanned": 476,
   "violations": [],
-  "dependency_edges": [
-    {
-      "fingerprint": "13ac9464e19ec14f",
-      "from": "internal/agent",
-      "to": "internal/adapter/jsadapter",
-      "kind": "test",
-      "chain": [
-        "internal/agent",
-        "internal/adapter/jsadapter"
-      ]
-    },
-    {
-      "fingerprint": "79ee6abb224f1ee1",
-      "from": "internal/agent",
-      "to": "internal/adapter/rustadapter",
-      "kind": "test",
-      "chain": [
-        "internal/agent",
-        "internal/adapter/rustadapter"
-      ]
-    }
-  ]
+  "dependency_edges": []
 }

@@ -589,7 +589,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				return nil, errBudgetExhausted
 			}
 
-			applied, aerr := applyCandidateConfig(r.adapter, actx, baselineConfig, cfg)
+			applied, aerr := ApplyCandidateConfig(r.adapter, actx, baselineConfig, cfg)
 			// ★ 候选先登记再应用（N45 前移，与 optimizer.Engine 同）：应用失败正是
 			// **最需要**候选 ID 的一类跳过 —— 用户要能拿报告里的 candidate_id 去
 			// 事件流里找到那一条。前移之前 apply 失败分支根本没有候选可引用。
@@ -711,7 +711,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			ev := optimizer.EvaluateWithBaselineStats(run.result, baseline, baselineStats, evalGoal)
 			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
 			r.emit("evaluator", "evaluation", "EVALUATING", round,
-				evaluationSummary("候选 "+shortID(c.ID), ev))
+				EvaluationSummary("候选 "+shortID(c.ID), ev))
 			// 资源指标不可得导致的 INFEASIBLE 必须单独说清（F-补4 第 2 条）：
 			// 否则用户只会看到「候选不满足约束」，误以为是被测程序的问题。
 			if msg := coverage.Observe("候选 "+shortID(c.ID)+" ", run.result, goal, ev.Classification); msg != "" {
@@ -1456,7 +1456,7 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	}
 
 	// 创建独立 worktree：后续热点定位/应用 Patch/构建/测试/Benchmark 均在副本上，原文件只读。
-	root, cleanup, wtCtx, werr := r.createSourceWorktree(actx, parse.Data, file, baselineConfig)
+	root, cleanup, wtCtx, werr := r.CreateSourceWorktree(actx, parse.Data, file, baselineConfig)
 	if werr != nil {
 		// 工作树创建失败是执行面（磁盘/权限/git），不是候选的问题 —— 归环境、可重试。
 		return newSourceStageFailure(srcStageWorktree, "源码候选在「创建隔离工作树」阶段失败，未进入构建与测量", werr)
@@ -1634,11 +1634,11 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	*evals = append(*evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: evaluation})
 	r.attachDependencyQualification(0, (*evals)[len(*evals)-1], r.depBaseQuals, srcGate)
 	r.emit("evaluator", "evaluation", "EVALUATING", 0,
-		evaluationSummary("源码候选 "+shortID(c.ID), evaluation))
+		EvaluationSummary("源码候选 "+shortID(c.ID), evaluation))
 	return nil
 }
 
-// createSourceWorktree 在 worktree 副本上重建目标程序，返回副本根与指向副本的上下文。
+// CreateSourceWorktree 在 worktree 副本上重建目标程序，返回副本根与指向副本的上下文。
 //
 // # 为什么不能直接用 actx.WorkDir 当基目录（真实事故）
 //
@@ -1660,17 +1660,22 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 //     examples/js-demo，指向一个不存在的目录；
 //   - 未声明 root：行为与历史完全一致（基目录 = WorkDir，保留 SourceDir，副本沿用原结构），
 //     零回归。
-func (r *Runner) createSourceWorktree(actx *adapter.Context, parseData map[string]interface{}, file string, baselineConfig map[string]interface{}) (string, func(), adapter.Context, error) {
-	base, flat, err := sourceProjectRoot(actx, parseData)
+//
+// CreateSourceWorktree 为源码候选创建独立 worktree 副本。
+//
+// 为什么导出：`tests/agentwiring` 要驱动「创建 → 使用 → 清理」的完整时序。
+// 清理时机是这条路径最容易出错的地方，必须走同一实现而不是模仿。
+func (r *Runner) CreateSourceWorktree(actx *adapter.Context, parseData map[string]interface{}, file string, baselineConfig map[string]interface{}) (string, func(), adapter.Context, error) {
+	base, flat, err := SourceProjectRoot(actx, parseData)
 	if err != nil {
 		return "", nil, adapter.Context{}, fmt.Errorf("创建 worktree 失败: %w", err)
 	}
 	// baseDir 决定 worktree 建在哪里：容器执行时必须落在宿主 workDir 之下，否则容器内看不到源码。
-	root, cleanup, werr := sourceutil.CreateWorktreeIn(base, file, worktreeBaseDir(actx))
+	root, cleanup, werr := sourceutil.CreateWorktreeIn(base, file, WorktreeBaseDir(actx))
 	if werr != nil {
 		return "", nil, adapter.Context{}, fmt.Errorf("创建 worktree 失败: %w", werr)
 	}
-	wtCtx := cloneContext(actx, root, flat, baselineConfig)
+	wtCtx := CloneContext(actx, root, flat, baselineConfig)
 
 	// worktree 默认只带「目标源文件 + 工程清单」，测试用例不在里面 —— 那样 agent 没法
 	// 自己跑测试，平台也没法比对测试是否被改动（防篡改会退化成「无文件可比」）。
@@ -1689,10 +1694,15 @@ func (r *Runner) createSourceWorktree(actx *adapter.Context, parseData map[strin
 	return root, cleanup, wtCtx, nil
 }
 
-// sourceProjectRoot 解析「适配器眼里的工程根」，返回（基目录绝对路径, 是否压平布局）。
+// SourceProjectRoot 解析「适配器眼里的工程根」，返回（基目录绝对路径, 是否压平布局）。
 //
 // 压平（flat）= 工程根与 WorkDir 不同 ⇒ 副本根就是工程根 ⇒ 副本上下文必须清空 SourceDir。
-func sourceProjectRoot(actx *adapter.Context, parseData map[string]interface{}) (string, bool, error) {
+//
+// SourceProjectRoot 从 adapter 的解析结果判定工程根，并返回是否「压平」。
+//
+// 为什么导出：压平与否决定副本上下文要不要清空 SourceDir，
+// `tests/agentwiring` 需要对这个判定做包外断言。
+func SourceProjectRoot(actx *adapter.Context, parseData map[string]interface{}) (string, bool, error) {
 	workDir := ""
 	if actx != nil {
 		workDir = strings.TrimSpace(actx.WorkDir)
@@ -1818,7 +1828,7 @@ func (r *Runner) reportRollback() {
 	}
 }
 
-// worktreeBaseDir 决定源码优化的 worktree 建在哪个父目录（返回空串 = 系统临时目录）。
+// WorktreeBaseDir 决定源码优化的 worktree 建在哪个父目录（返回空串 = 系统临时目录）。
 //
 // 为什么需要它：执行层只挂载「本次执行的 WorkDir」（`-v <hostWorkDir>:<containerWorkDir>`，
 // `-w` 指向挂载点）。如果 worktree 建在宿主临时目录（/tmp、macOS 的 /var/folders/...），
@@ -1828,7 +1838,13 @@ func (r *Runner) reportRollback() {
 // 因此：编译或运行环境是容器时，把 worktree 放到 workDir 内的隐藏目录（见 worktreeDirName），
 // 让「相对 workDir 的路径」在容器内天然成立；env 为 nil/local 时返回空串，
 // worktree 仍建在系统临时目录（本机行为零回归，也不会污染工程目录）。
-func worktreeBaseDir(actx *adapter.Context) string {
+//
+// WorktreeBaseDir 决定源码副本的基目录（容器内用挂载点，本机用临时目录）。
+//
+// 为什么导出：`tests/agentwiring` 要断言「副本建在容器可见的基目录」这一布局，
+// 而那正是生产路径用的同一个判断 —— 不导出就只能复刻一份等价逻辑，
+// 而复刻的断言通过不等于生产路径正确（本仓反复禁止「三处拷贝看起来完全等价」）。
+func WorktreeBaseDir(actx *adapter.Context) string {
 	if actx == nil {
 		return ""
 	}
@@ -1844,19 +1860,24 @@ func worktreeBaseDir(actx *adapter.Context) string {
 // 因此 worktree 副本不会被当成新的候选源码文件而污染发现/解析结果。
 var worktreeDirName = filepath.Join(".rsi", "worktrees")
 
-// cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根，Configuration 与 Build 深拷贝。
+// CloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根，Configuration 与 Build 深拷贝。
 // 用于源码优化的隔离执行：在 worktree 副本上操作，不污染原上下文。
 //
 // clearSourceDir 为 true 时把 Build.SourceDir 清空：worktree 是「以工程根为基目录」复制的，
-// 副本根就是工程根，再拼一次 SourceDir 会指向不存在的目录（真实事故，见 createSourceWorktree）。
+// 副本根就是工程根，再拼一次 SourceDir 会指向不存在的目录（真实事故，见 CreateSourceWorktree）。
 //
 // Build 必须深拷贝：`wt := *actx` 只复制了 *BuildSpec 指针，直接改 wt.Build.SourceDir
 // 会把原任务上下文的 SourceDir 一起改掉 —— 那会让影子副本反过来污染真实任务。
-// cloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根。
+// CloneContext 拷贝 Adapter 上下文，将 WorkDir 指向 worktree 根。
 //
 // config 非 nil 时用它覆盖副本的 Configuration —— 源码优化必须传「任务开始时的原始配置」，
 // 不能沿用 actx 当前值（当前值可能带着最后一个参数候选的改动）。见 RunSourceOptimization。
-func cloneContext(actx *adapter.Context, workDir string, clearSourceDir bool, config map[string]interface{}) adapter.Context {
+//
+// CloneContext 派生一个指向 worktree 副本的 adapter.Context。
+//
+// 为什么导出：`tests/agentwiring` 需要从包外构造**与生产同源**的副本上下文，
+// 尤其 config 覆盖语义（必须用任务开始时的原始配置）—— 复刻会分叉。
+func CloneContext(actx *adapter.Context, workDir string, clearSourceDir bool, config map[string]interface{}) adapter.Context {
 	wt := *actx
 	wt.WorkDir = workDir
 	src := actx.Configuration
@@ -2008,13 +2029,18 @@ func (r *Runner) attachRollbackQualification(round int, ev *optimizer.EvaluatedC
 	}
 }
 
-// evaluationSummary 生成候选评价的一行事件文案。
+// EvaluationSummary 生成候选评价的一行事件文案。
 //
 // 非 VALID 分类**必须带原因**：只写「候选 x → INVALID（(无指标)）」等于把唯一可排查的
 // 线索丢掉。真实事故里，就是因为事件流没带原因，「平台把 Node 不认的 flag 注进
 // NODE_OPTIONS 导致进程 exit 9」被误读成「模型生成的候选质量差」，
 // 白烧了两轮实验预算才靠人工复跑定位。
-func evaluationSummary(subject string, ev *optimizer.Evaluation) string {
+//
+// EvaluationSummary 生成候选评价的一句话摘要。
+//
+// 为什么导出：文案是生产输出的一部分，`tests/agentwiring` 的 reason 面用例
+// 要断言摘要与原因码的对应关系。
+func EvaluationSummary(subject string, ev *optimizer.Evaluation) string {
 	if ev == nil {
 		return subject + " → 无评价结果"
 	}

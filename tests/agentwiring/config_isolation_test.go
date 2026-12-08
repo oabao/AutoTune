@@ -1,4 +1,4 @@
-package agent
+package agentwiring
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/jsadapter"
+	"rsi-platform/internal/agent"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
@@ -117,7 +118,7 @@ func TestSourceOptimizationMetricsIndependentOfCandidatePollution(t *testing.T) 
 			}
 		}
 
-		r := New(resolver, ad, benchmark.NewEngineWithRounds(2), benchmark.Workload{},
+		r := agent.New(resolver, ad, benchmark.NewEngineWithRounds(2), benchmark.Workload{},
 			benchmark.RunSpec{TaskID: "task-config-isolation", ProgramID: "js-demo"})
 		r.SetTaskID("task-config-isolation")
 		var events []string
@@ -197,10 +198,10 @@ func TestApplyCandidateConfigStartsFromBaseline(t *testing.T) {
 	actx := &adapter.Context{Configuration: adapter.CloneConfiguration(base)}
 	rec := &recordingAdapter{}
 
-	if _, err := applyCandidateConfig(rec, actx, base, map[string]interface{}{"workers": 1}); err != nil {
+	if _, err := agent.ApplyCandidateConfig(rec, actx, base, map[string]interface{}{"workers": 1}); err != nil {
 		t.Fatalf("应用候选 1 失败: %v", err)
 	}
-	if _, err := applyCandidateConfig(rec, actx, base, map[string]interface{}{"size": 2000}); err != nil {
+	if _, err := agent.ApplyCandidateConfig(rec, actx, base, map[string]interface{}{"size": 2000}); err != nil {
 		t.Fatalf("应用候选 2 失败: %v", err)
 	}
 
