@@ -1,7 +1,7 @@
 # P1d 可实现规格：`internal/benchmark/` 去产品化
 
 > 状态：**可实现规格**（架构师 高见远，2026-12-08）
-> 适用分支：`feat/p1d-benchmark`（已从 `f77b768` = 最新 main 拉出，`git rev-parse HEAD` 离线自检见 §0.1）
+> 适用分支：`feat/p1d-benchmark`，基线 = `57f158a`（最新 main）
 > 效力：本文是 P1d 的**唯一施工依据**。与本文冲突的实现，以本文为准。
 > 上游：`docs/governance/p1-pre-batch-inventory.md`（§2 批次表 / §4 依赖边归属 / §5.1 判据 / §5.2 覆盖 / §8.2 P1d 修正 / §9.1 单点风险 3）、`docs/governance/p1c-design.md`（§3.1 J1/J2/J3 判据、§4 `fixedSearcher` 两侧各一份的判据、§5.4 迁移包拓扑、§6 验收、§7 R4/R5、§8 施工顺序）、`AGENTS.md`（规则 3b、规则 6/6b、计划状态维护）。
 
@@ -15,7 +15,8 @@
 
 | 引用对象 | 验证方式 | 结论 |
 |---|---|---|
-| 对象（规则 6 第 1 层） | `git rev-parse HEAD` / `git branch --show-current` | `f77b768ae5346e576dcf1ec868a530ac11d2b58d`；分支 `feat/p1d-benchmark`（本次新建，工作树干净） |
+| 对象（规则 6 第 1 层） | `git rev-parse HEAD` / `git branch --show-current` | 分支 `feat/p1d-benchmark`，基线 `57f158a`（= 最新 `origin/main`，含 #205 `docs: 更正 P1c 两处记录 + 重写规则 6b`） |
+| 基线漂移是否影响本文数字 | `git diff --stat f77b768 57f158a` | 只动 `AGENTS.md` + `docs/development/global-development-plan.md`（**纯文档，2 文件 / +28 −13**）⇒ 代码、测试、守卫命中集**零变化** ⇒ §0 全部实测数字在 `f77b768` 与 `57f158a` 上**同值** |
 | 守卫现状 | `$GO run ./internal/governance/corehygiene/cmd/corehygiene \| grep 'status='` | `文件 486  违规 98  依赖边 5`；`status=PASS  基线违规=98  当前违规=98  基线依赖边=5  当前依赖边=5` |
 | 口径指纹 | `python3` 读 `docs/governance/core-hygiene-baseline.json` | `core_dir_digest = 9917e827358cac4f`，`files_scanned = 486`，`schema_version = 1`（与上面 486 一致） |
 | benchmark 文本违规 | `--by-file` + `awk -F'\t' '$2 ~ /^internal\/benchmark\// {s += $3+$4+$5}'` | **无任何行命中 ⇒ 违规 = 0**（与 P1-pre §2「P1d 0 处」一致） |
