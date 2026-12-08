@@ -258,7 +258,7 @@ notice / 告警文案里必须写出**自己触发的数量**，且这些数字�
 | 包 / 用例 | 性质 | 正确修法 |
 |---|---|---|
 | `internal/adapter/pulsar` `TestPulsarValidateCorrectness` | **确定性**：卡在 `exec.wait4` 等子进程，180s 零进展 | 加 `RSI_REAL_DOCKER` 类门禁 |
-| `internal/adapter/jsadapter` `TestCollectEvidenceOnWorkerProgram` | **确定性**：evidence 文件未落盘，被 `defaultProgramTimeoutSeconds = 300` 杀掉 | 补 worker 证据或加门禁 |
+| `internal/adapter/jsadapter` `TestCollectEvidenceOnWorkerProgram` | **并行争用**（单独 **0.65s 绿** / 全量满并行 300s 超时，差约 460 倍）；报错说「evidence 未落盘」是**错位**，真因是被 `defaultProgramTimeoutSeconds = 300` 砍了 | **`-p 1` 或串行标注**。❌ **绝不可加 `t.Skip`** —— 会把一个 3.2 秒能跑完的真机测试永久废掉 |
 | `internal/agent` `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` | **~11% flake**（QA 9 次重复：1 挂 / 8 过），冷缓存与负载更易触发 | `-p 1` 或降低环境敏感性 |
 
 **必须分开修**：
@@ -266,7 +266,25 @@ notice / 告警文案里必须写出**自己触发的数量**，且这些数字�
 - 第三条加门禁是**错的方向**
 
 > ⚠️ **即使把 agent 那条 flake 修好，`make test` 仍然是红的** ——
-> 结论的支撑是 pulsar / jsadapter 两条**确定性**失败，不是 agent。归因写错会让后人修错地方后以为能绿。
+> 结论的**主体是 pulsar**（缺真容器，串行也红），不是 agent。
+
+### `-p 1` 实测：救不了 pulsar，但能救 jsadapter
+
+```
+go test -p 1 ./internal/adapter/jsadapter   → ok 3.732s      治好
+go test -p 1 ./internal/adapter/pulsar      → FAIL 317.596s   治不好
+```
+
+**要让 `make test` 可用 = 给 pulsar 加门禁 + Makefile 加 `-p 1`，两者缺一不可。**
+
+| 只做 | 后果 |
+|---|---|
+| 只加门禁 | jsadapter 满并行下仍 300s 超时 |
+| 只加 `-p 1` | pulsar 仍红 |
+
+> ⚠️ `-p 1` 只串行化**本次 `go test` 调用内的包**，管不了**机器上其他进程**。
+> agent 那 11% flake 的触发因子之一是「同机有其他人在跑测试」，`-p 1` 拦不住 ⇒
+> **对 agent 是必要但未必充分**。别把「agent 偶发红」误判成「`-p 1` 没生效」。
 
 所以本仓库「Tier A 全绿」一直是**手挑包**，不是 `make test`。
 
