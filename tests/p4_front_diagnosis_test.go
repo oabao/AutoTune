@@ -87,37 +87,57 @@ func TestFrontDiagnosis(t *testing.T) {
 			wantProblems: []string{"改善率应为 0"},
 		},
 		{
-			name: "空前沿 + 有 VALID 且无剥夺 ⇒ 漏筛",
-			report: &optimizer.Report{
-				ClassificationCount: map[string]int{optimizer.ClassValid: 5, optimizer.ClassPromising: 1},
-				Improvement:         map[string]float64{"cpu": 0},
-			},
-			wantProblems: []string{"漏了候选"},
-		},
-		{
-			name: "空前沿 + 有 PARETO_OPTIMAL 且无剥夺 ⇒ 漏筛",
+			// ★ 这一格是「记账不同步」的**主用例**：`PARETO_OPTIMAL` 只在遍历前沿时被打上，
+			// 前沿为空却有它 ⇒ 分类与前沿记账不同步。删除 `frontPassed` 判据后本格必须红
+			// （见 #16 的变异验收：只跑绿不算验收，必须有能变红的反向证明）。
+			name: "空前沿 + 有 PARETO_OPTIMAL 且无剥夺 ⇒ 记账不同步",
 			report: &optimizer.Report{
 				ClassificationCount: map[string]int{optimizer.ClassParetoOptimal: 3},
 				Improvement:         map[string]float64{"cpu": 0},
 			},
-			wantProblems: []string{"漏了候选"},
+			wantProblems: []string{"记账不同步"},
 		},
 		{
-			name: "有定论但同时有剥夺 ⇒ 不许报漏筛（真因在资格侧）",
+			// `DOMINATED` 是 `frontPassed` 相对旧判据**新增**的覆盖面：
+			// `SelectFrontInputs` 对合格 VALID 打 DOMINATED，所以它同样只在筛选跑过时出现。
+			name: "空前沿 + 有 DOMINATED 且无剥夺 ⇒ 记账不同步",
 			report: &optimizer.Report{
-				ClassificationCount:        map[string]int{optimizer.ClassValid: 5},
+				ClassificationCount: map[string]int{optimizer.ClassDominated: 3},
+				Improvement:         map[string]float64{"cpu": 0},
+			},
+			wantProblems: []string{"记账不同步"},
+		},
+		{
+			// 「有定论但同时有剥夺」⇒ 不许报记账不同步（真因在资格侧，归 T06）。
+			// 注意这里刻意用 `PARETO_OPTIMAL` 而不是 `VALID`：后者在报告时点只代表
+			// 「资格不合格」，用它当「有定论」的代理是 P1-fix review 抓到的假红。
+			name: "有前沿记账但同时有剥夺 ⇒ 不许报记账不同步（真因在资格侧）",
+			report: &optimizer.Report{
+				ClassificationCount:        map[string]int{optimizer.ClassParetoOptimal: 5},
 				QualificationsDisqualified: 2,
 				Improvement:                map[string]float64{"cpu": 0},
 			},
 			wantClean: true,
 		},
 		{
+			// 记录一条**故意不设判据**的形态：`{VALID:N>0}, disq==0, front==0` 在生产路径上
+			// 产不出来（残留 VALID 必资格不合格 ⇒ disq>0），所以本函数对它**静默**。
+			// 留这一格是为了让下一个人看到「这里不报」是**已知决定**，而不是漏了 ——
+			// 但**不许**为此加回 `ClassValid` 判据：那个量在报告时点已被污染。
+			name: "空前沿 + 只有 VALID 且无剥夺 ⇒ 静默（生产不可达，且不许加 ClassValid 兜底）",
+			report: &optimizer.Report{
+				ClassificationCount: map[string]int{optimizer.ClassValid: 5, optimizer.ClassPromising: 1},
+				Improvement:         map[string]float64{"cpu": 0},
+			},
+			wantClean: true,
+		},
+		{
 			name: "两条问题同时存在 ⇒ 都报出来（t.Error 不互相掩盖）",
 			report: &optimizer.Report{
-				ClassificationCount: map[string]int{optimizer.ClassValid: 2, optimizer.ClassPromising: 1},
+				ClassificationCount: map[string]int{optimizer.ClassParetoOptimal: 2, optimizer.ClassPromising: 1},
 				Improvement:         map[string]float64{"cpu": 0.2},
 			},
-			wantProblems: []string{"改善率应为 0", "漏了候选"},
+			wantProblems: []string{"改善率应为 0", "记账不同步"},
 		},
 	}
 
