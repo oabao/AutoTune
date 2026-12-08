@@ -452,7 +452,7 @@ func TestRunSourceOptimizationRejectsTamperedTests(t *testing.T) {
 
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
-	err := r.runSourceOptimization(context.Background(),
+	err := r.RunSourceOptimization(context.Background(),
 		&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1},
 		map[string]float64{"latency_ms": 120}, nil, map[string]interface{}{},
 		actx, cm, &evals, benchmark.EvalModeOnce)
@@ -489,7 +489,7 @@ func TestRunSourceOptimizationAcceptsUntamperedAgentPatch(t *testing.T) {
 
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
-	err := r.runSourceOptimization(context.Background(),
+	err := r.RunSourceOptimization(context.Background(),
 		&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1},
 		map[string]float64{"latency_ms": 120}, nil, map[string]interface{}{},
 		actx, cm, &evals, benchmark.EvalModeOnce)

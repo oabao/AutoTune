@@ -4,7 +4,7 @@ package agent
 //
 // # 为什么源码候选要单独测
 //
-// 参数候选与源码候选在代码里是两条路径（候选循环 / runSourceOptimization）。
+// 参数候选与源码候选在代码里是两条路径（候选循环 / RunSourceOptimization）。
 // 只给参数候选接门禁，会在同一份报告里出现「参数候选被剥夺资格、源码候选不被剥夺」
 // —— 两者用的是**同一环境的同一份依赖事实**，读者无法判断该信哪一个。
 // 这类不对称在数据上看不出来，只能靠测试守。
@@ -28,7 +28,7 @@ import (
 //
 // ★ 内嵌**具体类型** *jsadapter.Adapter 而不是 adapter.Adapter 接口：
 // 内嵌接口会把所有可选能力（SourceOptimizationAdapter 等）一起收窄掉，
-// 于是 runSourceOptimization 直接返回「adapter 不支持源码优化」——
+// 于是 RunSourceOptimization 直接返回「adapter 不支持源码优化」——
 // 测试就测不到门禁了。内嵌具体类型会把方法集完整提升，只覆盖我们要改的两个方法。
 // （同一坑在本项目已出现三次：回滚 fixture、replay 夹具、这里。）
 type missingDepAdapter struct {
@@ -56,7 +56,7 @@ func (a *missingDepAdapter) ObserveDependencies() []adapter.LiveDependencyFact {
 
 // TestSourceCandidateBlockedWhenDeclaredDependencyMissing 验证源码候选同样过门禁。
 //
-// 期望：runSourceOptimization 返回错误（调用方转成「源码优化跳过: …」事件），
+// 期望：RunSourceOptimization 返回错误（调用方转成「源码优化跳过: …」事件），
 // 且文案说清「未被测量 + 可重试」。
 func TestSourceCandidateBlockedWhenDeclaredDependencyMissing(t *testing.T) {
 	requireNodeBinary(t)
@@ -79,7 +79,7 @@ func TestSourceCandidateBlockedWhenDeclaredDependencyMissing(t *testing.T) {
 	actx := jsDemoContext(repo)
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate
-	err := r.runSourceOptimization(context.Background(),
+	err := r.RunSourceOptimization(context.Background(),
 		&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1},
 		map[string]float64{"latency_ms": 20}, nil,
 		adapter.CloneConfiguration(actx.Configuration), actx, cm, &evals, benchmark.EvalModeOnce)

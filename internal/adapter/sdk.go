@@ -48,7 +48,7 @@ type Adapter interface {
 //
 // # ParseSource 返回值的路径约定（必须实现方与调用方一致）
 //
-// Data["file"] 是「目标源码文件」的路径，调用方（agent.runSourceOptimization）会用它
+// Data["file"] 是「目标源码文件」的路径，调用方（agent.RunSourceOptimization）会用它
 // 重建一份 worktree 副本：`CreateWorktreeIn(base, file)`。因此 Data 必须同时给出基目录：
 //
 //	Data["file"]  —— 目标文件路径，相对于 Data["root"]（见下）表达；
