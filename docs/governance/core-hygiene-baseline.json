@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "core_dir_digest": "9917e827358cac4f",
-  "generated_at": "2026-12-08T04:15:48Z",
-  "files_scanned": 486,
+  "generated_at": "2026-12-08T04:54:34Z",
+  "files_scanned": 485,
   "violations": [
     {
       "fingerprint": "12fa1344ef4b0590",
@@ -906,16 +906,6 @@
       "chain": [
         "internal/agent",
         "internal/adapter/rustadapter"
-      ]
-    },
-    {
-      "fingerprint": "ecbfe1f08598ef81",
-      "from": "internal/benchmark",
-      "to": "internal/adapter/jsadapter",
-      "kind": "test",
-      "chain": [
-        "internal/benchmark",
-        "internal/adapter/jsadapter"
       ]
     },
     {
