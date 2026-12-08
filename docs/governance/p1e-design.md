@@ -166,6 +166,25 @@ internal/agent/worktree_source_test.go:12       jsadapter    ← 造边
 
 ## 2. 生产代码 2 处：纯注释中性化（唯一方案）
 
+### 2.0 ★ 范围边界（**先读这条，否则会改错批次**）
+
+守卫会同时报出**别的批次**的违规。**P1e-A 只动 8 条，一个都不许多改：**
+
+| 目录 | 违规 | 批次 | P1e-A 是否动 |
+|---|---:|---|---|
+| `internal/model` | **2** | **P1e-A** | ✅ 动（§2.2.1 / §2.2.2） |
+| `internal/agent` | **6** | **P1e-A** | ✅ 动（§2.2.3 + §3 的 3 个测试文件） |
+| `internal/knowledge/domain` | 25 | **P1f** | ❌ **不动** |
+| `internal/worker` | 6 | **P1f** | ❌ **不动** |
+| `internal/global` | 59 | **P1f** | ❌ **不动** |
+| **P1e-A 合计** | **8** | | 改完 98 → **90** |
+
+**为什么必须显式写**：如果不划边界，工程师顺手把 `knowledge/domain` 的 25 条也改了，
+守卫会从 98 掉到 **73** 而不是 90 ⇒ **§6 全部判据错位**，而且把 P1f 的活混进了 P1e 的 PR
+（违反「每批 diff 只含本批范围」）。
+
+**⇒ 判据**：改完后守卫必须是 **90**。**若出现 73 / 65 之类的数字，说明改超范围了，立即回退超出部分。**
+
 ### 2.1 先回答简报的问题：它们是什么语义
 
 简报问：「是注释、字符串、还是标识符？如果是字符串：参与判定 / 序列化 / 用户可见？」
@@ -206,11 +225,15 @@ internal/agent/worktree_source_test.go:12       jsadapter    ← 造边
 
 ```diff
 -	// 之前会把全部参数用默认值补全，导致大参数空间（如 StarRocks 890 个参数）
-+	// 之前会把全部参数用默认值补全，导致大参数空间（如 890 个参数）
++	// 之前会把全部参数用默认值补全，导致大参数空间（如某个数据库 890 个参数）
  	// 的候选在 ApplyConfiguration 时把不可变静态参数也一并下发而失败。
 ```
 
-**为什么保留「890 个参数」**：这条注释的**全部价值**是解释「参数空间大 ⇒ 补全默认值会踩到不可变静态参数」。删掉数量就只剩「参数空间大」这个空话。产品名是可替换的，**数量级是论据**。只删产品名，论据完整保留。
+**为什么必须保留「890 个参数」**：这条注释的**全部价值**是解释「参数空间大 ⇒ 补全默认值会踩到不可变静态参数」。删掉数量就只剩「参数空间大」这个空话。产品名可替换，**数量级是论据**。只删产品名，论据完整保留。
+
+**为什么用「某个数据库」而不是留空**：team-lead 要求「不许写成『某个系统 890 个参数』这种把事实稀释掉的说法」。
+保留一个**准确的类别词**既去掉产品名、又不丢「这是个什么规模的东西」这一信息。
+（建议稿里的「某个调度器」与事实不符 —— 890 个参数是**数据库配置空间**、且有「不可变静态参数」这一概念，调度器没有；故取「数据库」。这是 4 个字的事实校正，不是重新设计。）
 
 #### 2.2.3.1 ★ `agent.go:1875` 的性质确认（team-lead 提问：是注释还是 doc comment？会不会进 godoc？）
 
@@ -515,6 +538,22 @@ git rev-parse HEAD          # 引用前当场执行，不要复用上下文里�
 
 > 本文自身的基线数字复核记录：在 `1756ae9` 上重跑守卫，仍为 **98 / 4**、指纹 `9917e827358cac4f`。
 
+#### 6.0.5 ★ 双人重跑（team-lead 新定纪律）：写进最终报告的数字必须有两个独立验证者
+
+**规则**：凡是要写进结项报告的**数字**，须有**第二个独立验证者**，且**验证者必须自己重跑命令**，
+**不得接受原作者的输出**（贴图/贴日志都算「接受原作者输出」，不算独立验证）。
+
+**为什么**：本轮已实证有效 —— 工程师与 QA 互查**拦下了 5 处**原本会写进 task #23 的错数。
+
+| 要写进报告的数字 | 出处 | 原作者 | 独立验证者（须自己重跑） | 命令 |
+|---|---|---|---|---|
+| 违规 `98 → 90` | §6.2 | 工程师 | **QA**（待填） | §6.2 的命令 + §6.2.1 ① 段的 `removed` 8 条身份 |
+| 依赖边 `4 → 4` | §6.3 | 工程师 | **QA**（待填） | §6.3 的命令 |
+| `gofmt` 恰好 2 个既有漂移 | §6.5.1 | 工程师 | **QA**（待填） | §6.5 的 ② 命令 |
+| `internal/model` / `codingagent` 恒等式 | §6.4 | 工程师 | **QA**（待填） | §6.4 的命令 |
+| `internal/agent` **不阻塞**（未跑或仅记录） | §6.4 | — | **无需双人** | 本批它不构成判据（§6.0.1），故不进报告数字 |
+
+**⇒ 每条写进报告的数字，报告里必须同时出现验证者姓名 + 该验证者自己的命令输出。** 缺一项即视为「仅本次人工执行」。
 
 ### 6.1 本批范围违规 = 0
 
@@ -557,6 +596,53 @@ CGO_ENABLED=0 .../go run ./internal/governance/corehygiene/cmd/corehygiene
 | 依赖边 | 4 | 0 | **4** | 本批不动边（§4.5） |
 
 **PASS 的充要条件是 `added` 与 `removed` 都为空**（`naming.go:11`：只拦新增不够）。所以**必须同一 commit 内重生成基线**，见 §6.6。
+
+#### 6.2.1 ★ 守卫的**两段式**判据（施工顺序不可颠倒）
+
+`check.go:15-17` 原文：
+
+```
+PASS  新增与待扣基线均为空，且无任何 Error
+FAIL  新增（added）或待扣（removed）非空 —— 结论是「不通过」，但判定本身完成了
+ERROR 无法判定（缺基线 / 缺目录 / 解析失败 / 0 文件 / 口径漂移）
+```
+
+⇒ **判据是「多重集相等」，不是「⊆」。删掉 8 条注释后 `removed` 必然非空 ⇒ 守卫必然 FAIL，直到基线同步收缩。**
+所以顺序**不能反过来**：
+
+| 段 | 动作 | 期望 | 这一步在证明什么 |
+|---|---|---|---|
+| **① 删注释** | 改完 8 处，**不动基线**，跑守卫 | **FAIL**，且 `removed` **恰好 8 条**、身份与 §0.3 的表**逐条一致**；`added` 为空 | **证明「删对了」** —— 删错了（删了别人的 / 删多了）身份就对不上 |
+| **② 重生基线** | `RSI_COREHYGIENE_UPDATE=1 … -run TestRegenerateBaselineShrinkOnly`（§6.6） | 只减不增 | 把「已扣帐」落成审批物 |
+| **③ 复跑守卫** | 再跑一次 | **PASS**：基线 90 / 当前 90 / 边 4 / 4 | 账本一致 |
+
+```bash
+# ❌ 错：先删注释 → 直接期望 PASS 90=90     （永远 FAIL，会误判成「守卫坏了」）
+# ✅ 对：删注释 → FAIL 且 removed=8 身份对 → 重生基线 → PASS 90=90
+```
+
+**为什么第 ① 段比 PASS 更有价值**：`removed` 列表是**守卫自己算出来的身份**（指纹不含行号，见 `scan.go:562-573`），**不是工程师自报**。工程师删错时（删了别人的、删多了、改错 token），`removed` 的身份就对不上 §0.3 的表 —— **守卫在这里同时充当施工核对器**。这一段必须留证（贴 `removed` 的 8 条身份）。
+
+#### 6.2.2 ★ CLI 退出码**不是**判据 —— 必须读 `stdout` 的 `status=`
+
+`cmd/corehygiene/main.go:20-22` 原文：
+
+```
+P1 期间按设计一定有违规，若 FAIL 返回非 0，团队最需要统计工具的时候它每一步都失败。
+门禁是 `go test ./tests -run TestNoProductNamesInCore`，不是本命令。
+```
+
+⇒ **`corehygiene` 在 FAIL 时仍然 `exit 0`**。所以：
+
+```bash
+# ❌ 永远判绿（本仓库已埋好的坑）：
+if ! corehygiene; then echo FAIL; fi
+# ✅ 正解：解析 stdout 的 status=
+corehygiene | grep -o 'status=[A-Z]*'
+```
+
+**规格必须显式指出这一条**：否则后来人一定会写 `if ! corehygiene`，然后**永远判绿**。
+真正的自动门禁是 `go test ./tests -run TestNoProductNamesInCore`（不是本 CLI）。
 
 ### 6.3 依赖边：本批**不要求**归零，但要证明没新增
 
@@ -681,15 +767,30 @@ internal/agent/source_stage.go
 
 ### 6.6 基线（shrink-only + 同 commit）
 
+**★ 重生成基线的唯一路径是那个测试用例，不是 CLI 开关。CLI 没有 `--update`：**
+
+`cmd/corehygiene/main.go:23-26` 原文：
+```
+★ 为什么 CLI 没有 --update：基线是审批物，写路径只能有一条
+（RSI_COREHYGIENE_UPDATE=1 go test ... -run TestRegenerateBaselineShrinkOnly，
+它强制「只减不增」且必然过 code review）。读可以多渠道，写只能一条。
+```
+
 ```bash
-CGO_ENABLED=0 $GO run ./internal/governance/corehygiene/cmd/corehygiene --update-baseline
+CGO_ENABLED=0 RSI_COREHYGIENE_UPDATE=1 $GO test ./internal/governance/corehygiene \
+  -run TestRegenerateBaselineShrinkOnly -count=1
 git show --stat HEAD   # 必须同时含 docs/governance/core-hygiene-baseline.json
 ```
 
+> ⚠️ **不要写 `corehygiene --update-baseline`**：该 flag 不存在（`main.go:59` 的 usage 只有
+> `--root` / `--by-file` / `-h`），会直接报「未知参数」并以 exit 2 结束。本文初稿曾误写此命令，已更正。
+
 - **对象**：`docs/governance/core-hygiene-baseline.json`
 - **层次**：守卫账本
-- **口径**：**shrink-only**（只许减，不许新增/改口径）
+- **口径**：**shrink-only**（只许减，不许新增/改口径）。该用例**强制**只减不增（`baseline_update_test.go:18`），
+  想「顺手加一条」会直接失败 —— 这是设计，不是障碍。
 - **期望**：`violations` 98→90，`dependency_edges` **不变**（4），`core_dir_digest` **不变**（`9917e827358cac4f`）。**digest 若变了就是口径漂移 ⇒ 立即停下排查**（本批没有增删目录，digest 不该动）。
+- **同 commit**：代码改动 + 基线必须落在**同一个 commit**（P1-pre §5 判据 3：分两次提交会留下一个 `removed` 非空的中间态）。
 
 ### 6.7 判据活性（规则 3）：证明既有守卫对这批**活着**
 
@@ -934,18 +1035,24 @@ internal/agent/source_stage.go
 | 9 | `CGO_ENABLED=0 go build ./... && go vet <3 包>` | — | §6.5 |
 | 10 | Tier A：`model` + `codingagent` 恒等式 + 守卫门禁（**agent 不跑/不阻塞**） | — | §6.4 |
 | 11 | 跑守卫活性实验（§6.7 a/b），改回 | — | `FAIL` → `PASS` |
-| 12 | **判据 b**：`--update-baseline`（同 commit） | `docs/governance/core-hygiene-baseline.json` | §6.6：98→90，边仍 4，digest 不变 |
-| 13 | 提交（`git rev-parse HEAD` 当场核后再引用） | — | `git show --stat` 含基线文件；§6.0.4 |
+| 12 | **判据 b ① 段**：跑守卫，**期望 FAIL**，`removed` 恰好 8 条且身份对得上 §0.3 | — | §6.2.1；**贴 `removed` 8 条留证** |
+| 13 | **判据 b ② 段**：重生基线（测试用例，**不是 CLI flag**） | `docs/governance/core-hygiene-baseline.json` | §6.6：只减不增 |
+| 14 | **判据 b ③ 段**：复跑守卫，**期望 PASS**：基线 90 / 当前 90 / 边 4 / 4 / digest 不变 | — | §6.2.1；**读 `status=`，不看退出码** |
+| 15 | 提交（`git rev-parse HEAD` 当场核后再引用） | — | `git show --stat` 含基线文件；§6.0.4 |
+| 16 | 报告数字交**第二人重跑** | — | §6.0.5 双人重跑表 |
 
 > **判据 a 与 b 必须成对出现**（§6.0.2）：只有 a 的 PR 可能是**空 commit**；只有 b 的 PR 可能**动到了非注释行**。
+> **判据 b 是两段式的**（§6.2.1）：第 12 步 **FAIL 是期望结果**，不是出错 —— 它证明「删对了」。第 14 步才 PASS。
 
 **禁止**：
 - ❌ 不要顺手迁任何文件（那是 P1e-B）
+- ❌ **不要越过 §2.0 的范围**：`knowledge/domain`(25) / `worker`(6) / `global`(59) 属 **P1f**，动了守卫会掉到 73 而非 90
 - ❌ 不要改 `domain_unknown_test.go` 的 `Scope: "be"` / `compaction_threads`（R2）
 - ❌ 不要为清边导出任何生产符号（§4.4 B1 已否；B4′ 属 P1e-B）
 - ❌ 不要在改动前 `gofmt -w` 整包（会制造与注释无关的 diff）
 - ❌ **不要跑 `git stash`**（共用 worktree，会 stash 走别人未提交的改动；§6.4 已删该判据）
 - ❌ **不要把 `internal/agent` 的测试红当作阻塞项**（§6.4，本批它不阻塞）
+- ❌ **不要写 `corehygiene --update-baseline`**（flag 不存在，§6.6）；**不要用 `if ! corehygiene`** 判 FAIL（永远判绿，§6.2.2）
 
 ---
 
