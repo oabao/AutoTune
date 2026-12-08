@@ -22,7 +22,7 @@ type ProgramRegistry struct {
 	Name string `gorm:"size:256;not null" json:"name"`
 	// Language 是主语言展示值（Go/Python/C++/Java…）。
 	Language string `gorm:"size:64" json:"language"`
-	// AdapterID 是解析程序的适配器 ID（如 go-adapter / starrocks-adapter）。
+	// AdapterID 是解析程序的适配器 ID（如 go-adapter）。
 	AdapterID string `gorm:"size:128;index" json:"adapter_id"`
 	// Minimize 是默认优化目标指标列表（不能为空）。
 	Minimize []string `gorm:"type:jsonb;serializer:json" json:"minimize"`
@@ -34,7 +34,7 @@ type ProgramRegistry struct {
 	ProgramType string `gorm:"size:32" json:"program_type"`
 	// SourceType 是 binary / docker / source。
 	SourceType string `gorm:"size:32" json:"source_type"`
-	// DomainAdapter 是可选的领域适配器 ID（如 starrocks-adapter）。
+	// DomainAdapter 是可选的领域适配器 ID。
 	DomainAdapter string `gorm:"size:128" json:"domain_adapter,omitempty"`
 	// ContextConfig 是程序上下文默认配置（声明化，含 $demoBin / $workDir 模板）。
 	ContextConfig map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"context_config"`

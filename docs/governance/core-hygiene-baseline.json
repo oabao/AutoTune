@@ -1,63 +1,9 @@
 {
   "schema_version": 1,
   "core_dir_digest": "9917e827358cac4f",
-  "generated_at": "2026-12-08T04:54:34Z",
+  "generated_at": "2026-12-08T05:45:50Z",
   "files_scanned": 485,
   "violations": [
-    {
-      "fingerprint": "12fa1344ef4b0590",
-      "path": "internal/agent/agent.go",
-      "class": "C3",
-      "token": "starrocks",
-      "anchor_kind": "inside",
-      "anchor": "normalizeConfig",
-      "text": "// 之前会把全部参数用默认值补全，导致大参数空间（如 StarRocks 890 个参数）"
-    },
-    {
-      "fingerprint": "882af8639b5fdada",
-      "path": "internal/agent/candidate_skip_test.go",
-      "class": "C3",
-      "token": "pulsar",
-      "anchor_kind": "doc",
-      "anchor": "ObserveDependencies",
-      "text": "// 与 8 个内置 demo 同形。真实的 php/csharp/pulsar/starrocks 都实现了"
-    },
-    {
-      "fingerprint": "5999532b141ddfcd",
-      "path": "internal/agent/candidate_skip_test.go",
-      "class": "C3",
-      "token": "starrocks",
-      "anchor_kind": "doc",
-      "anchor": "ObserveDependencies",
-      "text": "// 与 8 个内置 demo 同形。真实的 php/csharp/pulsar/starrocks 都实现了"
-    },
-    {
-      "fingerprint": "fbc1451e38cf85a9",
-      "path": "internal/agent/domain_unknown_test.go",
-      "class": "C3",
-      "token": "starrocks",
-      "anchor_kind": "doc",
-      "anchor": "unknownDomainParam",
-      "text": "// unknownDomainParam 是 StarRocks BE 参数的真实形态：有当前值，没有边界。"
-    },
-    {
-      "fingerprint": "5e59cd69ea695592",
-      "path": "internal/agent/rollback_qualification_test.go",
-      "class": "C3",
-      "token": "pulsar",
-      "anchor_kind": "doc",
-      "anchor": "TestUnverifiedRollbackYieldsCandidateQualification",
-      "text": "// 这正是当前生产里 php / csharp / pulsar / starrocks 的形态。"
-    },
-    {
-      "fingerprint": "0a5c4e536ba66a0d",
-      "path": "internal/agent/rollback_qualification_test.go",
-      "class": "C3",
-      "token": "starrocks",
-      "anchor_kind": "doc",
-      "anchor": "TestUnverifiedRollbackYieldsCandidateQualification",
-      "text": "// 这正是当前生产里 php / csharp / pulsar / starrocks 的形态。"
-    },
     {
       "fingerprint": "bf265c245c9fabf5",
       "path": "internal/global/audit_test.go",
@@ -813,24 +759,6 @@
       "anchor_kind": "inside",
       "anchor": "TestLoadIntoStore",
       "text": "按领域 message_queue 检索应返回 Pulsar 知识"
-    },
-    {
-      "fingerprint": "e0ce0a36f7d7dc79",
-      "path": "internal/model/program_registry.go",
-      "class": "C3",
-      "token": "starrocks",
-      "anchor_kind": "inside",
-      "anchor": "ProgramRegistry",
-      "text": "// AdapterID 是解析程序的适配器 ID（如 go-adapter / starrocks-adapter）。"
-    },
-    {
-      "fingerprint": "7e97df56dfef6aaf",
-      "path": "internal/model/program_registry.go",
-      "class": "C3",
-      "token": "starrocks",
-      "anchor_kind": "inside",
-      "anchor": "ProgramRegistry",
-      "text": "// DomainAdapter 是可选的领域适配器 ID（如 starrocks-adapter）。"
     },
     {
       "fingerprint": "86b3454677e8b2f5",
