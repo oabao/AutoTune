@@ -307,11 +307,35 @@ func normalizeConfig(raw map[string]interface{}, space *optimizer.SearchSpace) m
 **改动范围是第 51–52 行（共 2 行注释）。** 第 52 行本身不含产品词（无违规），但它是同一句话的后半
 （「—— 不实现反而不像它们」），**论证结构一变就必须连它一起改**；两行都是注释，判据 a 仍为 0。
 
-**事实基础已逐目录核实（8/8 成立）**：
+**事实基础：8/8 成立，而且「语言类」不是自造词 —— 它有代码级定义（工程师 software-engineer-8 查出）**
 
-| 目录 | 实现 `ObserveDependencies` |
-|---|:---:|
-| cppadapter / csharpadapter / goadapter / javaadapter / jsadapter / phpadapter / pyadapter / rustadapter | **8/8 全部实现** |
+`internal/adapter/manifest.go:18` 定义了枚举值：
+
+```go
+AdapterTypeLanguage AdapterType = "language"  // Language Adapter：语言特有能力
+```
+
+**声明 `AdapterTypeLanguage` 的 adapter 恰好 8 个，且 8/8 都实现了 `ObserveDependencies`：**
+
+| adapter | 声明位置 |
+|---|---|
+| cppadapter | `cppadapter.go:41` |
+| csharpadapter | `csharpadapter.go:816` |
+| goadapter | `goadapter.go:383` |
+| javaadapter | `javaadapter.go:42` |
+| jsadapter | `manifest.go:46` |
+| phpadapter | `manifest.go:101` |
+| pyadapter | `adapter.go:23` |
+| rustadapter | `manifest.go:74` |
+
+⇒ **这条断言可对机械检查**：`grep -rn AdapterTypeLanguage internal/adapter/*/` = 8 个，与「8/8 实现观察器」逐一对上。
+对照组：`pulsar` / `starrocks` 声明的是 `AdapterTypeDomain`（`pulsar.go:463` / `starrocks.go:760`）。
+
+> **一个必须记下的边界（否则这句话将来会被推翻）**：`internal/adapter/remote` **没有静态声明 Type** ——
+> 它用 `adapter.AdapterType(em.Type)`（`external_manifest.go:57`）/ `row.Type`（`manager.go:462`）
+> **从运行期 manifest 动态取得类型**。所以远程代理**在运行期可能冒充任意类型（含 `language`）却不实现观察器**。
+> ⇒ 「语言类适配器都实现了」在**包内静态声明**的意义上为真；对**远程动态类型**不成立。
+> 该边界不影响本句的用途（它解释的是「本包内的桩为什么必须像语言类适配器」），但登记在此以免后人误当成全称。
 
 **为什么不用「列举 8 个 + 都实现了」**：那个句式会被读成「真实适配器的全集就是这 8 个」，
 而 `internal/adapter/remote` **也是真实适配器**且**不实现** `ObserveDependencies`
@@ -323,8 +347,8 @@ func normalizeConfig(raw map[string]interface{}, space *optimizer.SearchSpace) m
 **「X 里有哪些 Y」这类枚举不该写进注释；写「为什么需要这个 fixture」比写「生产里谁是这样」稳定。**
 
 **新论证为什么成立且稳定**：它把主语从「生产里有哪些适配器」换成「这个桩要模拟哪一类」——
-`语言类适配器` 是一个**能力类别**（8/8 都实现），不是一份名单；即使将来新增语言类 adapter，
-只要它实现 `DependencyObserver`，这句话照旧成立。
+`语言类适配器` 是 `manifest.go:18` 的**枚举值 `AdapterTypeLanguage`**，不是一份名单；
+新增语言类 adapter 必然要声明该类型，只要它按约定实现 `DependencyObserver`，这句话照旧成立。
 
 > ⚠️ **另有一条既有缺陷（不在本批范围）**：`internal/adapter/dependency_reconcile.go:66` 写
 > 「现有 Rust/C++ Adapter 都没实现 DependencyObserver」，而 `rustadapter/dependency.go` 与
