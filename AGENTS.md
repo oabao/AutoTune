@@ -277,7 +277,12 @@ internal/adapter/jsadapter/tool.go:24
 
 受它约束的两个包（**都跑真 node 程序**）：
 - `internal/adapter/jsadapter` `TestCollectEvidenceOnWorkerProgram` —— 单独 **0.65s 绿** / 全量 **300.66s 超时**
-- `internal/agent` `TestSourceCandidateBlockedWhenDeclaredDependencyMissing` —— 内嵌 `*jsadapter.Adapter` + `requireNodeBinary` + 真 js-demo，单独 ~11% 概率 **300.29s**（QA 9 次：1 挂 8 过）
+- `internal/agent` —— **至少两条**用例命中同一个 300s（不能只点名一条）：
+  - `TestSourceCandidateBlockedWhenDeclaredDependencyMissing`（`dependency_gate_test.go`）—— 单独 **~11%**（9 次：1 挂 8 过），300.29s
+  - `TestSourceOptimizationMetricsIndependentOfCandidatePollution`（`config_isolation_test.go`）—— 单独 **~20%**（5 次：1 挂 4 过），300.09s
+  两者都 `requireNodeBinary` + `jsadapter.New()` + 真 js-demo
+
+> ⚠️ **只点名一条会低估范围**。修完一条、以为 agent 绿了，另一条还会红 —— 又是一轮「修错地方」。
 
 **⇒ 「一个常量，三个数字」**：300.29s / 300.66s / 4m43s 都是同一个机制，不是三个缺陷。
 
@@ -292,9 +297,15 @@ internal/adapter/jsadapter/tool.go:24
 实际把 300s 调小只会让 `TestCollectEvidenceOnWorkerProgram` **更快失败**，不会让它变绿；
 agent 那 11% 仍会偶发。**两句话回答不同问题，缺一不可。**
 
-**修法（两个动作，不是两个选项）**：
-1. **减少触发**：`-p 1`（治并行争用）
-2. **让挂住时早死且说清原因**：300s 太长，且报错指向 evidence 而非超时
+**修法（三个动作，不是三选一）**：
+
+| 目标 | 手段 | 实测 |
+|---|---|---|
+| pulsar / `tests` 真集群 | `RSI_REAL_DOCKER` 类门禁 | **必须**，`-p 1` 救不了（`-p 1 ./...` 仍 FAIL 311s） |
+| jsadapter 争用 | `-p 1` | **有效**（串行 2.945s 绿 vs 并行 311.9s） |
+| agent 两条 flake | `-p 1` **不够** | `-p 1 ./...` 下 agent 仍 300s 红 |
+
+**「agent 修好」的标准只能是「安静机器 + `-p 1` 下稳定」**，不能写成「任何负载下稳定」。
 
 ❌ **绝不可加 `t.Skip`** —— 会把一个 3.2 秒能跑完的真机测试永久废掉。
 
