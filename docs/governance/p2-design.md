@@ -1049,7 +1049,7 @@ git grep -nE 'admit\(' -- 'internal/**/*.go' ':!*_test.go'                      
 
 **身份口径（与 §3.4.1 对齐，Q5）**：`身份 = 文件 + 接收者限定函数 + 角色 ID`。
 **逐个核对、每角色恰好一次**；角色 ID 必须**作为实参进入真实门禁调用**（`admit(roleID, req)`）
-**并随结构化事件落库**（`{stage, candidate_id, verdict, code, reason, role_id}`），
+**并随结构化事件落库**（`{stage, candidate_id, role_id, form_id, verdict, code, reason}`，与 §3.5 **逐字一致**的 **7 字段**；缺 `form_id` 的 6 字段写法作废，B5/R8），
 **不得是注释或闲置常量**；**符号存在不等于行为有效**。AST 只核对「角色 ID 集合身份」，不核对总数。
 
 | # | 角色 ID（照抄 §3.4.1 实测清单） | 文件 | 接收者限定函数 | 真实挂点 | 形态 |
@@ -1487,7 +1487,7 @@ program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo", "js-s
 | # | 文件 | 用例 | 钉住什么 |
 |---|---|---|---|
 | T21 | `tests/admission_role_liveness_test.go`（新，包外） | `TestEachAdmissionRoleHasIndependentFixture` | **每角色独立夹具（Q5）**：正常上游放行后**在该边界**构造违规；生产无法形成的状态明确归类为防御测试，在隔离 `git worktree` 中固定解除上游遮挡，再单独删除被测拒绝效果。**完整实现绿 + 单点变异红，缺一不可**。明确写「**『同一拒绝契约下删任一门禁都红』不成立**」——G1 拒绝会让 G2/G3 永远到不了 |
-| T22 | `tests/evolution_liveness_test.go`（新，包外，与 P7b `tests/core_hygiene_test.go` 同层） | `TestFiveFormsPairedFixture` | **QA 成对夹具**：Run A 放行契约 ⇒ 断言该形态**副作用计数 > 0**（正向对照，证明夹具真走到生产路径）；Run B 拒绝契约 ⇒ 同一计数 **== 0**，且事件带 `stage`/`code`/`form_id`。**断言副作用没发生而非返回值**（返回值能被恒 PASS 包装器伪造） |
+| T22 | `tests/evolution_liveness_test.go`（新，包外，与 P7b `tests/core_hygiene_test.go` 同层） | `TestFiveFormsPairedFixture` | **QA 成对夹具**：Run A 放行契约 ⇒ 断言该形态**副作用计数 > 0**（正向对照，证明夹具真走到生产路径）；Run B 拒绝契约 ⇒ 同一计数 **== 0**，且事件带 `stage`/`code`/`form_id`。**断言副作用没发生而非返回值**（返回值能被恒 PASS 包装器伪造）。**唯一生产者（B6/R8）**：T22 的夹具在 `t.Fatalf` 之前，把真实 §3.5 事件（含 `role_id` / `form_id` / `stage` / `code`）与 Run A/B 的副作用计数，按 `record_kind`（`event` / `summary`）**追加写** `/tmp/p2-matrix-events.jsonl`；`record_kind="summary"` 的 `side_effect_count` **必须**取自生产路径的 `atomic.Int64` 计数器（副作用处 `Add(1)` 后读入），**不得**由夹具写死常量；判据 9 只用这个文件、不认验收员自造文件 |
 | T23 | `tests/evolution_liveness_test.go` | `TestSideEffectIdentityPerForm` | **副作用身份（逐形态）**：F1 `Propose`/`cm.Add`/`ApplyConfiguration` 计数；F2 `CompleteJSON` 调用数；F3 resolver + claim HTTP；F4 `beginAttempt` attempt 计数；F5 `CreateSourceWorktree`/`ApplyPatch` 计数。副作用计数必须**归属被测候选和阶段、排除基线及前置实验** |
 | T24 | `worker/executor_evolution_test.go`（补 T14 断言，用例名沿用） | `TestExecutorRejectsBeforeResolvingAdapter` | **G3 的正确断言**：worker 复校前已完成 claim ⇒ **不能**断言 claim HTTP 为零；改断言 `internal/worker/executor.go:181` 的 **adapter resolve 为零**（Q5） |
 | T25 | `optimizer/skip_record_test.go`（新） | `TestSkipRecordIdentity` + 子用例 `independent_rejection_observation_matches_skip_record` / `budget_identity` / `all_rejected_no_measurement_message` / `rejection_events_candidate_ids` | **SkipRecord 独立观测对账（§6 #16 / 裁定 4）**：「被拒数」由夹具从门禁返回值 / §3.5 拒绝事件 `candidate_id` 集合**独立观测**，与 `SkipStageAdmission` 的 `SkipRecord` 逐项比对；**禁止**用 `MaxExperiments − 执行数 − 其他 skip` 反解。恒等式 `实测执行数 + 被拒数 + skip 数 == MaxExperiments`（`engine.go:74`）、`SkipsTotal = 被拒数 + Apply/Precheck/Measure 跳过数`、`Σ SkipCounts == SkipsTotal` 仍成立；全批被拒时 `NoMeasurementError` 文案不得回退成「都测过了」。M-Q 删 `SkipRecord` 写入、M-AJ 删 emit 均须直接出 `--- FAIL` |
@@ -1546,6 +1546,26 @@ awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0
 现行结论：形式编号 **38** / 全文 token **39**，差值仍为 1（历史裸 `M-C`）；**不许拿 39 去改 38**，
 也不许把历史原文的裸 `M-C` 静默删除。§11.1 与 §9.0 已按 `38 / 39` 现场重跑更新。
 
+**事件字段集合全文守卫（B5 / R8，必须现场复跑并贴原样输出）**：
+
+```bash
+grep -cE '\{stage, candidate_id, verdict, code, reason, role_id\}' docs/governance/p2-design.md            # → 0（缺 form_id 的 6 字段写法必须绝迹）
+grep -cE '\{stage, candidate_id, role_id, form_id, verdict, code, reason\}' docs/governance/p2-design.md  # → ≥1（7 字段为唯一口径）
+grep -c 'stage, candidate_id' docs/governance/p2-design.md                                                  # 全部事件 schema 提及行数
+```
+
+原始输出（R8 现场复跑）：
+
+```text
+0
+4
+7
+```
+
+即：**6 字段写法 `0` 命中**、**7 字段写法 `4` 处**（§3.4.1 / §3.5 / §5「门禁挂点」/ T17），
+其余 3 处提及是 §3.5 代码块与两处原始输出快照。§5 的「逐文件改动清单」是实现者第一读物，
+6 字段残留会让 T17 `event_schema_seven_fields` / M-AE 恒红（R6-B5 同族问题第 4 次复发，本守卫钉死）。
+
 **统一测试索引映射（R4 / R5 消费，不凭名字存在认定覆盖）**：T4 → 11 程序 ID / 五项声明 / 合法候选 PASS；T17/T27/T22 → 7 字段事件与角色 / 形态身份；T25/T26 → SkipRecord 独立观测、memo、预算；T29/T30 → 过滤 / 截断可见性；T31–T33 → dirty rollback / 下限补足 / 超量截断；**T34 → API**、**T35 → DB CAS / map↔struct**、**T36 → 4 包装入口 + JobSpec 字段集合身份**、**T37 → 旧 worker 阻断**。每项都有指定 M 编号与 `--- FAIL` 断言；`./tests` 验收层用例与 Core 包内用例按 `package + TestXxx/sub` 身份分别计数，**不把 T 编号数当 Go 测试身份数**（裁定 3）。
 
 ### 7.3 变异清单（每条先 `go build` 确认变异体编译通过）
@@ -1590,7 +1610,7 @@ awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0
 | M-AB 从 `bootstrap.Programs()` 汇总中删掉 `starrocks` 的 `DefaultProgram()` 调用（**可编译落点**：`internal/adapter/bootstrap/programs.go` 汇总切片少一个元素，保留函数签名；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/id_set_identity` 的 `unique == 11` 与 11 个 ID 集合断言 `--- FAIL`（漏一个） |
 | M-AC 把规则 4 五项自校验缩成只查 `Declared == true`（**可编译落点**：`internal/adapter/evolution.go` 契约自校验分支只保留 `Declared`，删另四项检查；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/five_field_legality` 的五项合法性逐字段断言 `--- FAIL` |
 | M-AD 把 `go-demo` 的 `Scopes` 字面量置空（**可编译落点**：`internal/controlplane/programs.go` 的 `builtinPrograms()` 内一处 `S5` 改成空切片，其余声明不动） | T4 `.../five_field_legality` 与 `.../legal_facts_pass` 的 `PASS` 断言 `--- FAIL`（防「全判 `DECLARATION_INVALID` 而测试全绿」） |
-| M-AE 删结构化拒绝事件的 `form_id` 字段落库（**可编译落点**：§3.5 事件构造处只删 `form_id` 赋值，保留 6 字段字面量与调用签名；只删这一处） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` 与 T22 `TestFiveFormsPairedFixture/form_id_in_events` `--- FAIL` |
+| M-AE 删结构化拒绝事件的 `form_id` 字段落库（**可编译落点**：§3.5 事件构造处只删 `form_id` 赋值，保留 6 字段字面量与调用签名；只删这一处） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` 与 T22 `TestFiveFormsPairedFixture/form_id_in_events` `--- FAIL`；T22 夹具写出的 `/tmp/p2-matrix-events.jsonl` 随之中断 / 缺 `form_id`，判据 9 一并红（B6 生产者条款） |
 | M-AF 删 `If-Match` 前置条件检查（**可编译落点**：`internal/controlplane/evolution_handler.go` 只移除 428 前置分支、保留其余 handler 分支；只删这一处） | T34 `TestEvolutionHTTPStatusMatrix/missing_if_match_428` 的 `428` 断言 `--- FAIL` |
 | M-AG 把 `SaveRegistryProgram` 的条件 UPDATE 改回无条件 upsert（**可编译落点**：`internal/store/repository.go:783` 去掉 `WHERE id=? AND version=?`、保留 upsert 调用；只删这一处） | T35 `TestRegistryCASRowVersion/concurrent_write_412` 与 `.../etag_matches_row_version` 的 `412` / ETag 断言 `--- FAIL` |
 | M-AH 只改 `controlplane.remoteJobSpec` **一处**漏填 `PayloadBinding` 摘要（**可编译落点**：`internal/controlplane/runner.go:814` 包装入口少赋一个字段，函数签名不变；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/controlplane_remoteJobSpec` 的字段名集合身份断言 `--- FAIL` |
@@ -2577,6 +2597,13 @@ internal/worker/client.go:70:		if err := json.Unmarshal(data, out); err != nil {
   F2 `CompleteJSON`、F3 resolver + claim HTTP、F4 `beginAttempt`、F5 `CreateSourceWorktree`/`ApplyPatch`）。
   断言**副作用没发生**而非返回值（返回值能被恒 PASS 包装器伪造）。
 
+**`side_effect_count` 的唯一来源（B6 / R8）**：`/tmp/p2-matrix-events.jsonl` 的**唯一生产者是 T22 夹具**（§7.2 T22 行内规定：
+在 `t.Fatalf` 前按 `record_kind` 追加写）。其中 `record_kind="summary"` 的 `side_effect_count`
+**必须**来自生产路径的计数器（副作用处 `atomic.Int64.Add(1)`，事件里带 `counter_value = counter.Load()`，summary 直接读该计数），
+**不得**由夹具写死常量。机器判定：每形态 `RunA.side_effect_count == max(该形态 event 的 counter_value)`、
+`RunB.side_effect_count == 0`、且每形态至少一条生产事件（否则「写死 1 但生产为 0」会被误判为绿）。
+判据 9 **只认这个文件**，不认验收员自造的同名文件。
+
 **完整解析证据记录，先验证值域，再对预期证据身份及重数比对**：
 `/tmp/p2-matrix-events.jsonl` 每行是 JSON；`record_kind="event"` 是允许合法多次出现的原始事件，
 `record_kind="summary"` 是每格验收摘要。**禁止先裁掉 `F6` 再去重**；任何 `form_id` 不在 `F1–F5` 值域都直接失败。
@@ -2631,6 +2658,69 @@ BAD_EXTRA=FAIL SUMMARY_IDENTITY_FAIL
 BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
 ```
 
+**B6 活性对照（`side_effect_count` 必须来自生产计数器）**：构造「夹具把 `RunA` 的 `side_effect_count` 写死 `1`，
+但生产计数器为 `0`（该形态根本没跑副作用）」的坏样本，证明新加的「必须来自生产计数器」断言会红；否则这条只是文字：
+
+```python
+from pathlib import Path
+import json
+
+forms = ['F1', 'F2', 'F3', 'F4', 'F5']
+
+def verify(path):
+    recs = [json.loads(x) for x in Path(path).read_text().splitlines()]
+    if any(r.get('form_id') not in forms for r in recs):
+        return False, 'DOMAIN_FAIL'
+    events = [r for r in recs if r.get('record_kind') == 'event']
+    summaries = [r for r in recs if r.get('record_kind') == 'summary']
+    # 每形态生产计数器峰值 = 该形态 event 的 counter_value 最大值（无 event ⇒ 0）
+    peak = {}
+    for f in forms:
+        vals = [r.get('counter_value', 0) for r in events if r.get('form_id') == f]
+        peak[f] = max(vals) if vals else 0
+    for s in summaries:
+        f = s['form_id']
+        want = peak[f] if s['evidence_id'].endswith('/RunA') else 0
+        if s.get('side_effect_count') != want:
+            return False, 'SIDE_EFFECT_SOURCE_FAIL %s summary=%s production=%s' % (
+                s['evidence_id'], s.get('side_effect_count'), want)
+    if any(peak[f] == 0 for f in forms):
+        return False, 'NO_PRODUCTION_EVENT %s' % [f for f in forms if peak[f] == 0]
+    return True, 'PASS'
+
+def make(name, run_a=True):
+    rows = []
+    for i, f in enumerate(forms):
+        c = 0
+        if run_a:
+            c += 1
+            rows.append(dict(record_kind='event', form_id=f, stage='G2', code='', counter_value=c, event_seq=i))
+        rows.append(dict(record_kind='summary', form_id=f, evidence_id=f + '/RunA', side_effect_count=(c if run_a else 0)))
+        rows.append(dict(record_kind='summary', form_id=f, evidence_id=f + '/RunB', side_effect_count=0))
+    Path('/tmp/p2-b6-%s.jsonl' % name).write_text(
+        ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
+
+make('good')
+make('bad_hardcoded', run_a=False)
+rows = []
+for i, f in enumerate(forms):
+    rows.append(dict(record_kind='summary', form_id=f, evidence_id=f + '/RunA', side_effect_count=1))  # 写死 1
+    rows.append(dict(record_kind='summary', form_id=f, evidence_id=f + '/RunB', side_effect_count=0))
+Path('/tmp/p2-b6-bad_hardcoded.jsonl').write_text(
+    ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
+
+for name in ['good', 'bad_hardcoded']:
+    ok, reason = verify('/tmp/p2-b6-%s.jsonl' % name)
+    print('%s=%s%s' % (name.upper(), 'PASS' if ok else 'FAIL', '' if ok else ' ' + reason))
+```
+
+原始输出（好样本通过、写死 `1` 的坏样本红）：
+
+```text
+GOOD=PASS
+BAD_HARDCODED=FAIL SIDE_EFFECT_SOURCE_FAIL F1/RunA summary=1 production=0
+```
+
 验收时用同一个解析器读真实 `/tmp/p2-matrix-events.jsonl`，并保留 `form_id` 值域的 `diff -u` 退出码；
 `sort -u` 只能在值域验证通过之后用于「值域集合」展示，**不得用来抹掉重复摘要**：
 
@@ -2664,11 +2754,27 @@ printf 'FORM_DIFF_EXIT=%s\n' "$FORM_DIFF_EXIT"
 test "$FORM_DIFF_EXIT" -eq 0 || { echo 'ACCEPTED=false'; exit 1; }
 ```
 
-**按文件身份而不是 `ls | wc -l` 计数**：15 份三路证据日志 + 10 份 Run A/B 日志逐文件 `test -s`；
+**导出与夹具写入逐条 `diff -u`（B6：证明判据 9 证的确实是生产事件，不是验收员自造文件）**：
+同一 `RSI_DB_DSN` 直查 §3.5 的**事件落库表**（与 `emitAdmissionEvent(...)` 写入同一张物理表，表名由施工填写 `$EVENTS_TABLE`、
+**禁止换成夹具自造文件或另建副本表**），导出 `stage / candidate_id / role_id / form_id / verdict / code / reason`（七个事件字段）+ `counter_value`，
+与夹具写入的 `/tmp/p2-matrix-events.jsonl` 投影同列、`sort` 后 `diff -u`，**退出码必须为 0**：
+
+```bash
+: "${EVENTS_TABLE:?EVENTS_TABLE_UNSET}"          # 施工填写：与 emitAdmissionEvent 同一张表
+psql "$RSI_DB_DSN" -At -F $'\t' -c "SELECT stage, candidate_id, role_id, form_id, verdict, code, reason, counter_value FROM ${EVENTS_TABLE} ORDER BY 1,2,3,4,8" > /tmp/p2-matrix-events-export.tsv; EXPORT_EXIT=$?
+python3 -c 'import json,sys; [print("\t".join([r.get("stage",""),str(r.get("candidate_id","")),r.get("role_id",""),r.get("form_id",""),r.get("verdict",""),r.get("code",""),r.get("reason",""),str(r.get("counter_value",0))])) for r in map(json.loads, open("/tmp/p2-matrix-events.jsonl")) if r.get("record_kind")=="event"]' | sort > /tmp/p2-matrix-events-fixture.tsv; PROJ_EXIT=$?
+diff -u /tmp/p2-matrix-events-export.tsv /tmp/p2-matrix-events-fixture.tsv; EVENTS_DIFF_EXIT=$?
+printf 'EXPORT_EXIT=%s PROJ_EXIT=%s EVENTS_DIFF_EXIT=%s\n' "$EXPORT_EXIT" "$PROJ_EXIT" "$EVENTS_DIFF_EXIT"
+test "$EVENTS_DIFF_EXIT" -eq 0 || { echo 'EVENTS_SOURCE_MISMATCH'; echo 'ACCEPTED=false'; exit 1; }
+```
+
+**按文件身份而不是 `ls | wc -l` 计数**：15 份三路证据日志 + 10 份 Run A/B 日志 + **1 份生产者文件 `/tmp/p2-matrix-events.jsonl`** 逐文件 `test -s`；
 每格 Run A 计数 > 0 / Run B 同一计数 == 0 由上面 JSONL 摘要机器判定，
 `diff` exit 0、值域精确匹配、摘要无缺格 / 无额外格 / 无重复、所有文件非空四条同时成立才允许写 ✅：
 
 ```bash
+# B6：生产者文件必须在 test -s 清单内（旧清单 15 份 evidence + 10 份 Run 日志，不含该文件）
+test -s /tmp/p2-matrix-events.jsonl || { echo 'MISSING_OR_EMPTY=p2-matrix-events.jsonl'; echo 'ACCEPTED=false'; exit 1; }
 for f in F1 F2 F3 F4 F5; do
   for p in real_branch_rejection complete_four_checks high_level_defense; do
     test -s "/tmp/p2-evidence-$f-$p.log" || { echo "MISSING_OR_EMPTY=$f/$p"; echo 'ACCEPTED=false'; exit 1; }
@@ -2681,7 +2787,8 @@ echo 'EVIDENCE_FILES=PASS'
 ```
 
 **任一格未验证 ⇒ 不 ACCEPTED** 落成机器可判断言：任一文件缺失 / 为空、值域含 `F6` 或额外形态、
-`diff` 非 0、摘要缺 / 额外 / 重复、Run A 副作用不大于 0、Run B 副作用不等于 0 ⇒ `ACCEPTED=false`。
+`diff` 非 0、摘要缺 / 额外 / 重复、Run A 副作用不大于 0、Run B 副作用不等于 0、
+**`side_effect_count` 与生产计数器不一致**、**事件导出与夹具写入 `diff` 非 0** ⇒ `ACCEPTED=false`。
 **不许留 R8 的人工逃生口**：不得用「某人看一眼」「本地造不出写未验证」「其余格绿」替代上述断言。
 
 ### 9.2 逐条结果口径（AGENTS.md 结项四问④）
@@ -2696,7 +2803,7 @@ echo 'EVIDENCE_FILES=PASS'
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / 行版本读回 | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`/tmp/p2-rowversion-*.log` |
 | 7 | 放宽无 approve ⇒ 403 / 收紧 ⇒ 200（纳入 CAS 语义，DB/内存/自动重试断言、行版本读回） | ❌ 未取证 | B4a / B4b 原始输出、`/tmp/p2-judge7-rowversion.log`、403 前后行版本读回值 |
 | 8 | JobSpec 字段集合身份 + 三组新结构 + JSON 往返 + 4 包装入口 + 同 Kind 改载荷；**8-B 旧 worker 阻断单列** | ❌ 未取证 | `/tmp/p2-jobspec-*.txt`、三个 `diff -u` 退出码、4 入口赋值原文、`/tmp/p2-jobspec-wrappers.log`、`/tmp/p2-judge8b-claim.log`、T37 两个子用例输出 |
-| 9 | 五形态 `form_id` 值域 / 25 个验收摘要身份及重数 / Run A/B 副作用机器判定 / 三路证据 + F1 正确证据 / 任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | `/tmp/p2-matrix-events.jsonl`、`FORM_DIFF_EXIT`、摘要缺/额外/重复计数、15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-F*-Run*.log` |
+| 9 | 五形态 `form_id` 值域 / 25 个验收摘要身份及重数 / Run A/B 副作用机器判定（`side_effect_count` 来自生产 `atomic.Int64`，非写死常量）/ 三路证据 + F1 正确证据 / 事件导出与夹具写入 `diff` / 任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | `/tmp/p2-matrix-events.jsonl`、`/tmp/p2-matrix-events-export.tsv`、`EVENTS_DIFF_EXIT`、`FORM_DIFF_EXIT`、摘要缺/额外/重复计数、15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-F*-Run*.log` |
 
 **判定规则**：9 条各自独立给 ✅/❌ + 原始输出；**任一条 ❌ 或缺原始输出 ⇒ 整批不 ACCEPTED**。
 **不许写「九个格子都绿」之类的汇总结论替代逐条输出**；P2 未施工期间一律保持 ❌ 未取证。
