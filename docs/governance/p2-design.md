@@ -4669,9 +4669,9 @@ $ go test . -run '^TestAdmit$' -count=1 -json
 
 # ② 同一伪造包 + R13 的 ⓪ 静态清单断言 ⇒ 必须 ❌
 $ python3 verify_samples.py fake
-VERDICT=❌ TEST_NOT_IN_STATIC_LIST ./TestAdmit（`go test -list` 未列出该顶层测试 ⇒ TestMain 伪造或无该测试；实测 static=[]）
+VERDICT=❌ TEST_NOT_IN_STATIC_LIST ./TestAdmit（`go test -list` 未列出该顶层测试 ⇒ TestMain 伪造或无该测试；static 共 0 个，前 5 例=[]）
 FAKE_EXIT=1
-# 为什么 static=[]：`-list` 本身会执行 TestMain 并立刻 os.Exit(0)，一个真实测试也列不出来
+# 为什么 static 共 0 个：`-list` 本身会执行 TestMain 并立刻 os.Exit(0)，一个真实测试也列不出来
 $ go test . -list '^Test' -count=1
 === RUN   
 --- PASS:  (0.00s)
