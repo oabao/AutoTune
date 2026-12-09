@@ -3979,7 +3979,7 @@ BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
 
 ```bash
 # R10/A2：守卫顶部自检 —— 基线写成变量（不再硬编码）；R11/R2：基线每轮推进，默认值 = 本轮开工 BASE
-GUARD_BASE="${GUARD_BASE:-74c27ab}"   # R12 开工 BASE（R11 时点为 67c64fb，历史块保留）
+GUARD_BASE="${GUARD_BASE:-a5d571a}"   # R13 开工 BASE（R12 时点为 74c27ab，历史块保留）
 echo "GUARD_BASE=$GUARD_BASE"
 git cat-file -e "$GUARD_BASE^{commit}" 2>/dev/null || { echo 'GUARD_BASE_INVALID'; exit 1; }
 # R11/R2：基线 == HEAD 时守卫真空通过（R10 实测 CHANGED [] / GUARD_OK True ⇒ 节范围守卫完全不起作用）⇒ 必须显式拒绝
