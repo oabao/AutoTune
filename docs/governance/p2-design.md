@@ -365,13 +365,74 @@ sed -n '195,199p' internal/optimizer/engine.go                      # → :197 N
 
 ### 3.3 未声明 / 契约残缺
 
+#### 3.3.1 F1 事实口径（Q3 唯一）
+
+F1（无模型默认部署，`runner.go:643-674`）的 `AdmissionFacts` 由 G2 从**实际提交给
+`ApplyConfiguration` 的候选**产出，**不得留空**：
+
+- **`Targets`** = 该候选**全部写入键**排序去重的 `{PARAM, 参数名}` 集合，**覆盖全部键，
+  不能只取「值与基线不同」的键**：提交相同值仍可能写（`internal/optimizer/engine.go:700`）；
+  只取差异键会让 §3.2 ⑧ 恒 PASS（F1 空集合假绿，§14.3 第 11 条）。
+- **`TouchedScopes`** = 这些参数在**冻结 schema** 中 `Parameter.Scope` 的并集
+  （`internal/optimizer/space.go:67`/`:171`；词表 `runtime/env/jvm/build/dynamic` 见
+  `internal/adapter/manifest.go:242`）。**契约与 schema 必须用同一程序、同一命名空间标识**，
+  否则 `TouchedScopes ⊆ Scopes` 在规格里无法复现（§14.2 的两套 scope 词表不同源、无映射）。
+- **任一 scope 缺失 / 未知参数 / 歧义映射 ⇒ `INVALID`（事实不完整，§3.2 ④
+  `FACTS_INCOMPLETE`）**；scope **已知但不被允许**才是 `REJECTED`（`SCOPE_NOT_ALLOWED`）。
+  **`UNVERIFIED` 只留给能力可实现性状态（§3.3.3），不得用来放过缺失准入事实**；
+  内置 schema 缺项**必须在 P2 补齐**，不许用「查不到」当放行理由。
+
+#### 3.3.2 未声明 / 残缺（Q3 + QA P0-5）
+
 ```go
 func ConservativeDefaultContract() EvolutionContract // Declared=false, MaxLevel=L1, Allowed={PARAMETER,CONFIG}
 ```
 
-1. **未声明** ⇒ `ConservativeDefaultContract()`，`Admission.Declared=false` 一路回传，API/UI 显示「未声明（按 L1 保守）」，**不许显示成 L1**。
-2. **已声明但残缺** ⇒ `DECLARATION_INVALID`，拒绝一切候选。
-3. **上线当天 10 个内置程序全部显式声明**（N3+N2），有测试钉住（§7 T4）；保守默认只服务将来新注册的程序。
+1. **未声明** ⇒ `ConservativeDefaultContract()`，`Admission.Declared=false` 一路回传，
+   API/UI 显示「未声明（按 L1 保守）」，**不许显示成 L1**。
+2. **`Declared=false` 时按保守默认契约处理，跳过 §3.2 ⑦/⑧**：默认契约的 `Scopes` /
+   `ForbiddenTargets` 为空，**不得让非空 `TouchedScopes` 把 L1 / PARAMETER 全拒成
+   `SCOPE_NOT_ALLOWED`**（QA P0-5，与 T2 / M-H / 硬约束③ 直接冲突）。
+   ⑤（天花板）、⑥（允许类型）、④（事实完整性）仍照常执行；跳过的是「用空集合反证越界」，
+   **不是**跳过准入判定本身。
+3. **已声明但残缺** ⇒ `DECLARATION_INVALID`，拒绝一切候选。
+4. **上线当天 10 个内置程序全部显式声明**（沿用 §4 Q7 的「8 条字面量 + 2 个领域产品」口径），
+   有测试钉住（§7 T4）；保守默认只服务将来新注册的程序。声明字面量的 5 项补全属 §4 Q7，
+   本环不改。
+
+#### 3.3.3 能力可实现性：零值方向的纠正 A
+
+**方向（写反就是缺陷）**：`internal/controlplane/hypothesis_validation.go:111/117/125`
+比较的是 `ParamsModeNone` / `ConfigModeNone` / `LifecycleModeNone`；
+`internal/adapter/capability_profile.go:59` 定义 `ParamsModeNone ParamsMode = "NONE"`
+（同类 `LifecycleModeNone` :47、`ConfigModeNone` :71）。
+**零值 `""` ≠ `"NONE"` ⇒ 不触发 `return false`，直接 `return true`
+⇒ PARAMETER / CONFIG / RUNTIME 被错误放行**。
+
+⇒ 真实形态是「**能力未声明却被判定可做**」的**假绿**，**不是**「全平台拒绝 / 10 个程序一律被拒」；
+后者会立刻暴露，前者不会（§14.6 A）。禁止在任何验收文案沿用「全平台拒绝」这一错误方向。
+（`internal/adapter/capability_matrix.go:87` 也写明 nil Profile 在校验第 2 步即通过，
+与「nil ⇒ 兼容放行」是同一处假绿根。）
+
+**v3 判定方向（固定，不得反转）**：
+
+1. **nil Profile 先分流 `UNVERIFIED`**：`CapabilityProfile` 为 nil ⇒ 该维度可实现性未知，
+   记 `UNVERIFIED`，**不得进入 `DetermineChangeType`**，也不得把 `UNVERIFIED` 当 PASS。
+2. **非 nil 先校验 Profile 有效性**：字段值必须落在已定义 Mode 集合内；任一字段为 `""`
+   或不在 Mode 词表 ⇒ `UNVERIFIED`，**不得靠零值 `""` 落到 `return true` 分支**。
+3. `UNVERIFIED` 只描述「能力可实现性」，**不参与 §3.2 的 `AdmissionVerdict`
+   （PASS / REJECTED / INVALID）三态**，不得用来补齐或放过 §3.2 ④ 的缺失准入事实。
+
+**数字纪律（复跑命令原文；POSIX ERE 不认 `\s`/`\b`，一律 `[[:space:]]`）**：
+
+```bash
+git grep -n "ApplyConfiguration" -- internal/optimizer/engine.go                  # → :700
+git grep -n "Scope" -- internal/optimizer/space.go                               # → :67 / :171
+sed -n '240,244p' internal/adapter/manifest.go                                   # → :242 Scope 词表
+sed -n '105,130p' internal/controlplane/hypothesis_validation.go                # → :111 / :117 / :125 三处 ModeNone 比较
+git grep -nE 'ModeNone[[:space:]]+[A-Za-z]+Mode[[:space:]]*=[[:space:]]*"NONE"' -- internal/adapter/capability_profile.go  # → :47 / :59 / :71 …
+sed -n '85,90p' internal/adapter/capability_matrix.go                            # → :87 nil Profile 兼容放行
+```
 
 ### 3.4 三处门禁 × 五条执行形态的覆盖矩阵（v2 核心）
 
