@@ -3498,7 +3498,9 @@ BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
 | 同时删 c1+c3 | FAIL | FAIL | PASS |
 ```
 
-收口守卫按章节标题切片比较 `"$GUARD_BASE"..HEAD`（**基线是变量、不再硬编码**；R10 开工基线 `3992631`，每次改规格后随 HEAD 同步推进）。
+收口守卫按章节标题切片比较 `"$GUARD_BASE"..HEAD`（**基线是变量、不再硬编码**；**R11 开工基线 `67c64fb`**，每次改规格后随 HEAD 同步推进）。
+**R11/R2：守卫顶部有两条非真空断言** —— `GUARD_BASE != HEAD`（否则 `CHANGED []` / `GUARD_OK True` 真空通过，R10 实测如此）与
+`git log "$GUARD_BASE"..HEAD -- docs/governance/p2-design.md` 非空（否则根本没有提交可比较，守卫同样空转）。
 **守卫基线会随改动过期**——R9 结项时改了标题行却没同步允许集，守卫在自家 HEAD 上就 `AssertionError`（`OUT_OF_SCOPE=['PREAMBLE']`、`GUARD_OK=False`）；
 故本节的允许集是**结构性**的，不是打补丁：
 
@@ -3513,10 +3515,13 @@ BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
 - §9.2 表格行必须恰好 9 条 `❌ 未取证`；§9 内不得残留旧账或过程性 stale 句。以下命令在结项报告中逐条贴原始输出：
 
 ```bash
-# R10/A2：守卫顶部自检 —— 基线写成变量（不再硬编码）
-GUARD_BASE="${GUARD_BASE:-3992631}"
+# R10/A2：守卫顶部自检 —— 基线写成变量（不再硬编码）；R11/R2：基线每轮推进，默认值 = 本轮开工 BASE
+GUARD_BASE="${GUARD_BASE:-67c64fb}"
 echo "GUARD_BASE=$GUARD_BASE"
 git cat-file -e "$GUARD_BASE^{commit}" 2>/dev/null || { echo 'GUARD_BASE_INVALID'; exit 1; }
+# R11/R2：基线 == HEAD 时守卫真空通过（R10 实测 CHANGED [] / GUARD_OK True ⇒ 节范围守卫完全不起作用）⇒ 必须显式拒绝
+test "$GUARD_BASE" != "$(git rev-parse --short HEAD)" || { echo 'GUARD_BASE_EQ_HEAD'; exit 1; }
+test -n "$(git log --oneline "$GUARD_BASE"..HEAD -- docs/governance/p2-design.md)" || { echo 'GUARD_NO_COMMITS'; exit 1; }
 # R10/A2：裸 token 用变量拼接 —— 守卫命令自身不再制造新的出现点
 BARE_M=$(printf 'M-%s' C)
 wc -l docs/governance/p2-design.md
@@ -3585,7 +3590,8 @@ awk '/^## §9 /{on=1} /^### 9\.3 /{on=0} on' docs/governance/p2-design.md | grep
 echo 'GUARD_OK True'
 ```
 
-原始输出（R10 实测，2026-12-09；**`GUARD_OK True` 是本节唯一通过标志**，缺它即守卫不合格）：
+原始输出（**R10 历史快照**，2026-12-09，基线 `3992631`；**`GUARD_OK True` 是本节唯一通过标志**，缺它即守卫不合格。
+R11 的现行输出在其后单独成块）：
 
 ```text
 GUARD_BASE=3992631
