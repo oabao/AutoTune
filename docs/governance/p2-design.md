@@ -1669,7 +1669,10 @@ from pathlib import Path
 import re
 from collections import Counter
 text = Path('docs/governance/p2-design.md').read_text()
-s = text.split('### 9.1 九条判据（逐条证据要求）', 1)[1].split('### 9.2 逐条结果口径', 1)[0]
+m1 = re.search(r'^### 9\.1 九条判据（逐条证据要求）$', text, re.M)
+m2 = re.search(r'^### 9\.2 逐条结果口径', text, re.M)
+assert m1 and m2, '按标题定位失败'
+s = text[m1.end():m2.start()]
 rows = []
 for line in s.splitlines():
     if not re.match(r'^\| T[0-9]+ \|', line):
