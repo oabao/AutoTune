@@ -2109,6 +2109,121 @@ PR3 T10–T17/T20–T24/T26/T27/T13；PR4 T25/T29–T33/T26；PR5 T15/T36；PR6 
 > 取证程序必须保存被测进程退出码，不得只看 `tee` / 管道末端退出码：
 > `false | cat; echo PIPELINE_EXIT=$?` 实测 `PIPELINE_EXIT=0`（原始输出见 9.1 判据 1）。
 
+### 9.8 P2 的 ACCEPTED 判定拓扑（R14 确立）
+
+> 编号接 9.7；**位置故意放在 §9 开头**（先读拓扑、再看单条判据）。本节**只改「哪几条能承重」**，不改任何判据的取证程序。
+
+P2 的 ACCEPTED **只**由以下三条共同决定：
+
+| # | 锚 | 类型 | 为什么它能承重 |
+|---|---|---|---|
+| 1 | **判据 3** | 关系量（A 绿 ∧ A−X 红） | 唯一「伪造成本 = 真做对成本」的判据：它要求存在一处**生产代码**删除使指定测试变红。空实现给不出这个见证。 |
+| 2 | **判据 9 的 DB 导出 `diff -u`** | 关系量（两侧独立计算） | 导出由验证器自己跑 `psql`，与夹具投影比对，两侧由不同子系统产生。 |
+| 3 | **结构锚** | 存在性 | §9.3 章节守卫 `GUARD_OK True` / `go build ./...` / `corehygiene status=PASS`。 |
+
+**判据 2 降为「前置闸门」**：它只作**负向否决**（不通过则一票否决），**不得作为任何 ✅ 的正面依据**。
+理由：它只能证明「某进程输出了 run/pass」，不能证明断言被执行（R13 已如实承认这一点）。
+
+**三条锚的机器判定（缺任一条 ⇒ 不得 ACCEPTED）**：判据 3 = `VERDICT=✅ 55/55` 且退出码 0；判据 9 = `EXPORT_EXIT=0` +
+`EVENTS_DIFF_EXIT=0` + `FORM_DIFF_EXIT=0` + `RUN_AB_SIDE_EFFECT=PASS`；结构锚 = `GUARD_OK True` + `go build ./...` 退出码 0 +
+`corehygiene` 唯一一行 `status=PASS`。判据 2 的 ✅ **不进这张表**（它连「断言被执行」都证明不了）。
+
+**冻结工件（不可由施工方修改）**：`scripts/mut/` 全部 / §9 判定脚本（本规格内的代码块）/ 各判据的夹具生成器。
+验收时必须断言这些地方的 `git diff --stat` 为空（`AFTER_BASE` = P2 施工开工 BASE，`AFTER` = 被验收提交）：
+
+```bash
+for p in scripts/mut docs/governance/p2-design.md; do
+  test -z "$(git diff --stat "$AFTER_BASE".."$AFTER" -- "$p")" || { echo "FROZEN_ARTIFACT_MODIFIED $p"; exit 1; }
+done
+git diff --stat "$AFTER_BASE".."$AFTER" -- '*_test.go' ':!*p2_*' | grep -q . && { echo 'FROZEN_TESTS_MODIFIED'; exit 1; }
+echo FROZEN_OK
+```
+
+原样实测（2026-12-09，临时 worktree `/tmp/r14b-frozen` 与 `/tmp/r14b-frozen2`，均 `--detach` 于 `c464f62`、临时提交不入库）：
+
+```text
+# ① 负样本：临时提交只新增 scripts/mut/M-A.sh（4 行 stub）⇒ 必须红
+FROZEN_ARTIFACT_MODIFIED scripts/mut
+EXIT=1
+# ② 正样本：临时提交只新增 docs/tmp-r14b-note.md（非冻结路径）⇒ 必须绿
+FROZEN_OK
+POS_EXIT=0
+# ③ 负样本：临时提交只新增 internal/adapter/evil_test.go（非 p2_* 的测试文件）⇒ 必须红
+FROZEN_TESTS_MODIFIED
+TESTS_NEG_EXIT=1
+```
+
+`scripts/mut/` **今天还不存在**（P2 未施工），故 ① 用「新建该路径」复现；P2 施工后该目录存在，断言同法生效
+（新增 / 修改 / 删除任一都会让 `git diff --stat` 非空）。注意这条断言对**施工提交**有效：R14 本身是改规格的轮次，
+用它自己前后的提交跑必然 `FROZEN_ARTIFACT_MODIFIED docs/governance/p2-design.md`——这不是缺陷，正是「施工方不许改 §9」的意思。
+
+**§6 是否需要体现「判据 2 降级」？——不需要**：§6 的 19 行是 **P2 行为变化**（变强 / 不变 / 变松），判据 2 降级属**验收拓扑**、
+不改任何行为；故 §6 一行不动，`19 12 7 0` 的现场复跑值不变（本 STEP 未改 §6）。
+
+**必须如实声明（D-6，不美化）**：
+
+1. **章节守卫只做节级集合比较**：§9.3 的守卫把正文按 `^## ` 切成节、比对「哪些节变了」并断言 ⊆ `ALLOWED`，
+   而 `ALLOWED` 里就有 `'## §9 验收判据'`（见 §9.3 守卫代码块的 `ALLOWED = {…}` 那一行）⇒ §9 改了也只算「变了一节、但被允许」。
+   它**不覆盖 §9 内部判据代码的语义**：把判据 3 的 55 改成 5、把 `EXPECTED_DESIGNATED_SHA256` 换成别的值、把 designated 换成
+   省力集合，**守卫照样 `GUARD_OK True`**（R14 现场实测见下）。
+
+2. **`verifier_sha256` 目前没有任何绑定（实测 `NO_VERIFIER_SHA_BINDING`）**：
+
+```bash
+git grep -n 'verifier_sha256' -- '*.go' '*.sh' '*.py' scripts | wc -l    # → 0
+grep -c 'verifier_sha256' docs/governance/p2-design.md                   # → 0
+```
+
+   即：**验收协议自身（§9 判定代码）可在两轮之间被全文改写而不触发任何守卫** —— 判据 3 / 判据 9 的代码只靠人读 PR diff 守。
+
+3. **本节的补偿不是机器强制（如实记为残余风险）**：把 §9 代码块的 sha256 写进 PR #246 描述，下一轮验收时人工比对；
+   人工比对可被跳过、可被贴错，**不得**当作 ✅ 依据：
+
+```bash
+python3 - <<'P2PY'
+from pathlib import Path
+import hashlib
+lines = Path('docs/governance/p2-design.md').read_text().splitlines()
+i = lines.index('## §9 验收判据'); j = lines.index('## §10 风险与诚实标注')
+inside, blocks, cur = False, [], []
+for line in lines[i:j]:
+    if line.startswith('```'):
+        if inside:
+            blocks.append('\n'.join(cur)); cur = []
+        inside = not inside
+        continue
+    if inside:
+        cur.append(line)
+print('S9_CODE_BLOCKS=%d S9_CODE_SHA256=%s' % (
+    len(blocks), hashlib.sha256('\n\x00\n'.join(blocks).encode()).hexdigest()))
+P2PY
+```
+
+   R14 时点实测：`S9_CODE_BLOCKS=103` / `S9_CODE_SHA256=9500c2b45e2d7d63f4caa468034b037876cda91fed966f1dddd62cbc720df231`（口径：按行扫描 §9 切片，``` 成对内的内容逐块收集、
+   块间以 `\n\x00\n` 连接后取 `sha256`；**正文文字改动不影响该值，只有 §9 内的代码块被改才变**——算法自测：同一份样本只改节内散文 ⇒ 值不变、
+   改节内代码块 ⇒ 值变，两个方向都实测过）。
+
+**R14 收口时守卫在本节落地后的判定行**（`GUARD_BASE=340bd50`，`bash` 实跑退出码 0）。**只列判定行**：其余 stdout 是
+`GUARD_BASE` / `wc -l` 行数 / §9§10 章节行号 / `HEAD` sha / `git log` 列表 / `git diff --stat` / `git status`，
+它们随正文追加与提交推进而漂移、且不是守卫判据 ⇒ 不在此贴（完整 stdout 逐字贴在 R14 结项报告，含 `f049c54` 时点）：
+
+```text
+CHANGED ['## §11 与四条硬约束的逐条对账', '## §5 逐文件改动清单', '## §7 测试与变异清单', '## §8 施工顺序', '## §9 验收判据', 'PREAMBLE_TITLE']
+IDENTICAL ['## §0 元信息：数字口径与复现命令', '## §1 目标与非目标', '## §10 风险与诚实标注', '## §12 外部评审原文', '## §13 v1→v2 返工记录（逐条处置）', '## §14 v2 不可施工判定（三方独立会合，2026-12-08）', '## §2 现状判定链（base 逐行核实）', '## §3 目标设计', '## §4 七问的唯一结论（R1 整体重写 · 与 §3.2.0 / §5 同一套接线口径）', '## §6 判据增删对照表', 'PREAMBLE_BODY']
+OUT_OF_SCOPE []
+GUARD_SECTIONS_OK True
+S12_DIFF_LINES=0
+S11_UNKNOWN_ALL=[]
+S11_UNKNOWN=0
+S11_BARE_M=0
+BODY_BARE_M=0
+S92_ROWS=9
+GUARD_OK True
+```
+
+注意 `CHANGED` 里**含 `## §9 验收判据` 却照样 `GUARD_OK True`** —— 这就是第 1 条如实声明的现场证据：守卫放行的是「节被改过」这件事，
+不是「§9 内部代码语义没变」。另：`## §12` / `## §13` / `## §14` / `PREAMBLE_BODY` 全在 `IDENTICAL` 里（封印区逐字未动）。
+
 ### 9.0 数字口径与复跑命令（写数之前现场重跑，不按记忆）
 
 ```bash
@@ -2951,7 +3066,7 @@ MUT_SHA="$(git rev-parse HEAD)"
 M_LIST=$(awk -F'|' '/^### 7\.3 /{on=1} /^### 7\.4 /{on=0} on && $2 ~ /^ *M-[A-Z]/ {gsub(/`/,"",$2); split($2,a," "); print a[1]}' "$SPEC" | sort)
 M_ROWS=$(printf '%s\n' "$M_LIST" | grep -c .)
 M_UNIQ=$(printf '%s\n' "$M_LIST" | sort -u | grep -c .)
-# 全文 token 全集 56（比 §7.3 的 55 多一个历史旧合称 `M-C`，差值 1 是既有事实，不许拿 56 去改 55）
+# 全文 token 全集 56（比 §7.3 的 55 多一个历史旧合称：`M-` + 单字母 `C`，§11.1 的变量拼法；差值 1 是既有事实，不许拿 56 去改 55）
 M_TOKENS=$(grep -oE 'M-[A-Z]+[0-9]*' "$SPEC" | sort -u | grep -c .)
 printf 'EXPECTED_M_ROWS=%s\nEXPECTED_M_UNIQUE=%s\nEXPECTED_M_TOKENS=%s\n' "$M_ROWS" "$M_UNIQ" "$M_TOKENS"
 test "$M_ROWS" -eq 55 || { echo "EXPECTED_M_ROWS_MISMATCH $M_ROWS != 55"; exit 1; }
@@ -3109,7 +3224,7 @@ if len(set(names)) != EXPECTED_M_ROWS:
     die('EXPECTED_M_UNIQUE_MISMATCH %d（§7.3 有重复 M 编号）' % len(set(names)))
 if len(tokens) != EXPECTED_M_TOKENS:
     die('EXPECTED_M_TOKENS_MISMATCH %d != %d' % (len(tokens), EXPECTED_M_TOKENS))
-if set(names) - set(tokens) or (set(tokens) - set(names)) != {'M-C'}:
+if set(names) - set(tokens) or (set(tokens) - set(names)) != {'M-' + 'C'}:   # 唯一例外 = 历史旧合称（不写真字面量，见 §11.1）
     die('M_TOKEN_SET_MISMATCH 多出=%s 缺=%s' % (sorted(set(names) - set(tokens)), sorted(set(tokens) - set(names))))
 
 # ---- 输入③ designated 映射：从 §7.3「期望变红」列现场抽（与 §9.0.1 生成器同一套规则） ----
@@ -3433,7 +3548,7 @@ SHA_BINDING_OK=False first_line='# MUT=M-A SHA=deadbeef' expect_SHA=aa74ac7acc11
 | 常量 | 值 | 含义 | 不符时报的码 |
 |---|---|---|---|
 | `EXPECTED_M_ROWS` | `55` | §7.3 表行数（= 变异条数） | `EXPECTED_M_ROWS_MISMATCH` |
-| `EXPECTED_M_TOKENS` | `56` | **全文** `M-[A-Z]+[0-9]*` token 去重数；比 55 多一个历史旧合称 `M-C`，差值 1 是既有事实 | `EXPECTED_M_TOKENS_MISMATCH` |
+| `EXPECTED_M_TOKENS` | `56` | **全文** `M-[A-Z]+[0-9]*` token 去重数；比 55 多一个历史旧合称（`M-` + 单字母 `C`，`§11.1` 的变量拼法），差值 1 是既有事实 | `EXPECTED_M_TOKENS_MISMATCH` |
 | `EXPECTED_SET_SHA256` | `0e8e140972e36963aa90e93449cc9c7c332df8fdc47588bf477035f559a9f212` | §9.1 表抽出的 92 个 `(package, 身份)` 期望集 | `EXPECTED_SET_SHA_MISMATCH` |
 | `EXPECTED_DESIGNATED_SHA256` | `18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925` | §7.3「期望变红」列抽出的 designated `(MUT, pkg, 身份)` 三元组集（93 行 / 80 个身份 / 覆盖 92/92） | `DESIGNATED_SET_SHA_MISMATCH` |
 
