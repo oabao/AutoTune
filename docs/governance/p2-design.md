@@ -659,28 +659,76 @@ v1 只挂 agent（F2）+ worker（F3）⇒ **默认部署（无模型，F1）、
 
 ## §5 逐文件改动清单
 
-### 后端
+> 本节按 §12.3 的 **Q1 / Q6 / Q7 唯一结论** + §14.3 第 1/2/3/6/12/14 条 **整体重写**，不复制 v2 任何一段。
+> 标题与状态行仍是 v2（第 6 环收口）；本节**只重写 §5**，**不宣称「v3 已整体重写 / 已完成」**。
+> 本环**不新增任何生产不可达判定**；每个数字/行号附完整复跑命令原文，POSIX ERE 不认 `\s`/`\b`，一律 `[[:space:]]`；
+> 不许把「符号存在」当「行为有效」，不许把「后端正常路径产不出」当删防御断言的理由。
 
-| 文件 | 改动 |
-|---|---|
-| `internal/adapter/evolution.go`（新） | 全部纯类型 + `AdmitCandidate` + `ConservativeDefaultContract` + canonical JSON / `Fingerprint()` + 深拷贝 |
-| `internal/adapter/evolution_test.go`（新） | 表驱动 + 确定性（乱序输入）+ 变异锚点 |
-| `internal/adapter/program_decl.go` | 加 `Evolution EvolutionContract` |
-| `internal/model/program_registry.go` | 加 `EvolutionContract map[string]interface{} jsonb`（**表 `program_registry`**，`AutoMigrate` 补列） |
-| `internal/store/repository.go` | `SaveRegistryProgram` 的 `DoUpdates` **15 → 16 列**（加 `evolution_contract`） |
-| `internal/controlplane/programs.go` | `programDef` 加 `Evolution`；8 条内置字面量填声明；`programDefsFromDecls` 8 → 9 字段；`Registry.Get/SetEvolutionContract`（深拷贝 + Version 乐观锁）；`SyncPrograms` 的回填/不覆盖/WARN 规则 |
-| `internal/controlplane/program_handler.go` | `programRecordFromDef` / `programDefFromRecord` 加契约；`Update`（`:156`）必须保留契约 |
-| `internal/controlplane/evolution_handler.go`（新） | `GET/PUT /programs/:id/evolution-contract` + `POST /programs/:id/candidate-admission`；放宽需 `ActionApprove` |
-| `cmd/rsi-web/main.go` | 注册 3 条路由 |
-| `internal/agent/agent.go` | G1 两处 + G2 一处；源码支线 G3；`nonEmptyConfigs`/`enforceCandidateCount` 改结构化事件；`runCandidate` **不设**门禁（§3.4 说明） |
-| `internal/optimizer/engine.go` | **F1 的 G1（生成前）+ G2（`:689` 循环内）** |
-| `internal/controlplane/candidate_prefilter.go` | `ValidateCandidateConstraints` 固定顺序加第 ⑦ 步（转调 `AdmitCandidate`，只翻译不重写） |
-| `internal/worker/job.go` | `JobSpec` 加 `Evolution` + `EvolutionFingerprint`（15 → 17） |
-| `internal/worker/executor.go` | `Execute` 开头复校（在 `e.resolve` 之前） |
-| `internal/agent/agent.go`（`:894`）、`job_spec_source.go:216`、`worker/adapter_identity.go:151` | 三个 JobSpec 生产者都填契约与指纹 |
-| `internal/controlplane/hypothesis_validation.go` | `DetermineChangeType` 接入契约自检（首次进入生产可达链） |
+### 数字口径与复跑命令（开工前重跑，不按记忆写）
 
-### 前端
+```bash
+git grep -n "ValidateCandidateConstraints" -- 'internal/**/*.go' ':!*_test.go'   # → 定义 :122、唯一非测试调用 stage_nodes_gate.go:31
+sed -n '31,31p' internal/controlplane/stage_nodes_gate.go                        # → r := ValidateCandidateConstraints(deps.Validation.Input)
+sed -n '9,9p' internal/controlplane/n32_liveness_test.go                        # → 23 节点流水线「全实现、无一执行」
+awk '/^#### 3\.4\.1 /,/^#### 3\.4\.2 /' docs/governance/p2-design.md | grep -c '^| `G[123]-'   # → 7（角色 ID 清单实测行数，非架构目标）
+git grep -nE 'admit\(' -- 'internal/**/*.go' ':!*_test.go'                       # P2 未施工 → 0 命中；不宣称已落地
+```
+
+### 门禁挂点：删死流水线第⑦步，按角色 ID 逐个核对（Q7）
+
+**删除的方案（整条）**：v2 把「给 `ValidateCandidateConstraints` 固定顺序加**第 ⑦ 步**转调
+`AdmitCandidate`」列入 P2 改动清单与活路径验收，**本环删除该接线计划**：
+
+- 证据：`internal/controlplane/stage_nodes_gate.go:31` 是 `ValidateCandidateConstraints` 的**唯一非测试调用点**，
+  而该 23 节点流水线被 `internal/controlplane/n32_liveness_test.go:9` 判定「**全实现、无一执行**」；
+  给它加判定 = **第三例死代码 + 一批全绿假证据**（§12.3 Q7 / §14.3 第 1 条）。
+- **保留 `ValidateCandidateConstraints` 原实现不变**，只是从 P2 改动清单与活路径验收里移除。
+  删的是**错误接线计划，不是防御断言**；`internal/controlplane/candidate_prefilter.go` **不改**。
+- **删掉两条恒等断言**：不再写「**恰好 7 个 `(文件, 所在函数名)` 三元组**」，
+  也不保留「新增后必定**恰好第八个不可达判定**」；修订后身份数量**实测**。
+
+**身份口径（与 §3.4.1 对齐，Q5）**：`身份 = 文件 + 接收者限定函数 + 角色 ID`。
+**逐个核对、每角色恰好一次**；角色 ID 必须**作为实参进入真实门禁调用**（`admit(roleID, req)`）
+**并随结构化事件落库**（`{stage, candidate_id, verdict, code, reason, role_id}`），
+**不得是注释或闲置常量**；**符号存在不等于行为有效**。AST 只核对「角色 ID 集合身份」，不核对总数。
+
+| # | 角色 ID（照抄 §3.4.1 实测清单） | 文件 | 接收者限定函数 | 真实挂点 | 形态 |
+|---|---|---|---|---|---|
+| 1 | `G1-config-branch` | `internal/agent/agent.go` | `(*Runner).run` | 配置支线、调模型之前 | F2 |
+| 2 | `G1-source-branch` | `internal/agent/agent.go` | `(*Runner).run` | 源码支线 `:795` 之前，取生成前快照 | F5 |
+| 3 | `G1-engine-pregen` | `internal/optimizer/engine.go` | `(*Engine).Run` | 生成前 | F1 |
+| 4 | `G2-candidate-loop` | `internal/agent/agent.go` | `(*Runner).run` | 候选循环 `beginAttempt`(`:585`) 之前 | F2 / F4 |
+| 5 | `G2-engine-loop` | `internal/optimizer/engine.go` | `(*Engine).Run` | 候选循环 `cm.Add`(`:699`) 之前 | F1 |
+| 6 | `G3-worker-boundary` | `internal/worker/executor.go` | `(*Executor).Execute` | `e.resolve`(`:181`) 之前 | F3 |
+| 7 | `G3-source-final` | `internal/agent/agent.go` | `(*Runner).RunSourceOptimization` | 两生成分支汇合、`Build`(`:1556`) 之前 | F5 |
+
+- **五形态全覆盖**：F1 `runner.go:643-674`（`engine.Run`）；F2 `runner.go:598-642`（`ar.Run`）；
+  F3 `internal/worker/executor.go` 的 `Executor.Execute`（`e.resolve` `:181` 之前）；
+  F4 `agent.go:861-870`（`runCandidate` 回退 `runExperiment`，**不走 worker**）；
+  F5 `agent.go:795`（`RunSourceOptimization`，**不走 worker**）。
+- **F5 门禁数 ✓✓**：生成前支线 `G1-source-branch` + 两分支汇合 `Build:1556` 前的
+  `G3-source-final`；**不得 ✓✓✓**。第二点合并预筛与执行前职责，不重复计数（Q4 / §3.4.2）。
+- **恒定断言是「每角色恰好一次」，不是「总数恒定」**：上表 7 行是**当前边界的实测结果**，
+  **数量随边界变**；施工后必须从**真实调用 / 结构化事件**中提取角色 ID 集合，
+  不能从注释里 grep 出来自证。
+- **逐门禁活性**：「同一拒绝契约下删任一门禁都红」不成立（G1 拒绝让 G2/G3 到不了，Q5）；
+  按 §3.4.4 **每角色独立夹具**，正常上游放行后在该边界构造违规；生产无法形成的状态归
+  防御测试，并在隔离 worktree 固定解除上游遮挡。
+
+### 后端逐文件改动表
+
+| 文件 | 改动 | 依据 |
+|---|---|---|
+| `internal/adapter/evolution.go`（新） | 全部纯类型 + `AdmitCandidate` + `ConservativeDefaultContract` + canonical JSON / `Fingerprint()` + 深拷贝 | §3.2 |
+| `internal/adapter/evolution_test.go`（新） | 表驱动 + 确定性（乱序输入）+ 变异锚点 | §3.2.3 |
+| `internal/adapter/program_decl.go` | 加 `Evolution EvolutionContract` | §3.1 |
+| `internal/agent/agent.go` | 按上表角色 ID 挂 `G1-config-branch` / `G1-source-branch` / `G2-candidate-loop` / `G3-source-final`；`nonEmptyConfigs` / `enforceCandidateCount` 改结构化事件；`runCandidate`（F4）不设门禁 | Q7 |
+| `internal/optimizer/engine.go` | 挂 `G1-engine-pregen`（生成前）与 `G2-engine-loop`（`cm.Add :699` 之前） | Q7 |
+| `internal/worker/executor.go` | 挂 `G3-worker-boundary`：在 `e.resolve :181` 之前完整复校 + 核对事实与实际载荷绑定 | Q7 |
+| `internal/controlplane/candidate_prefilter.go` | **不改**：`ValidateCandidateConstraints` 原实现保留，仅从 P2 改动清单与活路径验收移除 | Q7 |
+| **合计/口径** | 上表全部挂点在活路径；**本环不新增生产不可达判定**；行号按开头复跑命令重跑 | Q7 / Q1 / Q6 |
+
+### 前端逐文件改动清单
 
 | 文件 | 改动 |
 |---|---|
@@ -690,7 +738,8 @@ v1 只挂 agent（F2）+ worker（F3）⇒ **默认部署（无模型，F1）、
 | `web/src/pages/projects/evolutionAdmission.ts`（新，纯函数） | `decideAdmissionView` / `contractBadges`（未声明、未校验必须与「通过」不同色） |
 | `web/tests/evolutionAdmission.test.ts`（新） | 走既有 esbuild+node 跑法，`npm run test:evolution-admission` |
 
-**契约变更点名**：`GET /programs/:id` 响应新增 `evolution_contract`；新增 3 条路由；`JobSpec` JSON 新增 2 字段（向后兼容已核实，§10 R4）。
+**契约变更点名**：`GET /programs/:id` 响应新增 `evolution_contract`；新增 3 条路由；
+`JobSpec` JSON 新增字段按**字段名集合身份**断言（见 Q1 小节），**不按计数**。
 
 ---
 
