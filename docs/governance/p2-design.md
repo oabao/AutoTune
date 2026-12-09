@@ -4164,6 +4164,39 @@ S92_ROWS=9
 GUARD_OK True
 ```
 
+**R13 现场重跑（2026-12-09，基线 `a5d571a` = R13 开工 BASE；HEAD = R13 STEP6 提交）**：
+
+```text
+GUARD_BASE=a5d571a
+5309 docs/governance/p2-design.md
+1875:## §9 验收判据
+4695:## §10 风险与诚实标注
+5f8fbf8
+5f8fbf8 docs(p2): R13 STEP6 守卫基线推进到 a5d571a（R13 开工 BASE），为全量守卫复跑做准备
+2c7fc44 docs(p2): R13 STEP5 R8——§7.3 全 39 条变异补「文件路径 + 锚点字面量」两列…
+eb90882 docs/governance/p2-design.md R13 STEP4 R5+R6+R7——判据9 26份证据改验证器自跑…
+a741553 docs(p2): R13 STEP3 R4——判据3 循环前 rm -rf /tmp/p2-mut…
+aa74ac7 docs(p2): R13 STEP2 R2+R3——判据2 env 全部常量…
+a25af61 docs(p2): R13 STEP1 R1——判据2 如实降级…
+ docs/governance/p2-design.md | 617 +++++++++++++++++++++++++++++++------------
+ 1 file changed, 447 insertions(+), 170 deletions(-)
+CHANGED ['## §7 测试与变异清单', '## §9 验收判据']
+IDENTICAL ['## §0 元信息：数字口径与复现命令', '## §1 目标与非目标', '## §10 风险与诚实标注', '## §11 与四条硬约束的逐条对账', '## §12 外部评审原文', '## §13 v1→v2 返工记录（逐条处置）', '## §14 v2 不可施工判定（三方独立会合，2026-12-08）', '## §2 现状判定链（base 逐行核实）', '## §3 目标设计', '## §4 七问的唯一结论（R1 整体重写 · 与 §3.2.0 / §5 同一套接线口径）', '## §5 逐文件改动清单', '## §6 判据增删对照表', '## §8 施工顺序', 'PREAMBLE_BODY', 'PREAMBLE_TITLE']
+OUT_OF_SCOPE []
+GUARD_SECTIONS_OK True
+S12_DIFF_LINES=0
+S11_UNKNOWN_ALL=[]
+S11_UNKNOWN=0
+S11_BARE_M=0
+BODY_BARE_M=0
+S92_ROWS=9
+GUARD_OK True
+```
+
+> R13 与 R12 块的两处差异：① `CHANGED` 只有 `## §7` / `## §9`（本轮只改判据与变异清单，§3/§5/§8/§12 逐字未动）；
+> ② `PREAMBLE_TITLE` 出现在 **IDENTICAL** 里（R12 是 CHANGED）—— 本轮**没改 H1 标题行**，封印区未触碰。
+> 行数 `5309` 是插本块**之前**的现场值（`wc -l` 会随本块插入而变，故不把行数当断言）。
+
 > **R12 与 R11 块的两处差异（都是结构性的，不是漂移）**：① `CHANGED` 多了 `## §5 逐文件改动清单` —— R12/S3 登记 `scripts/mut/`（39 个）、
 > R12/S5 登记 `admission_events` 的 model + 迁移 + emit 宿主 + GET 端点，故 §5 进入允许集（守卫代码里已加注释说明）；
 > ② `S12_DIFF_LINES=0`（R11 时点为 2）—— 本轮未改 §12.2.3 派生结果栏，§12 逐字未动。
@@ -4178,6 +4211,11 @@ GUARD_BASE_EQ_HEAD
 
 # R12 现场重跑（基线 = 自身 HEAD 9ceb899）
 GUARD_BASE=9ceb899
+GUARD_BASE_EQ_HEAD
+# 退出码 1（EXIT=1）
+
+# R13 现场重跑（基线 = 自身 HEAD 5f8fbf8）
+GUARD_BASE=5f8fbf8
 GUARD_BASE_EQ_HEAD
 # 退出码 1（EXIT=1）
 ```
