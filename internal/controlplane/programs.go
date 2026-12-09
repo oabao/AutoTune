@@ -46,6 +46,9 @@ type programDef struct {
 	Builtin      bool                         // 是否内置程序（内置不可删除）
 	CreatedAt    time.Time                    // 注册时间（展示用；内置程序为进程启动时间）
 	UpdatedAt    time.Time                    // 最后更新时间（展示用）
+
+	// EvolutionVersion is the DB row version, independent of the contract's Version.
+	EvolutionVersion int64
 }
 
 // 程序注册相关错误（供 HTTP 层映射状态码）。
@@ -99,6 +102,9 @@ type Registry struct {
 	demoBin string
 	workDir string
 
+	writeMu      sync.Mutex   // serialize local registry writes through commit and cache publication
+	builtinSeeds []programDef // startup declarations, including injected programs
+
 	mu         sync.RWMutex
 	programs   []programDef
 	buildSpecs map[string]*adapter.BuildSpec // 程序 → 构建/测试/验证契约（用户输入，D03 §3.3 + D06 §4.6）
@@ -131,12 +137,13 @@ func NewRegistryWithAdapters(workDir, demoBin string, areg *adapter.Registry, ex
 		}
 	}
 	return &Registry{
-		demoBin:     demoBin,
-		workDir:     workDir,
-		buildSpecs:  buildSpecs,
-		registry:    areg,
-		resolutions: make(map[string]*Resolution),
-		programs:    builtins,
+		demoBin:      demoBin,
+		workDir:      workDir,
+		buildSpecs:   buildSpecs,
+		registry:     areg,
+		resolutions:  make(map[string]*Resolution),
+		builtinSeeds: builtins,
+		programs:     append([]programDef(nil), builtins...),
 	}
 }
 
@@ -318,26 +325,6 @@ func programDefsFromDecls(decls []adapter.ProgramDecl) []programDef {
 	return out
 }
 
-// builtinDefs 返回当前注册表里全部内置程序的副本（含注入的领域程序）。
-//
-// 为什么不能再用 builtinPrograms()：注入的程序不在那个函数里，
-// 用它会漏掉领域程序（落库/回填 BuildSpec 都会失效）。
-// 取内存态而非重新构造，是因为「代码是事实源」的那份代码已经在上面的构造里执行过了。
-//
-// 消费点：SyncPrograms（幂等落库 + BuildSpec 回填）。
-func (r *Registry) builtinDefs() []programDef {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]programDef, 0, len(r.programs))
-	for i := range r.programs {
-		if r.programs[i].Builtin {
-			cp := r.programs[i]
-			out = append(out, cp)
-		}
-	}
-	return out
-}
-
 // Programs 返回前端程序列表（内置在前，用户注册的在后）。
 func (r *Registry) Programs() []Program {
 	r.mu.RLock()
@@ -389,6 +376,9 @@ func (r *Registry) programDTO(p *programDef) Program {
 		SourceType:    p.SourceType,
 		DomainAdapter: p.DomainAdapter,
 		ContextConfig: copyConfig(p.ContextConfig),
+
+		EvolutionContract: adapter.CloneEvolutionContract(p.Evolution),
+		rowVersion:        p.EvolutionVersion,
 		// 与 Registry.Context 同一理由：不要把注册表对象的指针交出去。
 		// DTO 目前只用于序列化（只读），但「只读」是靠调用方自觉，不是靠类型保证 ——
 		// 某个 handler 顺手改一下 dto.BuildSpec 就会回写注册表。拷贝成本可忽略。
@@ -419,11 +409,9 @@ func copyConfig(cfg map[string]interface{}) map[string]interface{} {
 // 返回副本而非切片元素指针：程序切片会因注册/删除而重新分配，
 // 直接返回元素指针会让调用方读到失效内存或被并发写入撕裂。
 func (r *Registry) findLocked(id string) *programDef {
-	for i := range r.programs {
-		if r.programs[i].ID == id {
-			cp := r.programs[i]
-			return &cp
-		}
+	if i := r.programIndexLocked(id); i >= 0 {
+		cp := r.programs[i]
+		return &cp
 	}
 	return nil
 }
@@ -514,13 +502,7 @@ func (r *Registry) RegisterProgram(def programDef) error {
 // 更新后清空组合解析缓存：language / adapter 可能已变化，旧 Resolution 已失效。
 func (r *Registry) UpdateProgram(id string, def programDef) error {
 	r.mu.Lock()
-	idx := -1
-	for i := range r.programs {
-		if r.programs[i].ID == id {
-			idx = i
-			break
-		}
-	}
+	idx := r.programIndexLocked(id)
 	if idx < 0 {
 		r.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrProgramNotFound, id)
@@ -534,6 +516,35 @@ func (r *Registry) UpdateProgram(id string, def programDef) error {
 
 	r.InvalidateResolutions()
 	return nil
+}
+
+func (r *Registry) programIndexLocked(id string) int {
+	for i := range r.programs {
+		if r.programs[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// publishProgram installs one coherent snapshot, including rows created by
+// another instance after this registry started.
+func (r *Registry) publishProgram(def programDef, spec *adapter.BuildSpec) Program {
+	r.mu.Lock()
+	if idx := r.programIndexLocked(def.ID); idx >= 0 {
+		r.programs[idx] = def
+	} else {
+		r.programs = append(r.programs, def)
+	}
+	if spec == nil {
+		delete(r.buildSpecs, def.ID)
+	} else {
+		r.buildSpecs[def.ID] = spec
+	}
+	info := r.programDTO(&def)
+	r.mu.Unlock()
+	r.InvalidateResolutions()
+	return info
 }
 
 // GetEvolutionContract 返回程序演进契约的深拷贝；未知程序返回 false。
@@ -554,13 +565,7 @@ func (r *Registry) GetEvolutionContract(id string) (adapter.EvolutionContract, b
 // DeleteProgram 删除一个用户程序（内置程序返回 ErrBuiltinProgram）。
 func (r *Registry) DeleteProgram(id string) error {
 	r.mu.Lock()
-	idx := -1
-	for i := range r.programs {
-		if r.programs[i].ID == id {
-			idx = i
-			break
-		}
-	}
+	idx := r.programIndexLocked(id)
 	if idx < 0 {
 		r.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrProgramNotFound, id)

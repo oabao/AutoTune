@@ -40,11 +40,17 @@ func TestLoadMatrixPersistenceRoundTrip(t *testing.T) {
 			},
 		},
 	}
-	rec := programRecordFromDef(def, nil, timeZeroForTest())
+	rec, err := programRecordFromDef(def, nil, timeZeroForTest())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(rec.LoadMatrix) == 0 {
 		t.Fatal("矩阵应被序列化进持久化实体")
 	}
-	back, _ := programDefFromRecord(rec)
+	back, _, err := programDefFromRecord(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if back.LoadMatrix == nil {
 		t.Fatal("回载后矩阵不应丢失")
 	}
@@ -65,11 +71,17 @@ func TestLoadMatrixPersistenceRoundTrip(t *testing.T) {
 // TestLoadMatrixPersistenceEmpty 验证未配置矩阵时快照为空且回载为 nil（向后兼容）。
 func TestLoadMatrixPersistenceEmpty(t *testing.T) {
 	def := programDef{ID: "empty", Name: "无矩阵", Minimize: []string{"cpu_used_pct"}}
-	rec := programRecordFromDef(def, nil, timeZeroForTest())
+	rec, err := programRecordFromDef(def, nil, timeZeroForTest())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(rec.LoadMatrix) != 0 {
 		t.Fatalf("未配置矩阵时快照应为空，实际 %+v", rec.LoadMatrix)
 	}
-	back, _ := programDefFromRecord(rec)
+	back, _, err := programDefFromRecord(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if back.LoadMatrix != nil {
 		t.Fatalf("回载后应为 nil，实际 %+v", back.LoadMatrix)
 	}

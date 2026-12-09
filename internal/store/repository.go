@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"math"
 	"time"
 
 	"gorm.io/gorm"
@@ -26,6 +27,11 @@ func NewRepository(db *gorm.DB) *Repository {
 }
 
 func (r *Repository) DB() *gorm.DB { return r.db }
+
+// Transaction binds all repository operations in fn to the same transaction.
+func (r *Repository) Transaction(fn func(*Repository) error) error {
+	return r.db.Transaction(func(tx *gorm.DB) error { return fn(NewRepository(tx)) })
+}
 
 // ---- 通用 ----
 
@@ -766,29 +772,45 @@ func (r *Repository) EnsureRegistryProgram(row *model.ProgramRegistry) error {
 	}).Create(row).Error
 }
 
-// UpdateRegistryProgramBuildSpec 只更新 build_spec 字段。
-//
-// 为什么单独开一个方法而不是复用 SaveRegistryProgram：SyncPrograms 对内置程序的原则是
-// 「绝不覆盖用户配置」（environments 等字段用户可改）。全量 upsert 会把这些字段一起写回
-// 代码里的默认值，等于把用户的配置抹掉。这里只修 build_spec 这一个字段，
-// 用途是修复「历史版本把 nil 写进了 build_spec」留下的空值。
+// UpdateRegistryProgramBuildSpec updates build_spec and its write metadata.
+// Advancing the row version prevents an older full-program edit from undoing the repair.
 func (r *Repository) UpdateRegistryProgramBuildSpec(id string, spec map[string]interface{}) error {
 	return r.db.Model(&model.ProgramRegistry{}).
 		Where("id = ?", id).
-		Updates(map[string]interface{}{"build_spec": spec, "updated_at": time.Now().UTC()}).
+		Updates(map[string]interface{}{
+			"build_spec":                       spec,
+			"updated_at":                       time.Now().UTC(),
+			model.ProgramRegistryVersionColumn: gorm.Expr("? + 1", clause.Column{Name: model.ProgramRegistryVersionColumn}),
+		}).
 		Error
 }
 
-// SaveRegistryProgram 全量 upsert 程序注册记录（用户程序创建/更新走这里）。
+// SaveRegistryProgram replaces the mutable columns of an existing row at the
+// caller's version. Creation uses CreateRegistryProgram or EnsureRegistryProgram.
 func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {
-	return r.db.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"name", "language", "adapter_id", "minimize", "workers", "warmup_seconds",
-			"program_type", "source_type", "domain_adapter", "context_config",
-			"environments", "build_spec", "builtin", "status", "updated_at",
-		}),
-	}).Create(row).Error
+	doUpdates := []string{
+		"name", "language", "adapter_id", "minimize", "workers", "warmup_seconds",
+		"program_type", "source_type", "domain_adapter", "context_config",
+		"environments", "build_spec", "builtin", "status", "updated_at",
+		"evolution_contract",
+		"evolution_version",
+	}
+	if row.EvolutionVersion == math.MaxInt64 {
+		return errors.New("program registry row version exhausted")
+	}
+	next := *row
+	next.EvolutionVersion++
+	res := r.db.Model(&model.ProgramRegistry{}).Where("id = ?", row.ID).
+		Where(clause.Eq{Column: model.ProgramRegistryVersionColumn, Value: row.EvolutionVersion}).
+		Select(doUpdates).Updates(&next)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrVersionConflict
+	}
+	*row = next
+	return nil
 }
 
 // GetRegistryProgram 按程序 ID 读取注册记录。

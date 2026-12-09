@@ -56,6 +56,9 @@ type Program struct {
 	Environments *adapter.ProgramEnvironments `json:"environments,omitempty"`
 	// BuildSpec 是构建/测试/验证契约（用户声明）。
 	BuildSpec *adapter.BuildSpec `json:"build_spec,omitempty"`
+
+	EvolutionContract adapter.EvolutionContract `json:"evolution_contract"`
+	rowVersion        int64
 	// LoadMatrix 是负载矩阵配置（nil = 未配置，走单场景 Benchmark 历史路径）。
 	LoadMatrix *benchmark.LoadMatrix `json:"load_matrix,omitempty"`
 	// LoadDimensions 是 Adapter Manifest 声明的负载维度（null/省略 = 该 Adapter 不支持矩阵）。

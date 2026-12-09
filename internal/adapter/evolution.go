@@ -785,7 +785,7 @@ func containsChangeKind(allowed []string, kind ChangeKind) bool {
 //
 // 数值用 json.Number 保留精确十进制，避免 float64 回推整型丢精度。
 func evolutionContractToMap(c EvolutionContract) (map[string]interface{}, error) {
-	b, err := CanonicalJSON(normalizeContractForHash(c))
+	b, err := CanonicalJSON(c)
 	if err != nil {
 		return nil, err
 	}
@@ -829,6 +829,28 @@ func EvolutionContractFromMap(m map[string]interface{}) (EvolutionContract, erro
 	return evolutionContractFromMap(m)
 }
 
+// WidensEvolutionContract compares the allowed levels, changes, scopes and
+// targets using the same boundary semantics as candidate admission.
+func WidensEvolutionContract(before, after EvolutionContract) bool {
+	if !before.Declared {
+		return false // first declaration
+	}
+	if after.MaxLevel.Rank() > before.MaxLevel.Rank() || !scopesSubset(after.Scopes, before.Scopes) {
+		return true
+	}
+	for _, kind := range after.AllowedChangeTypes {
+		if !containsChangeKind(before.AllowedChangeTypes, ChangeKind(kind)) {
+			return true
+		}
+	}
+	for _, target := range before.ForbiddenTargets {
+		if _, covered := matchForbidden([]ForbiddenTarget{target}, after.ForbiddenTargets); !covered {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateDeclaration 是 validateDeclaration 的导出入口（T4 / controlplane 消费）。
 func ValidateDeclaration(c EvolutionContract) error {
 	return validateDeclaration(c)
@@ -844,6 +866,11 @@ func numberToInt(v interface{}) (int, error) {
 		}
 		return int(i), nil
 	case float64:
+		// A generic JSON decoder may already have rounded integers at this
+		// boundary. Once rounded, the original version cannot be recovered.
+		if n <= -(1<<53) || n >= 1<<53 {
+			return 0, fmt.Errorf("契约版本超出 float64 精确整型范围: %v", n)
+		}
 		return int(n), nil
 	case int:
 		return n, nil
