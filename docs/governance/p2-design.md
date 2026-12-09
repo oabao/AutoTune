@@ -42,7 +42,7 @@
 |---|---|---|
 | N1 | Core 递归扫描目录 **10** 个 | `awk '/^var checkedPackages/,/^}/' internal/governance/corehygiene/naming.go \| grep -c '"internal/'` |
 | N2 | 内置 Adapter 实例 **10** 个 | `sed -n '/^func Instances/,/^}/p' internal/adapter/bootstrap/bootstrap.go \| grep -c "New("` |
-| N3 | 内置程序字面量 **8** 条 | `grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go` |
+| N3 | 内置程序 **11** 个（`builtinPrograms()` 函数体 **9** 个 demo 字面量 + `bootstrap.Programs()` **2** 个领域程序）；**Adapter 实例仍为 10 个（N2），两个量不同源** | `sed -n '158,281p' internal/controlplane/programs.go \| grep -cE 'ID:[[:space:]]*"[^"]*-demo"'` → **9**；11 / 10 的完整复跑脚本见下方「N3 补注」与 §4 Q7 |
 | N4 | `SourceType` 为 `source` 的内置程序 **5** 条 | `grep -cE 'SourceType:[[:space:]]+"source"' internal/controlplane/programs.go` —— ⚠️ **必须用 `[[:space:]]+`**：`js-serve-demo` 是多行字面量（`programs.go:226`），用 `'SourceType: "source"'`（单空格）只得 **4**，是错的 |
 | N5 | `JobSpec` 字段 **15** 个 | `awk '/^type JobSpec struct/,/^}/' internal/worker/job.go \| grep -c "^	[A-Z]"` |
 | N6 | `CapabilityLevel` 常量 **5** 个（L0–L4） | `sed -n '23,37p' internal/adapter/manifest.go \| grep -c "CapabilityLevel"` |
@@ -55,6 +55,31 @@
 | N13 | `SaveRegistryProgram` 的 `DoUpdates` 列 **15** 个（手写） | `sed -n '/func (r \*Repository) SaveRegistryProgram/,/^}/p' internal/store/repository.go \| grep -o '"[a-z_]*"' \| tail -n +2 \| wc -l` —— `tail -n +2` 是**必须的**：函数体第一个引号串是 `Columns` 里的 `"id"`，不去掉会数成 16 |
 | N14 | 候选执行形态 **5** 条（规则 / LLM / 远端 worker / 进程内 / 源码） | 见 §2.4 |
 
+**N3 补注（v1 单行 grep 漏多行 `js-serve-demo`：正确口径 11 个程序 / 10 个 Adapter 实例）**：
+
+```bash
+grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go                        # → 8（窄模式漏 js-serve-demo，勿用）
+sed -n '158,281p' internal/controlplane/programs.go | grep -cE 'ID:[[:space:]]*"[^"]*-demo"'   # → 9（含多行 js-serve-demo :218）
+grep -cE 'SourceType:[[:space:]]+"source"' internal/controlplane/programs.go          # → 5（csharp/js/js-serve/rust/php；窄模式 'SourceType: "source"' 只得 4，是错的）
+sed -n '/^func Instances/,/^}/p' internal/adapter/bootstrap/bootstrap.go | grep -c "New("   # → 10（Adapter 实例，与程序数不同源）
+python3 - <<'PY'
+from pathlib import Path
+import re, json
+p = Path('internal/controlplane/programs.go').read_text()
+body = p.split('func builtinPrograms() []programDef {', 1)[1].split('\n}\n', 1)[0]
+ids = re.findall(r'\bID:\s*"([^"]+)"', body)
+for name in ('starrocks', 'pulsar'):
+    s = Path('internal/adapter/' + name + '/programs.go').read_text()
+    ids += re.findall(r'\bID:\s*"([^"]+)"', s)
+print('program_ids', json.dumps(sorted(ids)), 'total', len(ids), 'unique', len(set(ids)))
+PY
+```
+
+期望：`program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo",
+"js-serve-demo", "php-demo", "pulsar", "py-demo", "rust-demo", "starrocks"] total 11 unique 11`。
+**不许全文机械把「10」替换成「11」**：P2-fix1 的 Adapter 数量保持 N2 的 10 口径；
+`productTokens` 在 `internal/governance/corehygiene/naming.go:95`（不是 `:61`）。
+
 > 规则：本文件任何计数若要改，必须重跑上表命令，不许按记忆改数字。
 
 ### 0.2 术语（先消歧，否则整份规格会被读错）
@@ -66,8 +91,16 @@
 | **能力契约** | 六项声明整体（本规格新增） | `adapter.EvolutionContract` |
 | **契约权威副本** | 运行期唯一生效的那份 | `model.ProgramRegistry.EvolutionContract`（**不是** `model.Program`，见 §2.5） |
 | **准入判定** | 契约 + 一个候选 ⇒ 是否允许进入实验 | `adapter.AdmitCandidate` |
+| **冻结契约** | 任务创建时从权威副本取**深拷贝**并冻结 `Version`/`Hash`；续跑不重读最新契约覆盖旧快照（§3.2.0） | `FrozenContract{Version, Hash, Body}`，注入 `agent.Runner`（`agent.go:105`）与 `optimizer.Engine`（`engine.go:197`） |
+| **冻结事实 `AdmissionFacts`** | **只由 G2** 从实际候选 + 权威 schema 产出并冻结；`Kind` 不再从 `Configuration`/载荷猜（§3.2.1） | `AdmissionFacts{Kind, Level, TouchedScopes, Targets}` |
+| **载荷绑定 `PayloadBinding`** | 把冻结判定与「实际执行内容」绑住；G3 比对的是**事实 ↔ 实际载荷**，不是「事实 ↔ 契约文本」（§3.2.3 规则 7） | `PayloadBinding{ContractHash, FactsHash, PayloadHash, Writes}`；`PayloadHash` 覆盖实际提交给 `ApplyConfiguration` 的载荷与生成后 worktree 完整变更集（§3.4.3） |
+| **两种版本** | **契约版本**（`EvolutionContract.Version`，随契约内容变更，只用于冻结副本一致性校验 §3.2 判定 ①）≠ **行版本**（`program_registry` 独立乐观锁列，供 CAS / `If-Match` / ETag）。**契约 `Version` 不参与 CAS 比对**（§3.2.0 / §5 Q6） | `internal/model/program_registry.go` 的契约 JSONB 列 + 独立行版本列 |
+| **scope 同源规则** | 契约 `Scopes` 与 `AdmissionFacts.TouchedScopes` 必须**同程序、同命名空间、同一冻结 schema 词表** `runtime`/`env`/`jvm`/`build`/`dynamic`（`internal/adapter/manifest.go:242`）；不预设第二套词表、不建映射，否则 `TouchedScopes ⊆ Scopes` 无法复现（§3.3.1 / §14.2） | `Parameter.Scope`（冻结 schema）、`EvolutionContract.Scopes` |
 
 ⚠️ **两套 L 不同源、不同值域、不建立映射**。任何把它们互相赋值/比较/转换的代码都是缺陷。
+⚠️ **两套 scope 词表同样不建立映射**：契约声明与事实派生共用上表 `manifest.go:242` 的同一个词表；
+`CapabilityProfile` 为 nil 时的 `UNVERIFIED` 只描述能力可实现性，**不是**准入判定态
+（§3.2.2 / §3.3.3），既不作为准入失败也不作为已验证。
 
 ### 0.3 评审状态（**如实标注**）
 
@@ -125,7 +158,11 @@ P2 自行建立冻结契约 + `AdmissionFacts` + 执行载荷绑定即可闭环�
 ### 目标
 
 1. **六项声明**（`positioning.md:193-200`）落到一个类型化能力契约，**按程序**声明、**单一权威副本**。
-2. **三处门禁**（`:450-452`）：生成 / 预筛 / 执行前，共用同一个纯函数，且**覆盖全部 5 条执行形态**（§2.4）。
+2. **三处门禁**（`:450-452`）：按 §3.2.1 的 **G1 支线准入（Kind/Level + 冻结契约有效性）/
+   G2 完整四查并产出冻结 `AdmissionFacts` / G3 完整复校 + 核对事实与实际载荷绑定**分层，
+   共用 `AdmitCandidate` 纯函数与同一个 `AdmissionRequest`，且**按 §3.4.2 五形态矩阵逐形态标注真实挂点**
+   （F1/F4 同进程内存无 G3；F5 的 G2 并入两分支汇合后的完整终校，门禁数 **✓✓**）。
+   **不得误写成「所有形态都有三个独立点」**，也不得用「7 个调用点」当架构目标。
 3. **拒绝原因可见**（`:454`）：API 返回 `verdict + code + reason`，前端展示天花板与拒绝原因；**任何一处不得静默丢弃**。
 4. **天花板变更走契约 + 审批，不能运行时改**（`:455`）：复用既有 RBAC（`ActionCreateProgram` / `ActionApprove`）。
 5. **机械验收第 5 条**（`global-development-plan.md:219`）：超天花板候选在生成/预筛/执行三处都被拒绝，且拒绝原因可见。
@@ -146,7 +183,7 @@ P2 自行建立冻结契约 + `AdmissionFacts` + 执行载荷绑定即可闭环�
 |---|---|
 | L1–L5 各自的**验证契约内容** | **P6**。P2 只声明「层级 → 契约 ID」的映射，不实现被引用物 |
 | **多级审批工作流** | 复用 `ActionApprove` 够用；完整流程属 P6 |
-| `CandidateChange` 外层协议（冻结契约版本/Hash/Evaluator ID/回滚协议版本） | **P3**。P2 只要求候选能带上层级/作用域两项；**并明确 P3 必须回头扩展契约结构**（§4 Q4，v1 在此许了空承诺） |
+| `CandidateChange` 外层协议（Evaluator ID / 回滚协议版本 / 目标 Object 集合 / 变更子类型） | **P3，不前移**。P2 已自造**冻结契约 + G2 产出并冻结 `AdmissionFacts` + `PayloadBinding`** 的自洽闭环（§3.2.0），不再要求「候选只带层级/作用域两项」；P2 不承诺「P3 零改动」，**只承诺判定函数签名 `AdmitCandidate(AdmissionRequest) Admission` 不因 P3 而变**，且不再沿用 v2「P3 必须回头改 P2 的 5 条」（§4 Q1 / §4 Q4 / §12.4 Q5） |
 | 「创建候选」的持久化与列表页 | **P3**（实测无 `/candidates` 端点，见 §4 Q6） |
 | 填 `CapabilityProfile`（10 个内置 Adapter 全 nil） | 独立任务 **P2-fix1**；P2 只把因此造成的「无法判定」显式标成 UNVERIFIED |
 
