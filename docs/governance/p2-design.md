@@ -1535,41 +1535,42 @@ program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo", "js-s
 
 ```bash
 grep -oE 'M-[A-Z]+[0-9]*' docs/governance/p2-design.md | sort -u | wc -l   # → 38
-awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0}' docs/governance/p2-design.md   # → 2 行（§12.2 / §13）
+BARE_M=$(printf 'M-%s' C)   # R10/A2：变量拼接，命令字面量不再制造新的裸 token（口径说明自指的第四次结构性修法）
+awk -v BM="$BARE_M" '/^## §12 /{on=1} /^## §14 /{on=0} on && $0 ~ (BM "([^0-9A-Z]|$)"){print NR": "$0}' docs/governance/p2-design.md   # → 2 行（§12.2 / §13 历史原文）
 ```
 
 第二条按章节标题定位、只在历史章节内扫描，**不会命中本节说明自身**（`awk` 范围不含 §7）。
-多出的 1 个是裸 `M-C`（拆分前的旧编号），**只**出现在 §12.2 P1-4 历史评审原文
-「处置：拆成 M-C1/M-C2」与 §13 v1→v2 返工记录 R-2 行「§9 第 9 条 + M-C/M-E」两处历史证据段，
-不在 §7 表格、不构成现行编号、不构成悬空引用（§6 / §8–§11 / §11 的 `comm -23` 均零命中）。
-两个数字口径不同、均正确，**不许拿 38 去改 37，也不许把历史原文的裸 `M-C` 静默删除**。
+多出的 1 个是**历史旧合称**（`M-` 前缀 + 单字母 `C`、无数字后缀；拆分前用过、非现行编号），**只**出现在
+§12.2 P1-4 历史评审原文（「处置：拆成 M-C1/M-C2」，引号内为历史引述）与 §13 v1→v2 返工记录 R-2 行（历史引述，同行另带 `M-E`）两处历史证据段，
+不在 §7 表格、不构成现行编号、不构成悬空引用（§6 / §8–§11 的 `comm -23` 均零命中）。
+两个数字口径不同、均正确，**不许拿 38 去改 37，也不许把历史原文里的旧合称 token 静默删除**。
 
 **R8 订正（2026-12-09，B2 新增 `M-AK` 后现行值）**：以上 `37 / 38` 是 R3 时点快照，**保留为历史证据**。
 新增变异 `M-AK`（删「`Declared == false` 跳过 ⑦/⑧」分支，见 §7.3 新增变异表、挂 §6 第 3 行）后，
-现行 **§7 表格行内正式编号 = `38`**、**全文 token = `39`**（多出的仍是那 1 个历史裸 `M-C`）。
+现行 **§7 表格行内正式编号 = `38`**、**全文 token = `39`**（多出的仍是那 1 个历史旧合称）。
 现场复跑（与上方 R3 命令同一口径，仅数值更新）：
 
 ```bash
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u | wc -l   # → 38
 grep -oE 'M-[A-Z]+[0-9]*' docs/governance/p2-design.md | sort -u | wc -l   # → 39
-awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0}' docs/governance/p2-design.md   # → 2 行（§12.2 / §13，历史裸 M-C 仍为 1 个）
+BARE_M=$(printf 'M-%s' C); awk -v BM="$BARE_M" '/^## §12 /{on=1} /^## §14 /{on=0} on && $0 ~ (BM "([^0-9A-Z]|$)"){print NR": "$0}' docs/governance/p2-design.md   # → 2 行（§12.2 / §13，历史旧合称仍为 1 个）
 ```
 
-现行结论：形式编号 **38** / 全文 token **39**，差值仍为 1（历史裸 `M-C`）；**不许拿 39 去改 38**，
-也不许把历史原文的裸 `M-C` 静默删除。§11.1 与 §9.0 已按 `38 / 39` 现场重跑更新。
+现行结论：形式编号 **38** / 全文 token **39**，差值仍为 1（历史旧合称）；**不许拿 39 去改 38**，
+也不许把历史原文里的旧合称 token 静默删除。§11.1 与 §9.0 已按 `38 / 39` 现场重跑更新。
 
 **R9 订正（2026-12-09，R9 新增 `M-AL` 后现行值）**：以上 `38 / 39` 是 R8 时点快照，**保留为历史证据**。
 新增变异 `M-AL`（G1 分支也执行 ④ 事实完整性，见 §7.3 新增变异表、挂 §6 第 3 行）后，
-现行 **§7 表格行内正式编号 = `39`**、**全文 token = `40`**（多出的仍是那 1 个历史裸 `M-C`）。现场复跑（与上方 R8 命令同一口径，仅数值更新）：
+现行 **§7 表格行内正式编号 = `39`**、**全文 token = `40`**（多出的仍是那 1 个历史旧合称）。现场复跑（与上方 R8 命令同一口径，仅数值更新）：
 
 ```bash
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u | wc -l   # → 39
 grep -oE 'M-[A-Z]+[0-9]*' docs/governance/p2-design.md | sort -u | wc -l   # → 40
-awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0}' docs/governance/p2-design.md   # → 2 行（§12.2 / §13，历史裸 M-C 仍为 1 个）
+BARE_M=$(printf 'M-%s' C); awk -v BM="$BARE_M" '/^## §12 /{on=1} /^## §14 /{on=0} on && $0 ~ (BM "([^0-9A-Z]|$)"){print NR": "$0}' docs/governance/p2-design.md   # → 2 行（§12.2 / §13，历史旧合称仍为 1 个）
 ```
 
-现行结论（R9）：形式编号 **39** / 全文 token **40**，差值仍为 1（历史裸 `M-C`）；**不许拿 40 去改 39**，
-也不许把历史原文的裸 `M-C` 静默删除。§11.1 与 §9.0 已按 `39 / 40` 现场重跑更新。
+现行结论（R9）：形式编号 **39** / 全文 token **40**，差值仍为 1（历史旧合称）；**不许拿 40 去改 39**，
+也不许把历史原文里的旧合称 token 静默删除。§11.1 与 §9.0 已按 `39 / 40` 现场重跑更新。
 
 **事件字段集合全文守卫（B5 / R8，必须现场复跑并贴原样输出）**：
 
@@ -1833,7 +1834,7 @@ wc -l docs/governance/p2-design.md
 ```
 
 R8 实跑：**T 行 37 / 唯一 T 37**（不变）；**M 行 38 / 唯一 M 38**（`M-AK` 新增，R3 旧值 37 保留在 R4 快照块）；
-**全文 token 39**（差值 1 = 历史裸 `M-C`，不变）；§6 汇总仍 `19 12 7 0`（`M-AK` 挂第 3 行，**行数不变**）；角色 ID 仍 7；
+**全文 token 39**（差值 1 = 历史旧合称，不变）；§6 汇总仍 `19 12 7 0`（`M-AK` 挂第 3 行，**行数不变**）；角色 ID 仍 7；
 全文行数以现场 `wc -l` 为准（写完即漂，不写死在结论里）。
 
 **R9 现场重跑（2026-12-09，加 `M-AL` + T2 子用例后；命令与上方同口径）**：
@@ -1863,7 +1864,7 @@ wc -l docs/governance/p2-design.md
 ```
 
 R9 实跑：**T 行 37 / 唯一 T 37**（不变）；**M 行 39 / 唯一 M 39**（`M-AL` 新增，R8 旧值 38 保留在 R8 快照块）；
-**全文 token 40**（差值 1 = 历史裸 `M-C`，不变）；§6 汇总仍 `19 12 7 0`（`M-AL` 挂第 3 行，**行数不变**）；角色 ID 仍 7；
+**全文 token 40**（差值 1 = 历史旧合称，不变）；§6 汇总仍 `19 12 7 0`（`M-AL` 挂第 3 行，**行数不变**）；角色 ID 仍 7；
 **Go 身份 92**（T2 新增子用例，见 §9.0.1 R9 重跑）；全文行数以现场 `wc -l` 为准。
 
 ### 9.0.1 判据 2 / 3 清单点数（写表之前现场重跑）
@@ -3239,34 +3240,50 @@ BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
 | 同时删 c1+c3 | FAIL | FAIL | PASS |
 ```
 
-收口守卫按章节标题切片比较 `a701c4b..<HEAD>`（**R9 开工基线**）；本环（R9）合法改动节为 `## §3 目标设计` /
-`## §7 测试与变异清单` / `## §8 施工顺序` / `## §9 验收判据` / `## §11 与四条硬约束的逐条对账` CHANGED，
-其余 `##` 顶层节与 PREAMBLE 全部 IDENTICAL。**每次改规格后守卫基线需同步推进，否则守卫必炸**
-（旧基线 `8cbf104` 是 R3 时点，跨 R4–R9 比较必因大量合法改动而全红，已作废）。
-名字集合 `comm -23` 必须无输出，§11 正文不得出现裸 `M-C`，§9.2 表格行必须恰好 9 条 `❌ 未取证`，
-§9 内不得残留旧账或过程性 stale 句。以下命令在结项报告中逐条贴原始输出：
+收口守卫按章节标题切片比较 `"$GUARD_BASE"..HEAD`（**基线是变量、不再硬编码**；R10 开工基线 `3992631`，每次改规格后随 HEAD 同步推进）。
+**守卫基线会随改动过期**——R9 结项时改了标题行却没同步允许集，守卫在自家 HEAD 上就 `AssertionError`（`OUT_OF_SCOPE=['PREAMBLE']`、`GUARD_OK=False`）；
+故本节的允许集是**结构性**的，不是打补丁：
+
+- `PREAMBLE` 拆成 `PREAMBLE_TITLE`（**只允许 H1 标题行变化**）与 `PREAMBLE_BODY`（逐字不变，含 v1 已失效封印块）；
+- 合法改动节 = `## §3 目标设计` / `## §7 测试与变异清单` / `## §8 施工顺序` / `## §9 验收判据` /
+  `## §11 与四条硬约束的逐条对账` / `## §12 外部评审原文`；
+- `§12` 只允许 `12.2.3`（R5 派生结果栏）的「现行 91」订正，由 `S12_DIFF_LINES<=2` 机器把门；`12.2.1` / `12.2.2` 历史封印原文一字不动；
+- 名字集合 `comm -23` 必须无输出（**白名单只有一个例外**：历史旧合称那个 token 只由 §12/§13 历史原文产生；§11 内必须 0；
+  `comm` 行用 `grep -vxF "$BARE_M"` 过滤该唯一例外后再断言 `=0`）；
+- **封印区（`## §12` 起）之外全文裸旧合称 token 必须 0**：说明「某 token 只在别处出现」这句话本身会制造新的出现点（R3 / R8 / R10 三次复发），
+  故本节的守卫命令一律用变量拼接 `BARE_M=$(printf 'M-%s' C)`，**命令字面量不再自指**；
+- §9.2 表格行必须恰好 9 条 `❌ 未取证`；§9 内不得残留旧账或过程性 stale 句。以下命令在结项报告中逐条贴原始输出：
 
 ```bash
+# R10/A2：守卫顶部自检 —— 基线写成变量（不再硬编码）
+GUARD_BASE="${GUARD_BASE:-3992631}"
+echo "GUARD_BASE=$GUARD_BASE"
+git cat-file -e "$GUARD_BASE^{commit}" 2>/dev/null || { echo 'GUARD_BASE_INVALID'; exit 1; }
+# R10/A2：裸 token 用变量拼接 —— 守卫命令自身不再制造新的出现点
+BARE_M=$(printf 'M-%s' C)
 wc -l docs/governance/p2-design.md
 grep -nE '^## §9 |^## §10 ' docs/governance/p2-design.md
 git rev-parse --short HEAD
-git log --oneline a701c4b..HEAD
-git diff --stat a701c4b..HEAD -- docs/governance/p2-design.md
+git log --oneline "$GUARD_BASE"..HEAD
+git diff --stat "$GUARD_BASE"..HEAD -- docs/governance/p2-design.md
 git status --porcelain
-python3 - <<'P2PY'
-import subprocess
+python3 - "$GUARD_BASE" <<'P2PY'
+import subprocess, sys
 from pathlib import Path
+base_sha = sys.argv[1]
 def sections(text):
-    out, key, buf = {}, 'PREAMBLE', []
+    out, key, buf = {}, 'PREAMBLE_TITLE', []
     for line in text.splitlines():
         if line.startswith('## '):
-            out[key] = '\n'.join(buf)
-            key, buf = line.strip(), []
+            out[key] = '\n'.join(buf); key, buf = line.strip(), []
+        elif key == 'PREAMBLE_TITLE':
+            # H1 标题行单列：阶段推进必然改标题，只允许这一行变化；其下（含 v1 已失效封印块）逐字不变
+            out[key] = line; key, buf = 'PREAMBLE_BODY', []
         else:
             buf.append(line)
     out[key] = '\n'.join(buf)
     return out
-base = subprocess.check_output(['git', 'show', 'a701c4b:docs/governance/p2-design.md'], text=True)
+base = subprocess.check_output(['git', 'show', base_sha + ':docs/governance/p2-design.md'], text=True)
 head = Path('docs/governance/p2-design.md').read_text()
 a, b = sections(base), sections(head)
 assert set(a) == set(b), 'SECTION_SET_MISMATCH'
@@ -3274,16 +3291,65 @@ changed = sorted(k for k in a if a[k] != b[k])
 identical = sorted(k for k in a if a[k] == b[k])
 print('CHANGED', changed)
 print('IDENTICAL', identical)
-assert set(changed) <= {'## §3 目标设计', '## §7 测试与变异清单', '## §8 施工顺序', '## §9 验收判据', '## §11 与四条硬约束的逐条对账'}, changed
+ALLOWED = {'PREAMBLE_TITLE', '## §3 目标设计', '## §7 测试与变异清单', '## §8 施工顺序',
+           '## §9 验收判据', '## §11 与四条硬约束的逐条对账', '## §12 外部评审原文'}
+out_of_scope = sorted(set(changed) - ALLOWED)
+print('OUT_OF_SCOPE', out_of_scope)
+assert not out_of_scope, 'OUT_OF_SCOPE %s' % out_of_scope
+print('GUARD_SECTIONS_OK True')
 P2PY
+# §12 只允许 12.2.3 派生结果栏一行改动：base/head 的 §12 切片必须只差 1 行
+git show "$GUARD_BASE:docs/governance/p2-design.md" | awk '/^## §12 /{on=1} /^## §13 /{on=0} on' > /tmp/p2-guard-s12-base.txt
+awk '/^## §12 /{on=1} /^## §13 /{on=0} on' docs/governance/p2-design.md > /tmp/p2-guard-s12-head.txt
+S12_DIFF_LINES=$(diff /tmp/p2-guard-s12-base.txt /tmp/p2-guard-s12-head.txt | grep -cE '^[<>]' || true)
+echo "S12_DIFF_LINES=$S12_DIFF_LINES"
+diff -u /tmp/p2-guard-s12-base.txt /tmp/p2-guard-s12-head.txt | sed -n '1,10p'
+test "$S12_DIFF_LINES" -le 2 || { echo 'S12_SCOPE_VIOLATION'; exit 1; }
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | sed -E 's/^\| (T[0-9]+).*/\1/' | sort -u > /tmp/p2-s7-t.txt
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u > /tmp/p2-s7-m.txt
 cat /tmp/p2-s7-t.txt /tmp/p2-s7-m.txt | sort -u > /tmp/p2-s7-names.txt
 awk '/^## §11 /{on=1} /^## §12 /{on=0} on{print}' docs/governance/p2-design.md | grep -oE 'T[0-9]+|M-[A-Z]+[0-9]*' | sort -u > /tmp/p2-s11-names.txt
-comm -23 /tmp/p2-s11-names.txt /tmp/p2-s7-names.txt
-awk '/^## §11 /{on=1} /^## §12 /{on=0} on{print}' docs/governance/p2-design.md | grep -nE 'M-C([^0-9A-Z]|$)' || true
-awk '/^### 9\.2 /,/^## §10 /' docs/governance/p2-design.md | grep -cE '^\| [0-9]+ \|.*❌ 未取证'
+S11_UNKNOWN_ALL=$(comm -23 /tmp/p2-s11-names.txt /tmp/p2-s7-names.txt)
+S11_UNKNOWN=$(printf '%s\n' "$S11_UNKNOWN_ALL" | grep -vxF "$BARE_M" | grep -vc '^$' || true)
+echo "S11_UNKNOWN_ALL=[$S11_UNKNOWN_ALL]"
+echo "S11_UNKNOWN=$S11_UNKNOWN"
+test "$S11_UNKNOWN" -eq 0 || { echo 'S11_DANGLING_NAME'; exit 1; }
+S11_BARE_M=$(awk '/^## §11 /{on=1} /^## §12 /{on=0} on{print}' docs/governance/p2-design.md | grep -cE "$BARE_M([^0-9A-Z]|$)" || true)
+echo "S11_BARE_M=$S11_BARE_M"
+test "$S11_BARE_M" -eq 0 || { echo 'S11_BARE_TOKEN'; exit 1; }
+BODY_BARE_M=$(awk '/^## §12 /{exit} {print}' docs/governance/p2-design.md | grep -cE "$BARE_M([^0-9A-Z]|$)" || true)
+echo "BODY_BARE_M=$BODY_BARE_M"
+test "$BODY_BARE_M" -eq 0 || { echo 'BODY_BARE_TOKEN'; exit 1; }
+S92_ROWS=$(awk '/^### 9\.2 /,/^## §10 /' docs/governance/p2-design.md | grep -cE '^\| [0-9]+ \|.*❌ 未取证' || true)
+echo "S92_ROWS=$S92_ROWS"
+test "$S92_ROWS" -eq 9 || { echo 'S92_ROWS_NOT_9'; exit 1; }
 awk '/^## §9 /{on=1} /^### 9\.3 /{on=0} on' docs/governance/p2-design.md | grep -nE 'T1–T28|M-A ~ M-W|24 条变异|19 10 9|8 \+ 2 = 10|未编号行为用例|第 6 环|架构师第 3 轮|由第 6 环收口' || true
+echo 'GUARD_OK True'
+```
+
+原始输出（R10 实测，2026-12-09；**`GUARD_OK True` 是本节唯一通过标志**，缺它即守卫不合格）：
+
+```text
+GUARD_BASE=3992631
+4231 docs/governance/p2-design.md
+1726:## §9 验收判据
+3617:## §10 风险与诚实标注
+710eb78
+710eb78 docs(p2): R10 STEP1 A1——判据2逐身份隔离断言(NOT_ISOLATED 同路径规则)+§9.6 I1/I4正例✅、I2/I3反例❌实测
+ docs/governance/p2-design.md | 94 ++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 90 insertions(+), 4 deletions(-)
+ M docs/governance/p2-design.md
+CHANGED ['## §11 与四条硬约束的逐条对账', '## §7 测试与变异清单', '## §9 验收判据']
+IDENTICAL ['## §0 元信息：数字口径与复现命令', '## §1 目标与非目标', '## §10 风险与诚实标注', '## §12 外部评审原文', '## §13 v1→v2 返工记录（逐条处置）', '## §14 v2 不可施工判定（三方独立会合，2026-12-08）', '## §2 现状判定链（base 逐行核实）', '## §3 目标设计', '## §4 七问的唯一结论（R1 整体重写 · 与 §3.2.0 / §5 同一套接线口径）', '## §5 逐文件改动清单', '## §6 判据增删对照表', '## §8 施工顺序', 'PREAMBLE_BODY', 'PREAMBLE_TITLE']
+OUT_OF_SCOPE []
+GUARD_SECTIONS_OK True
+S12_DIFF_LINES=0
+S11_UNKNOWN_ALL=[]
+S11_UNKNOWN=0
+S11_BARE_M=0
+BODY_BARE_M=0
+S92_ROWS=9
+GUARD_OK True
 ```
 
 本环不 push、不改 `docs/development/global-development-plan.md`、不合并 #246、不标 ACCEPTED、不进 TDD；
@@ -3715,7 +3781,7 @@ R4 已按 §7.4 的 F1 三路证据索引更正 §9 判据 9 的 F1② 错形态
 §12.2 P1-1、§14.3 #15 的历史错账正文与第 6 环「v3 订正（2026-12-09）」标注继续原样保留。
 **R8 订正（2026-12-09）**：上段「全文 token 38 / §7 表格正式编号 37 / §11.1 表格行口径的 37 不受影响」是 **R3 时点**口径；R8 新增 `M-AK` 后现行值为 **token 39 / 表格 38**，§11.1 与 §9.0 已按 38/39 现场重跑更新。R3 时点原文与数字保留为历史。
 
-**R9 订正（2026-12-09）**：R9 新增 `M-AL`（+T2 子用例）后现行值为 **token 40 / 表格 39**（差值仍为 1 = 历史裸 `M-C`）；§11.1 与 §9.0 已按 39/40 现场重跑更新。R8 时点值 39/38 保留在上段历史。
+**R9 订正（2026-12-09）**：R9 新增 `M-AL`（+T2 子用例）后现行值为 **token 40 / 表格 39**（差值仍为 1 = 历史旧合称）；§11.1 与 §9.0 已按 39/40 现场重跑更新。R8 时点值 39/38 保留在上段历史。
 
 PR **#246 仍 OPEN、不合并、不标 ACCEPTED、不进 TDD**；本节不构成施工准入通过。
 
