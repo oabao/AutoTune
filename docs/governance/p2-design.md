@@ -2109,7 +2109,7 @@ PR3 T10–T17/T20–T24/T26/T27/T13；PR4 T25/T29–T33/T26；PR5 T15/T36；PR6 
 > 取证程序必须保存被测进程退出码，不得只看 `tee` / 管道末端退出码：
 > `false | cat; echo PIPELINE_EXIT=$?` 实测 `PIPELINE_EXIT=0`（原始输出见 9.1 判据 1）。
 
-### 9.8 P2 的 ACCEPTED 判定拓扑（R14 确立）
+### 9.8 P2 的 ACCEPTED 判定拓扑（R14 确立 · R15 修回归）
 
 > 编号接 9.7；**位置故意放在 §9 开头**（先读拓扑、再看单条判据）。本节**只改「哪几条能承重」**，不改任何判据的取证程序。
 
@@ -2128,34 +2128,86 @@ P2 的 ACCEPTED **只**由以下三条共同决定：
 `EVENTS_DIFF_EXIT=0` + `FORM_DIFF_EXIT=0` + `RUN_AB_SIDE_EFFECT=PASS`；结构锚 = `GUARD_OK True` + `go build ./...` 退出码 0 +
 `corehygiene` 唯一一行 `status=PASS`。判据 2 的 ✅ **不进这张表**（它连「断言被执行」都证明不了）。
 
-**冻结工件（不可由施工方修改）**：`scripts/mut/` 全部 / §9 判定脚本（本规格内的代码块）/ 各判据的夹具生成器。
-验收时必须断言这些地方的 `git diff --stat` 为空（`AFTER_BASE` = P2 施工开工 BASE，`AFTER` = 被验收提交）：
+**冻结对象（不可由施工方修改）**：§9 判定脚本（本规格内的代码块）/ 各判据的夹具生成器 /
+**`scripts/mut/` 在 PR0 落地后的增量**。
+
+> **R15 修正（架构师 BLK-1：冻结物与施工产物互斥）**：`scripts/mut/` **不**是冻结对象——它是 **PR0 的施工产物**
+> （§5:1255「`scripts/mut/<MUT>.sh`（**新，55 个**）」）；受冻结约束的是「**PR0 落地后的增量**」。
+> R14 曾把 `scripts/mut/` 同时声明为「冻结工件」（:2131）与「施工产物」（§5:1255），两条互斥：施工方按 §5/§8 造出入口
+> ⇒ `git diff --stat … -- scripts/mut` 非空 ⇒ `FROZEN_ARTIFACT_MODIFIED` 当场红 ⇒ **ACCEPTED 恒不可达**；
+> 不造 ⇒ 55 条变异一条都跑不了。这是「恒红」而非「安全」。故本节把 `scripts/mut/` 的语义定为
+> **「创建完之后不许动」**，不是「不许创建」。实测见下（同一 clone、同一份合规施工：R14 口径红 / R15 口径绿）。
+
+**`AFTER_BASE` 的取值与校验（R15 修正，架构师 BLK-1b：原文从未赋值 ⇒ 缺省恒绿）**：R14 只用散文写「`AFTER_BASE` = P2 施工开工 BASE」，
+`grep -n 'AFTER_BASE *='` 在原文**无任何赋值**；空缺省跑时 `"$AFTER_BASE".."$AFTER"` = `""..""` 是 git 的空操作 diff
+（stdout 空、错误进 stderr、`test -z "$(…)"` 恒真）⇒ **什么都不做即 `FROZEN_OK`**。这与 R13 立法「零 env 开关」是同一类缺陷，
+且 §9.8 自己违反了 §9 的 env 纪律。`AFTER_BASE` 必须是 **PR0 落地后的那个提交 sha**，由验收方开工第一件事落盘并写进 PR #246 描述；
+本节**不提供默认值**，变量缺失 / 为空 / 等于 `AFTER` 一律红：
 
 ```bash
-for p in scripts/mut docs/governance/p2-design.md; do
+# R15：AFTER_BASE 必须是 PR0 落地后的那个提交 sha，由验收方在开工第一件事落盘并写进 PR #246 描述。
+#   本节**不**提供默认值：变量缺失 / 为空 / 等于 AFTER 一律红（R13/R2 的零 env 纪律同样适用本节）。
+AFTER_BASE="<PR0 提交 sha，验收时逐字填入>"
+AFTER="${AFTER:?AFTER 未设置}"
+test -n "$AFTER_BASE" || { echo "AFTER_BASE_UNSET"; exit 1; }
+test "$AFTER_BASE" != "$AFTER" || { echo "AFTER_BASE_EQ_AFTER"; exit 1; }
+git cat-file -e "$AFTER_BASE^{commit}" 2>/dev/null || { echo "AFTER_BASE_INVALID"; exit 1; }
+# 基线不许选晚了：AFTER_BASE..AFTER 之间必须**确有** `scripts/mut` 提交，否则说明把基线放在了改动之后（这正是缺陷 1 的作弊口）
+test -n "$(git log --oneline "$AFTER_BASE".."$AFTER" -- scripts/mut 2>/dev/null)" || { echo "NO_MUT_COMMITS"; exit 1; }
+for p in docs/governance/p2-design.md; do
   test -z "$(git diff --stat "$AFTER_BASE".."$AFTER" -- "$p")" || { echo "FROZEN_ARTIFACT_MODIFIED $p"; exit 1; }
 done
-git diff --stat "$AFTER_BASE".."$AFTER" -- '*_test.go' ':!*p2_*' | grep -q . && { echo 'FROZEN_TESTS_MODIFIED'; exit 1; }
 echo FROZEN_OK
 ```
 
-原样实测（2026-12-09，临时 worktree `/tmp/r14b-frozen` 与 `/tmp/r14b-frozen2`，均 `--detach` 于 `c464f62`、临时提交不入库）：
+**R15 删除 `_test.go` 冻结断言（架构师 BLK-2：必然误杀合规施工）**：R14 的
+`git diff --stat "$AFTER_BASE".."$AFTER" -- '*_test.go' ':!*p2_*' | grep -q . && { echo 'FROZEN_TESTS_MODIFIED'; exit 1; }`
+**已删除**，理由（全部实测）：
+
+- `git ls-files | grep -c 'p2_.*_test\.go'` = **0**（全仓无任何 `p2_` 前缀测试文件）⇒ `:!*p2_*` 排除的是**空集**，是死分支；
+- §5 强制新建**至少 15 个非 `p2_` 前缀**测试文件（`internal/adapter/evolution_test.go`、`tests/evolution_matrix_test.go`、
+  `controlplane/evolution_handler_test.go`、`internal/store/registry_cas_test.go`…）⇒ 该断言对**任何**合规施工**必然**触发
+  `FROZEN_TESTS_MODIFIED`（实测 EXIT=1）；
+- 它**挡不住真攻击**：改 `_test.go` 伪造证据由判据 3 的 `EVIDENCE_TEST_MUTATED`（+ R15 新增的 `INDEX_FLAG_SET`）在**施加时**拦；
+- 结论：**保留即恒红，删除不损失覆盖**。
+
+**R15 原样实测**（2026-12-09，`git clone` 到 `/tmp/r15clone`，`01b88e8` 起两个临时提交：`17e265d` = PR0 落地
+`scripts/mut/M-A.sh`；`c9599a0` = 施工提交加 `scripts/mut/M-{B,C,D,E}.sh` + `internal/adapter/evolution_test.go`；
+两个 sha 只存在于该临时 clone、不入任何远端）：
 
 ```text
-# ① 负样本：临时提交只新增 scripts/mut/M-A.sh（4 行 stub）⇒ 必须红
+# ① 缺陷 1 双口径（同一 clone、同一份合规施工）
+$ AFTER_BASE=01b88e8 bash gate.sh /tmp/r15clone c9599a0 old      # R14 口径，「scripts/mut 是冻结物」
 FROZEN_ARTIFACT_MODIFIED scripts/mut
 EXIT=1
-# ② 正样本：临时提交只新增 docs/tmp-r14b-note.md（非冻结路径）⇒ 必须绿
+$ AFTER_BASE=17e265d bash gate.sh /tmp/r15clone c9599a0 new      # R15 口径，「PR0 之后增量不许动」
 FROZEN_OK
-POS_EXIT=0
-# ③ 负样本：临时提交只新增 internal/adapter/evil_test.go（非 p2_* 的测试文件）⇒ 必须红
-FROZEN_TESTS_MODIFIED
-TESTS_NEG_EXIT=1
+EXIT=0
+# ② 缺陷 2 四条负样本 + 一条补充（R15 口径，AFTER=c9599a0）
+$ AFTER_BASE=""   …                                              # 对照：R14 口径同输入 = FROZEN_OK / EXIT=0
+AFTER_BASE_UNSET
+EXIT=1
+$ AFTER_BASE=c9599a0 …                                           # 等于 AFTER
+AFTER_BASE_EQ_AFTER
+EXIT=1
+$ AFTER_BASE=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef …
+AFTER_BASE_INVALID
+EXIT=1
+$ AFTER_BASE=17e265d …                                           # 正常：PR0 提交 → 施工提交
+FROZEN_OK
+EXIT=0
+$ AFTER_BASE=c9599a0 … AFTER=0cd83f3                            # 补充：基线选晚了（之后只有 doc 提交）
+NO_MUT_COMMITS
+EXIT=1
+# ③ 缺陷 3（R14 那条已删的断言，在 01b88e8 上复现）
+$ git ls-files '*_test.go' | wc -l            → 471
+$ git ls-files | grep -c 'p2_.*_test\.go'     → 0
+$ git diff --stat 01b88e8..c9599a0 -- '*_test.go' ':!*p2_*' | grep -q . && echo FROZEN_TESTS_MODIFIED
+FROZEN_TESTS_MODIFIED        # 只新增 internal/adapter/evolution_test.go 一个合规测试文件即触发
 ```
 
-`scripts/mut/` **今天还不存在**（P2 未施工），故 ① 用「新建该路径」复现；P2 施工后该目录存在，断言同法生效
-（新增 / 修改 / 删除任一都会让 `git diff --stat` 非空）。注意这条断言对**施工提交**有效：R14 本身是改规格的轮次，
-用它自己前后的提交跑必然 `FROZEN_ARTIFACT_MODIFIED docs/governance/p2-design.md`——这不是缺陷，正是「施工方不许改 §9」的意思。
+注意 `docs/governance/p2-design.md` **仍**在冻结路径里：`AFTER_BASE..AFTER` 之间它一旦被改就 `FROZEN_ARTIFACT_MODIFIED`，
+即「施工方不许改 §9」。R14 本身是改规格的轮次，用它自己前后的提交跑必然红——这不是缺陷，正是这条断言的意思。
 
 **§6 是否需要体现「判据 2 降级」？——不需要**：§6 的 19 行是 **P2 行为变化**（变强 / 不变 / 变松），判据 2 降级属**验收拓扑**、
 不改任何行为；故 §6 一行不动，`19 12 7 0` 的现场复跑值不变（本 STEP 未改 §6）。
