@@ -715,6 +715,63 @@ git grep -nE 'admit\(' -- 'internal/**/*.go' ':!*_test.go'                      
   按 §3.4.4 **每角色独立夹具**，正常上游放行后在该边界构造违规；生产无法形成的状态归
   防御测试，并在隔离 worktree 固定解除上游遮挡。
 
+### 冻结契约注入链与执行载荷绑定（Q1）
+
+**任务创建时**从 `model.ProgramRegistry`（表 `program_registry`）取带 `Version`/`Hash` 的
+**冻结副本**（深拷贝），**显式注入** `agent.Runner`（`internal/agent/agent.go:105` 的 `New`
+现 **5 参、无契约**）与 `optimizer.Engine`（`internal/optimizer/engine.go:197` 的 `NewEngine`
+现 **5 参、无契约**）——两者今天都没有契约入参，是补注入链而非「加个字段」（§3.2.0 / §14.3 第 3 条）。
+
+- `runner.go:634` 的 `ResumeFrom` **不得重读最新契约覆盖旧快照**（续跑只校验目标哈希，不重建冻结语义）。
+- **G2 产出并冻结 `AdmissionFacts`**（§3.2 定义：`Kind` / `Level` / `TouchedScopes` / `Targets`），
+  **不再从 `Configuration` 猜 `Kind`**；G1 只判 Kind/Level + 冻结契约有效性，
+  G3 完整复校并核对 `PayloadBinding.Writes` / `PayloadHash` 与实际执行内容（§3.2.1）。
+- `JobSpec` 携带契约副本、冻结事实与**执行载荷绑定摘要**；契约版本
+  （`EvolutionContract.Version`）与行版本（`program_registry` 乐观锁列）**是两个不同的量**，分别定义（§3.2.0）。
+
+```bash
+sed -n '105,105p' internal/agent/agent.go                          # → func New(...5 参、无契约)
+sed -n '197,197p' internal/optimizer/engine.go                     # → func NewEngine(...5 参、无契约)
+git grep -n "ResumeFrom" -- internal/controlplane/runner.go        # → :634 续跑不重建冻结契约
+```
+
+### JobSpec 生产者口径与字段集合身份（Q1）
+
+- **唯一基础构造函数**是 `worker.NewJobSpec`（`internal/worker/job.go:121`）；上层包装入口 **4 个**：
+  `agent.candidateJobSpec`（`agent.go:893`，转调 `worker.NewJobSpecWithAdapter`）、
+  `worker.NewJobSpecWithAdapter`（`internal/worker/adapter_identity.go:151`）、
+  `RegistryJobSpecSource.BuildJobSpecForRun`（`internal/controlplane/job_spec_source.go:182`，
+  `:218` **直接调** `NewJobSpec`）、`controlplane.remoteJobSpec`（`runner.go:814`）。
+  **不许再写「三个生产者」**（§14.3 第 12 条）。
+- **JobSpec 现 15 字段**，需携带**契约副本 / `AdmissionFacts` / `PayloadBinding` 摘要**。
+  **15→17 的数字必须重跑**；§9-8 钉「17 字段」不许加到 18 —— 一律**按字段名集合身份断言，不按计数**
+  （防等量替换：删一个旧字段、补一个新字段仍得 17）。验收断言 = 原 15 字段名集合 ∪ 新增字段名
+  逐个存在且非空，「字段数 == 17」**不是**验收条件。
+
+```bash
+git grep -n "func NewJobSpec" -- internal/worker/job.go                                   # → :121
+awk '/^type JobSpec struct \{/,/^\}/' internal/worker/job.go | grep -cE '^[[:space:]]+[A-Z][A-Za-z]+[[:space:]]'   # → 15（现状）
+git grep -nE 'func \(r \*Runner\) candidateJobSpec|func \(s \*RegistryJobSpecSource\) BuildJobSpecForRun|func remoteJobSpec|func NewJobSpecWithAdapter' -- 'internal/**/*.go' ':!*_test.go'   # → :893 / :182 / :814 / :151（4 个包装入口）
+git grep -n "worker.NewJobSpec" -- internal/controlplane/job_spec_source.go              # → :218 直调基础构造函数
+```
+
+### 旧 worker 阻断并入 P2（Q1 唯一结论）
+
+- 原 **P2-fix2 不再是独立任务**，是 **P2 正确性前提**，**并入 P2**、**不得标已完成**
+  （§12.3 Q1 / §14.6 C）：执行顺序 `P7b-impl → P2（含原 P2-fix2）→ P2-fix1 → P3 → P4 → P5 → P6`。
+- **逐文件改动 + 判据**：claim 时**拒绝不支持「执行前复校」/ 低于 `min_worker_version` 的 worker**；
+  可用 `internal/worker/worker.go:225` 分配时逐项检查能力来**强制带版本的准入能力**
+  （能力名带版本，缺该能力即 `ErrCapabilityMismatch` / `ErrWorkerUnavailable`）。
+- 依据：`internal/worker/client.go:97-102` 标准 `json` 解码（实测 `client.go:63` / `:70` 的
+  `json.Unmarshal`，**无 `DisallowUnknownFields`**）⇒ 老 worker 会**静默忽略新字段**、
+  **第三门禁永远不生效**。这是「写好但不跑」的第四个形态，不修则 G3 的 F3 覆盖是假证据。
+- **P2 结项四问里必须单独给出这一条的验收结果**（与 G1/G2/G3 挂点活性并列，不得并入「其他」）。
+
+```bash
+git grep -nE 'json\.(NewDecoder|Unmarshal)|DisallowUnknownFields' -- internal/worker/client.go   # → :63 / :70，无 DisallowUnknownFields
+sed -n '225,225p' internal/worker/worker.go                        # → for _, cap := range req.Capabilities（分配时逐项检查能力）
+```
+
 ### 后端逐文件改动表
 
 | 文件 | 改动 | 依据 |
@@ -726,6 +783,14 @@ git grep -nE 'admit\(' -- 'internal/**/*.go' ':!*_test.go'                      
 | `internal/optimizer/engine.go` | 挂 `G1-engine-pregen`（生成前）与 `G2-engine-loop`（`cm.Add :699` 之前） | Q7 |
 | `internal/worker/executor.go` | 挂 `G3-worker-boundary`：在 `e.resolve :181` 之前完整复校 + 核对事实与实际载荷绑定 | Q7 |
 | `internal/controlplane/candidate_prefilter.go` | **不改**：`ValidateCandidateConstraints` 原实现保留，仅从 P2 改动清单与活路径验收移除 | Q7 |
+| `internal/model/program_registry.go` | 契约 JSONB 列（表 `program_registry`，`AutoMigrate` 补列）供冻结副本读取；**独立行版本列**见 Q6 | Q1 / Q6 |
+| `internal/agent/agent.go`（`New :105`）、`internal/optimizer/engine.go`（`NewEngine :197`） | 构造函数补**冻结契约**入参（现各 5 参、无契约），任务创建时显式注入；`runner.go:634` 续跑不重读 | Q1 |
+| `internal/worker/job.go` | `JobSpec` 携带契约副本 / `AdmissionFacts` / `PayloadBinding` 摘要；按**字段名集合身份**断言，不按计数 | Q1 |
+| `internal/agent/agent.go`（`:893`）、`internal/worker/adapter_identity.go`（`:151`）、`internal/controlplane/job_spec_source.go`（`:182`/`:218`）、`internal/controlplane/runner.go`（`:814`） | **4 个 JobSpec 包装入口**全部填契约/事实/载荷摘要；**不许写「三个生产者」** | Q1 |
+| `internal/worker/worker.go`（`:225`）、`internal/worker/client.go`（`:63`/`:70`） | claim 按**带版本准入能力** + `min_worker_version` 拒绝旧 worker；标准 `json` 解码无 `DisallowUnknownFields` 是根因 | Q1 |
+| `internal/controlplane/hypothesis_validation.go` | `DetermineChangeType` 接入契约自检（首次进入生产可达链） | Q1 |
+| `internal/controlplane/evolution_handler.go`（新） | `GET/PUT /programs/:id/evolution-contract` + `POST /programs/:id/candidate-admission`；放宽需 `ActionApprove` | Q1 / Q6 |
+| `cmd/rsi-web/main.go` | 注册 3 条路由 | Q1 / Q6 |
 | **合计/口径** | 上表全部挂点在活路径；**本环不新增生产不可达判定**；行号按开头复跑命令重跑 | Q7 / Q1 / Q6 |
 
 ### 前端逐文件改动清单
