@@ -557,13 +557,19 @@ v2 表格七行按 `(文件, 函数名)` 去重：`Runner.run` ×3、`Engine.Run
 
 | 角色 ID | 文件 | 接收者限定函数 | 真实挂点 | 覆盖形态 |
 |---|---|---|---|---|
-| `G1-config-branch` | `internal/agent/agent.go` | `(*Runner).run` | 配置支线、调模型之前 | F2 |
-| `G1-source-branch` | `internal/agent/agent.go` | `(*Runner).run` | 源码支线 `:795` 之前，取生成前快照 | F5 |
+| `G1-config-branch` | `internal/agent/agent.go` | `(*Runner).Run` | 配置支线、调模型之前 | F2 |
+| `G1-source-branch` | `internal/agent/agent.go` | `(*Runner).Run` | 源码支线 `:795` 之前，取生成前快照 | F5 |
 | `G1-engine-pregen` | `internal/optimizer/engine.go` | `(*Engine).Run` | 生成前 | F1 |
-| `G2-candidate-loop` | `internal/agent/agent.go` | `(*Runner).run` | 候选循环 `beginAttempt`(`:585`) 之前 | F2 / F4 |
+| `G2-candidate-loop` | `internal/agent/agent.go` | `(*Runner).Run` | 候选循环 `beginAttempt`(`:585`) 之前 | F2 / F4 |
 | `G2-engine-loop` | `internal/optimizer/engine.go` | `(*Engine).Run` | 候选循环 `cm.Add`(`:699`) 之前 | F1 |
 | `G3-worker-boundary` | `internal/worker/executor.go` | `(*Executor).Execute` | `e.resolve`(`:181`) 之前 | F3 |
 | `G3-source-final` | `internal/agent/agent.go` | `(*Runner).RunSourceOptimization` | 两生成分支汇合、`Build`(`:1556`) 之前 | F5 |
+
+**接收者限定函数必须是 AST 身份核对能命中的真实符号**：`internal/agent/agent.go` 的接收者方法是
+**大写 `(*Runner).Run`**（`git grep -nE '^func \(r \*Runner\) Run\(' internal/agent/agent.go` → `:286`），
+**不存在小写 `run` 接收者方法**（`*Runner` 上只有大写 `Run`，复跑零命中）。若身份表仍写虚构的小写 `run`，
+T17「每角色恰好一次」在生产上命中 **0**、角色集合恒空 ⇒ 恒真通过（假绿）。故本节、§5 挂点表统一改为
+`(*Runner).Run`；`(*Engine).Run` / `(*Executor).Execute` / `(*Runner).RunSourceOptimization` 同理取生产真实大写方法名。
 
 ```bash
 # 本修订版实测：清单行数（由下表行数得出，不是「架构目标 = 7」）
@@ -956,10 +962,10 @@ git grep -nE 'admit\(' -- 'internal/**/*.go' ':!*_test.go'                      
 
 | # | 角色 ID（照抄 §3.4.1 实测清单） | 文件 | 接收者限定函数 | 真实挂点 | 形态 |
 |---|---|---|---|---|---|
-| 1 | `G1-config-branch` | `internal/agent/agent.go` | `(*Runner).run` | 配置支线、调模型之前 | F2 |
-| 2 | `G1-source-branch` | `internal/agent/agent.go` | `(*Runner).run` | 源码支线 `:795` 之前，取生成前快照 | F5 |
+| 1 | `G1-config-branch` | `internal/agent/agent.go` | `(*Runner).Run` | 配置支线、调模型之前 | F2 |
+| 2 | `G1-source-branch` | `internal/agent/agent.go` | `(*Runner).Run` | 源码支线 `:795` 之前，取生成前快照 | F5 |
 | 3 | `G1-engine-pregen` | `internal/optimizer/engine.go` | `(*Engine).Run` | 生成前 | F1 |
-| 4 | `G2-candidate-loop` | `internal/agent/agent.go` | `(*Runner).run` | 候选循环 `beginAttempt`(`:585`) 之前 | F2 / F4 |
+| 4 | `G2-candidate-loop` | `internal/agent/agent.go` | `(*Runner).Run` | 候选循环 `beginAttempt`(`:585`) 之前 | F2 / F4 |
 | 5 | `G2-engine-loop` | `internal/optimizer/engine.go` | `(*Engine).Run` | 候选循环 `cm.Add`(`:699`) 之前 | F1 |
 | 6 | `G3-worker-boundary` | `internal/worker/executor.go` | `(*Executor).Execute` | `e.resolve`(`:181`) 之前 | F3 |
 | 7 | `G3-source-final` | `internal/agent/agent.go` | `(*Runner).RunSourceOptimization` | 两生成分支汇合、`Build`(`:1556`) 之前 | F5 |
