@@ -2100,69 +2100,142 @@ print('STATE_CHECKS=%s' % ('PASS' if all(cond.values()) else 'FAIL'))
 P2PY
 ```
 
-③ 还要检查「完整未声明标记及对应 badge」：``未声明（按 L1 保守）`` 恰好一次、
+③ 还要检查「完整未声明标记及对应 badge」：`未声明（按 L1 保守）` 恰好一次、
 `[data-testid="contract-badge"]` 只有一枚且 `data-state="undeclared"` / 文案「未声明」、
 `PASS` 零命中；**不许把 `Declared=false` 显示成 L1**，也不许用「只含 L1 子串」代替完整标记。
 验收贴三态 `innerText` 原文、三张 PNG、③ badge JSON、`CHROME_EXIT` 与上面逐态断言输出；
 合并硬断言仍要求 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1` 四个 token 齐备，
 但**每态 `PASS` 零命中**、文件非空、badge 唯一、额外或重复六项标签任一命中都记 ❌。
 
-**判据 6 · API 契约权威载体 + 表驱动期望体 + 428 / 412 / 409 / 403（§5 Q6 / §3.5）**
+**判据 6 · API 契约权威载体 + A1–A4 期望体 + 428 / 412 / 409 / 403 独立取证（§5 Q6 / §3.5）**
 
-**契约权威载体是 `model.ProgramRegistry.EvolutionContract`（表 `program_registry` 的 JSONB 列）**，
-复跑 `git grep -n "type ProgramRegistry struct" -- internal/model/` → `program_registry.go:18`；
-`git grep -n "func .*SaveRegistryProgram" -- internal/store/repository.go` → `:783`；
-`sed -n '460,460p;783,783p' internal/store/repository.go` → 条件 `UPDATE` 先例与无条件 upsert 现状。
-**不是** v2 假设的 `GET /programs/:id` 那套：`GET /programs/:id` 响应里的 `evolution_contract`
-只是只读投影（§5 前端改动清单），不得当作权威副本验收。
+**契约权威载体是 `model.ProgramRegistry.EvolutionContract`（表 `program_registry` 的 JSONB 列）**；
+`GET /programs/:id` 响应里的 `evolution_contract` 只是只读投影，不得当作权威副本验收。
+ETag 由 `program_registry` 的**独立行版本列**生成；契约 `Version` / `Hash` 只用于冻结副本一致性，
+**不参与 CAS / `If-Match` 比对**。现场定位命令与原始输出：
 
-`internal/controlplane/evolution_handler_test.go`（新增，与 §5 后端改动表的 `evolution_handler.go` 同层）
-表驱动 **A1–A4**：准入校验端点 `POST /api/v1/programs/:id/candidate-admission`，
-响应体形状 `{verdict, code, reason, effective_level, declared, contract}`（§3.5）；
+```bash
+awk '/^## §9 /{on=1} /^## §10 /{on=0} on && /^\| A[0-9]+ \|/{n++} END{print n+0}' docs/governance/p2-design.md
+awk '/^## §9 /{on=1} /^## §10 /{on=0} on && /^\| B[0-9]+ \|/{n++} END{print n+0}' docs/governance/p2-design.md
+git grep -n "type ProgramRegistry struct" -- internal/model/
+git grep -n "func .*SaveRegistryProgram" -- internal/store/repository.go
+sed -n '460,460p;783,783p' internal/store/repository.go
+grep -n 'addr := ":8088"' cmd/rsi-web/main.go
+grep -n 'api := r.Group("/api/v1")' internal/controlplane/router.go
+```
+
+原始输出：
+
+```text
+4
+4
+internal/model/program_registry.go:18:type ProgramRegistry struct {
+internal/store/repository.go:783:func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {
+		Where("id = ? AND version = ?", candidateID, expectedVersion).
+func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {
+1468:	addr := ":8088"
+15:	api := r.Group("/api/v1")
+```
+
+`internal/controlplane/evolution_handler_test.go` 表驱动 **A1–A4**：准入校验端点
+`POST /api/v1/programs/:id/candidate-admission`，响应体形状
+`{verdict, code, reason, effective_level, declared, contract}`；
 `PASS`→200 / `REJECTED`→200 / `INVALID`→400，拒绝不用 4xx：
 
 | 行 | 输入 | 期望 HTTP | 期望体硬断言 |
 |---|---|---|---|
 | A1 | 合法 L1 候选 | 200 | `"verdict":"PASS"`、`code` 空、`declared=true` |
 | A2 | `kind=SOURCE, level=L2` 对 L1 契约 | 200 | `"verdict":"REJECTED"`、`"code":"LEVEL_ABOVE_CEILING"`、`reason` 同时含 `L2` 与 `L1` 数字 |
-| A3 | `TouchedScopes`/`Targets` 任一缺失 | 400 | `"verdict":"INVALID"`、`"code":"FACTS_INCOMPLETE"`（§3.2 ④ / §3.3.1） |
-| A4 | 已声明但契约残缺 | 400 | `"verdict":"INVALID"`、`"code":"DECLARATION_INVALID"`（§3.3.2 #3） |
+| A3 | `TouchedScopes`/`Targets` 任一缺失 | 400 | `"verdict":"INVALID"`、`"code":"FACTS_INCOMPLETE"` |
+| A4 | 已声明但契约残缺 | 400 | `"verdict":"INVALID"`、`"code":"DECLARATION_INVALID"` |
 
-`UNVERIFIED` 只描述能力可实现性，**不得**出现在本表任一响应里当 PASS（§3.3.3）。
-表 B **B1–B4**：契约 PUT 与通用 `PUT /programs/:id` 共用一个「先提交数据库、后发布内存状态」写服务
-（修 `program_handler.go:177`→`:184` 顺序，命令见 9.0）：
+`UNVERIFIED` 只描述能力可实现性，**不得**出现在本表任一响应里当 `PASS`。
+表 B **B1–B4**：契约 PUT 与通用 `PUT /programs/:id` 共用一个「先提交数据库、后发布内存状态」写服务：
 
 | 行 | 情形 | 期望 HTTP |
 |---|---|---|
 | B1 | 缺必要 `If-Match` | **428** |
-| B2 | 版本不匹配 / CAS `RowsAffected == 0` | **412** |
-| B3 | 独立业务状态冲突（**仅此一类，不得与 412 混用**） | **409** |
-| B4 | 放宽无 `ActionApprove` | **403**；同表收紧带 `If-Match` ⇒ 200 |
+| B2 | 版本不匹配 / CAS `RowsAffected == 0`（用成功更新后的 stale ETag） | **412** |
+| B3 | T34 独立业务状态冲突夹具（**仅此一类，不得与 412 混用**） | **409** |
+| B4 | 真实放宽无 `ActionApprove` ⇒ **403**；同表收紧带 `If-Match` ⇒ 200 | **403 / 200** |
+
+真实 `program_id`、`ETAG_V0`、成功更新制造 `STALE_ETAG`、行版本读回（不写空变量 / 占位符）：
 
 ```bash
-awk '/^## §9 /{on=1} /^## §10 /{on=0} on && /^\| A[0-9]+ \|/{n++} END{print n}' docs/governance/p2-design.md   # → 4
-awk '/^## §9 /{on=1} /^## §10 /{on=0} on && /^\| B[0-9]+ \|/{n++} END{print n}' docs/governance/p2-design.md   # → 4
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/controlplane/ -run 'TestEvolutionHandlerTable' -count=1 -v 2>&1 | tee /tmp/p2-handler-table.log
-BASE=http://127.0.0.1:8088/api/v1      # 端口 base：grep -n 'addr := ":8088"' cmd/rsi-web/main.go → :1468
-ID=<结项时填真实 program_id> ; ETAG=$(curl -sS -D - -o /dev/null "$BASE/programs/$ID/evolution-contract" | grep -i '^ETag:' | tr -d '\r' | awk '{print $2}')
-curl -sS -o /tmp/p2-b1.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -d '{"max_level":"L2"}' "$BASE/programs/$ID/evolution-contract"
-curl -sS -o /tmp/p2-b2.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -H "If-Match: $STALE_ETAG" -d '{"max_level":"L2"}' "$BASE/programs/$ID/evolution-contract"
-curl -sS -o /tmp/p2-b4.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG" -d '{"max_level":"L1"}' "$BASE/programs/$ID/evolution-contract"
+BASE=http://127.0.0.1:8088/api/v1
+normalize_etag() { tr -d '\r' | awk 'tolower($1)=="etag:"{gsub(/^W\//,"",$2); gsub(/"/,"",$2); print $2}'; }
+curl -sS -f "$BASE/programs" > /tmp/p2-programs.json; PROGRAMS_EXIT=$?
+ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); xs=d if isinstance(d,list) else next((d[k] for k in ("data","items","programs") if isinstance(d.get(k),list)),[]); print(next(str(x.get("id") or x.get("program_id") or x.get("programId")) for x in xs if str(x.get("id") or x.get("program_id") or x.get("programId"))=="go-demo"))' < /tmp/p2-programs.json)
+: "${ID:?NO_REAL_PROGRAM_ID}"; printf 'PROGRAMS_EXIT=%s ID=%s\n' "$PROGRAMS_EXIT" "$ID"
+curl -sS -f -D /tmp/p2-get-v0.headers -o /tmp/p2-contract-v0.json "$BASE/programs/$ID/evolution-contract"; GET_V0_EXIT=$?
+ETAG_V0=$(normalize_etag < /tmp/p2-get-v0.headers)
+: "${ETAG_V0:?NO_ETAG_V0}"; printf 'GET_V0_EXIT=%s ETAG_V0=%s\n' "$GET_V0_EXIT" "$ETAG_V0"
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/store -run '^TestRegistryCASRowVersion/etag_matches_row_version$' -count=1 -v > /tmp/p2-rowversion-before.log 2>&1; RV_BEFORE_EXIT=$?
+grep -nE '^(row_version|etag)=' /tmp/p2-rowversion-before.log
+python3 -c 'import json; d=json.load(open("/tmp/p2-contract-v0.json")); c=d.get("contract",d); c["max_level"]="L1"; print(json.dumps(c))' > /tmp/p2-contract-tighten.json
+curl -sS -D /tmp/p2-update-v1.headers -o /tmp/p2-update-v1.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V0" --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract" > /tmp/p2-update-v1.code; UPDATE_EXIT=$?
+ETAG_V1=$(normalize_etag < /tmp/p2-update-v1.headers)
+: "${ETAG_V1:?NO_ETAG_V1}"
+test "$UPDATE_EXIT" -eq 0 -a "$(cat /tmp/p2-update-v1.code)" = 200 -a "$ETAG_V1" != "$ETAG_V0" || { echo 'STALE_ETAG_SETUP_FAILED'; exit 1; }
+STALE_ETAG="$ETAG_V0"
+printf 'UPDATE_EXIT=%s HTTP=%s ETAG_V1=%s STALE_ETAG=%s\n' "$UPDATE_EXIT" "$(cat /tmp/p2-update-v1.code)" "$ETAG_V1" "$STALE_ETAG"
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/store -run '^TestRegistryCASRowVersion/etag_matches_row_version$' -count=1 -v > /tmp/p2-rowversion-after-v1.log 2>&1; RV_AFTER_EXIT=$?
+grep -nE '^(row_version|etag)=' /tmp/p2-rowversion-after-v1.log
 ```
 
-- **ETag 与真实 CAS 行版本一致**：ETag 由 `program_registry` 的**独立行版本列**生成
-  （不是由契约 JSON 生成）；成功写入后行版本自增，响应 ETag == `GET` 回读 ETag == 写后行版本；
-  契约 `Version`/`Hash` 只用于冻结副本一致性（§5 HTTP 口径），**不参与 CAS 比对**。
-  贴上面 curl 的 `-w '%{http_code}'` 原文 + 响应体 + `ETag` 头，不许只写「接口返回正确」。
-- B3 的 409 必须由独立业务状态冲突夹具造出，**不得**用 412 版本不匹配冒充。
+B1 / B2 / B3 / B4 各自独立构造；每条保存 `curl` 退出码、`-w '%{http_code}'`、响应体与 ETag 头，不用 `tee`：
+
+```bash
+req() { name="$1"; shift; curl -sS -D "/tmp/p2-$name.headers" -o "/tmp/p2-$name.json" -w '%{http_code}\n' "$@" > "/tmp/p2-$name.code"; CURL_EXIT=$?; printf '%s CURL_EXIT=%s HTTP=%s\n' "$name" "$CURL_EXIT" "$(cat "/tmp/p2-$name.code")"; }
+req b1 -X PUT -H 'Content-Type: application/json' --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract"
+req b2 -X PUT -H 'Content-Type: application/json' -H "If-Match: $STALE_ETAG" --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract"
+# B3 夹具由 T34 的 business_conflict_409 子用例导出真实冲突状态、program_id 与 PUT body；缺文件即硬失败。
+test -s /tmp/p2-b3-fixture.json -a -s /tmp/p2-b3-body.json || { echo 'B3_FIXTURE_MISSING'; exit 1; }
+B3_ID=$(python3 -c 'import json; print(json.load(open("/tmp/p2-b3-fixture.json"))["program_id"])')
+B3_ETAG=$(curl -sS -f -D - -o /dev/null "$BASE/programs/$B3_ID/evolution-contract" | normalize_etag)
+: "${B3_ID:?NO_B3_ID}" "${B3_ETAG:?NO_B3_ETAG}"
+req b3 -X PUT -H 'Content-Type: application/json' -H "If-Match: $B3_ETAG" --data-binary @/tmp/p2-b3-body.json "$BASE/programs/$B3_ID/evolution-contract"
+# B4a：无 ActionApprove 会话由 T34 raise_without_approve_403 夹具导出，真实放宽 L1→L2；不用收紧请求或 stale ETag 代证。
+test -s /tmp/p2-b4-no-approve.cookie || { echo 'B4_SESSION_MISSING'; exit 1; }
+printf '{"max_level":"L2"}\n' > /tmp/p2-b4-raise.json
+printf '{"max_level":"L1"}\n' > /tmp/p2-b4-tighten.json
+req b4a -b /tmp/p2-b4-no-approve.cookie -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-raise.json "$BASE/programs/$ID/evolution-contract"
+req b4b -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-tighten.json "$BASE/programs/$ID/evolution-contract"
+for f in b1 b2 b3 b4a b4b; do echo "--- $f ---"; cat "/tmp/p2-$f.code"; cat "/tmp/p2-$f.headers"; cat "/tmp/p2-$f.json"; done
+python3 - <<'P2PY'
+from pathlib import Path
+import json
+expect = {'b1': ('428', 'PRECONDITION_REQUIRED'), 'b2': ('412', 'VERSION_CONFLICT'), 'b3': ('409', 'BUSINESS_CONFLICT'), 'b4a': ('403', 'APPROVAL_REQUIRED')}
+for name, (code, marker) in expect.items():
+    got = Path('/tmp/p2-%s.code' % name).read_text().strip()
+    body = Path('/tmp/p2-%s.json' % name).read_text()
+    assert got == code and marker in body, (name, got, body)
+assert Path('/tmp/p2-b4b.code').read_text().strip() == '200'
+print('B_STATUS_MATRIX=PASS')
+P2PY
+```
+
+B3 必须由独立业务状态冲突夹具造出，响应带 `BUSINESS_CONFLICT`，**不得用 stale ETag 的 412 冒充**；
+B4a 必须是「真实放宽 + 权限不足」的 403，B4b 收紧 200 单列；428 / 412 / 409 / 403 的
+`curl` 退出码、`http_code`、响应体、ETag 头原文全部贴入报告，不许只写「接口返回正确」。
+ETag 与行版本一致性判定：`ETAG_V0 != ETAG_V1`、T35 前后 `row_version` 读回值递增、
+`ETag` 归一化值与读回行版本一致；契约 `Version` 不参与该比较。
 
 **判据 7 · 放宽 / 收紧审批语义（并入判据 6 的 CAS 语义，单独给结果行）**
 
 保留「放宽无 `approve` ⇒ 403；收紧 ⇒ 200」，但**必须纳入判据 6 的 428 / 412 / 409 / 403 语义**：
-两次请求共用同一行版本/`If-Match`、共用同一写服务，收紧成功后 ETag 与行版本同步自增；
-403 的断言同时检查「DB 未变、内存未先变、未自动重试覆盖用户旧版本」（§5 数据库 CAS 写服务）。
-证据 = 表 B 的 B4 行原始输出 + 收紧前后 `program_registry` 行版本读回值；
-本条单独列结果，不得并入「其他」。
+B4a / B4b 共用同一行版本 `$ETAG_V1`、共用同一写服务；403 的断言同时检查
+「DB 未变、内存未先变、未自动重试覆盖用户旧版本」，证据 = B4a 原始输出 + 403 前后 `program_registry` 行版本读回值；
+B4b 收紧成功后 ETag 与行版本同步自增，证据 = B4b 原始输出 + 收紧前后行版本读回值。
+
+```bash
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/store -run '^TestRegistryCASRowVersion/(etag_matches_row_version|concurrent_write_412)$' -count=1 -v > /tmp/p2-judge7-rowversion.log 2>&1; JUDGE7_EXIT=$?
+grep -nE '^(row_version|etag|db_unchanged|memory_not_published|no_auto_retry)=' /tmp/p2-judge7-rowversion.log
+printf 'JUDGE7_EXIT=%s\n' "$JUDGE7_EXIT"
+cat /tmp/p2-b4a.code /tmp/p2-b4a.headers /tmp/p2-b4a.json /tmp/p2-b4b.code /tmp/p2-b4b.headers /tmp/p2-b4b.json
+```
+
+本条在 §9.2 **单独列结果**，不得并入「其他」；P2 未施工期间仍记 `❌ 未取证`，不标 ACCEPTED。
 
 **判据 8 · JobSpec 字段名集合身份 + 4 个包装入口 + 冻结事实逐个断言（§5 Q1 / §14.3 第 12 条）**
 
