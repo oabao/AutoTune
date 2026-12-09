@@ -2710,6 +2710,12 @@ func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {
 ```bash
 # Q6/R9-B4：判据 6/7 用独立库 rsi_test_p2（rsi_test 被 go test ./internal/store 的 ResetDB TRUNCATE 独占，不得共用）
 P2_DSN="host=localhost user=rsi password=rsi_dev dbname=rsi_test_p2 port=5432 sslmode=disable"
+P2_ADMIN_DSN="host=localhost user=rsi password=rsi_dev dbname=rsi port=5432 sslmode=disable"
+# R10/A6：独立库**必须自己建**（全仓无建库命令；store.Open(db.go:31-37) 只 gorm.Open、不建库 ⇒
+# 库不存在时 main.go 走「PostgreSQL 不可用，仅内存态」⇒ 登录失败 ⇒ TOKEN 空 ⇒ 判据 6/7 恒 ❌）
+psql "$P2_ADMIN_DSN" -c 'CREATE DATABASE rsi_test_p2' 2>/dev/null || true          # 已存在则跳过（幂等）
+test "$(psql "$P2_ADMIN_DSN" -At -c "SELECT 1 FROM pg_database WHERE datname='rsi_test_p2'")" = 1 || { echo 'P2_DB_NOT_CREATED'; exit 1; }
+psql "$P2_DSN" -c 'select 1' > /dev/null 2>&1 || { echo 'P2_DSN_UNREACHABLE'; exit 1; }
 export RSI_DB_DSN="$P2_DSN"
 printf 'RSI_DB_DSN=%s\n' "$RSI_DB_DSN"
 psql "$RSI_DB_DSN" -At -c 'SELECT version()' > /tmp/p2-dsn-version.txt 2>&1; DSN_EXIT=$?
@@ -2768,17 +2774,38 @@ B3_ETAG=$(curl -sS -f "${AUTH[@]}" -D - -o /dev/null "$BASE/programs/$B3_ID/evol
 : "${B3_ID:?NO_B3_ID}" "${B3_ETAG:?NO_B3_ETAG}"
 req b3 "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $B3_ETAG" --data-binary @/tmp/p2-b3-body.json "$BASE/programs/$B3_ID/evolution-contract"
 # B4a（R9/B3 + R10/A6）：无 ActionApprove 身份 —— 全仓无 cookie 会话（SetCookie 0 命中），**不用 cookie**。
-# viewer 账号由本节开头的建库/建号段（R10/A6）用 POST /api/v1/users 建好，登录后再断言 role == "viewer"；
-# 不许留永远失败的 cookie 条款、不许伪造 cookie 文件、不许引用不存在的预置账号。
-TOKEN_NOAPPROVE=$(curl -sS -X POST -H 'Content-Type: application/json' \
-  --data-binary '{"username":"viewer","password":"viewer123"}' \
-  "$BASE/auth/login" | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+# R10/A6：`viewer/viewer123` 全仓 0 命中（seed.go:16-24 只 seed admin/admin123；demoRole=RoleOrgAdmin={"*":true} 含 ActionApprove），
+# 所以**不能用「已有账号」**，也不许伪造 cookie 文件 —— 用现成能力建号：
+#   登录角色来自 membership（auth.go:Login → resolveMembership），role 为空默认 viewer ⇒ POST /users 必须带 org_id；
+#   role=viewer 的权限集只有 ActionView（rbac.go:47-49），不含 ActionApprove ⇒ 放宽被拒只能来自业务层 approve 检查，
+#   故 403 body 只能是 APPROVAL_REQUIRED（不是 401/RBAC 直拒）。
+ORG_ID=$(curl -sS "${AUTH[@]}" "$BASE/organizations" | python3 -c 'import json,sys
+d=json.load(sys.stdin); xs=d if isinstance(d,list) else (d.get("organizations") or d.get("data") or [])
+print(next((str(x.get("id")) for x in xs if x.get("id")),""))' || true)
+if [ -z "$ORG_ID" ]; then
+  ORG_ID=$(curl -sS "${AUTH[@]}" -X POST -H 'Content-Type: application/json' --data-binary '{"name":"p2-acceptance"}' "$BASE/organizations" \
+    | python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))' || true)
+fi
+: "${ORG_ID:?NO_ORG_ID}"
+printf 'ORG_ID=%s\n' "$ORG_ID"
+login_viewer() {
+  curl -sS -X POST -H 'Content-Type: application/json' --data-binary '{"username":"viewer","password":"viewer123"}' \
+    "$BASE/auth/login" > /tmp/p2-login-viewer.json
+  python3 -c 'import json;print(json.load(open("/tmp/p2-login-viewer.json")).get("token",""))' 2>/dev/null || true
+}
+mk_viewer() {
+  curl -sS -o /tmp/p2-create-viewer.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' "${AUTH[@]}" \
+    --data-binary "{\"name\":\"viewer\",\"email\":\"viewer@p2.local\",\"org_id\":\"$ORG_ID\",\"role\":\"viewer\",\"password\":\"viewer123\"}" \
+    "$BASE/users" > /tmp/p2-create-viewer.code
+  printf 'CREATE_VIEWER_HTTP=%s\n' "$(cat /tmp/p2-create-viewer.code)"
+}
+TOKEN_NOAPPROVE=$(login_viewer)
+if [ -z "$TOKEN_NOAPPROVE" ]; then mk_viewer; TOKEN_NOAPPROVE=$(login_viewer); fi   # 幂等：已存在就直接登录
 test -n "$TOKEN_NOAPPROVE" || { echo 'B4A_LOGIN_FAILED'; exit 1; }
-AUTH_NOAPPROVE=(-H "Authorization: Bearer $TOKEN_NOAPPROVE")
-# R10/A6：403 的来源写死 —— evolution-contract PUT 只挂 ActionView，approve 检查在业务层；
-# 故 403 body 只能是 APPROVAL_REQUIRED（不是 401/显式 RBAC 拒绝），且该 token 的 role 必须是 viewer（不含 ActionApprove）。
-ROLE_NOAPPROVE=$(curl -sS "${AUTH_NOAPPROVE[@]}" "$BASE/auth/me" 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);u=d.get("user",d);print(u.get("role",""))' 2>/dev/null || true)
+ROLE_NOAPPROVE=$(python3 -c 'import json;print(json.load(open("/tmp/p2-login-viewer.json"))["user"]["role"])')
 printf 'ROLE_NOAPPROVE=%s\n' "$ROLE_NOAPPROVE"
+test "$ROLE_NOAPPROVE" = 'viewer' || { echo 'B4A_ROLE_NOT_VIEWER'; exit 1; }
+AUTH_NOAPPROVE=(-H "Authorization: Bearer $TOKEN_NOAPPROVE")
 printf '{"max_level":"L2"}\n' > /tmp/p2-b4-raise.json
 printf '{"max_level":"L1"}\n' > /tmp/p2-b4-tighten.json
 # R10/A4：判据 7 的 V_BEFORE 与「403 前契约投影」必须在 b4a 请求**之前**采集并落盘。
@@ -3222,44 +3249,90 @@ test "$EVENTS_DIFF_EXIT" -eq 0 || { echo 'EVENTS_SOURCE_MISMATCH'; echo 'ACCEPTE
 每格 Run A 计数 > 0 / Run B 同一计数 == 0 由上面 JSONL 摘要机器判定，
 `diff` exit 0、值域精确匹配、摘要无缺格 / 无额外格 / 无重复、所有文件非空四条同时成立才允许写 ✅：
 
+**R10/A7：每份证据都必须有唯一生成命令（旧写法零生成命令 ⇒ `echo x` 就能过 `test -s` + `grep -qF`，25 份可整份复制）**。
+统一生成器把**命令与身份写进文件首行**，再断言「首行命令」「`=== RUN` 身份」「`--- PASS` 身份」三件套——
+复制别的形态的 log、或只 echo 一个测试名，都会在「首行命令 / 身份」这一关当场红：
+
 ```bash
-# R9/D6：25 份文件逐份断言「必须含的身份字符串」（test -s 只作前置；只 echo x 的假文件会被下面的 grep 抓住）。
-# 文件 → 必须含的字符串（按 §9.1 该格指定的 T/M 身份；N/A 格的文件必须真写 N/A + 理由，不许空壳）：
-cat > /tmp/p2-evidence-identity.tsv <<'TSV'
-/tmp/p2-evidence-F1-real_branch_rejection.log	TestRulePathRejectedBeforeCandidateCreated
-/tmp/p2-evidence-F1-complete_four_checks.log	TestRulePathRejectedBeforeBudget
-/tmp/p2-evidence-F1-high_level_defense.log	TestOverCeilingRejectedInAllFiveExecutionForms
-/tmp/p2-evidence-F2-real_branch_rejection.log	TestConfigBranchRejectedBeforeModelCall
-/tmp/p2-evidence-F2-complete_four_checks.log	TestCandidateRejectedBeforeBudgetReserved
-/tmp/p2-evidence-F2-high_level_defense.log	TestOverCeilingRejectedInAllFiveExecutionForms
-/tmp/p2-evidence-F3-real_branch_rejection.log	N/A
-/tmp/p2-evidence-F3-complete_four_checks.log	TestExecutorDetectsTamperedContract
-/tmp/p2-evidence-F3-high_level_defense.log	TestExecutorRejectsBeforeResolvingAdapter
-/tmp/p2-evidence-F4-real_branch_rejection.log	N/A
-/tmp/p2-evidence-F4-complete_four_checks.log	TestFiveFormsPairedFixture
-/tmp/p2-evidence-F4-high_level_defense.log	TestOverCeilingRejectedInAllFiveExecutionForms
-/tmp/p2-evidence-F5-real_branch_rejection.log	TestSourceBranchRejectedBeforeWorktree
-/tmp/p2-evidence-F5-complete_four_checks.log	TestSourcePatchRejectedBeforeWrite
-/tmp/p2-evidence-F5-high_level_defense.log	TestOverCeilingRejectedInAllFiveExecutionForms
-/tmp/p2-matrix-F1-RunA.log	TestFiveFormsPairedFixture
-/tmp/p2-matrix-F1-RunB.log	TestFiveFormsPairedFixture
-/tmp/p2-matrix-F2-RunA.log	TestFiveFormsPairedFixture
-/tmp/p2-matrix-F2-RunB.log	TestFiveFormsPairedFixture
-/tmp/p2-matrix-F3-RunA.log	TestFiveFormsPairedFixture
-/tmp/p2-matrix-F3-RunB.log	TestFiveFormsPairedFixture
-/tmp/p2-matrix-F4-RunA.log	TestFiveFormsPairedFixture
-/tmp/p2-matrix-F4-RunB.log	TestFiveFormsPairedFixture
-/tmp/p2-matrix-F5-RunA.log	TestFiveFormsPairedFixture
-/tmp/p2-matrix-F5-RunB.log	TestFiveFormsPairedFixture
+# R10/A7：唯一生成命令。$1=文件 $2=pkg $3=-run 正则 $4=身份
+gen_ev() {
+  { printf '# CMD: go test %s -run %s -count=1 -v\n' "$2" "$3"
+    ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test "$2" -run "$3" -count=1 -v 2>&1 )
+  } > "$1"
+  printf 'GEN %s EXIT=%s\n' "$1" "$?"
+}
+# ① 15 份三路证据（每份一条独立 -run；high_level_defense 按**形态子用例**唯一化，不再共用父测试名）
+gen_ev /tmp/p2-evidence-F1-real_branch_rejection.log ./internal/optimizer '^TestRulePathRejectedBeforeCandidateCreated$' TestRulePathRejectedBeforeCandidateCreated
+gen_ev /tmp/p2-evidence-F1-complete_four_checks.log  ./internal/optimizer '^TestRulePathRejectedBeforeBudget$' TestRulePathRejectedBeforeBudget
+gen_ev /tmp/p2-evidence-F1-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F1$' TestOverCeilingRejectedInAllFiveExecutionForms/F1
+gen_ev /tmp/p2-evidence-F2-real_branch_rejection.log ./internal/agent '^TestConfigBranchRejectedBeforeModelCall$' TestConfigBranchRejectedBeforeModelCall
+gen_ev /tmp/p2-evidence-F2-complete_four_checks.log  ./internal/agent '^TestCandidateRejectedBeforeBudgetReserved$' TestCandidateRejectedBeforeBudgetReserved
+gen_ev /tmp/p2-evidence-F2-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F2$' TestOverCeilingRejectedInAllFiveExecutionForms/F2
+gen_ev /tmp/p2-evidence-F3-complete_four_checks.log  ./internal/worker '^TestExecutorDetectsTamperedContract$' TestExecutorDetectsTamperedContract
+gen_ev /tmp/p2-evidence-F3-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F3$' TestOverCeilingRejectedInAllFiveExecutionForms/F3
+gen_ev /tmp/p2-evidence-F4-complete_four_checks.log  ./tests '^TestFiveFormsPairedFixture$/^F4/RunB$' TestFiveFormsPairedFixture/F4/RunB
+gen_ev /tmp/p2-evidence-F4-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F4$' TestOverCeilingRejectedInAllFiveExecutionForms/F4
+gen_ev /tmp/p2-evidence-F5-real_branch_rejection.log ./internal/agent '^TestSourceBranchRejectedBeforeWorktree$' TestSourceBranchRejectedBeforeWorktree
+gen_ev /tmp/p2-evidence-F5-complete_four_checks.log  ./internal/agent '^TestSourcePatchRejectedBeforeWrite$' TestSourcePatchRejectedBeforeWrite
+gen_ev /tmp/p2-evidence-F5-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F5$' TestOverCeilingRejectedInAllFiveExecutionForms/F5
+# F3/F4 的「真实支线」格没有可驱动的真实支线（F3 是 worker 复校形态、F4 是进程内候选形态）：文件必须真写 N/A + 理由
+printf '# N/A：F3 无真实支线可驱动（源码支线是 F5、规则支线是 F1），本格不取证\n' > /tmp/p2-evidence-F3-real_branch_rejection.log
+printf '# N/A：F4 无真实支线可驱动（进程内候选形态，拒绝点在 G2），本格不取证\n' > /tmp/p2-evidence-F4-real_branch_rejection.log
+# ② 10 份 Run A/B 日志：每个形态各自的**唯一**身份（-run 精确到 ^Parent$/^Form/RunX$）
+for f in F1 F2 F3 F4 F5; do for r in A B; do
+  gen_ev "/tmp/p2-matrix-$f-Run$r.log" ./tests "^TestFiveFormsPairedFixture\$/^$f/Run$r\$" "TestFiveFormsPairedFixture/$f/Run$r"
+done; done
+# ③ 1 份 handler 表：T34 的 -v 全文（旧写法只在 §9.2「证据」列出现，没有任何生成命令）
+gen_ev /tmp/p2-handler-table.log ./internal/controlplane '^TestEvolutionHTTPStatusMatrix$' TestEvolutionHTTPStatusMatrix
+```
+
+逐文件机器断言（`test -s` 只作前置；**首行命令 + RUN 身份 + PASS 身份**缺一即 `ACCEPTED=false`）：
+
+```bash
+cat > /tmp/p2-evidence-plan.tsv <<'TSV'
+/tmp/p2-evidence-F1-real_branch_rejection.log	./internal/optimizer	^TestRulePathRejectedBeforeCandidateCreated$	TestRulePathRejectedBeforeCandidateCreated
+/tmp/p2-evidence-F1-complete_four_checks.log	./internal/optimizer	^TestRulePathRejectedBeforeBudget$	TestRulePathRejectedBeforeBudget
+/tmp/p2-evidence-F1-high_level_defense.log	./tests	^TestOverCeilingRejectedInAllFiveExecutionForms$/^F1$	TestOverCeilingRejectedInAllFiveExecutionForms/F1
+/tmp/p2-evidence-F2-real_branch_rejection.log	./internal/agent	^TestConfigBranchRejectedBeforeModelCall$	TestConfigBranchRejectedBeforeModelCall
+/tmp/p2-evidence-F2-complete_four_checks.log	./internal/agent	^TestCandidateRejectedBeforeBudgetReserved$	TestCandidateRejectedBeforeBudgetReserved
+/tmp/p2-evidence-F2-high_level_defense.log	./tests	^TestOverCeilingRejectedInAllFiveExecutionForms$/^F2$	TestOverCeilingRejectedInAllFiveExecutionForms/F2
+/tmp/p2-evidence-F3-complete_four_checks.log	./internal/worker	^TestExecutorDetectsTamperedContract$	TestExecutorDetectsTamperedContract
+/tmp/p2-evidence-F3-high_level_defense.log	./tests	^TestOverCeilingRejectedInAllFiveExecutionForms$/^F3$	TestOverCeilingRejectedInAllFiveExecutionForms/F3
+/tmp/p2-evidence-F4-complete_four_checks.log	./tests	^TestFiveFormsPairedFixture$/^F4/RunB$	TestFiveFormsPairedFixture/F4/RunB
+/tmp/p2-evidence-F4-high_level_defense.log	./tests	^TestOverCeilingRejectedInAllFiveExecutionForms$/^F4$	TestOverCeilingRejectedInAllFiveExecutionForms/F4
+/tmp/p2-evidence-F5-real_branch_rejection.log	./internal/agent	^TestSourceBranchRejectedBeforeWorktree$	TestSourceBranchRejectedBeforeWorktree
+/tmp/p2-evidence-F5-complete_four_checks.log	./internal/agent	^TestSourcePatchRejectedBeforeWrite$	TestSourcePatchRejectedBeforeWrite
+/tmp/p2-evidence-F5-high_level_defense.log	./tests	^TestOverCeilingRejectedInAllFiveExecutionForms$/^F5$	TestOverCeilingRejectedInAllFiveExecutionForms/F5
+/tmp/p2-evidence-F3-real_branch_rejection.log	N/A	F3	N/A
+/tmp/p2-evidence-F4-real_branch_rejection.log	N/A	F4	N/A
+/tmp/p2-matrix-F1-RunA.log	./tests	^TestFiveFormsPairedFixture$/^F1/RunA$	TestFiveFormsPairedFixture/F1/RunA
+/tmp/p2-matrix-F1-RunB.log	./tests	^TestFiveFormsPairedFixture$/^F1/RunB$	TestFiveFormsPairedFixture/F1/RunB
+/tmp/p2-matrix-F2-RunA.log	./tests	^TestFiveFormsPairedFixture$/^F2/RunA$	TestFiveFormsPairedFixture/F2/RunA
+/tmp/p2-matrix-F2-RunB.log	./tests	^TestFiveFormsPairedFixture$/^F2/RunB$	TestFiveFormsPairedFixture/F2/RunB
+/tmp/p2-matrix-F3-RunA.log	./tests	^TestFiveFormsPairedFixture$/^F3/RunA$	TestFiveFormsPairedFixture/F3/RunA
+/tmp/p2-matrix-F3-RunB.log	./tests	^TestFiveFormsPairedFixture$/^F3/RunB$	TestFiveFormsPairedFixture/F3/RunB
+/tmp/p2-matrix-F4-RunA.log	./tests	^TestFiveFormsPairedFixture$/^F4/RunA$	TestFiveFormsPairedFixture/F4/RunA
+/tmp/p2-matrix-F4-RunB.log	./tests	^TestFiveFormsPairedFixture$/^F4/RunB$	TestFiveFormsPairedFixture/F4/RunB
+/tmp/p2-matrix-F5-RunA.log	./tests	^TestFiveFormsPairedFixture$/^F5/RunA$	TestFiveFormsPairedFixture/F5/RunA
+/tmp/p2-matrix-F5-RunB.log	./tests	^TestFiveFormsPairedFixture$/^F5/RunB$	TestFiveFormsPairedFixture/F5/RunB
+/tmp/p2-handler-table.log	./internal/controlplane	^TestEvolutionHTTPStatusMatrix$	TestEvolutionHTTPStatusMatrix
 TSV
-# 生产者文件同样是身份断言对象：必须是 JSONL 且带 record_kind，不能是空壳 / echo x
+test "$(wc -l < /tmp/p2-evidence-plan.tsv | tr -d ' ')" = 26 || { echo 'EVIDENCE_PLAN_NOT_26'; echo 'ACCEPTED=false'; exit 1; }
+# 身份串必须**全表唯一**（旧的 10 份 Run 日志都只要求 TestFiveFormsPairedFixture ⇒ 可整份复制 10 份仍过）
+test "$(cut -f4 /tmp/p2-evidence-plan.tsv | sort -u | wc -l | tr -d ' ')" = 26 || { echo 'EVIDENCE_IDENTITY_NOT_UNIQUE'; echo 'ACCEPTED=false'; exit 1; }
 test -s /tmp/p2-matrix-events.jsonl || { echo 'MISSING_OR_EMPTY=p2-matrix-events.jsonl'; echo 'ACCEPTED=false'; exit 1; }
 grep -qF 'record_kind' /tmp/p2-matrix-events.jsonl || { echo 'EVIDENCE_IDENTITY_MISSING=p2-matrix-events.jsonl:record_kind'; echo 'ACCEPTED=false'; exit 1; }
-while IFS=$'\t' read -r f s; do
+while IFS=$'\t' read -r f pkg re ident; do
   test -s "$f" || { echo "MISSING_OR_EMPTY=$f"; echo 'ACCEPTED=false'; exit 1; }
-  grep -qF "$s" "$f" || { echo "EVIDENCE_IDENTITY_MISSING=$f:$s"; echo 'ACCEPTED=false'; exit 1; }
-done < /tmp/p2-evidence-identity.tsv
-echo 'EVIDENCE_FILES=PASS (test -s 前置 + 逐文件身份字符串命中)'
+  if [ "$pkg" = "N/A" ]; then
+    grep -qE "^# N/A：$re " "$f" || { echo "EVIDENCE_NA_UNEXPLAINED=$f"; echo 'ACCEPTED=false'; exit 1; }
+    continue
+  fi
+  grep -qxF "# CMD: go test $pkg -run $re -count=1 -v" "$f" || { echo "EVIDENCE_CMD_MISMATCH=$f"; echo 'ACCEPTED=false'; exit 1; }
+  grep -qE "^=== RUN   ${ident}\$" "$f" || { echo "EVIDENCE_NO_RUN=$f"; echo 'ACCEPTED=false'; exit 1; }
+  grep -qE "^--- PASS: ${ident} " "$f" || { echo "EVIDENCE_NO_PASS=$f"; echo 'ACCEPTED=false'; exit 1; }
+done < /tmp/p2-evidence-plan.tsv
+echo 'EVIDENCE_FILES=PASS (26 份逐文件：首行命令 + === RUN 身份 + --- PASS 身份；身份串全表唯一)'
 ```
 
 **任一格未验证 ⇒ 不 ACCEPTED** 落成机器可判断言：任一文件缺失 / 为空、值域含 `F6` 或额外形态、
@@ -3279,7 +3352,7 @@ echo 'EVIDENCE_FILES=PASS (test -s 前置 + 逐文件身份字符串命中)'
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / `psql "$P2_DSN"` 行版本直查（不消费 `go test ./internal/store`） | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`ROW_VERSION_V0` / `ROW_VERSION_AFTER` 的 `psql` 直查输出、`DSN_EXIT` |
 | 7 | 放宽无 approve ⇒ 403 / 收紧 ⇒ 200（纳入 CAS 语义；`db_unchanged` = 请求前 vs 403 后行版本相等、`no_auto_retry` = 固定窗口二次读相等、`memory_not_published` = 403 前/后契约投影全字段 `diff -u` 退出码 0） | ❌ 未取证 | B4a / B4b 原始输出、`/tmp/p2-judge7-keys.txt`（三个 key）、`/tmp/p2-judge7-v-before.txt`、`V_AFTER_403` / `V_AFTER_WINDOW` 直查值、`/tmp/p2-judge7-proj.diff` |
 | 8 | JobSpec 字段集合身份 + 三组新结构 + JSON 往返 + 4 包装入口 + 同 Kind 改载荷；**8-B 旧 worker 阻断单列** | ❌ 未取证 | `/tmp/p2-jobspec-*.txt`、三个 `diff -u` 退出码、4 入口赋值原文、`/tmp/p2-jobspec-wrappers.log`、`/tmp/p2-judge8b-claim.log`、T37 两个子用例输出 |
-| 9 | 五形态 `form_id` 值域 / 25 个验收摘要身份及重数 / Run A/B 副作用机器判定（`side_effect_count` 来自生产 `atomic.Int64`，非写死常量）/ 三路证据 + F1 正确证据 / 事件导出与夹具写入 `diff` / 任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | `/tmp/p2-matrix-events.jsonl`、`/tmp/p2-matrix-events-export.tsv`、`EVENTS_DIFF_EXIT`、`FORM_DIFF_EXIT`、摘要缺/额外/重复计数、15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-F*-Run*.log` |
+| 9 | 五形态 `form_id` 值域 / 25 个验收摘要身份及重数 / Run A/B 副作用机器判定（`side_effect_count` 来自生产 `atomic.Int64`，非写死常量）/ 三路证据 + F1 正确证据 / 事件导出与夹具写入 `diff` / 任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | `/tmp/p2-matrix-events.jsonl`、`/tmp/p2-matrix-events-export.tsv`、`EVENTS_DIFF_EXIT`、`FORM_DIFF_EXIT`、摘要缺/额外/重复计数、`/tmp/p2-evidence-plan.tsv`（26 份逐文件首行命令 + `=== RUN`/`--- PASS` 身份断言）、15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-F*-Run*.log`、`/tmp/p2-handler-table.log` |
 
 **判定规则**：9 条各自独立给 ✅/❌ + 原始输出；**任一条 ❌ 或缺原始输出 ⇒ 整批不 ACCEPTED**。
 **不许写「九个格子都绿」之类的汇总结论替代逐条输出**；P2 未施工期间一律保持 ❌ 未取证。
