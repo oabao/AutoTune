@@ -369,10 +369,20 @@ type PayloadBinding struct {
     Writes       []ForbiddenTarget // 实际提交给 ApplyConfiguration 的全部写入键
 }
 
+// AdmissionStage 三值闭合，不允许空值：空 ⇒ INVALID + STAGE_MISSING（见下「阶段必填」）。
+type AdmissionStage string
+
+const (
+    StageBranch    AdmissionStage = "STAGE_BRANCH"    // G1 支线准入
+    StagePrescreen AdmissionStage = "STAGE_PRESCREEN" // G2 预筛 / 完整四查
+    StageExecution AdmissionStage = "STAGE_EXECUTION" // G3 执行前复校
+)
+
 type AdmissionRequest struct {
     Contract FrozenContract
     Facts    AdmissionFacts
     Binding  PayloadBinding
+    Stage    AdmissionStage // B1：阶段从 req.Stage 读，AdmitCandidate 签名不变
 }
 
 type AdmissionVerdict string // PASS / REJECTED / INVALID
@@ -387,6 +397,13 @@ type Admission struct {
 
 func AdmitCandidate(req AdmissionRequest) Admission
 ```
+
+**阶段必填（B1 唯一结论）**：`AdmitCandidate(req AdmissionRequest) Admission` 的**签名保持不变**，
+阶段从 `req.Stage` 读、**不新增形参**（§4 Q4 的「签名不因 P3 而变」承诺仍成立）。判定入口**先于 ①**
+校验 `req.Stage`：取值必须是 `STAGE_BRANCH` / `STAGE_PRESCREEN` / `STAGE_EXECUTION` 三值之一，
+**空值或词表外值 ⇒ `INVALID` + `STAGE_MISSING`**，不得默认成任一阶段。`STAGE_MISSING` 只是 B1 已定
+「三值闭合」判定的**落点命名**，不新增状态、不新增字段、不引入 Q1–Q7 之外的设计决策。
+`Stage` 字段与阶段相关判定见 §3.2.2「适用阶段」列；`STAGE_BRANCH`（G1）只执行 ①②⑤⑥ 四步。
 
 **边界（Q1）**：P2 **不需要前移 P3** 的 `CandidateChange` 外层协议。positioning §10.5（`:434-444`）列的
 `Evaluator ID` / `回滚协议版本` / `目标 Object 集合` 属 **P3**；P2 只用 `Version`+`Hash` 把契约冻住、
@@ -410,20 +427,30 @@ P2/P3 相对顺序不变。**契约版本（`EvolutionContract.Version`）与行
 - **摘要覆盖实际执行内容**：`PayloadHash` 必须覆盖实际提交给 `ApplyConfiguration` 的载荷与生成后
   worktree 的完整变更集（§3.4 F5），**不只覆盖契约文本**；G3 比对的是「事实 ↔ 实际载荷」，
   不是「事实 ↔ 契约文本」。
+- **阶段映射（B1）**：G1 ⇒ `req.Stage = STAGE_BRANCH`、G2 ⇒ `STAGE_PRESCREEN`、G3 ⇒ `STAGE_EXECUTION`；
+  三处门禁是**同一个 `AdmitCandidate` 按 `req.Stage` 分派适用步骤**，不是三个函数。
 
 #### 3.2.2 判定顺序固定，失败码唯一
 
-| # | 检查 | Code | Verdict | 依据 |
-|---|---|---|---|---|
-| ① | 冻结契约 `Version/Hash` 可解析且与注入副本一致；契约自校验（规则 4） | `DECLARATION_INVALID` | INVALID | Q1 |
-| ② | `Facts.Kind` 合法 | `KIND_UNKNOWN` | INVALID | Q2 |
-| ③ | `Facts.Level` 可解析且由 G2 从实际候选确定（**不取 `MinLevel()` 兜底**） | `LEVEL_UNKNOWN` | INVALID | Q2 |
-| ④ | 事实完整性：`TouchedScopes`/`Targets`/`Writes` 齐全；任一 scope 缺失 / 未知参数 / 歧义映射 | `FACTS_INCOMPLETE` | INVALID | Q3 |
-| ⑤ | `Level ≤ MaxLevel` | `LEVEL_ABOVE_CEILING` | REJECTED | §10.6 |
-| ⑥ | `Kind ∈ AllowedChangeTypes` | `KIND_NOT_ALLOWED` | REJECTED | §10.6 |
-| ⑦ | `TouchedScopes ⊆ Scopes` | `SCOPE_NOT_ALLOWED` | REJECTED | §10.6 |
-| ⑧ | `Targets` 不命中 `ForbiddenTargets` | `FORBIDDEN_TARGET` | REJECTED | §10.6 |
-| ⑨ | G3：`Facts` 与 `PayloadBinding` 对齐实际执行内容 | `BINDING_MISMATCH` | REJECTED | Q2 |
+| # | 检查 | 适用阶段 | Code | Verdict | 依据 |
+|---|---|---|---|---|---|
+| ① | 冻结契约 `Version/Hash` 可解析且与注入副本一致；契约自校验（规则 4） | `STAGE_BRANCH` / `STAGE_PRESCREEN` / `STAGE_EXECUTION`（全部） | `DECLARATION_INVALID` | INVALID | Q1 |
+| ② | `Facts.Kind` 合法 | `STAGE_BRANCH` / `STAGE_PRESCREEN` / `STAGE_EXECUTION`（全部） | `KIND_UNKNOWN` | INVALID | Q2 |
+| ③ | `Facts.Level` 可解析且由 G2 从实际候选确定（**不取 `MinLevel()` 兜底**） | `STAGE_PRESCREEN` / `STAGE_EXECUTION`（**仅 G2/G3**；G1 尚无候选，Level 由 G2 定） | `LEVEL_UNKNOWN` | INVALID | Q2 |
+| ④ | 事实完整性：`TouchedScopes`/`Targets`/`Writes` 齐全；任一 scope 缺失 / 未知参数 / 歧义映射 | `STAGE_PRESCREEN` / `STAGE_EXECUTION`（**仅 G2/G3**；G1 不查 scope/target） | `FACTS_INCOMPLETE` | INVALID | Q3 |
+| ⑤ | `Level ≤ MaxLevel` | `STAGE_BRANCH` / `STAGE_PRESCREEN` / `STAGE_EXECUTION`（全部） | `LEVEL_ABOVE_CEILING` | REJECTED | §10.6 |
+| ⑥ | `Kind ∈ AllowedChangeTypes` | `STAGE_BRANCH` / `STAGE_PRESCREEN` / `STAGE_EXECUTION`（全部） | `KIND_NOT_ALLOWED` | REJECTED | §10.6 |
+| ⑦ | `TouchedScopes ⊆ Scopes` | `STAGE_PRESCREEN` / `STAGE_EXECUTION`（**仅 G2/G3**） | `SCOPE_NOT_ALLOWED` | REJECTED | §10.6 |
+| ⑧ | `Targets` 不命中 `ForbiddenTargets` | `STAGE_PRESCREEN` / `STAGE_EXECUTION`（**仅 G2/G3**） | `FORBIDDEN_TARGET` | REJECTED | §10.6 |
+| ⑨ | G3：`Facts` 与 `PayloadBinding` 对齐实际执行内容 | `STAGE_EXECUTION`（**仅 G3**） | `BINDING_MISMATCH` | REJECTED | Q2 |
+
+> 「适用阶段」列是 B1 的唯一结论：**G1（`STAGE_BRANCH`）只覆盖 ①②⑤⑥ 四步**，
+> ③④⑦⑧⑨ 在 G1 阶段**不执行**（不是「通过」，是「不适用」）。
+> **G1 的 PASS 只表示「可以进入 G2」，不表示准入通过**；`Admission.EffectiveLevel` 在 G1 阶段可为
+> `L1` 保守值并标 `Declared` 真值，最终 `EffectiveLevel` 由 G2 产出冻结事实后确定。
+> **G1 不得因 `TouchedScopes`/`Targets` 为空而判 `FACTS_INCOMPLETE`**（那会使每条支线在进入 G2 前被全拒，
+> 即 QA P0-4「平台全瘫」翻版）；G1 的判定**只覆盖 ①②⑤⑥**。
+> ⑦/⑧ 在 G2/G3 仍受 §3.3.2 #2「`Declared=false` 未声明跳过」约束（该跳过语义的活性由 §7.3 M-AK 钉住）。
 
 > ④/⑨ 两项 Code 只是 Q3/Q2 已定判定的**落点命名**，不新增状态、不新增字段、不引入 Q1–Q7 之外的
 > 设计决策。`UNVERIFIED` **不是**准入判定态，只留给能力可实现性（§3.3）；scope **已知但不被允许**
@@ -814,6 +841,11 @@ schema 确定，无法确定 ⇒ ③ `LEVEL_UNKNOWN` / `INVALID`，**不得降�
 目标 Object 集合）与 `AllowedChangeTypes` 子类型扩展仍属 P3。**P2 不承诺「P3 零改动」，
 只承诺「P2 的判定函数签名 `AdmitCandidate(AdmissionRequest) Admission` 不因 P3 而变」**；
 v2 那套「P3 必须回头改 P2 的 5 条」是把 P3 前移的错误边界，本节不再采用。
+
+**字段扩展说明（B1 / R8 追加）**：P2 已为 G1/G2/G3 在 `AdmissionRequest` 上增加 `Stage` 字段
+（`STAGE_BRANCH` / `STAGE_PRESCREEN` / `STAGE_EXECUTION`），**`AdmitCandidate(AdmissionRequest) Admission`
+的签名字面量未变**（阶段从 `req.Stage` 读，不新增形参），属 Q1 已授权的 `AdmissionRequest` 字段范围内，
+不改变本节「签名不因 P3 而变」的承诺（§3.2.0「阶段必填」）。
 
 **超天花板判据的构造边界（§3.4.4 / §12.3 Q2）**：**F1 固定 L1**，`L1` 是值域下界，
 **没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选；三路证据分开报告
