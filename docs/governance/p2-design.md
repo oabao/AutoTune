@@ -1273,7 +1273,7 @@ git grep -n "type ProgramRegistry struct" -- internal/model/             # → p
 |---|---|---|---|---|
 | 1 | `CapabilityLevel` 仅格式校验 | 判定 **⑤** `Level ≤ MaxLevel` → `LEVEL_ABOVE_CEILING`（**④** 实为 `FACTS_INCOMPLETE`，不得按旧编号删生产代码） | **变强** | 删准入⑤层级比较（或 M-F 比较方向 `LE`→`GE`）⇒ T1 `TestAdmitCandidateTable` 的 `LEVEL_ABOVE_CEILING` 行全红 |
 | 2 | 「允许变更类型」零调用 | 能力位自检分流为 UNVERIFIED（10 个内置 nil Profile 全转 UNVERIFIED，见 §3.4 / §14.3 #13），尚未构成可验证的判定提升 | **不变**（原记『提升』系空话，如实改） | 无独立可红用例：`DetermineChangeType` 在 10 个内置 nil Profile 下恒走 UNVERIFIED，删它不会让任何行为用例红 ⇒ 如实改记不变 |
-| 3 | 作用域从不参与预筛 | 判定 **⑦** `TouchedScopes ⊆ Scopes` → `SCOPE_NOT_ALLOWED`（**⑥** 实为 `KIND_NOT_ALLOWED`） | **变强** | **完整实现绿**：T1 `TestAdmitCandidateTable/SCOPE_NOT_ALLOWED`、T2 `TestUndeclaredFallsBackToL1Conservative/scope_checked` 全绿；**单点删掉** `AdmitCandidate` 判定 ⑦ 的 `TouchedScopes ⊆ Scopes` 检查（M-X，只此一处、保留函数签名 ⇒ 变异体 `go build ./...` 通过）⇒ 上述两条指定子用例红；M-X 的指定失败断言 = T1 子用例 `code == "SCOPE_NOT_ALLOWED"`、T2 子用例 `verdict == REJECTED` 的 `--- FAIL` 原始输出 |
+| 3 | 作用域从不参与预筛 | 判定 **⑦** `TouchedScopes ⊆ Scopes` → `SCOPE_NOT_ALLOWED`（**⑥** 实为 `KIND_NOT_ALLOWED`） | **变强** | **完整实现绿**：T1 `TestAdmitCandidateTable/SCOPE_NOT_ALLOWED`、T2 `TestUndeclaredFallsBackToL1Conservative/scope_checked` 全绿；**单点删掉** `AdmitCandidate` 判定 ⑦ 的 `TouchedScopes ⊆ Scopes` 检查（M-X，只此一处、保留函数签名 ⇒ 变异体 `go build ./...` 通过）⇒ T1 子用例 `code == "SCOPE_NOT_ALLOWED"` 变 `--- FAIL`；**M-X 的指定失败断言只此 T1 一条**（R8/B2 订正：§3.3.2 #2 规定 `Declared=false` 跳过 ⑦，删 ⑦ 不可能让 T2 变红，v3 旧写法把 T2 列入 M-X 指定红属**不可达恒绿**，已删）；**再单点删掉**「`Declared == false` 时跳过 ⑦/⑧」的分支（M-AK，只此一处）⇒ T2 `.../scope_checked` 由 PASS 变 `--- FAIL`（未声明候选被 `SCOPE_NOT_ALLOWED` 误拒）。**M-X 钉「已声明时 ⑦ 有效」，M-AK 钉「未声明保守语义」，两者是同一判据的两面** |
 | 4 | 禁止边界：无 | 判定 **⑧** `FORBIDDEN_TARGET`（四类 `TargetKind` 匹配规则；**⑦** 实为 `SCOPE_NOT_ALLOWED`） | **变强** | **完整实现绿**：T1 `TestAdmitCandidateTable/FORBIDDEN_TARGET`、T18 `TestAdmissionIsDeterministicUnderShuffle/target_kind_rules` 全绿；**单点删掉** 判定 ⑧ 的四类 `TargetKind` 匹配（M-Y，只此一处、保留函数签名 ⇒ 变异体 `go build ./...` 通过）⇒ 上述两条指定子用例红；M-Y 的指定失败断言 = T1 子用例 `code == "FORBIDDEN_TARGET"`、T18 子用例「乱序输入 ⇒ 字节级相同 reason + 相同 Hash」的 `--- FAIL` 原始输出 |
 | 5 | 静默丢弃（`nonEmptyConfigs`） | 过滤 / 截断行为**保留**（`agent.go:1350-1358`），但被过滤候选的**身份 / 阶段 / 数量**必须进可查询的结构化记录；静默过滤**不是**门禁拒绝、不冒充 §3.5 的 7 字段结构化拒绝事件（codex 裁定 2 / §5「静默过滤统一」） | **变强**（R3 重新评审：新增结构化可见性） | **完整实现绿**：T29 `TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count`；**单点删掉** `nonEmptyConfigs` 过滤候选的可查询记录写入（M-Z，**不删过滤本身**、保留分支 ⇒ 变异体 `go build ./...` 通过）⇒ 该指定子用例红；M-Z 的指定失败断言 = 记录含 `candidate_id` / `stage` / `count` 的 `--- FAIL` 原始输出 |
 | 6 | 执行前零校验 | `JobSpec` 携带 `FrozenContract` / `AdmissionFacts` / `PayloadBinding` 摘要，G3 完整复校 + 核对事实与实际载荷绑定（**不**从 `Configuration` 猜 Kind） | **变强** | **完整实现绿**：T15 `TestExecutorDetectsTamperedContract/payload_binding_mismatch`、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` 全绿；**单点删掉** `JobSpec` 携带的冻结事实（`AdmissionFacts` / `PayloadBinding` 摘要）或 `FrozenContract` 绑定（M-N，只删这一处、`internal/worker/job.go` 字段与 `executor.go` 读取处同删 ⇒ 变异体 `go build ./...` 通过）⇒ T15 上述两条指定子用例红；M-N 的指定失败断言 = `code == "BINDING_MISMATCH"` / `PayloadHash` 不一致的 `--- FAIL` 原始输出。旧 worker 阻断**并入 P2**：claim 按带版本准入能力 + `min_worker_version` 拒绝（§5「旧 worker 阻断并入 P2」、§9 判据 8-B），**不留人工豁免、不归 §12.2.2 #11 人工确认** |
@@ -1524,6 +1524,20 @@ awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0
 不在 §7 表格、不构成现行编号、不构成悬空引用（§6 / §8–§11 / §11 的 `comm -23` 均零命中）。
 两个数字口径不同、均正确，**不许拿 38 去改 37，也不许把历史原文的裸 `M-C` 静默删除**。
 
+**R8 订正（2026-12-09，B2 新增 `M-AK` 后现行值）**：以上 `37 / 38` 是 R3 时点快照，**保留为历史证据**。
+新增变异 `M-AK`（删「`Declared == false` 跳过 ⑦/⑧」分支，见 §7.3 新增变异表、挂 §6 第 3 行）后，
+现行 **§7 表格行内正式编号 = `38`**、**全文 token = `39`**（多出的仍是那 1 个历史裸 `M-C`）。
+现场复跑（与上方 R3 命令同一口径，仅数值更新）：
+
+```bash
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u | wc -l   # → 38
+grep -oE 'M-[A-Z]+[0-9]*' docs/governance/p2-design.md | sort -u | wc -l   # → 39
+awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0}' docs/governance/p2-design.md   # → 2 行（§12.2 / §13，历史裸 M-C 仍为 1 个）
+```
+
+现行结论：形式编号 **38** / 全文 token **39**，差值仍为 1（历史裸 `M-C`）；**不许拿 39 去改 38**，
+也不许把历史原文的裸 `M-C` 静默删除。§11.1 与 §9.0 已按 `38 / 39` 现场重跑更新。
+
 **统一测试索引映射（R4 / R5 消费，不凭名字存在认定覆盖）**：T4 → 11 程序 ID / 五项声明 / 合法候选 PASS；T17/T27/T22 → 7 字段事件与角色 / 形态身份；T25/T26 → SkipRecord 独立观测、memo、预算；T29/T30 → 过滤 / 截断可见性；T31–T33 → dirty rollback / 下限补足 / 超量截断；**T34 → API**、**T35 → DB CAS / map↔struct**、**T36 → 4 包装入口 + JobSpec 字段集合身份**、**T37 → 旧 worker 阻断**。每项都有指定 M 编号与 `--- FAIL` 断言；`./tests` 验收层用例与 Core 包内用例按 `package + TestXxx/sub` 身份分别计数，**不把 T 编号数当 Go 测试身份数**（裁定 3）。
 
 ### 7.3 变异清单（每条先 `go build` 确认变异体编译通过）
@@ -1559,7 +1573,8 @@ awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0
 | M-U 删 `enforceCandidateCount` **下限补足**分支（只删这一处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除补足分支、保留函数返回，`go build ./...` 通过） | T32 `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` 的「低于下限应补足」断言 `--- FAIL`（§6 #19） |
 | M-V 删 `enforceCandidateCount` **超量截断**（只删这一处，与 M-U 拆两处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除截断分支、保留函数返回，`go build ./...` 通过） | T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated` 的「超量候选不顶穿预算」断言 `--- FAIL`（§6 #19） |
 | M-W 删**角色 ID 实参**（只删这一处） | T27 结构化事件缺 `role_id` 红（Q5：ID 进真实调用 / 事件不是装饰） |
-| M-X 删判定 ⑦ `TouchedScopes ⊆ Scopes` 的单点检查（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑦ 分支直接放行，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/SCOPE_NOT_ALLOWED` 的 `code == "SCOPE_NOT_ALLOWED"`、T2 `TestUndeclaredFallsBackToL1Conservative/scope_checked` 的 `verdict == REJECTED`（§6 row3） |
+| M-X 删判定 ⑦ `TouchedScopes ⊆ Scopes` 的单点检查（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑦ 分支直接放行，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/SCOPE_NOT_ALLOWED` 的 `code == "SCOPE_NOT_ALLOWED"`（**只此一条**；T2 不列入——`Declared=false` 时按 §3.3.2 #2 跳过 ⑦，删 ⑦ 不会使 T2 红，旧写法不可达）（§6 row3） |
+| M-AK 删「`Declared == false` 时跳过 ⑦/⑧」的分支（**可编译落点**：`internal/adapter/evolution.go` 内未声明分支改为照常执行 ⑦/⑧，保留函数签名与调用参数；只删这一处，变异体 `go build ./...` 通过） | T2 `TestUndeclaredFallsBackToL1Conservative/scope_checked` 由「PASS」变 `--- FAIL`（未声明候选被 `SCOPE_NOT_ALLOWED` 误拒）；钉住「未声明保守语义」，与 M-X「已声明时 ⑦ 有效」互为两面（§6 row3 / §3.3.2 #2） |
 | M-Y 删判定 ⑧ `ForbiddenTargets` 四类 `TargetKind` 匹配（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑧ 匹配返回恒 `false`，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/FORBIDDEN_TARGET` 的 `code == "FORBIDDEN_TARGET"`、T18 `TestAdmissionIsDeterministicUnderShuffle/target_kind_rules`（§6 row4） |
 | M-AJ 删门禁拒绝事件 emit 落库（**可编译落点**：保留 `AdmitCandidate` 返回值，只删 `emitAdmissionEvent(...)` 一处调用；变异体 `go build ./...` 通过） | T25 `TestSkipRecordIdentity/rejection_events_candidate_ids` 独立观测对账 `--- FAIL`（§3.5 裁定 4：删 emit 必须直接破坏对账） |
 | M-Z 删 `nonEmptyConfigs` 过滤候选的**可查询记录写入**（**不删过滤本身**；可编译落点 = `internal/agent/agent.go:1350-1358` 分支内只删记录调用，保留过滤返回；只删这一处） | T29 `TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #5 / 裁定 2） |
@@ -1636,7 +1651,7 @@ awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0
 
 | PR | 改动范围 | 覆盖 T | 覆盖 M | 必须同 PR 的原因 |
 |---|---|---|---|---|
-| **1 纯函数 + 能力契约 + 11 程序声明** | `internal/adapter/evolution.go`（新）、`program_decl.go`、`evolution_test.go`、`controlplane/programs.go`（9 demo 五项字面量 + 两转换函数）、`adapter/starrocks/programs.go`、`adapter/pulsar/programs.go`、`bootstrap/programs.go`、`tests/program_declaration_identity_test.go` | T1–T6 / T18 / T28 / T4 | M-F/G/H/I/J/O/P/X/Y/AB/AC/AD | 判定纯函数与声明字面量同源；T4 三合一（11 ID 集合 `unique==11` / 五项全合法 / 合法候选 PASS）一次配齐，否则「全判 `DECLARATION_INVALID` 而 T4 全绿」假绿；T28 补 T1 数字文案断言是 M-O 唯一可红落点；声明落点按 §12.4 Q4 |
+| **1 纯函数 + 能力契约 + 11 程序声明** | `internal/adapter/evolution.go`（新）、`program_decl.go`、`evolution_test.go`、`controlplane/programs.go`（9 demo 五项字面量 + 两转换函数）、`adapter/starrocks/programs.go`、`adapter/pulsar/programs.go`、`bootstrap/programs.go`、`tests/program_declaration_identity_test.go` | T1–T6 / T18 / T28 / T4 | M-F/G/H/I/J/O/P/X/Y/AK/AB/AC/AD | 判定纯函数与声明字面量同源；T4 三合一（11 ID 集合 `unique==11` / 五项全合法 / 合法候选 PASS）一次配齐，否则「全判 `DECLARATION_INVALID` 而 T4 全绿」假绿；T28 补 T1 数字文案断言是 M-O 唯一可红落点；声明落点按 §12.4 Q4 |
 | **2 契约持久化 + DB CAS + HTTP + 仓储列** | `model/program_registry.go`（契约 JSONB 列 + **独立行版本列** + AutoMigrate）、`store/repository.go:783`（条件 UPDATE、`DoUpdates` 按列名集合补齐契约列与行版本列）、`program_handler.go:177/:184/:663`、`admin.go:86` WARN、`evolution_handler.go`（新 3 端点）、`cmd/rsi-web/main.go`、`store/registry_cas_test.go`、`controlplane/evolution_handler_test.go`、`programs_registry_test.go` | T7 / T8 / T9 / T34 / T35 | M-K/L/M/AF/AG | 列与 `DoUpdates` 缺一即「插入成功、更新丢失」；CAS/ETag/两个 PUT 的「先 DB 后内存」写服务同源；428/412/409/403，契约 `Version`/`Hash` **不参与** CAS；仓储按「原列集合＋契约列＋行版本列、按列名集合身份」核对 |
 | **3 三门禁 × 五形态 + 结构化事件 + 冻结注入链** | `agent/agent.go`（4 角色挂点）、`optimizer/engine.go`（2 角色）、`worker/executor.go:181`、`controlplane/runner.go` + 各 `*_evolution_test.go`、`source_gate_test.go`、`tests/evolution_matrix_test.go`、`admission_role_liveness_test.go`、`evolution_liveness_test.go` | T10–T17 / T20–T24 / T26 / T27 / T13 | M-A/B/C1/C2/D/E/N/W/AE | 五形态门禁 + 结构化事件必须一个 PR 评审否则「只保一格」半成品；7 角色 ID 必须作实参进真实调用并随 7 字段事件落库；逐门禁活性每角色独立夹具；F5 门禁数 **✓✓**（不是 ✓✓✓，§12.3 Q4）；G3 不断言 claim HTTP 为零 |
 | **4 SkipRecord/过滤截断可见性/既有防线** | `optimizer/skip_record_test.go`、`tests/candidate_visibility_test.go`、`agent/candidate_count_test.go`、`optimizer/rollback_test.go` + 对应生产落点 | T25 / T29 / T30 / T31 / T32 / T33 / T26 | M-Q/R/S/T/U/V/Z/AA/AJ | 拒绝事件 `candidate_id` ↔ SkipRecord 的**独立观测链**与过滤/截断可查询记录同源；删写入或删 emit 必须直接破坏对账；被拒数**禁止用预算恒等式反算** |
@@ -1647,7 +1662,7 @@ awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0
 
 **覆盖校验（无遗漏）**：**T1–T37 全部 37 个 T** 覆盖（PR1 T1–T6/T18/T28；PR2 T7/T8/T9/T34/T35；
 PR3 T10–T17/T20–T24/T26/T27/T13；PR4 T25/T29–T33/T26；PR5 T15/T36；PR6 T37；PR7 T19/T34）；
-**37 个 M 编号**全部覆盖（M-A…M-AJ，见各 PR「覆盖 M」列）；**11 程序**（PR1）；**4 入口**（PR5）；
+**38 个 M 编号**全部覆盖（M-A…M-AK，见各 PR「覆盖 M」列；R8 加 `M-AK` 落 PR1）；**11 程序**（PR1）；**4 入口**（PR5）；
 **F1–F5 五形态**（PR3 + §9 判据 9）；**三门禁**（PR3）；**CAS**（PR2）；**SkipRecord 独立观测**（PR4）；
 **旧 worker 阻断**（PR6）；**前端三态**（PR7）均**无遗漏**。
 
@@ -1722,9 +1737,9 @@ internal/worker/job.go:121:func NewJobSpec(actx *adapter.Context, rs benchmark.R
 286:func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Report, error) {
 ```
 
-现场实跑值（**不沿用 §9 旧账**）：§7 的 T 行 **37**、唯一 T 编号 **37**（T1–T37）；§7 的 M 行 **37**、唯一 M 编号 **37**（§7 表格正式编号）；
-全文 token 口径 `38` 比 37 多 1，多出的是 §7.2.2 已说明的**拆分前历史旧合称**（只存于 §12.2 / §13 历史原文与 §7.2.2 口径说明），
-不在 §7 表格、不构成现行编号、不影响 §11 的 `comm -23`；**不许拿 38 改 37，也不静默删历史原文**。
+现场实跑值（**不沿用 §9 旧账**；上方原始输出块是 R4 时点快照、保留为历史，R8 已加 `M-AK` 故 M 类数字 +1，见下「R8 现场重跑」）：§7 的 T 行 **37**、唯一 T 编号 **37**（T1–T37）；§7 的 M 行 **38**、唯一 M 编号 **38**（§7 表格正式编号，M-A…M-AK）；
+全文 token 口径 `39` 比 38 多 1，多出的是 §7.2.2 已说明的**拆分前历史旧合称**（只存于 §12.2 / §13 历史原文与 §7.2.2 口径说明），
+不在 §7 表格、不构成现行编号、不影响 §11 的 `comm -23`；**不许拿 39 改 38，也不静默删历史原文**。
 §6 全表 `19 12 7 0` = **19 行 / 12 强 / 7 不变 / 0 变松**。
 内置 demo 字面量 **9**（`sed -n '158,281p' … | grep -cE` 口径；窄 `grep -cE '\{ID: "[a-z]+-demo"'` 只到 **8**，漏多行 `js-serve-demo`，**不得再用**），
 + 2 个领域程序 = **11 个程序 ID `unique 11`**；`Instances()` 的 `New(` = **10 个 Adapter 实例**，三者不同源，**不许机械把 10 换成 11**。
@@ -1733,9 +1748,39 @@ internal/worker/job.go:121:func NewJobSpec(actx *adapter.Context, rs benchmark.R
 `(*Runner).Run` 在 `agent.go:286`（小写 `run` 零命中）。
 **§9 判据 2 期望数按身份而非按 T 编号点数**：§9.1 判据 2 的期望表有 **37 个 T 行**；
 按裁定 3 展开 `package + TestXxx[/sub]` 后是 **91 个 Go 身份**（T19 前端单列、T24/T28 复用既有身份各记 **0 个新增身份**），
-**T 编号数 ≠ Go 身份数 ≠ 子用例数 ≠ 前端用例数**。判据 3 的 M 清单由 §7.3 现场生成 **37 行**，
-包含 M-X–M-AJ 与已配 T31/T32/T33 的 M-T/M-U/M-V。完整命令与原始输出见 9.0.1；步骤 8 守卫再复跑一次。
+**T 编号数 ≠ Go 身份数 ≠ 子用例数 ≠ 前端用例数**。判据 3 的 M 清单由 §7.3 现场生成 **38 行**，
+包含 M-X–M-AK 与已配 T31/T32/T33 的 M-T/M-U/M-V。完整命令与原始输出见 9.0.1；步骤 8 守卫再复跑一次。
 **本节不新增任何未复跑的数字。**
+
+**R8 现场重跑（2026-12-09，B2 加 `M-AK` 后；命令与上方同口径，M 类数字全部 +1）**：
+
+```bash
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{n++} END{print n}' docs/governance/p2-design.md          # → 37
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | sed -E 's/^\| (T[0-9]+).*/\1/' | sort -u | wc -l   # → 37
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{n++} END{print n}' docs/governance/p2-design.md   # → 38
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u | wc -l   # → 38
+grep -oE 'M-[A-Z]+[0-9]*' docs/governance/p2-design.md | sort -u | wc -l   # → 39
+awk '/^## §6 /{on=1;next} /^## §7 /{on=0} on && /^\| [0-9]+ \|/{n++; if($0~/变强/)s++; else if($0~/不变/)e++; else if($0~/变松/)l++} END{print n,s,e,l+0}' docs/governance/p2-design.md   # → 19 12 7 0
+awk '/^#### 3\.4\.1 /,/^#### 3\.4\.2 /' docs/governance/p2-design.md | grep -c '^| `G[123]-'   # → 7
+wc -l docs/governance/p2-design.md
+```
+
+原始输出（R8 实测）：
+
+```text
+37
+37
+38
+38
+39
+19 12 7 0
+7
+3357 docs/governance/p2-design.md
+```
+
+R8 实跑：**T 行 37 / 唯一 T 37**（不变）；**M 行 38 / 唯一 M 38**（`M-AK` 新增，R3 旧值 37 保留在 R4 快照块）；
+**全文 token 39**（差值 1 = 历史裸 `M-C`，不变）；§6 汇总仍 `19 12 7 0`（`M-AK` 挂第 3 行，**行数不变**）；角色 ID 仍 7；
+全文行数以现场 `wc -l` 为准（写完即漂，不写死在结论里）。
 
 ### 9.0.1 判据 2 / 3 清单点数（写表之前现场重跑）
 
@@ -1783,6 +1828,22 @@ EXPECTED_M_ROWS=37
 EXPECTED_M_DUPLICATES=0
 M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-B M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
 ```
+
+**R8 现场重跑（2026-12-09，B2 加 `M-AK` 后）**：上方块是 R4 时点快照（`EXPECTED_M_ROWS=37`），保留为历史；
+现行实测把 `M-AK` 计入，命令不变，输出如下：
+
+```text
+EXPECTED_T_ROWS=37
+EXPECTED_GO_IDENTITIES=91
+TABLE_SUM=91
+DUPLICATE_IDENTITIES=0
+EXPECTED_M_ROWS=38
+EXPECTED_M_DUPLICATES=0
+M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-AK M-B M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
+```
+
+现行口径：**T 行 37 / Go 身份 91 / M 行 38（含 M-AK）/ M 重复 0**；`/tmp/p2-t-expected.tsv` 与
+`/tmp/p2-m-expected.txt` 由上述命令现场生成，判据 2 / 判据 3 直接消费，**不写死清单**。
 
 
 ### 9.1 九条判据（逐条证据要求）
@@ -1983,11 +2044,11 @@ grep -rnE 't\.Skipf?\(' tests/ | wc -l
 `grep -rnE 't\.Skipf?\(' tests/ | wc -l` 是静态调用点数，现场复跑为 **38**，**不是运行时跳过用例数**。
 本批 P2 测试文件里的 `t.Skipf` / `t.Skip` 一律改 `t.Fatalf`；其他历史 P6 跳过单列，不计入本批。
 
-**判据 3 · 37 条正式 M 编号逐条被抓（§7.3 / §7.4 / §12.4 R4）**
+**判据 3 · 38 条正式 M 编号逐条被抓（§7.3 / §7.4 / §12.4 R4；R8/B2 加 `M-AK`，37→38）**
 
 `MUT_BASE_SHA` 从开工前 `/tmp/p2-base-sha.txt` 读取；worktree 用 `--detach` 创建后**每条命令显式 `cd` 到该 worktree**；
 每条变异只删 / 改一处，先 `go build ./...` 通过，再带 `-count=1` 跑测试；编译失败记 `[build failed]`，**不算活性证据**。
-`/tmp/p2-m-expected.txt` 与 `/tmp/p2-m-duplicates.txt` 的生成命令及 37 行原始输出见 9.0.1。
+`/tmp/p2-m-expected.txt` 与 `/tmp/p2-m-duplicates.txt` 的生成命令及 **38 行**原始输出见 9.0.1（R4 快照块为 37 行、R8 重跑块为 38 行，两段都是现场命令产出）。
 
 ```bash
 BASE="$(cat /tmp/p2-base-sha.txt)"
@@ -2014,10 +2075,10 @@ for n in names:
 P2PY
 ```
 
-37 条期望变红目标按 §7.3 原表逐行消费：**M-T → T31 `TestRollbackKeepsBasePerCandidate`、
+**38 条**期望变红目标按 §7.3 原表逐行消费（R8 加 `M-AK`）：**M-T → T31 `TestRollbackKeepsBasePerCandidate`、
 M-U → T32 `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates`、
 M-V → T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated`**；
-M-X–M-AJ 的 T29/T30/T4/T17/T22/T34/T35/T36/T37/T25 目标同样取自 §7.3 的指定 `--- FAIL` 断言。
+M-X–M-AK 的 T29/T30/T4/T17/T22/T34/T35/T36/T37/T25 目标同样取自 §7.3 的指定 `--- FAIL` 断言（`M-AK` 的目标是 T2）。
 每条贴 `/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log` 的 `--- FAIL` 行与断言差异全文、
 以及 `/tmp/p2-mut/$MUT.patch.txt`；`NO_EVIDENCE`、缺 `--- FAIL`、额外变异、未显式 `cd` 或编译失败都记 ❌。
 
@@ -2572,7 +2633,7 @@ echo 'EVIDENCE_FILES=PASS'
 |---|---|---|---|
 | 1 | 构建 / `gofmt` / `go vet`：开工前固定 BASE、验收记录 BASE/AFTER、显式 `cd` 两个 worktree、保存上游退出码、vet 诊断身份比较、正负对照 | ❌ 未取证 | `/tmp/p2-base-meta.txt`、`/tmp/p2-base-after.txt`、`/tmp/p2-build.log`、`/tmp/p2-gofmt.log`、`/tmp/p2-vet-before.log`、`/tmp/p2-vet-after.log`、`NEW_DIAG` 输出、坏/好样本输出 |
 | 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 91 个 Go 身份、逐身份 `-run`、`go test -json` 检查 run/pass/skip/fail/进程退出码；前端与 P6 skip 单列 | ❌ 未取证 | `/tmp/p2-t-expected.tsv`、`/tmp/p2-t/*.jsonl`、`/tmp/p2-t-all.jsonl`、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数 |
-| 3 | 37 条正式 M 编号逐条被抓：先编译、`-count=1`、worktree detach、显式 `cd`、单点变异、指定 `--- FAIL` 断言 | ❌ 未取证 | `/tmp/p2-m-expected.txt`、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
+| 3 | 38 条正式 M 编号逐条被抓（含 R8 新增 `M-AK`）：先编译、`-count=1`、worktree detach、显式 `cd`、单点变异、指定 `--- FAIL` 断言 | ❌ 未取证 | `/tmp/p2-m-expected.txt`、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / 行版本读回 | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`/tmp/p2-rowversion-*.log` |
@@ -2835,14 +2896,16 @@ lowercase run exit=1
 ChangeKind exit=1
 ```
 
-实跑值：§7 的 T 编号 **37** 个、M 编号 **37** 个（T1–T28 全部覆盖 + T29–T37 正式编号；**T 编号 ≠ Go 测试身份 ≠ 子用例 ≠ 前端用例**，裁定 3）；
+实跑值（R8 重跑，上方「原始输出」块是 R3 时点快照、保留为历史）：§7 的 T 编号 **37** 个、M 编号 **38** 个（T1–T28 全部覆盖 + T29–T37 正式编号；M-A…M-AK，R8 新增 `M-AK`；**T 编号 ≠ Go 测试身份 ≠ 子用例 ≠ 前端用例**，裁定 3）；
 §6 汇总 `19 12 7` 即 **19 行 / 12 强 / 7 不变 / 0 松**（变松行数命令输出 `0`）；角色 ID 清单 **7** 行
 （`每角色恰好一次` 是恒定断言，**总数不恒定**）；**9 个 demo 字面量 + 2 个领域程序 = 11 个程序 ID `unique 11`**，
 而 `Instances()` 的 `New(` = **10 个 Adapter 实例**，两者不同源、不机械替换；`(*Runner).Run` 在 `agent.go:286`，
 小写 `run` 零命中，`ChangeKind` 零命中 exit 1。`/tmp/p2-s11-names.txt` 对 `/tmp/p2-s7-names.txt` 的
 `comm -23` 必须无输出，命中数贴进结项报告。
 
-**M 编号口径说明**：全文 token 口径（38）与 §7 表格内正式编号口径（37）的差异，以及历史旧编号的定位命令，见 §7.2.2「裁定 3 计数口径」表后的口径说明；§11.1 表格行口径的 `37` 不受影响。
+**R8 现场重跑（2026-12-09，加 `M-AK` 后）**：与本段命令同一组，输出 T=`37`、M=`38`、`comm -23` 无输出、`19 12 7`、`0`、`7`、`9`、`10`、`Run:286`、`lowercase run exit=1`、`ChangeKind exit=1`；即 T 编号 37（不变）、M 编号 38（+1）、§6 `19 12 7`（不变，`M-AK` 挂在第 3 行、行数不变）。
+
+**M 编号口径说明**：全文 token 口径与 §7 表格内正式编号口径的差异（R8 现行值：**token 39 / 表格 38**，差 1 = 历史裸 `M-C`；R3 时点值为 38 / 37，保留在 §7.2.2 历史块），以及历史旧编号的定位命令，见 §7.2.2「裁定 3 计数口径」表后的口径说明；§11.1 表格行口径的现行值为 `38`（R8 加 `M-AK` 后由 `37` 更新，命令现场重跑）。
 
 ### 11.2 四行对账
 
@@ -2850,8 +2913,8 @@ ChangeKind exit=1
 |---|---|---|---|---|
 | **① 不许「写好但不跑」** | T10 / T11 / T12 / T13 / T14 / T16 / T17 / T21 / T22 / T23 / T25 / T27 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-W / M-AE / M-AH / M-AI / M-AJ | M-A 删 `G1-config-branch` ⇒ T10 红；M-C1 ⇒ T13 `TestRulePathRejectedBeforeCandidateCreated` 红；M-C2 ⇒ T13 `TestRulePathRejectedBeforeBudget` 红；M-B ⇒ T12 红；M-D ⇒ T14 红；M-E ⇒ T16 红；M-W ⇒ T27 / T17 `role_identities` 红；M-AE ⇒ T17 `event_schema_seven_fields` / T22 红；M-AH ⇒ T36 `controlplane_remoteJobSpec` 红；M-AI ⇒ T37 红；M-AJ ⇒ T25 `rejection_events_candidate_ids` 红 | T21 **每角色独立夹具**：正常上游放行后在该边界构造违规，「完整实现绿 + 单点变异红」逐角色成对输出；T17 按「文件 + 接收者限定函数 + 角色 ID」集合核对、**每角色恰好一次**，`admit(roleID, req)` 实参必须进真实调用并随 §3.5 的 **7 字段** `{stage, candidate_id, role_id, form_id, verdict, code, reason}` 事件落库，不得是注释或闲置常量。T36 逐个验收 4 包装入口，T37 与 §9 判据 8-B 单独给旧 worker 阻断（`min_worker_version`）结果行、不并入「其他」。Q7 已从活路径删掉死流水线第⑦步，故**不设「加第⑦步」变异**（§6 #11：空转锚点）；`ValidateCandidateConstraints` 原实现一行不改 |
 | **② 不许只覆盖一种形态** | T13 / T20 / T21 / T22 / T23 / T29 / T30（逐形态另见 T10 / T12 / T14 / T16） | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-Z / M-AA | 逐形态各一处：F1 ⇒ **T13 + M-C1/M-C2**（真实支线拒绝与完整四查）、T20 的 F1 形态 + M-F（防御测试）；F2 ⇒ M-A（T10）/ M-B（T12）；F3 ⇒ M-D（T14）；F4 ⇒ M-B（T12、T22 的 F4 Run B）；F5 ⇒ M-E（T16）；过滤 / 截断可见性 ⇒ M-Z（T29）/ M-AA（T30）。各自破对应形态 Run B 的副作用计数，不是「删任一门禁都红」（G1 拒绝会让 G2/G3 到不了，Q5） | `form_id` 按**集合身份**断言（命令见 §9 判据 9 的 `form_id` 值域与摘要身份重数比对代码块：完整解析 JSONL、先验证值域，再 `diff -u` 值域集合并检查预期摘要身份及重数，exit 0 才算，值域精确匹配、不按计数）；5 形态 × Run A/B 共 **10** 份独立原始输出，Run A 副作用 > 0、Run B 同一副作用 == 0、事件带 `stage` / `code` / `form_id`。**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选，**不得用 `SCOPE_NOT_ALLOWED` 代证 `LEVEL_ABOVE_CEILING`**；F1 完整四查证据按 §7.4 用 `T13 + M-C1/M-C2`，不用 F2 的零模型调用 / agent 配置支线变异；F5 门禁数 **✓✓**、不许 ✓✓✓。**「任一格未验证 ⇒ 不 ACCEPTED」**由文件存在性 + `diff` 退出码机器判定，**不许留 R8 的人工逃生口** |
-| **③ 不许「未声明 ⇒ 不限制」** | T2 / T3 / T4 / T19 / T28 | M-H / M-I / M-AB / M-AC / M-AD / M-O | M-H 把未声明改回「不限」⇒ T2 `TestUndeclaredFallsBackToL1Conservative` 红；M-I 契约残缺改放行 ⇒ T3 红；M-AB ⇒ T4 `id_set_identity` 的 `unique == 11` 红；M-AC ⇒ T4 `five_field_legality` 红；M-AD ⇒ T4 `legal_facts_pass` 的 `PASS` 红；M-O ⇒ T1 / T28 的 reason 带触发数量断言红 | **T4 三合一**：§4 Q7 表 11 个 ID 精确齐备、`unique == 11`（漏 / 多 / 重复都红）、逐程序五项声明全合法、每组声明下合法 `AdmissionFacts` 断言 `PASS`；真实 Registry + `bootstrap.Programs()` 夹具放 `tests/` 验收层，**不得**在 Core 的 `controlplane/*_test.go` 新增 bootstrap 依赖。`ConservativeDefaultContract()` 的 `Declared=false` 一路回传、UI 显示「未声明（按 L1 保守）」**不许显示成 L1**；`Declared=false` 只跳过 §3.2 ⑦/⑧，④⑤⑥ 照常执行（§3.3.2 #2）；能力可实现性 `UNVERIFIED` 只描述未知，**不得当准入失败或已验证 / PASS**（§3.3.3）。Chrome 三态按 §9 判据 5 逐态 `test -s`、`grep -cE PASS ... || true`、文本集合与重数、③ 完整未声明标记 + 对应 badge 取证；合并硬断言仍必含 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1`、每态必不含 `PASS`；③「未声明态」生产构造不出 ⇒ 明确标注「**路由拦截构造，不冒充真实后端**」。T19 保证「未校验 / 未声明」不渲染成通过 |
-| **④ 不许判据变松** | T1 / T2 / T3 / T4 / T5 / T6 / T7 / T8 / T9 / T10 / T11 / T12 / T13 / T14 / T15 / T16 / T17 / T18 / T19 / T20 / T21 / T22 / T23 / T24 / T25 / T26 / T27 / T28 / T29 / T30 / T31 / T32 / T33 / T34 / T35 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-G / M-H / M-I / M-J / M-K / M-L / M-M / M-N / M-O / M-P / M-Q / M-R / M-S / M-T / M-U / M-V / M-W / M-X / M-Y / M-Z / M-AA / M-AB / M-AC / M-AD / M-AE / M-AF / M-AG / M-AH / M-AI / M-AJ | 逐对钉住（完整表见 §7.3）：M-F→T1、M-G→T5、M-H→T2、M-I→T3、M-J→T6、M-K→T7 第二段、M-L→T8、M-M→T9、M-N→T15、M-O→T1/T28、M-P→T18、M-Q→T25、M-R/M-S→T26、M-W→T27、M-A→T10、M-B→T12/T20/T22、M-C1/M-C2→T13、M-D→T14、M-E→T16、M-X→T1/T2、M-Y→T1/T18、M-Z→T29、M-AA→T30、**M-T→T31、M-U→T32、M-V→T33**（已配正式编号子用例）、M-AB/M-AC/M-AD→T4、M-AE→T17/T22、M-AF→T34、M-AG→T35、M-AH→T36、M-AI→T37、M-AJ→T25。每个变异都有可编译落点与指定 `--- FAIL` 断言 | 汇总按「**§6 汇总 第一段**」（按标题定位，不再写漂移的旧坐标）现场重跑：`19 12 7`、`grep -c` 输出 `12` / `7` / `0` / `2`，即 **19 行 / 12 强 / 7 不变 / 0 松**；变松行数由 11.1 第 9 行命令输出 `0`。**v2 的 `11 强 / 3 不变`、`9 强 / 5 不变` 与 v3 旧账 `10 强 / 9 不变` 一律作废**；§6 #5 / #19 按裁定 2 重判为变强（补结构化可见性，不删行为），第 10/11 行是如实口径修正、第 12–14 行原样保留转 P3、第 15–19 行是把既有防线补进账并钉活性。**任何一行被标「变松」即硬约束④不满足，须停下修、不得带病收口** |
+| **③ 不许「未声明 ⇒ 不限制」** | T2 / T3 / T4 / T19 / T28 | M-H / M-AK / M-I / M-AB / M-AC / M-AD / M-O | M-H 把未声明改回「不限」⇒ T2 `TestUndeclaredFallsBackToL1Conservative` 红；M-AK 删「`Declared=false` 跳过 ⑦/⑧」⇒ T2 `.../scope_checked` 由 PASS 变 `--- FAIL`（未声明被 `SCOPE_NOT_ALLOWED` 误拒）；M-I 契约残缺改放行 ⇒ T3 红；M-AB ⇒ T4 `id_set_identity` 的 `unique == 11` 红；M-AC ⇒ T4 `five_field_legality` 红；M-AD ⇒ T4 `legal_facts_pass` 的 `PASS` 红；M-O ⇒ T1 / T28 的 reason 带触发数量断言红 | **T4 三合一**：§4 Q7 表 11 个 ID 精确齐备、`unique == 11`（漏 / 多 / 重复都红）、逐程序五项声明全合法、每组声明下合法 `AdmissionFacts` 断言 `PASS`；真实 Registry + `bootstrap.Programs()` 夹具放 `tests/` 验收层，**不得**在 Core 的 `controlplane/*_test.go` 新增 bootstrap 依赖。`ConservativeDefaultContract()` 的 `Declared=false` 一路回传、UI 显示「未声明（按 L1 保守）」**不许显示成 L1**；`Declared=false` 只跳过 §3.2 ⑦/⑧，④⑤⑥ 照常执行（§3.3.2 #2）；能力可实现性 `UNVERIFIED` 只描述未知，**不得当准入失败或已验证 / PASS**（§3.3.3）。Chrome 三态按 §9 判据 5 逐态 `test -s`、`grep -cE PASS ... || true`、文本集合与重数、③ 完整未声明标记 + 对应 badge 取证；合并硬断言仍必含 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1`、每态必不含 `PASS`；③「未声明态」生产构造不出 ⇒ 明确标注「**路由拦截构造，不冒充真实后端**」。T19 保证「未校验 / 未声明」不渲染成通过 |
+| **④ 不许判据变松** | T1 / T2 / T3 / T4 / T5 / T6 / T7 / T8 / T9 / T10 / T11 / T12 / T13 / T14 / T15 / T16 / T17 / T18 / T19 / T20 / T21 / T22 / T23 / T24 / T25 / T26 / T27 / T28 / T29 / T30 / T31 / T32 / T33 / T34 / T35 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-G / M-H / M-I / M-J / M-K / M-L / M-M / M-N / M-O / M-P / M-Q / M-R / M-S / M-T / M-U / M-V / M-W / M-X / M-Y / M-Z / M-AA / M-AB / M-AC / M-AD / M-AE / M-AF / M-AG / M-AH / M-AI / M-AJ / M-AK | 逐对钉住（完整表见 §7.3）：M-F→T1、M-G→T5、M-H→T2、M-I→T3、M-J→T6、M-K→T7 第二段、M-L→T8、M-M→T9、M-N→T15、M-O→T1/T28、M-P→T18、M-Q→T25、M-R/M-S→T26、M-W→T27、M-A→T10、M-B→T12/T20/T22、M-C1/M-C2→T13、M-D→T14、M-E→T16、M-X→T1（只 T1，T2 归 M-AK）、M-AK→T2、M-Y→T1/T18、M-Z→T29、M-AA→T30、**M-T→T31、M-U→T32、M-V→T33**（已配正式编号子用例）、M-AB/M-AC/M-AD→T4、M-AE→T17/T22、M-AF→T34、M-AG→T35、M-AH→T36、M-AI→T37、M-AJ→T25。每个变异都有可编译落点与指定 `--- FAIL` 断言 | 汇总按「**§6 汇总 第一段**」（按标题定位，不再写漂移的旧坐标）现场重跑：`19 12 7`、`grep -c` 输出 `12` / `7` / `0` / `2`，即 **19 行 / 12 强 / 7 不变 / 0 松**；变松行数由 11.1 第 9 行命令输出 `0`。**v2 的 `11 强 / 3 不变`、`9 强 / 5 不变` 与 v3 旧账 `10 强 / 9 不变` 一律作废**；§6 #5 / #19 按裁定 2 重判为变强（补结构化可见性，不删行为），第 10/11 行是如实口径修正、第 12–14 行原样保留转 P3、第 15–19 行是把既有防线补进账并钉活性。**任何一行被标「变松」即硬约束④不满足，须停下修、不得带病收口** |
 
 **「0 变松」人工语义结论（单列，不与机器条件混写）**：逐行比较 P2 前后「拦截 / 拒绝的触发条件是否被放宽」是**人工语义判定**（§6 汇总第五段、§12.2.2 #14），**不得**写入「自动化测试通过」结论，也不由 11.1 的计数命令代替。**人工项由 R5 在 17 项清单里给结果栏**（§12.2.2 #14）；R3 只在 §6 / §11 指明归属、不填结果、不改 §12.2。
 
@@ -2869,6 +2932,8 @@ lowercase run exit=1 / ChangeKind exit=1`）；T1–T37 与 37 个 M 编号全�
 R4 已按 §7.4 的 F1 三路证据索引更正 §9 判据 9 的 F1② 错形态代证；§9 已消费 §7.2 / §7.2.1 / §7.2.2 的
 最终 T1–T37 清单（裁定 3），§8 由 R5 消费。17 项人工确认清单的当前处置与结果栏由 **R5** 在 §12.2.2 给，R3 只在此指明归属；
 §12.2 P1-1、§14.3 #15 的历史错账正文与第 6 环「v3 订正（2026-12-09）」标注继续原样保留。
+**R8 订正（2026-12-09）**：上段「全文 token 38 / §7 表格正式编号 37 / §11.1 表格行口径的 37 不受影响」是 **R3 时点**口径；R8 新增 `M-AK` 后现行值为 **token 39 / 表格 38**，§11.1 与 §9.0 已按 38/39 现场重跑更新。R3 时点原文与数字保留为历史。
+
 PR **#246 仍 OPEN、不合并、不标 ACCEPTED、不进 TDD**；本节不构成施工准入通过。
 
 ---
