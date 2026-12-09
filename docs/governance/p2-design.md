@@ -2261,8 +2261,8 @@ P2PY
 
    R14 时点实测：`S9_CODE_BLOCKS=103` / `S9_CODE_SHA256=5d16f954a836e1d9a67fb254163ab006339b480f5d2d3d64edadca445c3fd28a`（口径：按行扫描 §9 切片，``` 成对内的内容逐块收集、
    块间以 `\n\x00\n` 连接后取 `sha256`；**正文文字改动不影响该值，只有 §9 内的代码块被改才变**——算法自测：同一份样本只改节内散文 ⇒ 值不变、
-   改节内代码块 ⇒ 值变，两个方向都实测过）。**R15 起该值已变**（判据 3 加了 `INDEX_FLAG_SET` 代码块）：
-   `103 / dd50a83ede2014bda5051cc64f26a376fd0f8df5e8809e4f4cc10045171a368b`，见 §10 R13 的现场实测；5d16f9… 是 R14 历史值，不得当作现值比对。
+   改节内代码块 ⇒ 值变，两个方向都实测过）。**R15 起该值已变**（判据 3 加了 `INDEX_FLAG_SET` 代码块、§9.3 允许集加了 `## §10`）：
+   `103 / b14a6b2baf10ef4f54393a999f68e490ea6b15cdd18b1a4a9862e6e69a31f130`，见 §10 R13 的现场实测；5d16f9… 是 R14 历史值，不得当作现值比对。
 
 **R14 收口时守卫在本节落地后的判定行**（`GUARD_BASE=340bd50`，`bash` 实跑退出码 0）。**只列判定行**：其余 stdout 是
 `GUARD_BASE` / `wc -l` 行数 / §9§10 章节行号 / `HEAD` sha / `git log` 列表 / `git diff --stat` / `git status`，
@@ -4948,8 +4948,11 @@ print('CHANGED', changed)
 print('IDENTICAL', identical)
 # R12：允许集新增 `## §5`——S5 要求把「事件表 + model + 迁移 + emit 宿主 + GET 端点」登记进 §5 逐文件清单、
 #      S3 要求把 `scripts/mut/`（39 个）登记进 §5；§5 自此是**会被 R12 修改的节**（此前只读，故未列入允许集）。
+# R15：允许集新增 `## §10`——R15 STEP4 要求在 §10 追加 R11/R12/R13 三条残余风险（55 入口可写性 UNVERIFIED /
+#      施加入口与验证器同属施工方 / verifier_sha256 零绑定 + §7.3 无哈希绑定）；§10 自此是**会被修改的节**。
 ALLOWED = {'PREAMBLE_TITLE', '## §3 目标设计', '## §5 逐文件改动清单', '## §7 测试与变异清单',
-           '## §8 施工顺序', '## §9 验收判据', '## §11 与四条硬约束的逐条对账', '## §12 外部评审原文'}
+           '## §8 施工顺序', '## §9 验收判据', '## §10 风险与诚实标注', '## §11 与四条硬约束的逐条对账',
+           '## §12 外部评审原文'}
 out_of_scope = sorted(set(changed) - ALLOWED)
 print('OUT_OF_SCOPE', out_of_scope)
 assert not out_of_scope, 'OUT_OF_SCOPE %s' % out_of_scope
@@ -5732,10 +5735,10 @@ R15 的 `INDEX_FLAG_SET` / `EVIDENCE_TEST_MUTATED` / `DELETION_MUT_ADDED_LINES` 
 - `verifier_sha256` 全仓零命中（实测 `NO_VERIFIER_SHA_BINDING`）⇒ 验收协议可在两轮之间被全文改写而不触发守卫。
 - §9.3 章节守卫的 `ALLOWED` 含 `'## §9 验收判据'` ⇒ §9 内部代码语义改动照样 `GUARD_OK True`；`S9_CODE_SHA256` 只能防「**事后改写 §9 代码块**」。
 - 它**防不住 §7.3**：实测把 `§7.3:1622` M-A 行的路径格加一个 `docs/README.md`（`internal/agent/agent.go` → `internal/agent/agent.go`, `docs/README.md`），
-  `S9_CODE_SHA256` **逐位不变**（改前/改后均 `dd50a83ede2014bda5051cc64f26a376fd0f8df5e8809e4f4cc10045171a368b`，`IDENTICAL True`）。
+  `S9_CODE_SHA256` **逐位不变**（改前/改后均 `b14a6b2baf10ef4f54393a999f68e490ea6b15cdd18b1a4a9862e6e69a31f130`，`IDENTICAL True`）。
   而 §7.3 的「路径 / 锚点 / 类别」正是判据 3 的三个判定输入之一 ⇒ **§7.3 是全规格唯一没有任何哈希绑定的判定输入**。
-- R15 时点实测（判据 3 加入 `INDEX_FLAG_SET` 之后）：`S9_CODE_BLOCKS=103` /
-  `S9_CODE_SHA256=dd50a83ede2014bda5051cc64f26a376fd0f8df5e8809e4f4cc10045171a368b`（R14 的 `5d16f954…` 是旧值，已过期）。
+- R15 时点实测（判据 3 加入 `INDEX_FLAG_SET`、§9.3 允许集加入 `## §10` 之后）：`S9_CODE_BLOCKS=103` /
+  `S9_CODE_SHA256=b14a6b2baf10ef4f54393a999f68e490ea6b15cdd18b1a4a9862e6e69a31f130`（R14 的 `5d16f954…` 是旧值，已过期）。
 
 ---
 
