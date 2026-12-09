@@ -1995,7 +1995,13 @@ BASE="$(cat /tmp/p2-base-sha.txt)"; AFTER="$(git rev-parse HEAD)"
 test -s /tmp/p2-base-sha.txt && git cat-file -e "$BASE^{commit}" || { echo 'BASE_INVALID'; exit 1; }
 test "$BASE" != "$AFTER" || { echo 'BASE_EQUALS_AFTER'; exit 1; }
 printf 'BASE=%s\nAFTER=%s\n' "$BASE" "$AFTER" > /tmp/p2-base-after.txt
+# R10/A3（B5 同源，判据 1 此前漏修）：add 前先清掉上一轮同名工树并 prune —— 裸 add 在第二轮返回 128 不中止，
+# 于是 go vet 跑在**上一轮的旧树**上；若旧树内容恰等于 AFTER，则 before==after ⇒ NEW_DIAG=0 无条件成立（恒绿）。
+git worktree remove --force /tmp/p2-vet-base 2>/dev/null || rm -rf /tmp/p2-vet-base
+git worktree prune
 git worktree add --detach /tmp/p2-vet-base "$BASE"
+test $? -eq 0 || { echo 'VET_WT_ADD_FAILED'; exit 1; }
+test "$(git -C /tmp/p2-vet-base rev-parse HEAD)" = "$BASE" || { echo 'VET_WT_SHA_MISMATCH'; exit 1; }
 ( cd /tmp/p2-vet-base && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > /tmp/p2-vet-base-build.log 2>&1 ); BASE_BUILD_EXIT=$?
 ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > /tmp/p2-build.log 2>&1 ); AFTER_BUILD_EXIT=$?
 # Q1（R7-Q1）：只判本次改动集合的 gofmt，不以全仓为空为目标（全仓基线 98，见 §0.1「既定基线」）
@@ -2067,6 +2073,8 @@ VET_GOOD_EXIT=0
 GOFMT_GOOD_LINES=0
 ./main.go:3:13: fmt.Printf format %d has arg "x" of wrong type string
 ```
+
+判据 1 收尾（R10/A3）：`git worktree remove --force /tmp/p2-vet-base`（add/remove 计数持平，不残留旧树给下一轮踩）。
 
 **判据 2 · T1–T37 按 `package + TestXxx/sub` 身份实跑（§7.1 / §7.2 / §7.2.1 / §7.2.2 / §12.4 R4）**
 
@@ -2675,29 +2683,38 @@ B3_ID=$(python3 -c 'import json; print(json.load(open("/tmp/p2-b3-fixture.json")
 B3_ETAG=$(curl -sS -f "${AUTH[@]}" -D - -o /dev/null "$BASE/programs/$B3_ID/evolution-contract" | normalize_etag)
 : "${B3_ID:?NO_B3_ID}" "${B3_ETAG:?NO_B3_ETAG}"
 req b3 "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $B3_ETAG" --data-binary @/tmp/p2-b3-body.json "$BASE/programs/$B3_ID/evolution-contract"
-# B4a（R9/B3）：无 ActionApprove 身份 —— 全仓无 cookie 会话（SetCookie 0 命中），**不用 cookie**。
-# 用不带 approve 权限的账号登录取 Bearer token；若仓库无此账号，则起第二个服务实例、装配 viewer 角色（不含 ActionApprove），
-# 并在正文写明装配差异；不许留永远失败的 cookie 条款、不许伪造 cookie 文件。
+# B4a（R9/B3 + R10/A6）：无 ActionApprove 身份 —— 全仓无 cookie 会话（SetCookie 0 命中），**不用 cookie**。
+# viewer 账号由本节开头的建库/建号段（R10/A6）用 POST /api/v1/users 建好，登录后再断言 role == "viewer"；
+# 不许留永远失败的 cookie 条款、不许伪造 cookie 文件、不许引用不存在的预置账号。
 TOKEN_NOAPPROVE=$(curl -sS -X POST -H 'Content-Type: application/json' \
   --data-binary '{"username":"viewer","password":"viewer123"}' \
   "$BASE/auth/login" | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
 test -n "$TOKEN_NOAPPROVE" || { echo 'B4A_LOGIN_FAILED'; exit 1; }
 AUTH_NOAPPROVE=(-H "Authorization: Bearer $TOKEN_NOAPPROVE")
+# R10/A6：403 的来源写死 —— evolution-contract PUT 只挂 ActionView，approve 检查在业务层；
+# 故 403 body 只能是 APPROVAL_REQUIRED（不是 401/显式 RBAC 拒绝），且该 token 的 role 必须是 viewer（不含 ActionApprove）。
+ROLE_NOAPPROVE=$(curl -sS "${AUTH_NOAPPROVE[@]}" "$BASE/auth/me" 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);u=d.get("user",d);print(u.get("role",""))' 2>/dev/null || true)
+printf 'ROLE_NOAPPROVE=%s\n' "$ROLE_NOAPPROVE"
 printf '{"max_level":"L2"}\n' > /tmp/p2-b4-raise.json
 printf '{"max_level":"L1"}\n' > /tmp/p2-b4-tighten.json
+# R10/A4：判据 7 的 V_BEFORE 与「403 前契约投影」必须在 b4a 请求**之前**采集并落盘。
+# 旧写法把 V_BEFORE 放在 403 之后、与 V_AFTER_403 之间无任何写 ⇒ db_unchanged 恒 PASS（假绿）。
+psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'" > /tmp/p2-judge7-v-before.txt
+test -s /tmp/p2-judge7-v-before.txt || { echo 'NO_V_BEFORE_JUDGE7'; exit 1; }
+curl -sS -f "${AUTH[@]}" -o /tmp/p2-judge7-proj-before.json "$BASE/programs/$ID/evolution-contract"; PROJ_BEFORE_EXIT=$?
+test "$PROJ_BEFORE_EXIT" -eq 0 -a -s /tmp/p2-judge7-proj-before.json || { echo 'PROJ_BEFORE_MISSING'; exit 1; }
 req b4a "${AUTH_NOAPPROVE[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-raise.json "$BASE/programs/$ID/evolution-contract"
-req b4b "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-tighten.json "$BASE/programs/$ID/evolution-contract"
-for f in b1 b2 b3 b4a b4b; do echo "--- $f ---"; cat "/tmp/p2-$f.code"; cat "/tmp/p2-$f.headers"; cat "/tmp/p2-$f.json"; done
+# R10/A4：b4b（收紧）不再在本段发 —— 它成功会**合法**抬高行版本，必须在判据 7 的「403 前 / 403 后 + 窗口后」三次读**之后**执行，
+# 否则 db_unchanged 会因为这次合法写入恒 FAIL（旧写法把 b4b 混在本段，只能靠「前后都在 b4b 之后连读」骗绿）。
+for f in b1 b2 b3 b4a; do echo "--- $f ---"; cat "/tmp/p2-$f.code"; cat "/tmp/p2-$f.headers"; cat "/tmp/p2-$f.json"; done
 python3 - <<'P2PY'
 from pathlib import Path
-import json
 expect = {'b1': ('428', 'PRECONDITION_REQUIRED'), 'b2': ('412', 'VERSION_CONFLICT'), 'b3': ('409', 'BUSINESS_CONFLICT'), 'b4a': ('403', 'APPROVAL_REQUIRED')}
 for name, (code, marker) in expect.items():
     got = Path('/tmp/p2-%s.code' % name).read_text().strip()
     body = Path('/tmp/p2-%s.json' % name).read_text()
     assert got == code and marker in body, (name, got, body)
-assert Path('/tmp/p2-b4b.code').read_text().strip() == '200'
-print('B_STATUS_MATRIX=PASS')
+print('B_STATUS_MATRIX=PASS (b1/b2/b3/b4a; b4b 在判据 7 发并断言 200)')
 P2PY
 ```
 
@@ -2713,30 +2730,70 @@ ETag 与行版本一致性判定（Q6 / R8 / R9-B4）：`ETAG_V0 != ETAG_V1`、*
 
 保留「放宽无 `approve` ⇒ 403；收紧 ⇒ 200」，但**必须纳入判据 6 的 428 / 412 / 409 / 403 语义**：
 B4a / B4b 共用同一行版本 `$ETAG_V1`、共用同一写服务；403 的断言同时检查
-「DB 未变、内存未先变、未自动重试覆盖用户旧版本」，证据 = B4a 原始输出 + 403 前后 `program_registry` 行版本读回值；
+「DB 未变、内存未先变、未自动重试覆盖用户旧版本」，证据 = B4a 原始输出 + **请求前**与 **403 后**的 `program_registry` 行版本读回值；
 B4b 收紧成功后 ETag 与行版本同步自增，证据 = B4b 原始输出 + 收紧前后行版本读回值。
 
+**R10/A4 三个 key 的采集时序（这是本条唯一的鉴别力来源，不许再退回去）**：
+`V_BEFORE`（判据 6 里、`req b4a` **之前**落盘）→ `req b4a` → `V_AFTER_403` → **固定窗口**（`sleep 3`，窗口必须大于后端重试间隔）→ `V_AFTER_WINDOW`
+→ 403 后契约投影（全字段）→ 三个 key → **然后**才发 `req b4b`（收紧 200）。顺序颠倒任意一步，本条就退回恒真/恒假。
+
 ```bash
-# R9-B4/D4：判据 7 不再消费 go test ./internal/store（ResetDB 会 TRUNCATE）；DB 证据一律 psql 直查 + 服务端返回体。
-V_BEFORE=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
+# R10/A4：判据 7 不消费 go test ./internal/store（ResetDB 会 TRUNCATE）；DB 证据一律 psql 直查 + 服务端返回体。
+V_BEFORE=$(cat /tmp/p2-judge7-v-before.txt)
 : "${V_BEFORE:?NO_V_BEFORE_JUDGE7}"
-B4A_CODE=$(cat /tmp/p2-b4a.code); B4B_CODE=$(cat /tmp/p2-b4b.code)
+B4A_CODE=$(cat /tmp/p2-b4a.code)
 V_AFTER_403=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
-# 放宽被拒后契约投影仍为旧值（内存未先变）
-CUR_MAX=$(curl -sS -f "${AUTH[@]}" "$BASE/programs/$ID/evolution-contract" | python3 -c 'import json,sys;d=json.load(sys.stdin);c=d.get("contract",d);print(c.get("max_level",""))')
+: "${V_AFTER_403:?NO_V_AFTER_403}"
+# no_auto_retry：403 后等固定窗口再读一次 —— 「没自动重试」= 窗口内行版本没被后台重试抬高（不再用 b4b 200 冒充）
+sleep 3
+V_AFTER_WINDOW=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
+: "${V_AFTER_WINDOW:?NO_V_AFTER_WINDOW}"
+# memory_not_published：403 后的契约投影与「b4a 之前」的投影做**全字段**归一化 diff -u，退出码 0 才算「内存未先变」
+curl -sS -f "${AUTH[@]}" -o /tmp/p2-judge7-proj-after.json "$BASE/programs/$ID/evolution-contract"; PROJ_AFTER_EXIT=$?
+python3 - <<'P2PY'
+from pathlib import Path
+import json
+def norm(p):
+    d = json.loads(Path(p).read_text()); c = d.get('contract', d)
+    return json.dumps(c, ensure_ascii=False, sort_keys=True, indent=2) + '\n'
+Path('/tmp/p2-judge7-proj-before.norm.json').write_text(norm('/tmp/p2-judge7-proj-before.json'))
+Path('/tmp/p2-judge7-proj-after.norm.json').write_text(norm('/tmp/p2-judge7-proj-after.json'))
+P2PY
+diff -u /tmp/p2-judge7-proj-before.norm.json /tmp/p2-judge7-proj-after.norm.json > /tmp/p2-judge7-proj.diff; PROJ_DIFF_EXIT=$?
 {
-  printf 'db_unchanged=%s\n'        "$( [ "$B4A_CODE" = 403 ] && [ "$V_AFTER_403" = "$V_BEFORE" ] && echo PASS || echo FAIL )"
-  printf 'memory_not_published=%s\n' "$( [ "$B4A_CODE" = 403 ] && [ "$CUR_MAX" != L2 ] && echo PASS || echo FAIL )"
-  printf 'no_auto_retry=%s\n'        "$( [ "$B4B_CODE" = 200 ] && echo PASS || echo FAIL )"
+  printf 'db_unchanged=%s\n'         "$( [ "$B4A_CODE" = 403 ] && [ "$V_AFTER_403" = "$V_BEFORE" ] && echo PASS || echo FAIL )"
+  printf 'no_auto_retry=%s\n'        "$( [ "$B4A_CODE" = 403 ] && [ "$V_AFTER_WINDOW" = "$V_AFTER_403" ] && echo PASS || echo FAIL )"
+  printf 'memory_not_published=%s\n' "$( [ "$B4A_CODE" = 403 ] && [ "$PROJ_AFTER_EXIT" -eq 0 ] && [ "$PROJ_DIFF_EXIT" -eq 0 ] && echo PASS || echo FAIL )"
 } > /tmp/p2-judge7-keys.txt
+printf 'V_BEFORE=%s V_AFTER_403=%s V_AFTER_WINDOW=%s PROJ_AFTER_EXIT=%s PROJ_DIFF_EXIT=%s\n' \
+  "$V_BEFORE" "$V_AFTER_403" "$V_AFTER_WINDOW" "$PROJ_AFTER_EXIT" "$PROJ_DIFF_EXIT"
 cat /tmp/p2-judge7-keys.txt
 # D4：三个 key 必须都在且为 PASS（缺 key / 非 PASS 一律硬失败）
-for k in db_unchanged memory_not_published no_auto_retry; do
+for k in db_unchanged no_auto_retry memory_not_published; do
   grep -q "^${k}=PASS$" /tmp/p2-judge7-keys.txt || { echo "MISSING_OR_FAIL ${k}"; exit 1; }
 done
+# 三个 key 都已采集完，才允许发「收紧」请求：它成功会合法抬高行版本
+req b4b "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-tighten.json "$BASE/programs/$ID/evolution-contract"
+B4B_CODE=$(cat /tmp/p2-b4b.code)
+test "$B4B_CODE" = 200 || { echo 'B4B_NOT_200'; exit 1; }
+ETAG_V2=$(normalize_etag < /tmp/p2-b4b.headers)
+ROW_VERSION_B4B=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
+printf 'B4B_CODE=%s ETAG_V2=%s ROW_VERSION_B4B=%s\n' "$B4B_CODE" "$ETAG_V2" "$ROW_VERSION_B4B"
+test -n "$ETAG_V2" -a "$ETAG_V2" = "$ROW_VERSION_B4B" -a "$ETAG_V2" != "$ETAG_V1" || { echo 'B4B_ETAG_ROW_VERSION_MISMATCH'; exit 1; }
 printf 'JUDGE7_OK\n'
 cat /tmp/p2-b4a.code /tmp/p2-b4a.headers /tmp/p2-b4a.json /tmp/p2-b4b.code /tmp/p2-b4b.headers /tmp/p2-b4b.json
 ```
+
+**三个 key 的负样本（必须能红；构造思路写死，验收时按此单点变异取证）**：
+
+| key | 假实现会怎么过 | 构造（单点变异） ⇒ 本 key 必须 FAIL |
+|---|---|---|
+| `db_unchanged` | 先 CAS 落库再把 403 抛回去 | 把审批检查挪到 `SaveRegistryProgram` **之后** ⇒ `V_AFTER_403 = V_BEFORE + 1` ⇒ FAIL |
+| `no_auto_retry` | 403 后异步重试并写库 | 拒绝分支后 1s 重新提交一次（`sleep 3` 窗口 > 1s 重试间隔）⇒ `V_AFTER_WINDOW > V_AFTER_403` ⇒ FAIL |
+| `memory_not_published` | 先把内存契约改成 `L2` 再返回 403 | 403 分支前调用内存更新 ⇒ 403 后投影全字段 `diff -u` 非 0 ⇒ FAIL |
+
+**三个 key 都不再恒真**：`V_BEFORE` 在请求**前**采集、`no_auto_retry` 用**固定窗口二次读**（不再拿 `B4B_CODE=200` 冒充「没重试」）、
+`memory_not_published` 用**全字段 `diff -u` 退出码 0**（不再只看 `max_level != L2`）。
 
 本条在 §9.2 **单独列结果**，不得并入「其他」；P2 未施工期间仍记 `❌ 未取证`，不标 ACCEPTED。
 
@@ -3136,7 +3193,7 @@ echo 'EVIDENCE_FILES=PASS (test -s 前置 + 逐文件身份字符串命中)'
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / `psql "$P2_DSN"` 行版本直查（不消费 `go test ./internal/store`） | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`ROW_VERSION_V0` / `ROW_VERSION_AFTER` 的 `psql` 直查输出、`DSN_EXIT` |
-| 7 | 放宽无 approve ⇒ 403 / 收紧 ⇒ 200（纳入 CAS 语义，DB/内存/自动重试断言、`psql` 行版本直查） | ❌ 未取证 | B4a / B4b 原始输出、`/tmp/p2-judge7-keys.txt`（`db_unchanged` / `memory_not_published` / `no_auto_retry` 三个 key）、403 前后 `psql` 行版本直查值 |
+| 7 | 放宽无 approve ⇒ 403 / 收紧 ⇒ 200（纳入 CAS 语义；`db_unchanged` = 请求前 vs 403 后行版本相等、`no_auto_retry` = 固定窗口二次读相等、`memory_not_published` = 403 前/后契约投影全字段 `diff -u` 退出码 0） | ❌ 未取证 | B4a / B4b 原始输出、`/tmp/p2-judge7-keys.txt`（三个 key）、`/tmp/p2-judge7-v-before.txt`、`V_AFTER_403` / `V_AFTER_WINDOW` 直查值、`/tmp/p2-judge7-proj.diff` |
 | 8 | JobSpec 字段集合身份 + 三组新结构 + JSON 往返 + 4 包装入口 + 同 Kind 改载荷；**8-B 旧 worker 阻断单列** | ❌ 未取证 | `/tmp/p2-jobspec-*.txt`、三个 `diff -u` 退出码、4 入口赋值原文、`/tmp/p2-jobspec-wrappers.log`、`/tmp/p2-judge8b-claim.log`、T37 两个子用例输出 |
 | 9 | 五形态 `form_id` 值域 / 25 个验收摘要身份及重数 / Run A/B 副作用机器判定（`side_effect_count` 来自生产 `atomic.Int64`，非写死常量）/ 三路证据 + F1 正确证据 / 事件导出与夹具写入 `diff` / 任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | `/tmp/p2-matrix-events.jsonl`、`/tmp/p2-matrix-events-export.tsv`、`EVENTS_DIFF_EXIT`、`FORM_DIFF_EXIT`、摘要缺/额外/重复计数、15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-F*-Run*.log` |
 
