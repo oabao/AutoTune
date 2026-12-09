@@ -1518,7 +1518,7 @@ program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo", "js-s
 | T31 | `optimizer/rollback_test.go`（新） | `TestRollbackKeepsBasePerCandidate` | §6 #18 / M-T：删 `ResetConfiguration`（`engine.go:692`）⇒「上一候选不污染下一候选基座」断言 `--- FAIL`；回滚顺序行为保留，分类仍「不变」 |
 | T32 | `agent/candidate_count_test.go`（新） | `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` | §6 #19 / M-U：删下限补足分支 ⇒「模型给 0 个候选、低于下限应补足」断言 `--- FAIL` |
 | T33 | `agent/candidate_count_test.go`（新） | `TestCandidateCountUpperBoundTruncation/over_budget_truncated` | §6 #19 / M-V：删超量截断 ⇒「超量候选顶穿预算」断言 `--- FAIL` |
-| T34 | `controlplane/evolution_handler_test.go`（新） | `TestEvolutionHTTPStatusMatrix` + 子用例 `missing_if_match_428` / `stale_etag_412` / `business_conflict_409` / `raise_without_approve_403` / `candidate_admission_rejected_200` | **API 验收索引**（§5 HTTP 口径 / §9 判据 6/7）：428 / 412 / 409 / 403 各自独立构造，`PASS`→200、`REJECTED`→200、`INVALID`→400；M-AF 删 `If-Match` 前置检查 ⇒ `missing_if_match_428` 红。ETag 由**独立行版本列**生成，契约 `Version` 不参与 CAS |
+| T34 | `controlplane/evolution_handler_test.go`（新） | `TestEvolutionHTTPStatusMatrix` + 子用例 `missing_if_match_428` / `stale_etag_412` / `business_conflict_409` / `raise_without_approve_403` / `candidate_admission_rejected_200` | **API 验收索引**（§5 HTTP 口径 / §9 判据 6/7）：428 / 412 / 409 / 403 各自独立构造，`PASS`→200、`REJECTED`→200、`INVALID`→400；M-AF 删 `If-Match` 前置检查 ⇒ `missing_if_match_428` 红。ETag 由**独立行版本列**生成，契约 `Version` 不参与 CAS。**夹具生成条款（R8/Q7，强制）**：`business_conflict_409` 子用例**必须**在 `t.Fatalf` 前写出 `/tmp/p2-b3-fixture.json`（schema：`{"program_id": string, "row_version": int, "conflict_kind": "BUSINESS_CONFLICT"}`）与 `/tmp/p2-b3-body.json`（真实冲突的契约 PUT body）；路径、schema、写出者写死在子用例内，**不得依赖「有人手工准备」**（否则 §9 判据 6 的 `test -s` 永远失败）。`raise_without_approve_403` 子用例**不导出** `.cookie`（in-process handler 原理上产不出真实 HTTP 会话），改为 §9 判据 6 内 `curl -c` 自建，见该节。 |
 | T35 | `store/registry_cas_test.go`（新） | `TestRegistryCASRowVersion` + 子用例 `concurrent_write_412` / `etag_matches_row_version` / `do_updates_contract_and_version_columns` / `map_struct_roundtrip_precision` | **DB CAS 验收索引**（§5「数据库 CAS 写服务」/ §9 判据 6）：条件 `UPDATE … WHERE id=? AND version=?`、成功后才更新缓存、`RowsAffected==0 ⇒ ErrVersionConflict`；`DoUpdates` 补契约列与行版本列；map↔struct 往返精度。M-AG 改回无条件 upsert ⇒ 前两个子用例红 |
 | T36 | `tests/job_spec_wrappers_test.go`（新，验收层） | `TestJobSpecFourWrappers` + 子用例 `agent_candidateJobSpec` / `worker_NewJobSpecWithAdapter` / `RegistryJobSpecSource_BuildJobSpecForRun` / `controlplane_remoteJobSpec` | **4 包装入口 + JobSpec 字段集合身份索引**（§4 Q5 / §5 / §9 判据 8）：4 入口逐个贴 `FrozenContract` / `AdmissionFacts` / `PayloadBinding` 摘要赋值，按**字段名集合身份**断言、不按计数；基础构造 `worker.NewJobSpec`（`job.go:121`）。M-AH 只改 `remoteJobSpec` 一处漏填 `PayloadBinding` ⇒ 对应子用例红 |
 | T37 | `worker/claim_version_test.go`（新） | `TestOldWorkerClaimRejected/below_min_worker_version` + `TestOldWorkerClaimRejected/missing_prerecheck_capability` | **旧 worker 阻断验收索引**（§5 / §9 判据 8-B）：claim 时按带版本准入能力 + `min_worker_version` 拒绝，不留人工豁免、不归 §12.2.2 #11 人工确认；标准 `json` 解码运行时夹具。M-AI 删版本检查 ⇒ 两子用例红 |
@@ -2444,8 +2444,15 @@ B3_ID=$(python3 -c 'import json; print(json.load(open("/tmp/p2-b3-fixture.json")
 B3_ETAG=$(curl -sS -f -D - -o /dev/null "$BASE/programs/$B3_ID/evolution-contract" | normalize_etag)
 : "${B3_ID:?NO_B3_ID}" "${B3_ETAG:?NO_B3_ETAG}"
 req b3 -X PUT -H 'Content-Type: application/json' -H "If-Match: $B3_ETAG" --data-binary @/tmp/p2-b3-body.json "$BASE/programs/$B3_ID/evolution-contract"
-# B4a：无 ActionApprove 会话由 T34 raise_without_approve_403 夹具导出，真实放宽 L1→L2；不用收紧请求或 stale ETag 代证。
+# B4a：无 ActionApprove 会话——R8/Q7 改为本判据内 curl 自建（in-process handler 单测产不出真实 HTTP 会话，
+# 原先「由 T34 导出 .cookie」是不可实现的悬空条款）。用只读账号登录拿真实 Set-Cookie，真实放宽 L1→L2；
+# 不用收紧请求或 stale ETag 代证。若仓库无只读账号，则用 admin 登录后走「去掉 approve 权限装配」的
+# 第二种服务实例并在正文注明理由，不许跳过、不许伪造 cookie 文件。
+rm -f /tmp/p2-b4-no-approve.cookie
+curl -sS -c /tmp/p2-b4-no-approve.cookie -X POST -H 'Content-Type: application/json' \
+  --data-binary '{"username":"viewer","password":"viewer123"}' "$BASE/api/v1/login" -o /tmp/p2-b4-login.json
 test -s /tmp/p2-b4-no-approve.cookie || { echo 'B4_SESSION_MISSING'; exit 1; }
+grep -qE 'approve' /tmp/p2-b4-login.json && { echo 'B4_HAS_APPROVE_UNEXPECTED'; exit 1; } || true
 printf '{"max_level":"L2"}\n' > /tmp/p2-b4-raise.json
 printf '{"max_level":"L1"}\n' > /tmp/p2-b4-tighten.json
 req b4a -b /tmp/p2-b4-no-approve.cookie -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-raise.json "$BASE/programs/$ID/evolution-contract"
@@ -3182,7 +3189,7 @@ ChangeKind exit=1
 
 **R8 现场重跑（2026-12-09，加 `M-AK` 后）**：与本段命令同一组，输出 T=`37`、M=`38`、`comm -23` 无输出、`19 12 7`、`0`、`7`、`9`、`10`、`Run:286`、`lowercase run exit=1`、`ChangeKind exit=1`；即 T 编号 37（不变）、M 编号 38（+1）、§6 `19 12 7`（不变，`M-AK` 挂在第 3 行、行数不变）。
 
-**M 编号口径说明**：全文 token 口径与 §7 表格内正式编号口径的差异（R8 现行值：**token 39 / 表格 38**，差 1 = 历史裸 `M-C`；R3 时点值为 38 / 37，保留在 §7.2.2 历史块），以及历史旧编号的定位命令，见 §7.2.2「裁定 3 计数口径」表后的口径说明；§11.1 表格行口径的现行值为 `38`（R8 加 `M-AK` 后由 `37` 更新，命令现场重跑）。
+**M 编号口径说明**：全文 token 口径与 §7 表格内正式编号口径的差异（R8 现行值：**token 39 / 表格 38**，差 1 = 历史旧编号（拆分前的旧合称，见 §7.2.2）；R3 时点值为 38 / 37，保留在 §7.2.2 历史块），以及历史旧编号的定位命令，见 §7.2.2「裁定 3 计数口径」表后的口径说明；§11.1 表格行口径的现行值为 `38`（R8 加 `M-AK` 后由 `37` 更新，命令现场重跑）。
 
 ### 11.2 四行对账
 
