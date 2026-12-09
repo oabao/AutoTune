@@ -2431,6 +2431,10 @@ while IFS= read -r MUT; do
   test $? -eq 0 || { echo "WT_ADD_FAILED $MUT"; exit 1; }
   test "$(git -C "$WT" rev-parse HEAD)" = "$MUT_SHA" || { echo "WT_HEAD_MISMATCH $MUT"; exit 1; }
   # 施工夹具：按 §7.3 该 M 行的「可编译落点」只改一处，并写 /tmp/p2-mut/$MUT.patch.txt 供复核。
+  # R11/R4：变异一旦落到 worktree，**必须当场产生** patch 证据 —— 旧写法只有这句承诺、循环体无生成命令，
+  # 而 §9.2 判据 3 与本节都把 $MUT.patch.txt 列为必备证据 ⇒ 判据 3 恒 ❌（第 7 轮 QA C-3 / 主理人实测）。
+  ( cd "$WT" && git diff > "/tmp/p2-mut/$MUT.patch.txt" ); PATCH_EXIT=$?
+  test $PATCH_EXIT -eq 0 && test -s "/tmp/p2-mut/$MUT.patch.txt" || { echo "NO_PATCH $MUT"; exit 1; }
   ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > "/tmp/p2-mut/$MUT-build.log" 2>&1 ); BUILD_EXIT=$?
   if [ "$BUILD_EXIT" -ne 0 ]; then printf '[build failed] %s\n' "$MUT"; git worktree remove --force "$WT" 2>/dev/null; continue; fi
   ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test $PKGS -count=1 -v > "/tmp/p2-mut/$MUT.log" 2>&1 ); TEST_EXIT=$?
@@ -2463,7 +2467,9 @@ for n in names:
     build = Path('/tmp/p2-mut/%s-build.log' % n)
     fail = Path('/tmp/p2-mut/%s.fail.txt' % n)
     log = Path('/tmp/p2-mut/%s.log' % n)
-    if not (build.exists() and fail.exists() and fail.stat().st_size > 0):
+    patch = Path('/tmp/p2-mut/%s.patch.txt' % n)   # R11/R4：patch 必须有生产者且非空，否则该条变异无证据
+    if not (build.exists() and patch.exists() and patch.stat().st_size > 0
+            and fail.exists() and fail.stat().st_size > 0):
         bad.append('%s:NO_EVIDENCE' % n); continue
     produced = {mm.group(1) for mm in re.finditer(r'--- FAIL: (\S+)', fail.read_text())}
     # 只留「最深失败身份」：Go 会把父测试一并标 FAIL，父只是子失败的回声，不算新的失败目标
@@ -2526,6 +2532,19 @@ M-V → T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated`**；
 M-X–M-AL 的 T29/T30/T4/T17/T22/T34/T35/T36/T37/T25 目标同样取自 §7.3 的指定 `--- FAIL` 断言（`M-AK` 的目标是 T2 `scope_checked`，`M-AL` 的目标是 T2 `branch_stage_undeclared_not_incomplete`）。
 每条贴 `/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log` 的 `--- FAIL` 行与断言差异全文、
 以及 `/tmp/p2-mut/$MUT.patch.txt`；`NO_EVIDENCE`、缺 `--- FAIL`、额外变异、未显式 `cd` 或编译失败都记 ❌。
+
+**R11/R4：`$MUT.patch.txt` 由循环体当场产出（不是「承诺」）** —— 每条变异落盘后立刻
+`( cd "$WT" && git diff > "/tmp/p2-mut/$MUT.patch.txt" )`，并用 `test -s` 断言非空（`NO_PATCH <MUT>` 硬失败）；
+判定端再 `assert patch.stat().st_size > 0`。负样本：空 patch 必须被拒 —— 实测
+
+```bash
+: > /tmp/p2-r11/empty.patch.txt
+test -s /tmp/p2-r11/empty.patch.txt || echo 'NO_PATCH empty.patch.txt'
+```
+
+```text
+NO_PATCH empty.patch.txt
+```
 
 **判据 4 · `corehygiene` 输出 `status=PASS`（保存进程退出码，禁止 `tee` 吞码）**
 
