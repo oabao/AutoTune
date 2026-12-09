@@ -1859,7 +1859,7 @@ wc -l docs/governance/p2-design.md
 40
 19 12 7 0
 7
-3943 docs/governance/p2-design.md
+4104 docs/governance/p2-design.md
 ```
 
 R9 实跑：**T 行 37 / 唯一 T 37**（不变）；**M 行 39 / 唯一 M 39**（`M-AL` 新增，R8 旧值 38 保留在 R8 快照块）；
