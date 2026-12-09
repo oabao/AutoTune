@@ -656,24 +656,50 @@ sed -n '9,9p' internal/controlplane/n32_liveness_test.go                        
 git grep -n "ValidateCandidateConstraints" -- '*.go' | grep -v "_test.go"         # → 定义 :122 + 唯一非测试调用 stage_nodes_gate.go:31
 ```
 
-### Q3 — 三处门禁挂哪里？（**v1 只覆盖 2/5 形态，v2 改**）
+### Q3 — 三处门禁挂哪里？
 
-**结论：见 §3.4 矩阵，7 个调用点覆盖 F1–F5 五条执行形态。三处共用 `admit` 包装与 `AdmitCandidate` 纯函数。**
+**结论：按 §3.2.1 / §3.4 的 G1/G2/G3 分层挂点，共用 `AdmitCandidate` 纯函数与同一个 `AdmissionRequest`。**
 
-v1 只挂 agent（F2）+ worker（F3）⇒ **默认部署（无模型，F1）、进程内（F4）、源码（F5）全部绕过**。这是 v2 修掉的最大漏洞。
+| 门禁 | 职责 | 必查 |
+|---|---|---|
+| **G1 支线准入** | 支线进入前判 Kind/Level + 冻结契约有效性 | `Facts.Kind` 合法性、冻结契约 `Version`/`Hash` 一致性与自校验；不查 scope/target，**不得伪造空 `TouchedScopes`/`Targets` 取得 PASS** |
+| **G2 预筛 / 完整四查** | **产出并冻结 `AdmissionFacts`**（`Kind`/`Level`/`TouchedScopes`/`Targets`） | 层级 / 作用域 / 变更类型 / 禁止边界四项全查；不得只取「与基线不同」的键，不得用 `Kind.MinLevel()` 当实际 Level |
+| **G3 执行前** | **完整复校 + 核对事实与实际载荷绑定** | 重跑四查，比对 `PayloadBinding.Writes`/`PayloadHash` 与实际执行内容；**不能只重推 `Kind`** |
 
-### Q4 — 生成处判据 + P2/P3 边界（**v1 许诺过「P3 一行接入」，v2 收回**）
+- **身份 = 文件 + 接收者限定函数 + 角色 ID**，按 §3.4.1 的角色 ID 清单**逐个核对、每角色恰好一次**；
+  角色 ID 必须作为实参进入真实门禁调用（如 `admit(roleID, req)`）并随结构化事件落库，
+  **不得是注释或闲置常量**；恒定断言是「每角色恰好一次」，**不是「总数恒定」**，施工后须从真实
+  调用/事件提取角色 ID 集合，不能从注释里 grep 出来自证；**符号存在不等于行为有效**。
+- 接收者限定函数取生产真实定义：`(*Runner).Run`（`internal/agent/agent.go:286`）、
+  `(*Engine).Run`、`(*Executor).Execute`、`(*Runner).RunSourceOptimization`；
+  **生产不存在 `(*Runner).run`**，不得用它做身份。复跑命令：
+  ```bash
+  git grep -nE '^func \(r \*Runner\) (run|Run)\(' -- internal/agent/agent.go   # → 仅 :286 的 Run
+  grep -c '^| `G[123]-' docs/governance/p2-design.md                            # → §3.4.1 清单行数，实测结果非架构目标
+  ```
+- **F5 = ✓✓**：生成前支线门禁 `G1-source-branch` + **两生成分支汇合后**的完整终校
+  `G3-source-final`（`Build`:1556 之前，合并预筛与执行前职责、不重复计数），**不得写 ✓✓✓**
+  （§12.3 Q4 / §3.4.2）。五形态逐格挂点与门禁数见 §3.4.2 矩阵；**不得写「7 个调用点」，
+  也不得写成「所有形态都有三个独立点」**——F1/F4 无 G3（同进程内存无信任边界），F5 的 G2 并入终校。
 
-**结论：生成处判据 = 支线/引擎的最小进化层级 vs 天花板**（`SOURCE` 最低 L2；`PARAMETER/CONFIG/RUNTIME` 最低 L1）。
+### Q4 — 生成处判据 + P2/P3 边界
 
-**P3 必须回头改 P2 的东西（v1 说「一行不改」是错的）**：
-1. 契约要绑定**冻结版本 + Hash** ⇒ P2 的 `Version`/`Hash` 是起点，P3 要扩展快照结构；
-2. `AllowedChangeTypes` 从「5 大类」扩到「`CandidateChange` 子类型」⇒ 校验语义要改；
-3. `AdmissionRequest.Targets/TouchedScopes` 要承载**目标 Object 集合** ⇒ P2 字段不够；
-4. 执行门禁的输入构造要从真实 `CandidateChange` 来 ⇒ 目前从载荷推导 Kind 的逻辑要重写；
-5. `VerificationByLevel` 在 P3 引入真实层级后要按候选层级取值。
+**结论：生成处判据 = 支线/引擎的最小进化层级 vs 天花板**（`SOURCE` 最低 L2；
+`PARAMETER`/`CONFIG`/`RUNTIME` 最低 L1）。**最低层级 ≠ 实际层级**：`ChangeKind.MinLevel()` 只是
+保守下界，**「SOURCE 最低 L2」不能证明任意源码变更就是 L2**；`Facts.Level` 由 G2 从实际候选 + 冻结
+schema 确定，无法确定 ⇒ ③ `LEVEL_UNKNOWN` / `INVALID`，**不得降格为 L2 放行**（§3.2.3 规则 6）。
 
-⇒ **P2 不承诺「P3 零改动」**，只承诺「P2 的判定函数签名不因 P3 而变」。
+**P2/P3 边界（§12.3 Q1 / §12.4 Q5 唯一结论）**：P2 用 `Version`+`Hash` 冻住契约、用
+`AdmissionFacts` 冻住本次判定、用 `PayloadBinding` 绑住执行内容，三者已构成自洽闭环，
+**P3 不前移、P2/P3 相对顺序不变**；P3 的 `CandidateChange` 外层协议（Evaluator ID / 回滚协议版本 /
+目标 Object 集合）与 `AllowedChangeTypes` 子类型扩展仍属 P3。**P2 不承诺「P3 零改动」，
+只承诺「P2 的判定函数签名 `AdmitCandidate(AdmissionRequest) Admission` 不因 P3 而变」**；
+v2 那套「P3 必须回头改 P2 的 5 条」是把 P3 前移的错误边界，本节不再采用。
+
+**超天花板判据的构造边界（§3.4.4 / §12.3 Q2）**：**F1 固定 L1**，`L1` 是值域下界，
+**没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选；三路证据分开报告
+（真实支线拒绝 / 完整四查 / 高层事实防御测试），**不得用作用域拒绝
+（`SCOPE_NOT_ALLOWED`）代证天花板拒绝（`LEVEL_ABOVE_CEILING`）**——证据与结论不是同一个物。
 
 ### Q5 — 执行前复校带什么？篡改面多大？（**v1 点错了生产者，v2 改**）
 
