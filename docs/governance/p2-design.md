@@ -729,6 +729,7 @@ sed -n '780,786p' internal/agent/agent.go                                      #
 | `code` | 失败码（`LEVEL_ABOVE_CEILING` / `SCOPE_NOT_ALLOWED` / `KIND_NOT_ALLOWED` …） | `AdmitCandidate` 判定 ①–⑨ | 前端 |
 | `reason` | 含实测 L 值的可读文本 | `AdmitCandidate` | 前端 |
 
+- **`counter_value`（`atomic.Int64` 峰值快照）不属于 §3.5 的 7 字段拒绝事件 schema**：它是对账用的**附加列**（写入表 `admission_events` 的第 8 列），仅用于判据 9 验证 `side_effect_count` 确来自生产计数器；**不进入** `stage` / `candidate_id` / `role_id` / `form_id` / `verdict` / `code` / `reason` 这 7 个字段的集合身份断言（T17 `event_schema_seven_fields` 断言的是**前 7 字段集合相等**，允许它作为附加列存在）。
 - **`role_id` 不得是空转**：它必须与 §3.4.1 身份表的 7 个角色 ID 一致、作为**门禁调用实参**进入、
   并随事件落库；T17 从真实调用 / 事件中提取集合核对「每角色恰好一次」，**不能从注释 grep 自证**。
 - **`form_id` 每格恰好一次**：§3.4.2 五形态 × 三阶段矩阵里每个有门禁的格子，产出的事件 `form_id`
@@ -1252,6 +1253,9 @@ git grep -n "type ProgramRegistry struct" -- internal/model/             # → p
 | `internal/adapter/bootstrap/programs.go` | `Programs()` 汇总接线：继续调用两个 `DefaultProgram()` + 语言 demo 声明，合计 **11 个程序**（9 demo + 2 领域）；T4 的 Registry＋bootstrap 集成夹具放 `tests/`，**不得在 `controlplane/*_test.go` 新增 bootstrap 依赖** | Q4 / Q7 |
 | `internal/controlplane/admin.go`（`:86`） | 代码声明与 DB 不一致的 WARN 落 `AdminService.Audit("system", …)` | Q6 |
 | `scripts/mut/<MUT>.sh`（**新，39 个**，非 Go 验收夹具） | 每条 §7.3 变异一个脚本：`set -euo pipefail` + 接收 worktree `$1` + 锚点恰好一次 + 只施加一处（按 §7.3「可编译落点」）+ 保留函数签名；示范全文见 §7.3「R12/S3 变异夹具」的 `M-A.sh`，其余 38 个同构；**每个脚本必须能独立 apply 且 `go build ./...` 通过** | R12/S3（§9.1 判据 3） |
+| `internal/model/admission_event.go`（**新**） | 结构化拒绝事件表 `admission_events`：**8 列** = §3.5 的 7 字段（`stage` / `candidate_id` / `role_id` / `form_id` / `verdict` / `code` / `reason`）+ **`counter_value`**（`atomic.Int64` 峰值快照，判据 9 对账用的**附加列**，不属 7 字段 schema）；`AutoMigrate` 建表 | §3.5 / §9 判据 9（R12/S5） |
+| `internal/controlplane/admission_event.go`（**新**） | `emitAdmissionEvent(...)` 宿主：三处门禁（G1/G2/G3）拒绝分支统一调用，写 `admission_events`（含 `counter_value`）；**M-AJ 的删除落点**（只删这一处 emit ⇒ T25 `rejection_events_candidate_ids` 红） | §3.5 / 判据 9（R12/S5） |
+| `internal/controlplane/evolution_handler.go`（新，续上表） | `GET /programs/:id/admission-events` 只读端点（判据 9 用同一 `RSI_DB_DSN` 直查 `admission_events`，端点供前端与人工核对；**不得**用它替代 psql 直查） | §3.5 / 判据 9（R12/S5） |
 | **合计/口径** | 上表全部挂点在活路径；**本环不新增生产不可达判定**；行号按开头复跑命令重跑 | Q7 / Q1 / Q6 |
 
 > **11 个程序 vs 10 个 Adapter 实例（不同源，不许机械替换）**：`builtinPrograms()` 9 个 demo +
@@ -1483,7 +1487,7 @@ program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo", "js-s
 | T14 | `worker/executor_evolution_test.go`（新） | `TestExecutorRejectsBeforeResolvingAdapter`（名沿用） | G3（F3）：worker 复校前已完成 claim ⇒ **不能断言 claim HTTP 为零**；改断言 `internal/worker/executor.go:181` 的 **adapter resolve 为零**（Q5，见 T24） |
 | T15 | 同上 | `TestExecutorDetectsTamperedContract/payload_binding_mismatch` / `TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` | 冻结事实与载荷绑定：M-N 删 `AdmissionFacts` / `PayloadBinding` 摘要或 `FrozenContract` 绑定后，断言 `code == "BINDING_MISMATCH"` / `PayloadHash` 不一致（**不**从 `Configuration` 猜 Kind） |
 | T16 | `agent/source_gate_test.go`（新） | `TestSourcePatchRejectedBeforeWrite` | **Q4 如实口径**（「G3（F5）零文件写入」是假话：`internal/agent/agent.go:1459` `CreateSourceWorktree` 在 `ApplyPatch`（`:1549`）之前就已创建 worktree 并复制测试资产；coding-agent 分支（`:1506`）**根本不调 `ApplyPatch`**；容器模式 `:1852` 把 worktree 放进原 WorkDir）：**G1 拒绝 ⇒ 不创建 worktree**；**终校拒绝 ⇒ 允许生成阶段写过隔离副本，但 Build/RunTests/评价次数为零、副本已清理、受保护原工程未被写入**。快照哈希相同只证明无净变化；**不许用 `ApplyPatch==0` 证明门禁有效** |
-| T17 | `controlplane/evolution_liveness_test.go`（新） | `TestAdmissionRoleIDIdentitiesAreComplete` + 子用例 `role_identities` / `event_schema_seven_fields`（Q5 改名；§6 未引用 T17 名，允许改） | **身份 = 文件 + 接收者限定函数 + 角色 ID**，按 §5 的 7 行角色表**逐项核对、每角色恰好一次**；真实符号是 **`(*Runner).Run`**（`internal/agent/agent.go:286`，现场 `grep -nE '^func \(r \*Runner\) Run\('` 命中、小写 `run` 零命中 exit 1），不是旧口径的未限定 `Run`。旧口径按 `(文件,函数名)` 去重只剩 4 个身份（同文件 `(*Runner).Run` 挤 3 个、`(*Engine).Run` 挤 2 个），删 `(*Runner).Run` 内两个 G1 调用时 M-A 不红、T17 恒绿 ⇒ 必须加角色 ID 分量。**事件 schema 为 §3.5 的 7 字段** `{stage, candidate_id, role_id, form_id, verdict, code, reason}`（缺 `form_id` 的 6 字段写法作废）；`role_id` **必须作为实参进入真实门禁调用** `admit(roleID, req)` 并随事件落库，**不得是注释或闲置常量**；M-W 删角色 ID 实参 ⇒ T27 / T17 `role_identities` 红，M-AE 删 `form_id` 落库 ⇒ T17 `event_schema_seven_fields` / T22 红。清单从修订后实际边界生成、**数量实测**，恒定断言是「每角色恰好一次」**不是「总数恒定」**；**符号存在不等于行为有效** |
+| T17 | `controlplane/evolution_liveness_test.go`（新） | `TestAdmissionRoleIDIdentitiesAreComplete` + 子用例 `role_identities` / `event_schema_seven_fields`（Q5 改名；§6 未引用 T17 名，允许改） | **身份 = 文件 + 接收者限定函数 + 角色 ID**，按 §5 的 7 行角色表**逐项核对、每角色恰好一次**；真实符号是 **`(*Runner).Run`**（`internal/agent/agent.go:286`，现场 `grep -nE '^func \(r \*Runner\) Run\('` 命中、小写 `run` 零命中 exit 1），不是旧口径的未限定 `Run`。旧口径按 `(文件,函数名)` 去重只剩 4 个身份（同文件 `(*Runner).Run` 挤 3 个、`(*Engine).Run` 挤 2 个），删 `(*Runner).Run` 内两个 G1 调用时 M-A 不红、T17 恒绿 ⇒ 必须加角色 ID 分量。**事件 schema 的前 7 字段与 §3.5 相同** `{stage, candidate_id, role_id, form_id, verdict, code, reason}`（缺 `form_id` 的 6 字段写法作废），**断言取「前 7 字段集合相等」、允许 `counter_value` 作为第 8 列附加列**（§3.5 已写明它是对账用附加列、不属 7 字段 schema；不允许它顶替或删掉任一前 7 字段）；`role_id` **必须作为实参进入真实门禁调用** `admit(roleID, req)` 并随事件落库，**不得是注释或闲置常量**；M-W 删角色 ID 实参 ⇒ T27 / T17 `role_identities` 红，M-AE 删 `form_id` 落库 ⇒ T17 `event_schema_seven_fields` / T22 红。清单从修订后实际边界生成、**数量实测**，恒定断言是「每角色恰好一次」**不是「总数恒定」**；**符号存在不等于行为有效** |
 | T18 | 同上 | `TestAdmissionIsDeterministicUnderShuffle`（乱序输入 ⇒ 字节级相同 reason + 相同 Hash） | 确定性规则 1–5 |
 | T19 | `web/tests/evolutionAdmission.test.ts` | 四态 + 「未校验/未声明」不得渲染成通过 | 前端不给假通过 |
 | T20 | `tests/evolution_matrix_test.go`（新） | `TestOverCeilingRejectedInAllFiveExecutionForms`（**名字沿用 v2，语义按 Q2 修正为「按契约准入拒绝」**） | **Q2 如实口径**：**F1 固定 L1，没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选；五形态须分别报告「真实支线拒绝 / 完整四查 / 高层事实防御测试」三路证据；**不得用作用域拒绝代证天花板拒绝**；按 `form_id` 集合身份断言（见 7.4） |
@@ -1589,12 +1593,14 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 ```text
 0
 4
-7
+11
 ```
 
 即：**6 字段写法 `0` 命中**、**7 字段写法 `4` 处**（§3.4.1 / §3.5 / §5「门禁挂点」/ T17），
-其余 3 处提及是 §3.5 代码块与两处原始输出快照。§5 的「逐文件改动清单」是实现者第一读物，
-6 字段残留会让 T17 `event_schema_seven_fields` / M-AE 恒红（R6-B5 同族问题第 4 次复发，本守卫钉死）。
+其余**7 处**提及是 §3.5 代码块、§7.2 的现场复跑命令与原始输出快照、§9.1 判据 9 的 `psql` 直查列清单、§11 的对账行
+（R8 时点为 `7`；R9–R11 陆续加入上述引用后现行为 `11`，**本条命令现场重跑即为真值，不再沿用 R8 的 7**）。
+§5 的「逐文件改动清单」是实现者第一读物，6 字段残留会让 T17 `event_schema_seven_fields` / M-AE 恒红
+（R6-B5 同族问题第 4 次复发，本守卫钉死；**按 `0 / 4` 两条判红，第 3 条只是提及计数、不作为通过条件**）。
 
 **统一测试索引映射（R4 / R5 消费，不凭名字存在认定覆盖）**：T4 → 11 程序 ID / 五项声明 / 合法候选 PASS；T17/T27/T22 → 7 字段事件与角色 / 形态身份；T25/T26 → SkipRecord 独立观测、memo、预算；T29/T30 → 过滤 / 截断可见性；T31–T33 → dirty rollback / 下限补足 / 超量截断；**T34 → API**、**T35 → DB CAS / map↔struct**、**T36 → 4 包装入口 + JobSpec 字段集合身份**、**T37 → 旧 worker 阻断**。每项都有指定 M 编号与 `--- FAIL` 断言；`./tests` 验收层用例与 Core 包内用例按 `package + TestXxx/sub` 身份分别计数，**不把 T 编号数当 Go 测试身份数**（裁定 3）。
 
@@ -3448,12 +3454,14 @@ test "$FORM_DIFF_EXIT" -eq 0 || { echo 'ACCEPTED=false'; exit 1; }
 > **已删除只判 `>0 / ==0` 的弱解析器**（它会让「夹具写死 1、生产 0」在真实件上变绿，是 D5 的假绿通道）。合成 5 个坏样本（`bad_f6`/`bad_extra`/`bad_duplicate`/`bad_hardcoded`）都必须红。
 
 **导出与夹具写入逐条 `diff -u`（B6：证明判据 9 证的确实是生产事件，不是验收员自造文件）**：
-同一 `RSI_DB_DSN` 直查 §3.5 的**事件落库表**（与 `emitAdmissionEvent(...)` 写入同一张物理表，表名由施工填写 `$EVENTS_TABLE`、
+同一 `RSI_DB_DSN` 直查 §3.5 的**事件落库表**（与 `emitAdmissionEvent(...)` 写入同一张物理表，**表名写死 `admission_events`**（§5 已登记 `internal/model/admission_event.go` 与迁移）、
 **禁止换成夹具自造文件或另建副本表**），导出 `stage / candidate_id / role_id / form_id / verdict / code / reason`（七个事件字段）+ `counter_value`，
 与夹具写入的 `/tmp/p2-matrix-events.jsonl` 投影同列、`sort` 后 `diff -u`，**退出码必须为 0**：
 
 ```bash
-: "${EVENTS_TABLE:?EVENTS_TABLE_UNSET}"          # 施工填写：与 emitAdmissionEvent 同一张表
+# R12/S5：表名写死 `admission_events`（不再由施工「填写」占位）——§5 已登记 model（8 列）+ 迁移 + emitAdmissionEvent 宿主；
+#   第 8 列 counter_value 是 §3.5 明示的**对账用附加列**，不属 7 字段拒绝事件 schema。
+EVENTS_TABLE=admission_events
 psql "$RSI_DB_DSN" -At -F $'\t' -c "SELECT stage, candidate_id, role_id, form_id, verdict, code, reason, counter_value FROM ${EVENTS_TABLE} ORDER BY 1,2,3,4,8" > /tmp/p2-matrix-events-export.tsv; EXPORT_EXIT=$?
 python3 -c 'import json,sys; [print("\t".join([r.get("stage",""),str(r.get("candidate_id","")),r.get("role_id",""),r.get("form_id",""),r.get("verdict",""),r.get("code",""),r.get("reason",""),str(r.get("counter_value",0))])) for r in map(json.loads, open("/tmp/p2-matrix-events.jsonl")) if r.get("record_kind")=="event"]' | sort > /tmp/p2-matrix-events-fixture.tsv; PROJ_EXIT=$?
 diff -u /tmp/p2-matrix-events-export.tsv /tmp/p2-matrix-events-fixture.tsv; EVENTS_DIFF_EXIT=$?
@@ -3554,6 +3562,13 @@ test "$(wc -l < /tmp/p2-evidence-plan.tsv | tr -d ' ')" = 26 || { echo 'EVIDENCE
 #   ② `(pkg, -run 正则)` 元组唯一 = 26（F4② 改用 `^TestFiveFormsPairedFixture$/^F4$`，与 `matrix-F4-RunB.log` 的 `^…/^F4/RunB$` 区分）。
 test "$(cut -f4 /tmp/p2-evidence-plan.tsv | sort -u | wc -l | tr -d ' ')" = 26 || { echo 'EVIDENCE_IDENTITY_NOT_UNIQUE'; echo 'ACCEPTED=false'; exit 1; }
 test "$(cut -f2,3 /tmp/p2-evidence-plan.tsv | sort -u | wc -l | tr -d ' ')" = 26 || { echo 'EVIDENCE_CMD_NOT_UNIQUE'; echo 'ACCEPTED=false'; exit 1; }
+# R12/S4：还要断言 26 份的**正文各不相同** —— 旧断言只查「首行命令 + 1 条 RUN + 1 条 PASS」，
+#   一次真跑后 `cp` 26 份、只把首行 `# CMD:` 改成各自那条 ⇒ 26/26 全过、正文 md5 完全相同（QA B-3 实测）。
+# 正文定义 = 去掉首行 `# CMD: ` 之后的全部内容；**不能用 `tail -n +2`**：两份 `N/A` 证据是**单行文件**（正文就是它唯一那行），
+#   tail 后两份都成空串 ⇒ 恒 24、判据 9 永远 ❌（已在合成样本上实测，见下方原始输出）。
+UNIQ_BODY=$(cut -f1 /tmp/p2-evidence-plan.tsv | while IFS= read -r f; do grep -v '^# CMD: ' "$f" | shasum -a 256 | cut -d' ' -f1; done | sort -u | wc -l | tr -d ' ')
+printf 'EVIDENCE_BODY_UNIQUE=%s\n' "$UNIQ_BODY"
+test "$UNIQ_BODY" -eq 26 || { echo "EVIDENCE_BODY_DUPLICATED uniq=$UNIQ_BODY"; echo 'ACCEPTED=false'; exit 1; }
 test -s /tmp/p2-matrix-events.jsonl || { echo 'MISSING_OR_EMPTY=p2-matrix-events.jsonl'; echo 'ACCEPTED=false'; exit 1; }
 grep -qF 'record_kind' /tmp/p2-matrix-events.jsonl || { echo 'EVIDENCE_IDENTITY_MISSING=p2-matrix-events.jsonl:record_kind'; echo 'ACCEPTED=false'; exit 1; }
 while IFS=$'\t' read -r f pkg re ident; do
@@ -3568,7 +3583,7 @@ while IFS=$'\t' read -r f pkg re ident; do
   #   `=== RUN` 行**没有**缩进，上一行保持 `^=== RUN   ` 不动（实测 `^=== RUN   TestFixture/F1$` 命中）。
   grep -qE "^[[:space:]]*--- PASS: ${ident} " "$f" || { echo "EVIDENCE_NO_PASS=$f"; echo 'ACCEPTED=false'; exit 1; }
 done < /tmp/p2-evidence-plan.tsv
-echo 'EVIDENCE_FILES=PASS (26 份逐文件：首行命令 + === RUN 身份 + --- PASS 身份；身份串全表唯一 + (pkg,-run) 元组全表唯一)'
+echo 'EVIDENCE_FILES=PASS (26 份逐文件：首行命令 + === RUN 身份 + --- PASS 身份；身份串全表唯一 + (pkg,-run) 元组全表唯一 + 正文 hash 全表唯一)'
 ```
 
 R11/R5 实测（直接对 `p2-evidence-plan.tsv` 量；`cut -f4` / `cut -f2,3` 口径）：
@@ -3578,9 +3593,23 @@ R11/R5 实测（直接对 `p2-evidence-plan.tsv` 量；`cut -f4` / `cut -f2,3` �
 改后 rows=26 ident_unique=26 tuple_unique=26   dup ident: []   dup tuple: []
 ```
 
+R12/S4 正文 hash 去重的正负样本（合成 26 份证据实测：正例 26 个不同正文；把 `e05` 整份拷成 `e06` 只改首行 ⇒ 25；
+并用 `tail -n +2` 口径做对照，证明那个写法会恒 24）：
+
+```text
+正例 uniq=26
+--- 负样本：拷贝 e05 覆盖 e06，只改首行（QA B-3 的攻击）
+负样本 uniq=25
+EVIDENCE_BODY_DUPLICATED uniq=25
+ACCEPTED=false
+--- 对照：用 tail -n +2 的口径在正例上会怎样
+tail口径 uniq=24（两份 N/A 塌成同一空正文 ⇒ 恒 24）
+```
+
 **任一格未验证 ⇒ 不 ACCEPTED** 落成机器可判断言：任一文件缺失 / 为空、值域含 `F6` 或额外形态、
 `diff` 非 0、摘要缺 / 额外 / 重复、Run A 副作用不大于 0、Run B 副作用不等于 0、
-**`side_effect_count` 与生产计数器不一致**、**事件导出与夹具写入 `diff` 非 0** ⇒ `ACCEPTED=false`。
+**`side_effect_count` 与生产计数器不一致**、**事件导出与夹具写入 `diff` 非 0**、
+**26 份证据正文 hash 有重复（`EVIDENCE_BODY_DUPLICATED`，R12/S4）** ⇒ `ACCEPTED=false`。
 **不许留 R8 的人工逃生口**：不得用「某人看一眼」「本地造不出写未验证」「其余格绿」替代上述断言。
 
 ### 9.2 逐条结果口径（AGENTS.md 结项四问④）
