@@ -747,6 +747,9 @@ sed -n '780,786p' internal/agent/agent.go                                      #
 
 - `GET /programs/:id/evolution-contract`（只读副本，**深拷贝**）。
 - `PUT /programs/:id/evolution-contract`：首次/收紧需 `create_program`；**放宽**（`MaxLevel` 升高或允许集合扩大）额外需 `ActionApprove`（`rbac.go:21`，审批角色 `:42`）。
+  **顺序固定：先 RBAC 判 `create_program`，后业务层判「放宽是否需要 `approve`」** —— 缺 `create_program` 的角色（如 `viewer`）
+  在 RBAC 前置就 403 `{"error":"权限不足"}`，**不会**走到审批检查；有 `create_program` 但无 `approve` 的角色（如 `developer`）
+  才在业务层 403（body 带 `APPROVAL_REQUIRED`）。两类 403 **不混用**，判据 6 的 `b4a` / `b4a_viewer` 就是这两类各自的证据。
 - **写入用 `program_registry` 的独立行版本列做乐观锁（`If-Match` 语义），不是用契约 `Version`**：
   `program_registry` 增加**独立行版本列**（每次成功写入自增），同事务内 `UPDATE … WHERE id=? AND version=?`；
   **契约 `Version` / `Hash` 不参与 CAS 比对**（它们只用于冻结副本一致性校验，§3.2 判定 ①）。
@@ -1524,7 +1527,7 @@ program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo", "js-s
 | T31 | `optimizer/rollback_test.go`（新） | `TestRollbackKeepsBasePerCandidate` | §6 #18 / M-T：删 `ResetConfiguration`（`engine.go:692`）⇒「上一候选不污染下一候选基座」断言 `--- FAIL`；回滚顺序行为保留，分类仍「不变」 |
 | T32 | `agent/candidate_count_test.go`（新） | `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` | §6 #19 / M-U：删下限补足分支 ⇒「模型给 0 个候选、低于下限应补足」断言 `--- FAIL` |
 | T33 | `agent/candidate_count_test.go`（新） | `TestCandidateCountUpperBoundTruncation/over_budget_truncated` | §6 #19 / M-V：删超量截断 ⇒「超量候选顶穿预算」断言 `--- FAIL` |
-| T34 | `controlplane/evolution_handler_test.go`（新） | `TestEvolutionHTTPStatusMatrix` + 子用例 `missing_if_match_428` / `stale_etag_412` / `business_conflict_409` / `raise_without_approve_403` / `candidate_admission_rejected_200` | **API 验收索引**（§5 HTTP 口径 / §9 判据 6/7）：428 / 412 / 409 / 403 各自独立构造，`PASS`→200、`REJECTED`→200、`INVALID`→400；M-AF 删 `If-Match` 前置检查 ⇒ `missing_if_match_428` 红。ETag 由**独立行版本列**生成，契约 `Version` 不参与 CAS。**夹具生成条款（R8/Q7，强制）**：`business_conflict_409` 子用例**必须**在 `t.Fatalf` 前写出 `/tmp/p2-b3-fixture.json`（schema：`{"program_id": string, "row_version": int, "conflict_kind": "BUSINESS_CONFLICT"}`）与 `/tmp/p2-b3-body.json`（真实冲突的契约 PUT body）；路径、schema、写出者写死在子用例内，**不得依赖「有人手工准备」**（否则 §9 判据 6 的 `test -s` 永远失败）。`raise_without_approve_403` 子用例**不导出任何会话**（in-process handler 原理上产不出真实 HTTP 会话），改为 §9 判据 6 内用**无 `ActionApprove` 权限的 Bearer token**（`$BASE/auth/login` 登录 viewer 账号）自建真实 403，见该节；**全仓无 cookie 会话（`SetCookie` 0 命中），一律走 `Authorization: Bearer`**。 |
+| T34 | `controlplane/evolution_handler_test.go`（新） | `TestEvolutionHTTPStatusMatrix` + 子用例 `missing_if_match_428` / `stale_etag_412` / `business_conflict_409` / `raise_without_approve_403` / `candidate_admission_rejected_200` | **API 验收索引**（§5 HTTP 口径 / §9 判据 6/7）：428 / 412 / 409 / 403 各自独立构造，`PASS`→200、`REJECTED`→200、`INVALID`→400；M-AF 删 `If-Match` 前置检查 ⇒ `missing_if_match_428` 红。ETag 由**独立行版本列**生成，契约 `Version` 不参与 CAS。**夹具生成条款（R8/Q7，强制）**：`business_conflict_409` 子用例**必须**在 `t.Fatalf` 前写出 `/tmp/p2-b3-fixture.json`（schema：`{"program_id": string, "row_version": int, "conflict_kind": "BUSINESS_CONFLICT"}`）与 `/tmp/p2-b3-body.json`（真实冲突的契约 PUT body）；路径、schema、写出者写死在子用例内，**不得依赖「有人手工准备」**（否则 §9 判据 6 的 `test -s` 永远失败）。`raise_without_approve_403` 子用例**不导出任何会话**（in-process handler 原理上产不出真实 HTTP 会话），改为 §9 判据 6 内用**无 `ActionApprove`、但有 `create_program` 的 Bearer token**（`$BASE/auth/login` 登录 **`developer`** 账号；`viewer` 连 `create_program` 都没有，会在 RBAC 前置被拒，**不能**用来证明业务层 approve 拒绝）自建真实 403，见该节；**全仓无 cookie 会话（`SetCookie` 0 命中），一律走 `Authorization: Bearer`**。 |
 | T35 | `store/registry_cas_test.go`（新） | `TestRegistryCASRowVersion` + 子用例 `concurrent_write_412` / `etag_matches_row_version` / `do_updates_contract_and_version_columns` / `map_struct_roundtrip_precision` | **DB CAS 验收索引**（§5「数据库 CAS 写服务」/ §9 判据 6）：条件 `UPDATE … WHERE id=? AND version=?`、成功后才更新缓存、`RowsAffected==0 ⇒ ErrVersionConflict`；`DoUpdates` 补契约列与行版本列；map↔struct 往返精度。M-AG 改回无条件 upsert ⇒ 前两个子用例红 |
 | T36 | `tests/job_spec_wrappers_test.go`（新，验收层） | `TestJobSpecFourWrappers` + 子用例 `agent_candidateJobSpec` / `worker_NewJobSpecWithAdapter` / `RegistryJobSpecSource_BuildJobSpecForRun` / `controlplane_remoteJobSpec` | **4 包装入口 + JobSpec 字段集合身份索引**（§4 Q5 / §5 / §9 判据 8）：4 入口逐个贴 `FrozenContract` / `AdmissionFacts` / `PayloadBinding` 摘要赋值，按**字段名集合身份**断言、不按计数；基础构造 `worker.NewJobSpec`（`job.go:121`）。M-AH 只改 `remoteJobSpec` 一处漏填 `PayloadBinding` ⇒ 对应子用例红 |
 | T37 | `worker/claim_version_test.go`（新） | `TestOldWorkerClaimRejected/below_min_worker_version` + `TestOldWorkerClaimRejected/missing_prerecheck_capability` | **旧 worker 阻断验收索引**（§5 / §9 判据 8-B）：claim 时按带版本准入能力 + `min_worker_version` 拒绝，不留人工豁免、不归 §12.2.2 #11 人工确认；标准 `json` 解码运行时夹具。M-AI 删版本检查 ⇒ 两子用例红 |
@@ -2836,12 +2839,17 @@ B3_ID=$(python3 -c 'import json; print(json.load(open("/tmp/p2-b3-fixture.json")
 B3_ETAG=$(curl -sS -f "${AUTH[@]}" -D - -o /dev/null "$BASE/programs/$B3_ID/evolution-contract" | normalize_etag)
 : "${B3_ID:?NO_B3_ID}" "${B3_ETAG:?NO_B3_ETAG}"
 req b3 "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $B3_ETAG" --data-binary @/tmp/p2-b3-body.json "$BASE/programs/$B3_ID/evolution-contract"
-# B4a（R9/B3 + R10/A6）：无 ActionApprove 身份 —— 全仓无 cookie 会话（SetCookie 0 命中），**不用 cookie**。
-# R10/A6：`viewer/viewer123` 全仓 0 命中（seed.go:16-24 只 seed admin/admin123；demoRole=RoleOrgAdmin={"*":true} 含 ActionApprove），
-# 所以**不能用「已有账号」**，也不许伪造 cookie 文件 —— 用现成能力建号：
-#   登录角色来自 membership（auth.go:Login → resolveMembership），role 为空默认 viewer ⇒ POST /users 必须带 org_id；
-#   role=viewer 的权限集只有 ActionView（rbac.go:47-49），不含 ActionApprove ⇒ 放宽被拒只能来自业务层 approve 检查，
-#   故 403 body 只能是 APPROVAL_REQUIRED（不是 401/RBAC 直拒）。
+# B4a（R11/R7 订正身份）：**有 `create_program`、无 `Approve`** 的身份 = `developer`（不是 viewer）。
+#   全仓无 cookie 会话（SetCookie 0 命中）⇒ **不用 cookie**；`developer/developer123` 全仓 0 命中，
+#   故用现成能力建号：登录角色来自 membership（auth.go:Login → resolveMembership），role 为空默认 viewer ⇒ POST /users 必须带 org_id。
+# R11/R7 为什么不能再用 viewer（第 7 轮架构师 C-1 / QA C-4 / 主理人实测）：
+#   `RoleViewer = {ActionView}`（rbac.go 的 RoleViewer 分支）**连 create_program 都没有**，而 §3.6 要求
+#   `PUT evolution-contract` 首次/收紧需 `create_program` ⇒ 正确实现在 RBAC 前置就 403 `{"error":"权限不足"}`
+#   （middleware.go 的 RequirePermission），body **不含** APPROVAL_REQUIRED ⇒ b4a 期望 ('403','APPROVAL_REQUIRED') 恒不成立、判据 6 恒 ❌；
+#   更糟的是：为过闸去放宽 marker 断言 ⇒ 请求在写路径之前就被拒 ⇒ db_unchanged / no_auto_retry / memory_not_published **全部平凡变绿**。
+#   现在 b4a 用 `developer`（RoleDeveloper = {create_program, view}，无 approve）⇒ 先过 RBAC，再**必然**走到业务层 approve 检查 ⇒ 403 APPROVAL_REQUIRED。
+#   另加负样本 `b4a_viewer`：viewer 登录 → 同一 PUT ⇒ 403 且 body 必须是 `{"error":"权限不足"}`（**不是** APPROVAL_REQUIRED），
+#   证明「RBAC 前置 403」与「业务层 approve 403」两类 403 不混用（§3.6 已写明：approve 检查在 create_program 之后）。
 ORG_ID=$(curl -sS "${AUTH[@]}" "$BASE/organizations" | python3 -c 'import json,sys
 d=json.load(sys.stdin); xs=d if isinstance(d,list) else (d.get("organizations") or d.get("data") or [])
 print(next((str(x.get("id")) for x in xs if x.get("id")),""))' || true)
@@ -2851,6 +2859,25 @@ if [ -z "$ORG_ID" ]; then
 fi
 : "${ORG_ID:?NO_ORG_ID}"
 printf 'ORG_ID=%s\n' "$ORG_ID"
+login_noapprove() {
+  curl -sS -X POST -H 'Content-Type: application/json' --data-binary '{"username":"developer","password":"developer123"}' \
+    "$BASE/auth/login" > /tmp/p2-login-noapprove.json
+  python3 -c 'import json;print(json.load(open("/tmp/p2-login-noapprove.json")).get("token",""))' 2>/dev/null || true
+}
+mk_noapprove() {
+  curl -sS -o /tmp/p2-create-noapprove.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' "${AUTH[@]}" \
+    --data-binary "{\"name\":\"developer\",\"email\":\"developer@p2.local\",\"org_id\":\"$ORG_ID\",\"role\":\"developer\",\"password\":\"developer123\"}" \
+    "$BASE/users" > /tmp/p2-create-noapprove.code
+  printf 'CREATE_DEVELOPER_HTTP=%s\n' "$(cat /tmp/p2-create-noapprove.code)"
+}
+TOKEN_NOAPPROVE=$(login_noapprove)
+if [ -z "$TOKEN_NOAPPROVE" ]; then mk_noapprove; TOKEN_NOAPPROVE=$(login_noapprove); fi   # 幂等：已存在就直接登录
+test -n "$TOKEN_NOAPPROVE" || { echo 'B4A_LOGIN_FAILED'; exit 1; }
+ROLE_NOAPPROVE=$(python3 -c 'import json;print(json.load(open("/tmp/p2-login-noapprove.json"))["user"]["role"])')
+printf 'ROLE_NOAPPROVE=%s\n' "$ROLE_NOAPPROVE"
+test "$ROLE_NOAPPROVE" = 'developer' || { echo 'B4A_ROLE_NOT_DEVELOPER'; exit 1; }
+AUTH_NOAPPROVE=(-H "Authorization: Bearer $TOKEN_NOAPPROVE")
+# 负样本身份 viewer（RoleViewer = {ActionView}）：同一 PUT 必须在 RBAC 前置被拒，body 是「权限不足」而不是 APPROVAL_REQUIRED
 login_viewer() {
   curl -sS -X POST -H 'Content-Type: application/json' --data-binary '{"username":"viewer","password":"viewer123"}' \
     "$BASE/auth/login" > /tmp/p2-login-viewer.json
@@ -2862,15 +2889,14 @@ mk_viewer() {
     "$BASE/users" > /tmp/p2-create-viewer.code
   printf 'CREATE_VIEWER_HTTP=%s\n' "$(cat /tmp/p2-create-viewer.code)"
 }
-TOKEN_NOAPPROVE=$(login_viewer)
-if [ -z "$TOKEN_NOAPPROVE" ]; then mk_viewer; TOKEN_NOAPPROVE=$(login_viewer); fi   # 幂等：已存在就直接登录
-test -n "$TOKEN_NOAPPROVE" || { echo 'B4A_LOGIN_FAILED'; exit 1; }
-ROLE_NOAPPROVE=$(python3 -c 'import json;print(json.load(open("/tmp/p2-login-viewer.json"))["user"]["role"])')
-printf 'ROLE_NOAPPROVE=%s\n' "$ROLE_NOAPPROVE"
-test "$ROLE_NOAPPROVE" = 'viewer' || { echo 'B4A_ROLE_NOT_VIEWER'; exit 1; }
-AUTH_NOAPPROVE=(-H "Authorization: Bearer $TOKEN_NOAPPROVE")
+TOKEN_VIEWER=$(login_viewer)
+if [ -z "$TOKEN_VIEWER" ]; then mk_viewer; TOKEN_VIEWER=$(login_viewer); fi
+test -n "$TOKEN_VIEWER" || { echo 'B4A_VIEWER_LOGIN_FAILED'; exit 1; }
+viewer_role=$(python3 -c 'import json;print(json.load(open("/tmp/p2-login-viewer.json"))["user"]["role"])')
+test "$viewer_role" = 'viewer' || { echo 'B4A_VIEWER_ROLE_MISMATCH'; exit 1; }
+AUTH_VIEWER=(-H "Authorization: Bearer $TOKEN_VIEWER")
 printf '{"max_level":"L2"}\n' > /tmp/p2-b4-raise.json
-printf '{"max_level":"L1"}\n' > /tmp/p2-b4-tighten.json
+# R11/R8：b4b 的收紧 body **不在这里**写死（旧的 {"max_level":"L1"} 与首个 PUT 后的当前状态相同 ⇒ 值不变的写）。见判据 7。
 # R10/A4：判据 7 的 V_BEFORE 与「403 前契约投影」必须在 b4a 请求**之前**采集并落盘。
 # 旧写法把 V_BEFORE 放在 403 之后、与 V_AFTER_403 之间无任何写 ⇒ db_unchanged 恒 PASS（假绿）。
 psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'" > /tmp/p2-judge7-v-before.txt
@@ -2878,22 +2904,29 @@ test -s /tmp/p2-judge7-v-before.txt || { echo 'NO_V_BEFORE_JUDGE7'; exit 1; }
 curl -sS -f "${AUTH[@]}" -o /tmp/p2-judge7-proj-before.json "$BASE/programs/$ID/evolution-contract"; PROJ_BEFORE_EXIT=$?
 test "$PROJ_BEFORE_EXIT" -eq 0 -a -s /tmp/p2-judge7-proj-before.json || { echo 'PROJ_BEFORE_MISSING'; exit 1; }
 req b4a "${AUTH_NOAPPROVE[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-raise.json "$BASE/programs/$ID/evolution-contract"
+# R11/R7 负样本：viewer（只有 ActionView）走同一请求 ⇒ 必须在 RBAC 前置被拒，body = 权限不足（**不是** APPROVAL_REQUIRED）
+req b4a_viewer "${AUTH_VIEWER[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-raise.json "$BASE/programs/$ID/evolution-contract"
 # R10/A4：b4b（收紧）不再在本段发 —— 它成功会**合法**抬高行版本，必须在判据 7 的「403 前 / 403 后 + 窗口后」三次读**之后**执行，
 # 否则 db_unchanged 会因为这次合法写入恒 FAIL（旧写法把 b4b 混在本段，只能靠「前后都在 b4b 之后连读」骗绿）。
-for f in b1 b2 b3 b4a; do echo "--- $f ---"; cat "/tmp/p2-$f.code"; cat "/tmp/p2-$f.headers"; cat "/tmp/p2-$f.json"; done
+for f in b1 b2 b3 b4a b4a_viewer; do echo "--- $f ---"; cat "/tmp/p2-$f.code"; cat "/tmp/p2-$f.headers"; cat "/tmp/p2-$f.json"; done
 python3 - <<'P2PY'
 from pathlib import Path
-expect = {'b1': ('428', 'PRECONDITION_REQUIRED'), 'b2': ('412', 'VERSION_CONFLICT'), 'b3': ('409', 'BUSINESS_CONFLICT'), 'b4a': ('403', 'APPROVAL_REQUIRED')}
+expect = {'b1': ('428', 'PRECONDITION_REQUIRED'), 'b2': ('412', 'VERSION_CONFLICT'), 'b3': ('409', 'BUSINESS_CONFLICT'),
+          'b4a': ('403', 'APPROVAL_REQUIRED'), 'b4a_viewer': ('403', '权限不足')}
 for name, (code, marker) in expect.items():
     got = Path('/tmp/p2-%s.code' % name).read_text().strip()
     body = Path('/tmp/p2-%s.json' % name).read_text()
     assert got == code and marker in body, (name, got, body)
-print('B_STATUS_MATRIX=PASS (b1/b2/b3/b4a; b4b 在判据 7 发并断言 200)')
+# R11/R7：两类 403 不混用 —— developer 的 403 必须是业务层 approve 拒绝，viewer 的 403 必须是 RBAC 前置「权限不足」
+assert 'APPROVAL_REQUIRED' not in Path('/tmp/p2-b4a_viewer.json').read_text(), 'TWO_403_KINDS_MIXED'
+print('B_STATUS_MATRIX=PASS (b1/b2/b3/b4a/b4a_viewer; b4b 在判据 7 发并断言 200)')
 P2PY
 ```
 
 B3 必须由独立业务状态冲突夹具造出，响应带 `BUSINESS_CONFLICT`，**不得用 stale ETag 的 412 冒充**；
-B4a 必须是「真实放宽 + 权限不足」的 403，B4b 收紧 200 单列；428 / 412 / 409 / 403 的
+B4a 必须是「真实放宽 + **业务层**权限不足」的 403 —— 身份用 `developer`（有 `create_program`、无 `approve`），body 含 `APPROVAL_REQUIRED`；
+同一请求换 `viewer`（只有 `ActionView`）必须得到 **RBAC 前置** 403 且 body 是 `{"error":"权限不足"}`（负样本 `b4a_viewer`，两类 403 不混用）；
+B4b 是**内容真变**的收紧 200，单列；428 / 412 / 409 / 403 的
 `curl` 退出码、`http_code`、响应体、ETag 头原文全部贴入报告，不许只写「接口返回正确」。
 ETag 与行版本一致性判定（Q6 / R8 / R9-B4）：`ETAG_V0 != ETAG_V1`、**`ETAG_V1` 与同一 `$P2_DSN` 直查的 `ROW_VERSION_AFTER` 数值相等**
 （`test "$ETAG_V1" = "$ROW_VERSION_AFTER"`；`ROW_VERSION_V0` 亦须与 `ETAG_V0` 相等）、`ROW_VERSION_AFTER > ROW_VERSION_V0`（递增作为**辅助**断言保留）；
@@ -2906,6 +2939,8 @@ ETag 与行版本一致性判定（Q6 / R8 / R9-B4）：`ETAG_V0 != ETAG_V1`、*
 B4a / B4b 共用同一行版本 `$ETAG_V1`、共用同一写服务；403 的断言同时检查
 「DB 未变、内存未先变、未自动重试覆盖用户旧版本」，证据 = B4a 原始输出 + **请求前**与 **403 后**的 `program_registry` 行版本读回值；
 B4b 收紧成功后 ETag 与行版本同步自增，证据 = B4b 原始输出 + 收紧前后行版本读回值。
+**R11/R8**：B4b 的请求体必须与「当前投影」**确有差异**（`B4B_DIFF_EXIT=1` 且 `p2-b4b.diff` 非空），
+否则就是「值不变的写」——实现跳过 no-op 会让 `ETAG_V2 != ETAG_V1` 恒 ❌，实现无条件自增则「收紧 ⇒ 200」不证明任何状态迁移。
 
 **R10/A4 三个 key 的采集时序（这是本条唯一的鉴别力来源，不许再退回去）**：
 `V_BEFORE`（判据 6 里、`req b4a` **之前**落盘）→ `req b4a` → `V_AFTER_403` → **固定窗口**（`sleep 3`，窗口必须大于后端重试间隔）→ `V_AFTER_WINDOW`
@@ -2947,6 +2982,32 @@ for k in db_unchanged no_auto_retry memory_not_published; do
   grep -q "^${k}=PASS$" /tmp/p2-judge7-keys.txt || { echo "MISSING_OR_FAIL ${k}"; exit 1; }
 done
 # 三个 key 都已采集完，才允许发「收紧」请求：它成功会合法抬高行版本
+# R11/R8：b4b 必须是**内容真变**的收紧写。旧写法 body 固定 {"max_level":"L1"}，而首个 PUT（判据 6）已把 max_level 收紧到 L1、
+#   b4a 被 403 拒后状态仍是 L1 ⇒ 那是**值不变的 no-op 写**：实现若跳过 no-op ⇒ 下面 `ETAG_V2 != ETAG_V1` 恒 ❌（B4B_ETAG_ROW_VERSION_MISMATCH）；
+#   实现若无条件自增 ⇒ 「收紧 ⇒ 200」没证明任何状态迁移（证据价值 0）。
+#   现在从**当前投影**出发构造收紧：max_level 保持 L1（不再放宽）+ 去掉一个 allowed_change_types（缩小允许集合 = 收紧），并断言内容确有差异。
+curl -sS -f "${AUTH[@]}" -o /tmp/p2-b4b-current.json "$BASE/programs/$ID/evolution-contract"; B4B_CUR_EXIT=$?
+test "$B4B_CUR_EXIT" -eq 0 -a -s /tmp/p2-b4b-current.json || { echo 'B4B_CURRENT_MISSING'; exit 1; }
+python3 - <<'P2PY'
+from pathlib import Path
+import json
+cur = json.loads(Path('/tmp/p2-b4b-current.json').read_text()); cur = cur.get('contract', cur)
+body = json.loads(json.dumps(cur))                      # 深拷贝当前投影
+types = body.get('allowed_change_types') or []
+assert types, 'B4B_NO_CHANGE_TYPE_TO_DROP'
+drop = 'SOURCE' if 'SOURCE' in types else types[-1]     # 收紧 = 缩小允许集合（不是值不变的 no-op）
+body['allowed_change_types'] = [t for t in types if t != drop]
+body['max_level'] = 'L1'
+assert body != cur, 'B4B_NO_REAL_CHANGE'
+Path('/tmp/p2-b4-tighten.json').write_text(json.dumps(body) + '\n')
+print('B4B_TIGHTEN drop=%s max_level=%s' % (drop, body['max_level']))
+P2PY
+python3 -c 'import json;d=json.load(open("/tmp/p2-b4b-current.json"));d=d.get("contract",d);print(json.dumps(d,ensure_ascii=False,sort_keys=True,indent=2))' > /tmp/p2-b4b-current.norm.json
+python3 -c 'import json;d=json.load(open("/tmp/p2-b4-tighten.json"));print(json.dumps(d,ensure_ascii=False,sort_keys=True,indent=2))' > /tmp/p2-b4b-tighten.norm.json
+diff -u /tmp/p2-b4b-current.norm.json /tmp/p2-b4b-tighten.norm.json > /tmp/p2-b4b.diff; B4B_DIFF_EXIT=$?
+printf 'B4B_DIFF_EXIT=%s B4B_DIFF_BYTES=%s\n' "$B4B_DIFF_EXIT" "$(wc -c < /tmp/p2-b4b.diff | tr -d ' ')"
+diff -u /tmp/p2-b4b-current.norm.json /tmp/p2-b4b-tighten.norm.json || true
+test "$B4B_DIFF_EXIT" -eq 1 && test -s /tmp/p2-b4b.diff || { echo 'B4B_NO_REAL_CHANGE'; exit 1; }
 req b4b "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-tighten.json "$BASE/programs/$ID/evolution-contract"
 B4B_CODE=$(cat /tmp/p2-b4b.code)
 test "$B4B_CODE" = 200 || { echo 'B4B_NOT_200'; exit 1; }
@@ -2956,6 +3017,13 @@ printf 'B4B_CODE=%s ETAG_V2=%s ROW_VERSION_B4B=%s\n' "$B4B_CODE" "$ETAG_V2" "$RO
 test -n "$ETAG_V2" -a "$ETAG_V2" = "$ROW_VERSION_B4B" -a "$ETAG_V2" != "$ETAG_V1" || { echo 'B4B_ETAG_ROW_VERSION_MISMATCH'; exit 1; }
 printf 'JUDGE7_OK\n'
 cat /tmp/p2-b4a.code /tmp/p2-b4a.headers /tmp/p2-b4a.json /tmp/p2-b4b.code /tmp/p2-b4b.headers /tmp/p2-b4b.json
+```
+
+R11/R8 夹具自测（合成当前投影 `max_level=L1` + `allowed_change_types=[PARAMETER,CONFIG,SOURCE]`，实跑上面的构造 + diff 断言）：
+
+```text
+B4B_TIGHTEN drop=SOURCE max_level=L1
+B4B_DIFF_EXIT=1 B4B_DIFF_BYTES=285
 ```
 
 **三个 key 的负样本（必须能红；构造思路写死，验收时按此单点变异取证）**：
