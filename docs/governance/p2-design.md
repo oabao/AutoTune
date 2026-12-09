@@ -772,6 +772,70 @@ git grep -nE 'json\.(NewDecoder|Unmarshal)|DisallowUnknownFields' -- internal/wo
 sed -n '225,225p' internal/worker/worker.go                        # → for _, cap := range req.Capabilities（分配时逐项检查能力）
 ```
 
+### 数据库 CAS 写服务（Q6）
+
+**DB CAS 是 P2 必做，不得降级为「进程内顺序化」遗留**（§12.3 Q6 / §14.3 第 6 条）。
+
+- `program_registry` 增加**独立行版本列**（如 `evolution_version`），**不能只把 Version 放在 JSONB 契约里**：
+  `internal/store/repository.go:783` 的 `SaveRegistryProgram` 是**无条件**
+  `OnConflict{DoUpdates: 手写 15 列}`，挡不住两个并发 PUT 互相覆盖；
+  **新增的契约列与行版本列必须一起加进 `DoUpdates`**，否则「插入成功、更新丢失」（P7b 实证过的形态）。
+- **先例**：`repository.go:460` 的 `expectedVersion` / `WHERE id = ? AND version = ?`
+  （`UpdateCandidateStatus` `:458`，`RowsAffected == 0 ⇒ ErrVersionConflict`）；本次照此改成条件 UPDATE。
+- 读取当前行后，**同一事务内**完成**合并 → 契约校验 → 审批判定 →
+  `UPDATE … WHERE id=? AND version=?`**；成功后才**更新缓存**；
+  **失败不得留下「内存已变、DB 未变」**，**不得自动重试覆盖用户旧版本**。
+- **通用 `PUT /programs/:id` 与专用契约 PUT 共用一个「先提交数据库、后发布内存状态」写服务**：
+  未带契约时**保留 DB 当前值**（防通用 PUT 从零构造 `programDef` 静默清零契约），
+  带契约时执行**完全相同**的校验与授权。
+  `internal/controlplane/program_handler.go:177`（先更内存 `h.reg.UpdateProgram`）/ `:184`
+  （后持久化 `h.persist`）的**顺序必须一起修**。
+
+```bash
+git grep -n "func .*SaveRegistryProgram" -- internal/store/repository.go              # → :783 无条件 OnConflict
+sed -n '786,790p' internal/store/repository.go | grep -oE '"[a-z_]+"' | wc -l        # → 15（DoUpdates 手写列数，现状）
+git grep -n "expectedVersion" -- internal/store/repository.go                        # → :235 / :458；:460 WHERE id = ? AND version = ?
+sed -n '177,177p' internal/controlplane/program_handler.go                           # → 先更内存 h.reg.UpdateProgram
+sed -n '184,184p' internal/controlplane/program_handler.go                           # → 后持久化 h.persist
+```
+
+### HTTP 口径：428 / 412 / 409 / 403 与 ETag（Q6）
+
+| 情形 | HTTP | 说明 |
+|---|---|---|
+| 缺必要 `If-Match` | **428** | 契约/行版本写入必须先带前置条件 |
+| 版本不匹配（含并发 CAS 失败） | **412** | ETag / 行版本比对失败、`RowsAffected == 0` |
+| 独立业务状态冲突 | **409** | **仅此一类，不得与 412 混用** |
+| 审批不足 | **403** | 放宽需 `ActionApprove` |
+
+- **ETag 与实际 CAS 行版本一致**（ETag 由该独立行版本列生成，不是由契约 JSON 生成）。
+- **契约版本（`EvolutionContract.Version`）与行版本（`program_registry` 独立乐观锁列）是两个不同的量**：
+  CAS / `If-Match` / ETag 用**行版本**；契约 `Version`/`Hash` 只用于冻结副本一致性校验
+  （§3.2.0 判定 ①），**不参与 CAS 比对**。行版本每次成功写入自增，契约版本随契约内容变更，
+  二者不必相等、不得互相代用。
+
+### map↔struct 转换、精度与 WARN 落点（Q6）
+
+- DB 用 `map[string]interface{}` + jsonb、运行期用 `adapter.EvolutionContract` struct 是**有意分层**，
+  但 **JSONB number 反序列化成 `float64`** 会让 `Version`/`Hash` 分叉 ⇒ 必须有
+  `evolutionContractToMap` / `evolutionContractFromMap`（`FromMap`）**两个转换函数** +
+  **往返与精度测试**（构造大整数 / 负数 / 边界值，断言 `FromMap(ToMap(x)) == x`
+  且 canonical `Hash` 不变；数字一律走显式整型转换，不依赖 `float64` 回推）。
+- `SyncPrograms` 真实位置是 **`internal/controlplane/program_handler.go:663`（不是 `programs.go`）**；
+  代码声明与 DB 不一致的 **WARN** 用 `AdminService.Audit("system", …)`
+  （`internal/controlplane/admin.go:86`，`actor` 为空默认 `system`），不留裸 `log.Printf` 自证。
+- `internal/model/program_registry.go:18` 的 `ProgramRegistry` 加**契约 JSONB 列 + 独立行版本列**，
+  `AutoMigrate` 补列；两个转换函数与该结构体字段集合一一对应。
+
+```bash
+git grep -n "func SyncPrograms" -- 'internal/**/*.go' ':!*_test.go'      # → program_handler.go:663（非 programs.go）
+sed -n '85,92p' internal/controlplane/admin.go                           # → :86 AdminService.Audit，actor 为空默认 system
+git grep -n "type ProgramRegistry struct" -- internal/model/             # → program_registry.go:18
+```
+
+**本环不新增任何生产不可达判定**：以上 CAS / HTTP / 转换断言全部由 `PUT /programs/:id` 与
+专用契约 PUT 的真实请求驱动；不许把「符号存在」当「行为有效」。
+
 ### 后端逐文件改动表
 
 | 文件 | 改动 | 依据 |
@@ -791,6 +855,11 @@ sed -n '225,225p' internal/worker/worker.go                        # → for _, 
 | `internal/controlplane/hypothesis_validation.go` | `DetermineChangeType` 接入契约自检（首次进入生产可达链） | Q1 |
 | `internal/controlplane/evolution_handler.go`（新） | `GET/PUT /programs/:id/evolution-contract` + `POST /programs/:id/candidate-admission`；放宽需 `ActionApprove` | Q1 / Q6 |
 | `cmd/rsi-web/main.go` | 注册 3 条路由 | Q1 / Q6 |
+| `internal/model/program_registry.go`（`:18`）、`internal/store/repository.go`（`:783`/`:460`） | 加**契约 JSONB 列 + 独立行版本列**（`AutoMigrate` 补列）；`SaveRegistryProgram` 改条件 `UPDATE … WHERE id=? AND version=?`，**DoUpdates 手写 15 列必须同时补契约列与行版本列**；`RowsAffected==0 ⇒ ErrVersionConflict` | Q6 |
+| `internal/controlplane/program_handler.go`（`:177`/`:184`/`:663`） | 通用 PUT 与专用契约 PUT 共用「**先 DB 后内存**」写服务；修 `:177`→`:184` 顺序；未带契约保留 DB 当前值；`SyncPrograms` 在本文件 `:663` | Q6 |
+| `internal/controlplane/evolution_handler.go`（HTTP 层）、`cmd/rsi-web/main.go` | 428 / 412 / 409 / 403 口径 + `If-Match` / ETag 与行版本一致 + `ActionApprove`；3 条路由注册 | Q6 |
+| `internal/controlplane/programs.go` | `programDef` 加 `Evolution`、8 条内置字面量填声明、`programDefsFromDecls` 加字段；`Registry.Get/SetEvolutionContract` 走共用写服务（深拷贝）；`evolutionContractToMap` / `FromMap` + 往返与精度测试 | Q6 |
+| `internal/controlplane/admin.go`（`:86`） | 代码声明与 DB 不一致的 WARN 落 `AdminService.Audit("system", …)` | Q6 |
 | **合计/口径** | 上表全部挂点在活路径；**本环不新增生产不可达判定**；行号按开头复跑命令重跑 | Q7 / Q1 / Q6 |
 
 ### 前端逐文件改动清单
