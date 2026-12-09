@@ -2909,19 +2909,23 @@ grep -rnE 't\.Skipf?\(' tests/ | wc -l
 ② 不许出现 `_test.go`（`EVIDENCE_TEST_MUTATED`）；
 ③ 「类别」列为 `delete` 的变异 `git diff --numstat` 新增行必须 == 0（`DELETION_MUT_ADDED_LINES`）。
 ①② 前置到 patch / `diff --stat` 之前（那几条同为 diff 口径，看不见 untracked）；`FILES_CHANGED` 也改按 `status` 计数（含 untracked）。
-**路径口径（R14/STEP1c）**：段首显式 `REPO="/Users/zmb/study/RSIPlateform"` + `cd "$REPO"`（并 `test -f` 规格文件），
+**路径口径（R14/STEP1c + STEP1d）**：段首显式 `REPO="/Users/zmb/study/RSIPlateform"` + `cd "$REPO"`，
 `DECLARED` / `MUT_CLASS` 的 awk 一律读 `"$REPO/docs/governance/p2-design.md"` —— 不靠调用者 cwd（与判据 2 的 `REPO` 常量同口径）。
-实测：同一段去掉 `$REPO`、在 `/tmp` 下跑 ⇒ `awk: can't open file docs/governance/p2-design.md` + `NO_DECLARED_PATH M-T`（55 条会全假红）；
-带 `$REPO`+`cd` 则 `GATE_PASS M-T`。
+`DECLARED` 抽取**就近**一条 `test -r "$REPO/docs/governance/p2-design.md" || { echo "SPEC_UNREADABLE $MUT"; exit 1; }`：
+**「规格打不开」与「§7.3 抽不出该 M 的路径」必须分开报**（前者=cwd/路径口径错，55 条会一起红；后者=表格行写错）。
+段首不再另放 `test -f` 规格文件（二选一，避免两处诊断对不上）。
+实测负对照（同一段去掉 `$REPO`、在 `/tmp` 下跑）：`SPEC_UNREADABLE M-T` / EXIT=1（**不是** `NO_DECLARED_PATH` ——
+`DECLARED` 抽空的语义是「表格里没有」，会把运维引向错误的排查方向）；带 `$REPO`+`cd` 则 `GATE_PASS M-T` / EXIT=0。
 类别与路径同源于 §7.3 一张表的同一次 `awk` 抽取（`$4` 路径 / `$6` 类别），避免两处口径漂移。
 `/tmp/p2-m-expected.txt` 与 `/tmp/p2-m-duplicates.txt` 的生成命令及 **55 行**原始输出见 9.0.1（R4 快照块为 37 行、R8 重跑块为 38 行、R9 重跑块为 39 行、R14 重跑块为 55 行，各段都是现场命令产出）。
 
 ```bash
 # R14/STEP1c：本段所有相对路径（§7.3 抽取、`scripts/mut/$MUT.sh`、`/tmp/p2-*.tsv`）都以**仓库根**为基准 ——
-#   显式 `cd`，不靠调用者 cwd（否则 DECLARED 抽取失败 ⇒ 55 条全部 NO_DECLARED_PATH 假红）。
+#   显式 `cd`，不靠调用者 cwd。
+# R14/STEP1d：「规格文件打不开」与「§7.3 抽不出路径」必须分开报 —— 前者是 cwd/路径口径错（55 条会一起红），
+#   后者是表格写错。故在 DECLARED 抽取**就近**放一条 `test -r`（`SPEC_UNREADABLE`），段首不再另放 `test -f`（二选一）。
 REPO="/Users/zmb/study/RSIPlateform"
 cd "$REPO" || { echo "REPO_MISSING"; exit 1; }
-test -f "$REPO/docs/governance/p2-design.md" || { echo "SPEC_MISSING"; exit 1; }
 # B5b：变异 worktree 用被验收提交，不用开工前 BASE（BASE 只给判据 1 的 vet 基线）
 MUT_SHA="$(git rev-parse HEAD)"
 # B5：包清单按 §9.0.1 的 tsv 动态生成，并断言含 ./internal/store（不硬编码、不漏 store 包）
@@ -2968,6 +2972,8 @@ while IFS= read -r MUT; do
   # 一处一变异：改动文件数必须 <= 2（跨文件同一语义单元最多 2，如 M-N 的 job.go + executor.go）；R14 起按 ACTUAL 计数（含 untracked）
   FILES_CHANGED=$(printf '%s\n' "$ACTUAL" | grep -c .)
   test "$FILES_CHANGED" -le 2 || { echo "TOO_MANY_FILES $MUT=$FILES_CHANGED"; exit 1; }
+  # 就近断言：规格读不了 ≠ 表格里没有该 M 的路径（两者诊断完全不同：前者 cwd/路径口径错，后者 §7.3 行写错）
+  test -r "$REPO/docs/governance/p2-design.md" || { echo "SPEC_UNREADABLE $MUT"; exit 1; }
   DECLARED=$(awk -F'|' -v m="$MUT" '$2 ~ "^ *"m" " {gsub(/`/,"",$4); print $4}' \
     "$REPO/docs/governance/p2-design.md" | tr ',' '\n' | tr '+' '\n' \
     | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -v '^$' | sort -u)
@@ -3215,13 +3221,13 @@ PATH_NOT_DECLARED M-A="internal/agent/a b.go"
 EXIT=1
 #   ↑ status 对含空格的路径加 C 引号、仍是**一行一个路径** ⇒ 原「行数 == 路径数」自证构造不出输入，已删除
 
-# S8 相对路径负对照：同一段**去掉 `$REPO`/`cd`**，在 /tmp 下跑 ⇒ 55 条会全假红
+# S8 相对路径负对照（R14/STEP1d 更正）：同一段**去掉 `$REPO`/`cd`**、在 /tmp 下跑
 $ bash /tmp/r14v2/mk2.sh /tmp/r14v2/new-body-norel.sh s4p; echo EXIT=$?
 APPLIED MUT=M-T FILE=internal/optimizer/engine.go OP=delete-1-line
-awk: can't open file docs/governance/p2-design.md
- source line number 1
-NO_DECLARED_PATH M-T
+SPEC_UNREADABLE M-T
 EXIT=1
+#   ↑ STEP1c 版这里报的是 NO_DECLARED_PATH（「表格里抽不出路径」）——**诊断码错**：实际是规格文件打不开。
+#     STEP1d 在 DECLARED 抽取就近加 `test -r` 后，改报 SPEC_UNREADABLE；`NO_DECLARED_PATH` 只留给「文件可读但该 M 抽不出路径」。
 ```
 
 对照汇总：
@@ -3235,7 +3241,7 @@ EXIT=1
 | **S6** | M-A / agent.go 删 1 行 **+** 新建 `_test.go` | **`GATE_PASS` / 0（洞）** | **`EVIDENCE_TEST_MUTATED` / 1** |
 | S1' | M-A / engine.go / 删 1 行（MUT 与路径不匹配） | `PATH_NOT_DECLARED` / 1 | `PATH_NOT_DECLARED` / 1 |
 | S7 | M-A / 新建 `a b.go`（含空格，加引号） | —（旧口径看不见 untracked） | `PATH_NOT_DECLARED M-A="internal/agent/a b.go"` / 1 |
-| S8 | S4' 同一段但**去掉 `$REPO`/`cd`** | `NO_DECLARED_PATH` / 1 | `NO_DECLARED_PATH` / 1 |
+| S8 | S4' 同一段但**去掉 `$REPO`/`cd`** | `NO_DECLARED_PATH` / 1（STEP1c 版，诊断码错） | **`SPEC_UNREADABLE` / 1** |
 
 即：**A1 建在「工作树真实状态」上**（`git status --porcelain --untracked-files=all`），第 10 轮「只改 `_test.go`」与
 「改生产文件 + 偷建 `_test.go`」两种形态都被 `EVIDENCE_TEST_MUTATED` 拦住；改未声明文件（S1）与 delete 偷加行（S3'）
