@@ -746,7 +746,7 @@ Run A 正向对照仍须含 claim HTTP > 0，证明夹具真走到生产路径�
    属「门禁写好但不跑」，由 **P2 的带版本准入能力在 claim 时阻断**（§5「旧 worker 阻断并入 P2」），
    不是靠 G3 复校补回来。
 
-### Q6 — 拒绝原因到 UI 的范围（同 v1）
+### Q6 — 拒绝原因到 UI 的范围
 
 **结论：P2 做「准入校验端点 + 程序详情页契约展示与校验表单」；「创建候选」+ 持久化归 P3。**
 
@@ -755,26 +755,112 @@ Run A 正向对照仍须含 claim HTTP > 0，证明夹具真走到生产路径�
 
 | 原判据（`:448-449`） | P2 等价判据 | 为什么不变松 |
 |---|---|---|
-| 提交超天花板候选 → 页面显示具体拒绝原因 | 在「候选准入校验」表单提交 `kind=SOURCE, level=L2` → 页面显示 `REJECTED / LEVEL_ABOVE_CEILING` 与含 L2/L1 的 reason | 走**同一条** `AdmitCandidate`；且必须真开 Chrome 有头截图 |
+| 提交超天花板候选 → 页面显示具体拒绝原因 | 在「候选准入校验」表单显式提交 `kind=SOURCE, level=L2` 的高层事实 → 页面显示 `REJECTED / LEVEL_ABOVE_CEILING` 与含 L2/L1 的 reason | 走**同一条** `AdmitCandidate`；且必须真开 Chrome 有头截图。该事实是校验表单/防御夹具的显式输入，**不宣称生产自然产生**（§3.4.4） |
 | 点「创建候选」看到天花板与拒绝信息 | 打开程序详情页即见六项声明与天花板；提交一条即见拒绝信息 | 两件事都在，只换入口名 |
 
-**静默丢弃分类回答**：`nonEmptyConfigs`（`agent.go:1350-1358`）**必堵**；`enforceCandidateCount` 超量截断（`:1286-1312`）**必堵**（升级为结构化事件）；
+**静默丢弃分类回答（按 codex 第 4 轮实施裁定 2）**：`nonEmptyConfigs`（`agent.go:1350-1358`）与
+`enforceCandidateCount` 超量截断（`:1286-1312`）**保留过滤 / 截断行为，补结构化可见性**——
+被过滤/截断的候选身份、阶段、数量必须进入可查询的结构化记录，不允许继续静默；
 `normalizeConfig` 静默改写（`:1902+`）**不堵**（规范化到 schema 域内，不是丢弃；转 P3）。
+当前 §5 要求 `nonEmptyConfigs` / `enforceCandidateCount` 改结构化事件、§6 却写「未新增结构化拒绝」，
+**两处口径冲突由 R2 在 §5/§6 统一**：最终分类重新评审、重新计数，不得为维持
+「19 行 / 10 强 / 9 不变」旧统计删掉可见性要求。本节只固定「保留行为 + 补可见性」方向，
+**不再写绝对化「必堵 / 升级为结构化事件」把冲突钉死**。
 
-### Q7 — 未声明语义（同 v1）
+### Q7 — 未声明语义与内置声明的五项实际值
 
-**结论：未声明 ⇒ L1 最小权限 + `Declared=false` 可见；已声明但残缺 ⇒ INVALID 拒绝一切。**
+**结论：未声明 ⇒ `ConservativeDefaultContract()`（L1 最小权限、`Declared=false` 一路回传、UI 显示
+「未声明（按 L1 保守）」、不许显示成 L1）；已声明但残缺 ⇒ `DECLARATION_INVALID` 拒绝一切。**
+正面回答：`CapabilityProfile` 的「nil = 兼容放行」正是「退化后的假证据」那一类；P2 **不复制**，
+给最小权限而非最大。`Declared=false` 时按 §3.3.2 跳过 ⑦/⑧（用空集合反证越界），
+⑤ / ⑥ / ④ 仍照常执行；能力可实现性 `UNVERIFIED` 既不是准入失败也不是已验证（实施裁定 1）。
 
-正面回答：`CapabilityProfile` 的「nil = 兼容放行」正是「退化后的假证据」那一类；P2 **不复制**，给最小权限而非最大。
+**上线当天显式声明全部内置程序 = 9 个语言 demo + 2 个领域程序 = 11 个程序**；
+`Instances()` 里的 **10 个 Adapter 实例**是另一个量，**不全文机械把「10」替换成「11」**，
+P2-fix1 的 Adapter 数量保持原口径。取值 = 「当前门禁真能判到的上限」；五个字段与
+§3.2.3 规则 4 的五项合法性要求**一一对应**（这是 QA P0-4「平台全瘫而 T4 全绿」的正面修复点：
+rule 4 要五项全合法，旧表只给两列 ⇒ 全部内置契约 `DECLARATION_INVALID` 而 T4 只钉 `Declared=true`）。
 
-**上线当天不拒死 10 个内置程序**：一次性显式声明全部（8 条字面量 + 2 个领域产品），取值 = 「当前门禁真能判到的上限」：
+**五项合法词表与校验规则（唯一口径）**：
 
-| 程序 | MaxLevel | 允许类型 | 依据 |
-|---|---|---|---|
-| 8 个语言 demo | **L2** | `PARAMETER`,`CONFIG`,`SOURCE` | 5 条 `SourceType: source`（N4）会进源码支线 |
-| pulsar / starrocks | **L1** | `PARAMETER`,`CONFIG`,`RUNTIME` | `CapabilityProfile` 为 nil（F10），源码变更不可实现；声明 L2 即过度声明 |
+| 字段 | 合法值 / 词表 | 校验规则（§3.2.3 规则 4 第 ① 步） |
+|---|---|---|
+| `MaxLevel` | `EvolutionLevel` 值域 **L1–L5** | 可解析；判定 ⑤ 的 `Level ≤ MaxLevel` 天花板 |
+| `AllowedChangeTypes` | 5 个 `ChangeType`：`PARAMETER`/`CONFIG`/`RUNTIME`/`SOURCE`/`ARTIFACT`（`internal/controlplane/hypothesis_validation.go:32-40`） | 集合非空且**每个元素全合法**；判定 ⑥ 只查 `Facts.Kind ∈` 本集合 |
+| `Scopes` | 冻结 schema 的 `Parameter.Scope` 词表 **`runtime`/`env`/`jvm`/`build`/`dynamic`**（`internal/adapter/manifest.go:242`） | 非空且每个元素 ∈ 词表；与 G2 的 `TouchedScopes` **同程序、同命名空间、同词表**，不建第二套词表或映射（§0.2 / §3.3.1） |
+| `VerificationByLevel` | key ∈ L1–L5；value 为非空稳定契约 ID | **至少覆盖 `MaxLevel` 对应 key**；P2 只校验存在性与覆盖，**不解析、不执行**被引用契约内容（属 P6，§1 非目标） |
+| `ApprovalLevel` | RBAC 动作词表 **`create_program` / `approve`**（`internal/rbac/rbac.go:19`/`:21`） | 非空且 ∈ 词表、不得自造第三值；首次/收紧用 `create_program`，放宽额外需 `approve`（§3.6） |
 
-测试钉住「全部已注册程序 `Declared=true`」（§7 T4），且**必须覆盖真实 Registry（含 `bootstrap.Programs()`），不能只测 `builtinPrograms()`**。
+表中简写：`S5` = `Scopes: ["runtime","env","jvm","build","dynamic"]`（全词表，逐元素合法且非空）；
+`V1` = `{"L1":"vc.l1"}`，`V2` = `{"L1":"vc.l1","L2":"vc.l2"}`；`vc.l1` = `"verification.l1.default"`、
+`vc.l2` = `"verification.l2.source"`（P2 只校验 key 与空值，不解析 ID）。
+`A` = `ApprovalLevel: "create_program"`。`T3` = `AllowedChangeTypes: ["PARAMETER","CONFIG","SOURCE"]`，
+`T2` = `AllowedChangeTypes: ["PARAMETER","CONFIG","RUNTIME"]`。
+
+| # | 程序 ID | MaxLevel | AllowedChangeTypes | Scopes | VerificationByLevel | ApprovalLevel | 五项字面量唯一落点 |
+|---|---|---|---|---|---|---|---|
+| 1 | `go-demo` | L2 | T3 | S5 | V2 | A | `internal/controlplane/programs.go` → `builtinPrograms()` |
+| 2 | `py-demo` | L2 | T3 | S5 | V2 | A | `internal/controlplane/programs.go` → `builtinPrograms()` |
+| 3 | `cpp-demo` | L2 | T3 | S5 | V2 | A | `internal/controlplane/programs.go` → `builtinPrograms()` |
+| 4 | `java-demo` | L2 | T3 | S5 | V2 | A | `internal/controlplane/programs.go` → `builtinPrograms()` |
+| 5 | `csharp-demo` | L2 | T3 | S5 | V2 | A | `internal/controlplane/programs.go` → `builtinPrograms()` |
+| 6 | `js-demo` | L2 | T3 | S5 | V2 | A | `internal/controlplane/programs.go` → `builtinPrograms()` |
+| 7 | `js-serve-demo` | L2 | T3 | S5 | V2 | A | `internal/controlplane/programs.go` → `builtinPrograms()`（多行字面量 `:218`） |
+| 8 | `rust-demo` | L2 | T3 | S5 | V2 | A | `internal/controlplane/programs.go` → `builtinPrograms()` |
+| 9 | `php-demo` | L2 | T3 | S5 | V2 | A | `internal/controlplane/programs.go` → `builtinPrograms()` |
+| 10 | `starrocks` | L1 | T2 | S5 | V1 | A | `internal/adapter/starrocks/programs.go` → `DefaultProgram()` |
+| 11 | `pulsar` | L1 | T2 | S5 | V1 | A | `internal/adapter/pulsar/programs.go` → `DefaultProgram()` |
+
+**依据**：9 个语言 demo 中有 **5 条 `SourceType: source`**（`csharp-demo` / `js-demo` /
+`js-serve-demo` / `rust-demo` / `php-demo`，N4）会进源码支线，故声明 L2 + `SOURCE`；
+`starrocks` / `pulsar` 的 `CapabilityProfile` 为 nil、源码变更不可实现，声明 L2 即过度声明，
+故 L1 + `RUNTIME`。**5 条 `SourceType: source` 是正确数字**，`js-serve-demo` 写作多空格
+`SourceType:    "source"`，窄 grep `'SourceType: "source"'` 只数到 4，不得把对的改错。
+
+**Core 边界（codex 第 4 轮 Q4 唯一结论）**：**Core `EvolutionContract`**（`internal/adapter/evolution.go`
+是 **P2 待新建的中性契约类型文件，当前不存在**）只放中性类型、合法性校验、规范化、深拷贝、
+指纹与准入算法，**不认识产品 ID**；**领域 Adapter** 生产自己程序的实际声明值；
+**bootstrap** 只做汇总接线（`internal/adapter/bootstrap/programs.go` 的 `Programs()` 继续调用两个
+`DefaultProgram()`）；**controlplane** 通过中性 `ProgramDecl` 搬运 / 持久化 / 消费，
+**不分产品写 switch**。不把两个领域程序硬塞进一个 Core 文件，也不因 bootstrap 是 Composition Root
+就把领域声明迁到 bootstrap；规格描述 Core 包路径时不写产品名字面量。
+
+**T4 断言三合一（§7 T4 / 实施裁定 1）**：① **ID 集合身份**——上表 11 个 ID 精确齐备、
+`unique == 11`（漏一个 / 多一个 / 重复一个都必须红）；② **声明合法性**——逐程序按规则 4
+五项全合法，**不能只钉 `Declared=true`**；③ **合法候选能通过准入**——每组声明下构造一条合法
+`AdmissionFacts` 断言 `PASS`，防止「全判 `DECLARATION_INVALID` 而测试全绿」。真实 Registry＋
+`bootstrap.Programs()` 的集成夹具放 **`tests/` 验收层**，**不得**在 Core 的
+`controlplane/*_test.go` 新增 bootstrap 依赖；Core 本地测试只用中性注入数据。
+
+**完整复跑命令原文（含全部 flag，可复制粘贴）**：
+
+```bash
+sed -n '158,281p' internal/controlplane/programs.go | grep -cE 'ID:[[:space:]]*"[^"]*-demo"'      # → 9（含多行 js-serve-demo :218）
+grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go                                  # → 8（v1 窄 grep 漏 js-serve-demo，勿用）
+sed -n '158,281p' internal/controlplane/programs.go | grep -oE 'ID:[[:space:]]*"[^"]+-demo"' | sort -u
+grep -cE 'SourceType:[[:space:]]+"source"' internal/controlplane/programs.go                     # → 5（csharp/js/js-serve/rust/php）
+grep -cE 'SourceType: "source"' internal/controlplane/programs.go                               # → 4（窄 grep 错口径，勿用）
+sed -n '21,26p' internal/adapter/bootstrap/programs.go                                           # → Programs() 汇总两个 DefaultProgram()
+sed -n '/^func Instances/,/^}/p' internal/adapter/bootstrap/bootstrap.go | grep -c "New("       # → 10（Adapter 实例，与程序数不同源）
+python3 - <<'PY'
+from pathlib import Path
+import re, json
+p = Path('internal/controlplane/programs.go').read_text()
+body = p.split('func builtinPrograms() []programDef {', 1)[1].split('\n}\n', 1)[0]
+ids = re.findall(r'\bID:\s*"([^"]+)"', body)
+for name in ('starrocks', 'pulsar'):
+    s = Path('internal/adapter/' + name + '/programs.go').read_text()
+    ids += re.findall(r'\bID:\s*"([^"]+)"', s)
+print('program_ids', json.dumps(sorted(ids)), 'total', len(ids), 'unique', len(set(ids)))
+b = Path('internal/adapter/bootstrap/bootstrap.go').read_text()
+b = b.split('func Instances', 1)[1].split('\n}', 1)[0]
+print('adapter_instances', len(re.findall(r'\bNew\(', b)))
+PY
+```
+
+期望输出：`program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo",
+"js-serve-demo", "php-demo", "pulsar", "py-demo", "rust-demo", "starrocks"] total 11 unique 11`、
+`adapter_instances 10`。
 
 ---
 
