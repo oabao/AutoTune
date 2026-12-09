@@ -1,4 +1,4 @@
-# P2 规格（v3）：Manifest 声明层级天花板 + 三处门禁（六环重写版 · 两路复核均判不可施工〔第 3 轮历史结论；第 4 轮 R6/R7 待做〕 · codex 第 4 轮定返工唯一执行序 R0–R7 · R0–R5 已完成；R6/R7 第 4 轮复核均提出阻塞（合并 13 条）；R8 已收口；第 6 轮两路复核判不可施工（合并 9 条）；第 8 轮两路复核仍判不可施工/有条件（合并 6 条），现处 R12 收口；R12 已把判据 2 改为「验证器自跑、不交接 log」、判据 3 补 39 个变异施加入口、判据 9 补正文去重与 counter_value 落点）；第 9 轮两路仍判不可施工/有条件（合并 8 条）；第 10 轮两路判「可施工（有条件）」——施工面无条件可施工、验收面不许发 ACCEPTED（判据 3 可只改 `_test.go` 过关、指定覆盖仅 76/92）；**现处 R14 焊死判据 3 + 改验收拓扑**）
+# P2 规格（v3）：Manifest 声明层级天花板 + 三处门禁（六环重写版 · 两路复核均判不可施工〔第 3 轮历史结论；第 4 轮 R6/R7 待做〕 · codex 第 4 轮定返工唯一执行序 R0–R7 · R0–R5 已完成；R6/R7 第 4 轮复核均提出阻塞（合并 13 条）；R8 已收口；第 6 轮两路复核判不可施工（合并 9 条）；第 8 轮两路复核仍判不可施工/有条件（合并 6 条），现处 R12 收口；R12 已把判据 2 改为「验证器自跑、不交接 log」、判据 3 补 39 个变异施加入口、判据 9 补正文去重与 counter_value 落点）；第 9 轮两路仍判不可施工/有条件（合并 8 条）；第 10 轮两路判「可施工（有条件）」——施工面无条件可施工、验收面不许发 ACCEPTED（判据 3 可只改 `_test.go` 过关、指定覆盖仅 76/92）；**R14 已焊死判据 3（A1 路径对账 / 禁 `_test.go` / A2 删除类 `added==0`）并把 designated 覆盖补到 92/92（M 39→55、token 40→56）**）
 
 > 状态（**v2 历史判定，保留为证据**）：**⛔ v2 两轮对抗式评审判定「不可施工」**（v1 = `21c4a6a`；v2 按架构师四条 P0 重写，逐条处置见 §13）。
 > 第二轮架构师 10 条 + QA 8 条 P0 见 §12 / §14；该判定针对 2026-12-08 的 v2 版本，**不得据此施工、不得标 ACCEPTED、不得合并 #246**。
@@ -1252,7 +1252,7 @@ git grep -n "type ProgramRegistry struct" -- internal/model/             # → p
 | `internal/adapter/pulsar/programs.go` | `DefaultProgram()` 填 Pulsar 五项声明（`MaxLevel=L1` / `T2` / `S5` / `V1` / `A`，见 §4 Q7 表 #11）；**领域声明落 Adapter、不落 Core** | Q7 |
 | `internal/adapter/bootstrap/programs.go` | `Programs()` 汇总接线：继续调用两个 `DefaultProgram()` + 语言 demo 声明，合计 **11 个程序**（9 demo + 2 领域）；T4 的 Registry＋bootstrap 集成夹具放 `tests/`，**不得在 `controlplane/*_test.go` 新增 bootstrap 依赖** | Q4 / Q7 |
 | `internal/controlplane/admin.go`（`:86`） | 代码声明与 DB 不一致的 WARN 落 `AdminService.Audit("system", …)` | Q6 |
-| `scripts/mut/<MUT>.sh`（**新，39 个**，非 Go 验收夹具） | 每条 §7.3 变异一个脚本：`set -euo pipefail` + 接收 worktree `$1` + 锚点恰好一次 + 只施加一处（按 §7.3「可编译落点」）+ 保留函数签名；示范全文见 §7.3「R12/S3 变异夹具」的 `M-A.sh`，其余 38 个同构；**每个脚本必须能独立 apply 且 `go build ./...` 通过** | R12/S3（§9.1 判据 3） |
+| `scripts/mut/<MUT>.sh`（**新，55 个**，非 Go 验收夹具） | 每条 §7.3 变异一个脚本：`set -euo pipefail` + 接收 worktree `$1` + 锚点恰好一次 + 只施加一处（按 §7.3「可编译落点」）+ 保留函数签名；示范全文见 §7.3「R12/S3 变异夹具」的 `M-A.sh`，其余 54 个同构；**每个脚本必须能独立 apply 且 `go build ./...` 通过** | R12/S3（§9.1 判据 3）；R14/A3 由 39 增至 55（`M-AM`…`M-BB` 16 条补 92/92 身份覆盖） |
 | `internal/model/admission_event.go`（**新**） | 结构化拒绝事件表 `admission_events`：**8 列** = §3.5 的 7 字段（`stage` / `candidate_id` / `role_id` / `form_id` / `verdict` / `code` / `reason`）+ **`counter_value`**（`atomic.Int64` 峰值快照，判据 9 对账用的**附加列**，不属 7 字段 schema）；`AutoMigrate` 建表 | §3.5 / §9 判据 9（R12/S5） |
 | `internal/controlplane/admission_event.go`（**新**） | `emitAdmissionEvent(...)` 宿主：三处门禁（G1/G2/G3）拒绝分支统一调用，写 `admission_events`（含 `counter_value`）；**M-AJ 的删除落点**（只删这一处 emit ⇒ T25 `rejection_events_candidate_ids` 红） | §3.5 / 判据 9（R12/S5） |
 | `internal/controlplane/evolution_handler.go`（新，续上表） | `GET /programs/:id/admission-events` 只读端点（判据 9 用同一 `RSI_DB_DSN` 直查 `admission_events`，端点供前端与人工核对；**不得**用它替代 psql 直查） | §3.5 / 判据 9（R12/S5） |
@@ -1663,14 +1663,121 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 | M-AG 把 `SaveRegistryProgram` 的条件 UPDATE 改回无条件 upsert（**可编译落点**：`internal/store/repository.go:783` 去掉 `WHERE id=? AND version=?`、保留 upsert 调用；只删这一处） | T35 `TestRegistryCASRowVersion/concurrent_write_412` 与 `.../etag_matches_row_version` 的 `412` / ETag 断言 `--- FAIL` | `internal/store/repository.go` | 锚点：`func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {`（条件 UPDATE 改回无条件 upsert；既有·今日 1） | `modify` |
 | M-AH 只改 `controlplane.remoteJobSpec` **一处**漏填 `PayloadBinding` 摘要（**可编译落点**：`internal/controlplane/runner.go:814` 包装入口少赋一个字段，函数签名不变；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/controlplane_remoteJobSpec` 的字段名集合身份断言 `--- FAIL` | `internal/controlplane/runner.go` | 锚点：`func remoteJobSpec(`（只该入口少赋 `PayloadBinding` 摘要字段；既有·今日 1） | `delete` |
 | M-AI 删 claim 时 `min_worker_version` / 带版本准入能力检查（**可编译落点**：`internal/worker/worker.go:225` 分配循环内移除该检查、保留循环与返回值；只删这一处） | T37 `TestOldWorkerClaimRejected/below_min_worker_version` 与 `.../missing_prerecheck_capability` 的拒绝断言 `--- FAIL`（§9 判据 8-B） | `internal/worker/worker.go` | 锚点：`min_worker_version`（claim 分配循环内删版本准入检查、保留循环与返回；新增·今日 0→施工后 1） | `delete` |
+| M-AM 把 `G1-source-branch` 准入块**挪到**源码支线 worktree 创建之后（只挪这一处；保留函数签名与其余 6 个挂点，变异体 `go build ./...` 通过） | T11 `TestSourceBranchRejectedBeforeWorktree` 的「违规候选被拒时 worktree 目录**未被创建**」断言 `--- FAIL`（拒绝发生在 worktree 已建之后） | `internal/agent/agent.go` | 锚点：`"G1-source-branch"`（只把该准入块下移、不删；新增·今日 0→施工后 1） | `modify` |
+| M-AN 把 `G2-engine-loop` 挂点的 role 实参改成 `G1-engine-pregen`（同角色出现两次、`G2-engine-loop` 归零；门禁行为不变） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/role_identities` 的「7 个角色 ID 集合相等且每角色恰好一次」断言 `--- FAIL` | `internal/optimizer/engine.go` | 锚点：`"G2-engine-loop"`（只改该挂点实参；新增·今日 0→施工后 1） | `modify` |
+| M-AO 把「行版本不匹配 ⇒ 412」的比对改成恒通过（只留「缺 `If-Match` ⇒ 428」前置） | T34 `TestEvolutionHTTPStatusMatrix/stale_etag_412` 的「过期 ETag ⇒ 412」断言 `--- FAIL`（实际 200） | `internal/controlplane/evolution_handler.go` | 锚点：`http.StatusPreconditionFailed`（412 只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AP 把「独立业务状态冲突 ⇒ 409」改成 412（409/412 混用，§3.6 明禁） | T34 `TestEvolutionHTTPStatusMatrix/business_conflict_409` 的 `409` 断言 `--- FAIL`（实际 412；该子用例仍会在 `t.Fatalf` 前写出 `/tmp/p2-b3-fixture.json`） | `internal/controlplane/evolution_handler.go` | 锚点：`http.StatusConflict`（新增·今日 0→施工后 1） | `modify` |
+| M-AQ 删掉 403 响应体里的 `APPROVAL_REQUIRED` marker（状态码仍 403、业务检查仍在） | T34 `TestEvolutionHTTPStatusMatrix/raise_without_approve_403` 的「body 含 `APPROVAL_REQUIRED`」断言 `--- FAIL` | `internal/controlplane/evolution_handler.go` | 锚点：`APPROVAL_REQUIRED`（只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AR 把 `candidate-admission` 的 `REJECTED` 分支从 200 改成 400（把「判定为拒绝」当成请求错误，§3.5 明禁） | T34 `TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200` 的「`REJECTED` ⇒ 200」断言 `--- FAIL` | `internal/controlplane/evolution_handler.go` | 锚点：`"REJECTED"`（判定分派只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AS ETag 改由契约 JSON 的 `Hash` 生成（不由独立行版本列生成，§3.6 明禁） | T35 `TestRegistryCASRowVersion/etag_matches_row_version` 的「ETag == 当前行版本」断言 `--- FAIL` | `internal/controlplane/evolution_handler.go` | 锚点：`c.Header("ETag"`（响应头写出只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AT 从 `SaveRegistryProgram` 的 `DoUpdates` 列清单里**只删行版本列**（契约列保留 ⇒ T7 仍绿） | T35 `TestRegistryCASRowVersion/do_updates_contract_and_version_columns` 的「行版本列随写入更新」断言 `--- FAIL` | `internal/store/repository.go` | 锚点：`evolution_version`（行版本列名以 §5「数据库 CAS 写服务」实现为准，施工时按实现字面量替换、`MUT_ANCHOR_COUNT` 必须 == 1；新增·今日 0→施工后 1） | `modify` |
+| M-AU `evolutionContractFromMap` 用 `float64` 直接回推整型字段（不做显式整型转换） | T35 `TestRegistryCASRowVersion/map_struct_roundtrip_precision` 的 `FromMap(ToMap(x)) == x` 与 canonical `Hash` 不变断言 `--- FAIL` | `internal/adapter/evolution.go` | 锚点：`func evolutionContractFromMap(`（只改数字转换、保留签名；新增·今日 0→施工后 1） | `modify` |
+| M-AV 把「执行前复校能力」从 claim 的必需能力集合里去掉（`min_worker_version` 与通用能力检查**保留**） | T37 `TestOldWorkerClaimRejected/missing_prerecheck_capability` 的「缺该能力的 worker 不得领到任务」断言 `--- FAIL`；`below_min_worker_version` 子用例与既有能力不匹配用例（`internal/worker/worker_test.go:104`）必须仍绿 | `internal/worker/worker.go` | 锚点：`prerecheckCapability`（能力名以 §5「旧 worker 阻断并入 P2」实现为准，施工时按实现字面量替换、`MUT_ANCHOR_COUNT` 必须 == 1；新增·今日 0→施工后 1） | `delete` |
+| M-AW 把 F5 的 `G1-source-branch` 事件 `form_id` 实参写成 `F4`（角色与形态不再一一对应） | T21 `TestEachAdmissionRoleHasIndependentFixture` 的「7 个角色各自独立夹具（角色 ↔ 形态唯一）」断言 `--- FAIL` | `internal/agent/agent.go` | 锚点：`"F4"`（只改该挂点的 form 实参；新增·今日 0→施工后 1） | `modify` |
+| M-AX 把拒绝事件的 `counter_value` 峰值快照写成恒 0（不动 7 字段 schema） | T23 `TestSideEffectIdentityPerForm` 的「每形态 Run A 的 `side_effect_count` == 该形态生产事件 `max(counter_value)` 且 > 0」断言 `--- FAIL` | `internal/controlplane/admission_event.go` | 锚点：`counter_value`（落库处只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AY `agent.candidateJobSpec` 漏填 `PayloadBinding` 摘要（其余 3 个包装入口不动） | T36 `TestJobSpecFourWrappers/agent_candidateJobSpec` 的字段名集合身份断言 `--- FAIL` | `internal/agent/agent.go` | 锚点：`func (r *Runner) candidateJobSpec`（整行删掉摘要赋值、保留函数签名；既有·今日 1） | `delete` |
+| M-AZ `worker.NewJobSpecWithAdapter` 漏填 `AdmissionFacts`（只此入口；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter` 的字段名集合身份断言 `--- FAIL` | `internal/worker/adapter_identity.go` | 锚点：`func NewJobSpecWithAdapter`（既有·今日 1） | `delete` |
+| M-BA `RegistryJobSpecSource.BuildJobSpecForRun` 漏填 `FrozenContract`（只此入口；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun` 的字段名集合身份断言 `--- FAIL` | `internal/controlplane/job_spec_source.go` | 锚点：`func (s *RegistryJobSpecSource) BuildJobSpecForRun`（既有·今日 1） | `delete` |
+| M-BB 把 `JobSpec` 新增字段的 json tag 置成 `json:"-"`（JSON 往返丢字段；字段与签名不动） | T36 `TestJobSpecFourWrappers/json_roundtrip` 的「JSON 往返后字段名集合不变」断言 `--- FAIL` | `internal/worker/job.go` | 锚点：`type JobSpec struct {`（只改 tag；既有·今日 1） | `modify` |
 
-**R12/S3 变异夹具：`scripts/mut/<MUT>.sh`（39 个，每个对应 §7.3 的一条 M）**
+**R14/A3：新增 16 条变异（M-AM…M-BB），把判据 3 的 designated 覆盖从 76/92 补到 92/92**
+
+> **缺陷（第 10 轮 QA / 架构师同一条）**：判据 3 的 designated 只覆盖 92 个 Go 身份里的 **76** 个，
+> 16 个身份**没有任何变异**能弄红它们 ⇒ 这 16 个身份「写得再假也永远是绿的」。
+> 差集口径（现场命令 + 原样输出；脚本同时消费 §9.1 的 92 身份与 §7.3 的 designated，两个「92」与「designated」都是**从正文现场 re-derive**、不读手写清单）：
+>
+> ```bash
+> cat > /tmp/p2-r14-coverage.py <<'P2PY'
+> import sys, re
+> from pathlib import Path
+> doc = Path(sys.argv[1]).read_text()
+> m1 = re.search(r'^### 9\.1 九条判据（逐条证据要求）$', doc, re.M)
+> m2 = re.search(r'^### 9\.2 逐条结果口径', doc, re.M)
+> ids, t2ids, by_name = [], {}, {}
+> for line in doc[m1.end():m2.start()].splitlines():
+>     if not re.match(r'^\| T[0-9]+ \|', line): continue
+>     c = [x.strip() for x in line.strip().strip('|').split('|')]
+>     pkg = c[1].strip('`')
+>     for name in re.findall(r'`(Test[^`]*)`', c[2]):
+>         ids.append((pkg, name))
+>         if pkg != '—':
+>             t2ids.setdefault(c[0], set()).add((pkg, name)); by_name.setdefault(name, set()).add(pkg)
+> ids = [(p, n) for p, n in ids if p != '—']
+> s7 = doc[doc.index('### 7.3 变异清单'):doc.index('### 7.4 对照变异')]
+> mrows = [l for l in s7.splitlines() if re.match(r'^\| M-[A-Z]+[0-9]* ', l)]
+> D = []
+> for line in mrows:
+>     cells = [c.strip() for c in line.strip().strip('|').split('|')]
+>     mut, cell = cells[0].split()[0], cells[1]
+>     ex = re.findall(r'`(Test[^`]*)`', cell)
+>     if ex:
+>         for name in ex:
+>             assert name in by_name, 'DESIGNATED_IDENTITY_NOT_IN_S9 %s %s' % (mut, name)
+>             D.extend((pkg, name) for pkg in sorted(by_name[name]))
+>     else:
+>         ts = ['T' + n for n in re.findall(r'\bT(\d+)\b', cell)]
+>         assert ts, 'NO_T_AND_NO_IDENTITY %s' % mut
+>         for T in sorted(set(ts)):
+>             D.extend(sorted(t2ids.get(T, set())))
+> cov = set(D)
+> for pp, nn in list(D):
+>     while '/' in nn:
+>         nn = nn.rsplit('/', 1)[0]; cov.add((pp, nn))
+> miss = [(p, n) for p, n in ids if (p, n) not in cov]
+> print('M_ROWS=%d GO_IDENTITIES=%d DESIGNATED_IDENTS=%d COVERED=%d MISSING=%d'
+>       % (len(mrows), len(ids), len(set(D)), len(ids) - len(miss), len(miss)))
+> for p, n in miss: print('MISSING\t%s\t%s' % (p, n))
+> P2PY
+> git show 340bd50:docs/governance/p2-design.md > /tmp/p2-r14-base.md
+> python3 /tmp/p2-r14-coverage.py /tmp/p2-r14-base.md        # 改前（R14 开工 BASE 的正文）
+> python3 /tmp/p2-r14-coverage.py docs/governance/p2-design.md   # 改后
+> ```
+>
+> 原始输出（2026-12-09，`MISSING` 行即为裸奔身份）：
+>
+> ```text
+> M_ROWS=39 GO_IDENTITIES=92 DESIGNATED_IDENTS=64 COVERED=76 MISSING=16
+> MISSING	./internal/agent	TestSourceBranchRejectedBeforeWorktree
+> MISSING	./internal/controlplane	TestAdmissionRoleIDIdentitiesAreComplete/role_identities
+> MISSING	./tests	TestEachAdmissionRoleHasIndependentFixture
+> MISSING	./tests	TestSideEffectIdentityPerForm
+> MISSING	./internal/controlplane	TestEvolutionHTTPStatusMatrix/stale_etag_412
+> MISSING	./internal/controlplane	TestEvolutionHTTPStatusMatrix/business_conflict_409
+> MISSING	./internal/controlplane	TestEvolutionHTTPStatusMatrix/raise_without_approve_403
+> MISSING	./internal/controlplane	TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200
+> MISSING	./internal/store	TestRegistryCASRowVersion/etag_matches_row_version
+> MISSING	./internal/store	TestRegistryCASRowVersion/do_updates_contract_and_version_columns
+> MISSING	./internal/store	TestRegistryCASRowVersion/map_struct_roundtrip_precision
+> MISSING	./tests	TestJobSpecFourWrappers/agent_candidateJobSpec
+> MISSING	./tests	TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter
+> MISSING	./tests	TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun
+> MISSING	./tests	TestJobSpecFourWrappers/json_roundtrip
+> MISSING	./internal/worker	TestOldWorkerClaimRejected/missing_prerecheck_capability
+> M_ROWS=55 GO_IDENTITIES=92 DESIGNATED_IDENTS=80 COVERED=92 MISSING=0
+> ```
+>
+> 16 个裸奔身份 → 新变异的**一一对应**（每条只指定一个身份，`exact=1`）：
+> T11 → `M-AM`；T17 `role_identities` → `M-AN`；T34 `stale_etag_412` → `M-AO`；T34 `business_conflict_409` → `M-AP`；
+> T34 `raise_without_approve_403` → `M-AQ`；T34 `candidate_admission_rejected_200` → `M-AR`；
+> T35 `etag_matches_row_version` → `M-AS`；T35 `do_updates_contract_and_version_columns` → `M-AT`；
+> T35 `map_struct_roundtrip_precision` → `M-AU`；T37 `missing_prerecheck_capability` → `M-AV`；
+> T21 → `M-AW`；T23 → `M-AX`；T36 `agent_candidateJobSpec` → `M-AY`；
+> T36 `worker_NewJobSpecWithAdapter` → `M-AZ`；T36 `RegistryJobSpecSource_BuildJobSpecForRun` → `M-BA`；
+> T36 `json_roundtrip` → `M-BB`。
+>
+> **两条锚点依赖实现的字面量（施工时必须按实现改名后再施加，不许放宽正则蒙过去）**：
+> `M-AT` 的 `evolution_version`、`M-AV` 的 `prerecheckCapability` —— §5 只把它们写成「独立行版本列（如 `evolution_version`）」
+> 与「能力名带版本」，**列名/能力名尚未在规格里焊成唯一字面量**；两条都以 `MUT_ANCHOR_COUNT == 1` 兜底，
+> 施工若用了别的名字，**改 §7.3 这一格**而不是改判据 3 的抽取逻辑。
+> 其余 14 条的锚点是既有文件里的真实符号（`grep -c` 今日 == 1）或 §3.4.1 / §3.5 已焊死的角色 ID 与字段名。
+
+**R12/S3 变异夹具：`scripts/mut/<MUT>.sh`（R12 时点 39 个 → **R14 现行为 55 个**，每个对应 §7.3 的一条 M）**
 
 > **为什么必须有它**：§7.3 每条变异只写了「可编译落点」这份**文字**，而 §9.1 判据 3 的循环体里**没有任何施加命令**
-> ⇒ `--detach` 的干净 worktree 上 `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + `exit 1`，39 条一条都不执行
+> ⇒ `--detach` 的干净 worktree 上 `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + `exit 1`，这批变异一条都不执行
 > （第 7 轮 QA C-3 → 第 8 轮架构师 BLK-1，主理人实测 `PATCH_EXIT=0` 但 patch 文件为空）。
-> 现把「可编译落点」做成**可执行夹具**：`scripts/mut/M-A.sh` … `scripts/mut/M-AL.sh` 共 **39 个**（与 §9.0.1 的
-> `/tmp/p2-m-expected.txt` 39 行一一对应），每个脚本：
+> 现把「可编译落点」做成**可执行夹具**：`scripts/mut/M-A.sh` … `scripts/mut/M-BB.sh` 共 **55 个**（与 §9.0.1 的
+> `/tmp/p2-m-expected.txt` 55 行一一对应；R12 时点为 `M-A.sh`…`M-AL.sh` 39 个，R14/A3 加 `M-AM`…`M-BB` 16 个），每个脚本：
 > ① 只接收 worktree 绝对路径（`$1`）、`set -euo pipefail`；
 > ② 只施加**一处**修改（精确 `sed`/`python`，按 §7.3 该行的落点），保留函数签名与其余挂点；
 > ③ 锚点必须**恰好命中一次**，否则非零退出（`MUT_ANCHOR_COUNT`）⇒ 绝不静默跳过；
@@ -1707,6 +1814,8 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 > - `M-K` 标 `modify`：`DoUpdates` 的列清单是**同行逗号分隔**（`internal/store/repository.go:790-792` 现状 15 列写在同一个 `[]string{…}` 字面量里），删一列必然重写该行 ⇒ 有新增行，不是纯删。
 > - `M-L` 标 `modify`：通用 PUT「未带契约时保留 DB 当前值」的修法要改写 `buildDef`/`programDef` 构造处（字段仍在、取值来源变），删行表达不了。
 > - `M-AH` 标 `delete`：包装入口「少赋一个字段」= 整行删掉该字段赋值（`added == 0`）；若施工把它写成同行内联，**必须**改标 `modify` 并在此登记。
+> - `M-AQ` 标 `modify`：`APPROVAL_REQUIRED` marker 与 `error` 同处一个 `gin.H{…}` 字面量，删 marker 要重写该行。
+> - `M-AY` / `M-AZ` / `M-BA` 标 `delete`：与前一条同理（包装入口漏填字段 = 整行删掉该字段赋值）；同行内联则改标 `modify`。
 
 **示范：`scripts/mut/M-A.sh` 全文（按 §7.3 M-A 的落点：删 `G1-config-branch` 配置支线准入，只删这一处）**
 
@@ -1775,7 +1884,7 @@ diff --git a/internal/agent/agent.go b/internal/agent/agent.go
 MUT_COVERED M-A files=1 patch_bytes=576
 
 # 负样本 1：施加入口什么都不改 ⇒ 前置断言必须红
-$ bash scripts/mut/X-NOOP.sh "$WT"   # 脚本体只有 `true`（X- 前缀 = 演示用伪变异，不在 39 条清单内）
+$ bash scripts/mut/X-NOOP.sh "$WT"   # 脚本体只有 `true`（X- 前缀 = 演示用伪变异，不在 55 条清单内）
 MUT_NOT_APPLIED X-NOOP
 EXIT=1
 
@@ -1836,6 +1945,83 @@ grep -c 'floor := lim.CandidateFloor(n)' internal/agent/agent.go
 **M-A 的两段如实分开**：锚点 `admit("G1-config-branch", req)` 今日 **0**（P2 新增，施工后必须 1，由 `MUT_ANCHOR_COUNT` 守），
 落点函数 `^func (r *Runner) Run(` 今日 **1**（证明脚本要改的文件/函数今天就唯一存在）。
 
+**R14/A3 锚点地板检查（2026-12-09，全部 55 条逐条实测；命令原文见下，输出原样贴出）**：
+
+```bash
+# 从 §7.3 表格逐行抽 (M, 路径, 锚点) 后，对每条在 BASE 上数锚点出现次数（M-N 有 2 个路径 ⇒ 56 次调用）
+while IFS=$'\t' read -r M P A; do
+  [ "$M" = "M" ] && continue
+  N=$(git show "340bd50:$P" 2>/dev/null | grep -cF -- "$A")
+  printf '%s %s\n' "$M" "$N"
+done < /tmp/p2-r14-anchors.tsv
+```
+
+原始输出（**56 行**，`M-N` 走两个文件各一行）：
+
+```text
+M-A 0
+M-B 0
+M-C1 0
+M-C2 0
+M-D 0
+M-E 0
+M-F 0
+M-G 0
+M-H 0
+M-I 0
+M-J 0
+M-K 0
+M-L 1
+M-M 1
+M-N 0
+M-N 0
+M-O 0
+M-P 0
+M-Q 0
+M-R 1
+M-S 1
+M-T 1
+M-U 1
+M-V 1
+M-W 0
+M-X 0
+M-AK 0
+M-AL 0
+M-Y 0
+M-AJ 0
+M-Z 1
+M-AA 1
+M-AB 1
+M-AC 0
+M-AD 1
+M-AE 0
+M-AF 0
+M-AG 1
+M-AH 1
+M-AI 0
+M-AM 0
+M-AN 0
+M-AO 0
+M-AP 0
+M-AQ 0
+M-AR 0
+M-AS 0
+M-AT 0
+M-AU 0
+M-AV 0
+M-AW 0
+M-AX 0
+M-AY 1
+M-AZ 1
+M-BA 1
+M-BB 1
+```
+
+即：**17 条「既有·今日 1」全部 == 1**（`M-L` / `M-M` / `M-R` / `M-S` / `M-T` / `M-U` / `M-V` / `M-Z` / `M-AA` / `M-AB` / `M-AD` / `M-AG` / `M-AH` / `M-AY` / `M-AZ` / `M-BA` / `M-BB`），
+**38 条「新增·今日 0」全部 == 0**（P2 尚未施工 ⇒ 预期就是 0，施工后由 `MUT_ANCHOR_COUNT == 1` 兜底），
+**零条与声明不符**。R14 新增的 16 条里 `M-AT`（`evolution_version`）与 `M-AV`（`prerecheckCapability`）两条的**字面量**依赖实现命名
+（§5 只写成「独立行版本列（如 …）」与「能力名带版本」），今日 == 0 是必然，施工时必须按实现改名后再施加（见 §7.3「R14/A3」备注）。
+
 ### 7.4 对照变异
 
 在 `main`（无 P2）上跑 T10–T16、T20：应编译不过或断言失败；在 P2 分支上应全绿。若在 `main` 上也绿 ⇒ 用例没打到门禁。R4 / R5 生成完整执行命令时，须按 §7.2 / §7.2.1 / §7.2.2 的 **`package` + `TestXxx/sub` 身份**展开（T 编号清单 ≠ Go 测试身份数 ≠ 子用例数 ≠ 前端用例数，**裁定 3**），不得只按编号数拼正则。
@@ -1883,7 +2069,7 @@ grep -c 'floor := lim.CandidateFloor(n)' internal/agent/agent.go
 
 | PR | 改动范围 | 覆盖 T | 覆盖 M | 必须同 PR 的原因 |
 |---|---|---|---|---|
-| **0 变异夹具（前置，不新增功能面）** | `scripts/mut/M-A.sh` … `scripts/mut/M-AL.sh`（**39 个**，与 §9.0.1 的 39 行 M 一一对应；示范见 §7.3「R12/S3 变异夹具」） | 无新增 T | 提供 **39 个 M 的施加面**（不含期望变红断言） | 判据 3 的**施加入口**必须先于任何 M 验收存在：没有它，`--detach` 的干净 worktree 上 `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + exit 1，39 条变异一条都不执行（第 8 轮 BLK-1）；每个脚本须可独立 apply 且 `go build ./...` 通过 |
+| **0 变异夹具（前置，不新增功能面）** | `scripts/mut/M-A.sh` … `scripts/mut/M-BB.sh`（**55 个**，与 §9.0.1 的 55 行 M 一一对应；R12 时点 39 个 `M-A`…`M-AL`，R14/A3 加 16 个 `M-AM`…`M-BB`；示范见 §7.3「R12/S3 变异夹具」） | 无新增 T | 提供 **55 个 M 的施加面**（不含期望变红断言） | 判据 3 的**施加入口**必须先于任何 M 验收存在：没有它，`--detach` 的干净 worktree 上 `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + exit 1，55 条变异一条都不执行（第 8 轮 BLK-1）；每个脚本须可独立 apply 且 `go build ./...` 通过 |
 | **1 纯函数 + 能力契约 + 11 程序声明** | `internal/adapter/evolution.go`（新）、`program_decl.go`、`evolution_test.go`、`controlplane/programs.go`（9 demo 五项字面量 + 两转换函数）、`adapter/starrocks/programs.go`、`adapter/pulsar/programs.go`、`bootstrap/programs.go`、`tests/program_declaration_identity_test.go` | T1–T6 / T18 / T28 / T4 | M-F/G/H/I/J/O/P/X/Y/AK/AL/AB/AC/AD | 判定纯函数与声明字面量同源；T4 三合一（11 ID 集合 `unique==11` / 五项全合法 / 合法候选 PASS）一次配齐，否则「全判 `DECLARATION_INVALID` 而 T4 全绿」假绿；T28 补 T1 数字文案断言是 M-O 唯一可红落点；声明落点按 §12.4 Q4 |
 | **2 契约持久化 + DB CAS + HTTP + 仓储列** | `model/program_registry.go`（契约 JSONB 列 + **独立行版本列** + AutoMigrate）、`store/repository.go:783`（条件 UPDATE、`DoUpdates` 按列名集合补齐契约列与行版本列）、`program_handler.go:177/:184/:663`、`admin.go:86` WARN、`evolution_handler.go`（新 3 端点）、`cmd/rsi-web/main.go`、`store/registry_cas_test.go`、`controlplane/evolution_handler_test.go`、`programs_registry_test.go` | T7 / T8 / T9 / T34 / T35 | M-K/L/M/AF/AG | 列与 `DoUpdates` 缺一即「插入成功、更新丢失」；CAS/ETag/两个 PUT 的「先 DB 后内存」写服务同源；428/412/409/403，契约 `Version`/`Hash` **不参与** CAS；仓储按「原列集合＋契约列＋行版本列、按列名集合身份」核对 |
 | **3 三门禁 × 五形态 + 结构化事件 + 冻结注入链** | `agent/agent.go`（4 角色挂点）、`optimizer/engine.go`（2 角色）、`worker/executor.go:181`、`controlplane/runner.go` + 各 `*_evolution_test.go`、`source_gate_test.go`、`tests/evolution_matrix_test.go`、`admission_role_liveness_test.go`、`evolution_liveness_test.go` | T10–T17 / T20–T24 / T26 / T27 / T13 | M-A/B/C1/C2/D/E/N/W/AE | 五形态门禁 + 结构化事件必须一个 PR 评审否则「只保一格」半成品；7 角色 ID 必须作实参进真实调用并随 7 字段事件落库；逐门禁活性每角色独立夹具；F5 门禁数 **✓✓**（不是 ✓✓✓，§12.3 Q4）；G3 不断言 claim HTTP 为零 |
@@ -1895,9 +2081,9 @@ grep -c 'floor := lim.CandidateFloor(n)' internal/agent/agent.go
 
 **覆盖校验（无遗漏）**：**T1–T37 全部 37 个 T** 覆盖（PR1 T1–T6/T18/T28；PR2 T7/T8/T9/T34/T35；
 PR3 T10–T17/T20–T24/T26/T27/T13；PR4 T25/T29–T33/T26；PR5 T15/T36；PR6 T37；PR7 T19/T34）；
-**39 个 M 编号（M-A…M-AL）**全部覆盖（M-A…M-AL，见各 PR「覆盖 M」列；R8 加 `M-AK` 落 PR1，R9 加 `M-AL` 落 PR1——与 `M-AK` 同文件 `internal/adapter/evolution.go`）；**11 程序**（PR1）；**4 入口**（PR5）；
+**55 个 M 编号（M-A…M-BB）**全部覆盖（M-A…M-AL 见各 PR「覆盖 M」列；R8 加 `M-AK` 落 PR1，R9 加 `M-AL` 落 PR1——与 `M-AK` 同文件 `internal/adapter/evolution.go`；**R14/A3 加 `M-AM`…`M-BB` 16 条**，落 PR1–PR6 对应生产文件：`agent.go` / `engine.go` / `evolution_handler.go` / `evolution.go` / `repository.go` / `worker.go` / `admission_event.go` / `adapter_identity.go` / `job_spec_source.go` / `job.go`）；**11 程序**（PR1）；**4 入口**（PR5）；
 **F1–F5 五形态**（PR3 + §9 判据 9）；**三门禁**（PR3）；**CAS**（PR2）；**SkipRecord 独立观测**（PR4）；
-**旧 worker 阻断**（PR6）；**前端三态**（PR7）均**无遗漏**。**PR0 不新增 T / M 编号**，只提供 39 条变异的可执行施加面（`scripts/mut/<MUT>.sh`），供 §9.1 判据 3 循环调用。
+**旧 worker 阻断**（PR6）；**前端三态**（PR7）均**无遗漏**。**PR0 不新增 T / M 编号**，只提供 55 条变异的可执行施加面（`scripts/mut/<MUT>.sh`），供 §9.1 判据 3 循环调用。
 
 ---
 
@@ -1981,8 +2167,8 @@ internal/worker/job.go:121:func NewJobSpec(actx *adapter.Context, rs benchmark.R
 `(*Runner).Run` 在 `agent.go:286`（小写 `run` 零命中）。
 **§9 判据 2 期望数按身份而非按 T 编号点数**：§9.1 判据 2 的期望表有 **37 个 T 行**；
 按裁定 3 展开 `package + TestXxx[/sub]` 后是 **92 个 Go 身份**（T19 前端单列、T24/T28 复用既有身份各记 **0 个新增身份**；R9 新增 T2 子用例 `branch_stage_undeclared_not_incomplete`，91→92），
-**T 编号数 ≠ Go 身份数 ≠ 子用例数 ≠ 前端用例数**。判据 3 的 M 清单由 §7.3 现场生成 **39 行**，
-包含 M-X–M-AL 与已配 T31/T32/T33 的 M-T/M-U/M-V。完整命令与原始输出见 9.0.1；步骤 8 守卫再复跑一次。
+**T 编号数 ≠ Go 身份数 ≠ 子用例数 ≠ 前端用例数**。判据 3 的 M 清单由 §7.3 现场生成 **55 行**，
+包含 M-A–M-AL（R9 及以前）与 **R14/A3 的 M-AM–M-BB**，以及已配 T31/T32/T33 的 M-T/M-U/M-V。完整命令与原始输出见 9.0.1；步骤 8 守卫再复跑一次。
 **本节不新增任何未复跑的数字。**
 
 **R8 现场重跑（2026-12-09，B2 加 `M-AK` 后；命令与上方同口径，M 类数字全部 +1）**：
@@ -2044,6 +2230,36 @@ wc -l docs/governance/p2-design.md
 R9 实跑：**T 行 37 / 唯一 T 37**（不变）；**M 行 39 / 唯一 M 39**（`M-AL` 新增，R8 旧值 38 保留在 R8 快照块）；
 **全文 token 40**（差值 1 = 历史旧合称，不变）；§6 汇总仍 `19 12 7 0`（`M-AL` 挂第 3 行，**行数不变**）；角色 ID 仍 7；
 **Go 身份 92**（T2 新增子用例，见 §9.0.1 R9 重跑）；全文行数以现场 `wc -l` 为准。
+
+**R14 现场重跑（2026-12-09，A3 加 `M-AM`…`M-BB` 16 条后；命令与上方 R9 块同口径，只有 M 类数字变化）**：
+
+```bash
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{n++} END{print n}' docs/governance/p2-design.md          # → 37
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | sed -E 's/^\| (T[0-9]+).*/\1/' | sort -u | wc -l   # → 37
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{n++} END{print n}' docs/governance/p2-design.md   # → 55
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u | wc -l   # → 55
+grep -oE 'M-[A-Z]+[0-9]*' docs/governance/p2-design.md | sort -u | wc -l   # → 56
+awk '/^## §6 /{on=1;next} /^## §7 /{on=0} on && /^\| [0-9]+ \|/{n++; if($0~/变强/)s++; else if($0~/不变/)e++; else if($0~/变松/)l++} END{print n,s,e,l+0}' docs/governance/p2-design.md   # → 19 12 7 0
+awk '/^#### 3\.4\.1 /,/^#### 3\.4\.2 /' docs/governance/p2-design.md | grep -c '^| `G[123]-'   # → 7
+wc -l docs/governance/p2-design.md
+```
+
+原始输出（R14 实测）：
+
+```text
+37
+37
+55
+55
+56
+19 12 7 0
+7
+5566 docs/governance/p2-design.md
+```
+
+R14 实跑：**T 行 37 / 唯一 T 37**（不变）；**M 行 55 / 唯一 M 55**（`M-AM`…`M-BB` 16 条新增，R9 旧值 39 保留在上块）；
+**全文 token 56**（差值仍 1 = 历史旧合称，**不许拿 56 去改 55**）；§6 汇总仍 `19 12 7 0`（16 条新变异挂已有判据行、
+**§6 行数不变**）；角色 ID 仍 7；**Go 身份 92**（不变）；全文行数以现场 `wc -l` 为准（写完即漂，本块 5566 是插入本块前的时点值）。
 
 ### 9.0.1 判据 2 / 3 清单点数（写表之前现场重跑）
 
@@ -2134,27 +2350,30 @@ cut -f1 /tmp/p2-m-designated.tsv | sort -u | wc -l     # → 39（每条变异�
 wc -l < /tmp/p2-m-designated.tsv                        # → 指定（MUT, 身份）行数
 ```
 
-原始输出（**现行 · 唯一现行块**：R11 现场重跑，2026-12-09；R10 时点与本次**逐字同值**；**R12 复跑同样逐字同值**——`T 37 / Go 92 / TABLE_SUM 92 / M 39 / DESIGNATED 39·77 / 二次生成 `DESIGNATED_DETERMINISTIC``，故不再另出块。上面两段生成器是 §9.0.1 现场执行的全部输出）：
+原始输出（**现行 · 唯一现行块**：R14 现场重跑，2026-12-09；数值来源=`M-AL` 后 R14/A3 新增 `M-AM`…`M-BB` 16 条
+⇒ `T 37 / Go 92 / TABLE_SUM 92 / M 55 / DESIGNATED 55·93 / 二次生成 `DESIGNATED_DETERMINISTIC``。
+R11 / R10 / R12 时点的 `M 39 / DESIGNATED 39·77` 见下方历史快照，不再重复出块。上面两段生成器是 §9.0.1 现场执行的全部输出）：
 
 ```text
 EXPECTED_T_ROWS=37
 EXPECTED_GO_IDENTITIES=92
 TABLE_SUM=92
 DUPLICATE_IDENTITIES=0
-EXPECTED_M_ROWS=39
+EXPECTED_M_ROWS=55
 EXPECTED_M_DUPLICATES=0
-M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-AK M-AL M-B M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
-DESIGNATED_MUTS=39 DESIGNATED_ROWS=77
-DESIGNATED_MUTS=39 DESIGNATED_ROWS=77
+M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-AK M-AL M-AM M-AN M-AO M-AP M-AQ M-AR M-AS M-AT M-AU M-AV M-AW M-AX M-AY M-AZ M-B M-BA M-BB M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
+DESIGNATED_MUTS=55 DESIGNATED_ROWS=93
+DESIGNATED_MUTS=55 DESIGNATED_ROWS=93
 DESIGNATED_DETERMINISTIC
-39
-77
+55
+93
 ```
 
-即：**T 行 37 / Go 身份 92 / M 行 39 / M 重复 0**；designated 覆盖 **39 条变异 / 77 行（MUT, 身份）指定断言**，
+即：**T 行 37 / Go 身份 92 / M 行 55 / M 重复 0**；designated 覆盖 **55 条变异 / 93 行（MUT, 身份）指定断言**，
 二次生成逐字节相同（`DESIGNATED_DETERMINISTIC`）——「每条变异都有一条**从 §7.3 抽出来**的指定断言」不再靠人写。
 
-现行口径（**只此一块作数**）：**T 行 37 / Go 身份 92 / M 行 39（含 M-AL）/ M 重复 0**；`/tmp/p2-t-expected.tsv` 与
+现行口径（**只此一块作数**）：**T 行 37 / Go 身份 92 / M 行 55（含 `M-AL`、`M-AM`…`M-BB`）/ M 重复 0**；
+**designated 覆盖 92/92 身份**（R14 前 76/92，差集现场命令与输出见 §7.3「R14/A3」）；`/tmp/p2-t-expected.tsv` 与
 `/tmp/p2-m-expected.txt` 由上述命令现场生成，**判据 3 直接消费**（**R13/R3 起判据 2 不再读 `/tmp/p2-t-expected.tsv`**：
 它改为从 §9.1 表格现场 re-derive 同一份期望集，见 §9.1 判据 2 代码 ③ 段），**不写死清单**。
 
@@ -2659,7 +2878,7 @@ grep -rnE 't\.Skipf?\(' tests/ | wc -l
 `grep -rnE 't\.Skipf?\(' tests/ | wc -l` 是静态调用点数，现场复跑为 **38**，**不是运行时跳过用例数**。
 本批 P2 测试文件里的 `t.Skipf` / `t.Skip` 一律改 `t.Fatalf`；其他历史 P6 跳过单列，不计入本批。
 
-**判据 3 · 39 条正式 M 编号逐条被抓（§7.3 / §7.4 / §12.4 R4；R8/B2 加 `M-AK`，37→38；R9 加 `M-AL`，38→39；R14 加 A1 路径对账 + 禁 `_test.go` + A2 删除类 `added==0`）**
+**判据 3 · 55 条正式 M 编号逐条被抓（§7.3 / §7.4 / §12.4 R4；R8/B2 加 `M-AK`，37→38；R9 加 `M-AL`，38→39；R14/A3 加 `M-AM`…`M-BB`，39→55；R14 另加 A1 路径对账 + 禁 `_test.go` + A2 删除类 `added==0`）**
 
 **变异 worktree 的 base 用被验收提交 `MUT_SHA="$(git rev-parse HEAD)"`，不用开工前 `BASE`（B5b / R7-Q4）**：
 `git worktree add --detach "$WT" "$MUT_SHA"`。**只有判据 1 的 vet 基线用 `BASE`（`/tmp/p2-base-sha.txt`）**，
@@ -2676,7 +2895,7 @@ grep -rnE 't\.Skipf?\(' tests/ | wc -l
 ① 改动路径必须逐字 ⊆ §7.3 本行「文件路径」列（`PATH_NOT_DECLARED`）；② 不许出现 `_test.go`（`EVIDENCE_TEST_MUTATED`）；
 ③ 「类别」列为 `delete` 的变异 `git diff --numstat` 新增行必须 == 0（`DELETION_MUT_ADDED_LINES`）。
 类别与路径同源于 §7.3 一张表的同一次 `awk` 抽取（`$4` 路径 / `$6` 类别），避免两处口径漂移。
-`/tmp/p2-m-expected.txt` 与 `/tmp/p2-m-duplicates.txt` 的生成命令及 **39 行**原始输出见 9.0.1（R4 快照块为 37 行、R8 重跑块为 38 行、R9 重跑块为 39 行，各段都是现场命令产出）。
+`/tmp/p2-m-expected.txt` 与 `/tmp/p2-m-duplicates.txt` 的生成命令及 **55 行**原始输出见 9.0.1（R4 快照块为 37 行、R8 重跑块为 38 行、R9 重跑块为 39 行、R14 重跑块为 55 行，各段都是现场命令产出）。
 
 ```bash
 # B5b：变异 worktree 用被验收提交，不用开工前 BASE（BASE 只给判据 1 的 vet 基线）
@@ -2700,7 +2919,7 @@ while IFS= read -r MUT; do
   # R12/S3 变异施加（**这是本条变异唯一的施加入口**，39 个脚本见 §7.3「R12/S3 变异夹具」）：
   #   旧写法只有一句注释「按 §7.3 该 M 行的可编译落点只改一处」、循环体**没有任何施加命令**，
   #   而 `--detach` 出来的 worktree 是干净的 ⇒ `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + exit 1，
-  #   39 条变异一条都不执行（第 7 轮 QA C-3 → 第 8 轮架构师 BLK-1，主理人实测 `PATCH_EXIT=0 但文件空`）。
+  #   这一批变异一条都不执行（第 7 轮 QA C-3 → 第 8 轮架构师 BLK-1，主理人实测 `PATCH_EXIT=0 但文件空`）。
   bash "scripts/mut/$MUT.sh" "$WT" || { echo "MUT_APPLY_FAILED $MUT"; exit 1; }
   # 前置断言：worktree **必须先变脏**，再谈 patch —— 否则「patch 非空」只可能来自上一轮残留
   DIRTY=$(git -C "$WT" status --porcelain | wc -l | tr -d ' ')
@@ -2766,7 +2985,7 @@ names = [x.strip() for x in Path('/tmp/p2-m-expected.txt').read_text().splitline
 MUT_SHA = subprocess.check_output(['git', 'rev-parse', 'HEAD'],
                                   cwd='/Users/zmb/study/RSIPlateform', text=True).strip()
 rows_st = [l.split('\t') for l in Path('/tmp/p2-mut-status.tsv').read_text().splitlines() if l.strip()]
-assert len(rows_st) == 39, 'STATUS_ROWS %d != 39' % len(rows_st)
+assert len(rows_st) == 55, 'STATUS_ROWS %d != 55' % len(rows_st)
 assert {r[0] for r in rows_st} == set(names), 'STATUS_MUT_SET_MISMATCH %s' % sorted({r[0] for r in rows_st} ^ set(names))
 assert all(r[1] == '0' for r in rows_st), 'BUILD_FAILED %s' % [r[0] for r in rows_st if r[1] != '0']
 assert all(r[2] != '0' for r in rows_st), 'TEST_SHOULD_FAIL %s' % [r[0] for r in rows_st if r[2] == '0']
@@ -2779,7 +2998,7 @@ for line in Path('/tmp/p2-m-designated.tsv').read_text().splitlines():
     m, pkg, ident, ex, kw = line.split('\t')
     (exact if ex == '1' else loose)[m].add(ident)
     keywords[m].update(k for k in kw.split(';') if k)
-# A5 的不变量 1：39 条变异**每条**都有指定断言（不许出现 NO_DESIGNATED 的死条）
+# A5 的不变量 1：55 条变异**每条**都有指定断言（不许出现 NO_DESIGNATED 的死条）
 assert set(exact) | set(loose) == set(names), 'DESIGNATED_MUT_SET_MISMATCH %s' % (
     sorted((set(exact) | set(loose)) ^ set(names)),)
 # A5 的不变量 2：指定身份必须真出现在 §9.1 的 92 身份里（不许编造 Test 名自证）
@@ -2854,7 +3073,7 @@ bad_unrelated(只弄红无关用例)       -> NO_DESIGNATED_FAIL
 bad_extra    (指定+无关一起红)      -> UNRELATED_FAIL
 ```
 
-**39 条**期望变红目标按 §7.3 原表逐行消费（R8 加 `M-AK`、R9 加 `M-AL`）：**M-T → T31 `TestRollbackKeepsBasePerCandidate`、
+**55 条**期望变红目标按 §7.3 原表逐行消费（R8 加 `M-AK`、R9 加 `M-AL`、R14/A3 加 `M-AM`…`M-BB`）：**M-T → T31 `TestRollbackKeepsBasePerCandidate`、
 M-U → T32 `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates`、
 M-V → T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated`**；
 M-X–M-AL 的 T29/T30/T4/T17/T22/T34/T35/T36/T37/T25 目标同样取自 §7.3 的指定 `--- FAIL` 断言（`M-AK` 的目标是 T2 `scope_checked`，`M-AL` 的目标是 T2 `branch_stage_undeclared_not_incomplete`）。
@@ -2953,7 +3172,7 @@ ROUND2_LS:
 status.tsv
 STATUS_ROW:
 M-A	1	-1
-# ③ 判定端消费 status.tsv（39 行）⇒ 在 build 列就红，不再拿 fail.txt 说话
+# ③ 判定端消费 status.tsv（55 行）⇒ 在 build 列就红，不再拿 fail.txt 说话
 STATUS_ROWS=39
 VERDICT=❌ BUILD_FAILED ['M-A']
 # 对照：R12 行为（失败分支不删旧证据 + 判定端只查 exists()+size>0）会把这条算成 RED 证据
@@ -2962,7 +3181,7 @@ OLD_JUDGE_GREEN=True （R12 只查 exists+size>0 ⇒ 本轮 build failed 也被�
 SHA_BINDING_OK=False first_line='# MUT=M-A SHA=deadbeef' expect_SHA=aa74ac7acc11
 ```
 
-即：`status.tsv` 从「只写不读」变成**判定输入**（39 行 / build 全 0 / test 全非 0 / 集合身份相等四条断言），
+即：`status.tsv` 从「只写不读」变成**判定输入**（55 行 / build 全 0 / test 全非 0 / 集合身份相等四条断言），
 `[build failed]` 再也无法被上一轮的 `fail.txt` 顶成活性证据；三件证据首行的 `# MUT=<M> SHA=<MUT_SHA>` 同时挡住
 「拿别的提交或上一轮证据顶上」（`EVIDENCE_SHA_MISMATCH`）。
 
@@ -3962,7 +4181,7 @@ tail口径 uniq=24（两份 N/A 塌成同一空正文 ⇒ 恒 24）
 |---|---|---|---|
 | 1 | 构建 / `gofmt` / `go vet`：开工前固定 BASE、验收记录 BASE/AFTER、显式 `cd` 两个 worktree、保存上游退出码、vet 诊断身份比较、正负对照 | ❌ 未取证 | `/tmp/p2-base-meta.txt`、`/tmp/p2-base-after.txt`、`/tmp/p2-build.log`、`/tmp/p2-gofmt.log`、`/tmp/p2-vet-before.log`、`/tmp/p2-vet-after.log`、`NEW_DIAG` 输出、坏/好样本输出 |
 | 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 92 个 Go 身份；**验证器自跑 `go test -json`、stdout 在内存直读（不交接 log，R12/S1）**、规模锚 92、进程内判重、逐身份隔离检查、子进程退出码；前端与 P6 skip 单列；正负对照见 §9.7（J1–J5） | ❌ 未取证 | `/tmp/p2-t-expected.tsv`（规模锚，§9.0.1 生成）、`/tmp/p2-t-ident/*.jsonl`（**仅证据展示，不是判定输入**）、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、§9.7 的 J1–J5 原始输出 |
-| 3 | 39 条正式 M 编号逐条被抓（含 R8 新增 `M-AK`、R9 新增 `M-AL`）：**变异由 `scripts/mut/<MUT>.sh` 施加（R12/S3，apply → worktree 变脏 → patch 三连前置断言，`MUT_APPLY_FAILED` / `MUT_NOT_APPLIED` / `TOO_MANY_FILES` 任一即停）**、先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `scripts/mut/*.sh`（39 个施加入口）、`/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（§9.0.1 生成）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
+| 3 | 55 条正式 M 编号逐条被抓（含 R8 `M-AK`、R9 `M-AL`、R14 `M-AM`…`M-BB`；**另有 R14/A1 路径对账 `PATH_NOT_DECLARED`、禁 `_test.go` `EVIDENCE_TEST_MUTATED`、A2 `DELETION_MUT_ADDED_LINES` 三条前置断言**）：**变异由 `scripts/mut/<MUT>.sh` 施加（R12/S3，apply → worktree 变脏 → patch 三连前置断言，`MUT_APPLY_FAILED` / `MUT_NOT_APPLIED` / `TOO_MANY_FILES` 任一即停）**、先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `scripts/mut/*.sh`（55 个施加入口）、`/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（§9.0.1 生成）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / `psql "$P2_DSN"` 行版本直查（不消费 `go test ./internal/store`） | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`ROW_VERSION_V0` / `ROW_VERSION_AFTER` 的 `psql` 直查输出、`DSN_EXIT` |
@@ -4982,6 +5201,8 @@ R4 已按 §7.4 的 F1 三路证据索引更正 §9 判据 9 的 F1② 错形态
 **R8 订正（2026-12-09）**：上段「全文 token 38 / §7 表格正式编号 37 / §11.1 表格行口径的 37 不受影响」是 **R3 时点**口径；R8 新增 `M-AK` 后现行值为 **token 39 / 表格 38**，§11.1 与 §9.0 已按 38/39 现场重跑更新。R3 时点原文与数字保留为历史。
 
 **R9 订正（2026-12-09）**：R9 新增 `M-AL`（+T2 子用例）后现行值为 **token 40 / 表格 39**（差值仍为 1 = 历史旧合称）；§11.1 与 §9.0 已按 39/40 现场重跑更新。R8 时点值 39/38 保留在上段历史。
+
+**R14 订正（2026-12-09）**：R14/A3 新增 `M-AM`…`M-BB` 16 条（补判据 3 的 designated 覆盖 76/92 → **92/92**）后现行值为 **token 56 / 表格 55**（差值仍为 1 = 历史旧合称，**不许拿 56 改 55**）；§11.1 与 §9.0 已按 55/56 现场重跑更新（见 §9.0「R14 现场重跑」输出：`55 / 55 / 56`）。R9 时点值 40/39 保留在上段历史。
 
 PR **#246 仍 OPEN、不合并、不标 ACCEPTED、不进 TDD**；本节不构成施工准入通过。
 
