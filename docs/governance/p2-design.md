@@ -1706,7 +1706,7 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 
 | PR | 改动范围 | 覆盖 T | 覆盖 M | 必须同 PR 的原因 |
 |---|---|---|---|---|
-| **1 纯函数 + 能力契约 + 11 程序声明** | `internal/adapter/evolution.go`（新）、`program_decl.go`、`evolution_test.go`、`controlplane/programs.go`（9 demo 五项字面量 + 两转换函数）、`adapter/starrocks/programs.go`、`adapter/pulsar/programs.go`、`bootstrap/programs.go`、`tests/program_declaration_identity_test.go` | T1–T6 / T18 / T28 / T4 | M-F/G/H/I/J/O/P/X/Y/AK/AB/AC/AD | 判定纯函数与声明字面量同源；T4 三合一（11 ID 集合 `unique==11` / 五项全合法 / 合法候选 PASS）一次配齐，否则「全判 `DECLARATION_INVALID` 而 T4 全绿」假绿；T28 补 T1 数字文案断言是 M-O 唯一可红落点；声明落点按 §12.4 Q4 |
+| **1 纯函数 + 能力契约 + 11 程序声明** | `internal/adapter/evolution.go`（新）、`program_decl.go`、`evolution_test.go`、`controlplane/programs.go`（9 demo 五项字面量 + 两转换函数）、`adapter/starrocks/programs.go`、`adapter/pulsar/programs.go`、`bootstrap/programs.go`、`tests/program_declaration_identity_test.go` | T1–T6 / T18 / T28 / T4 | M-F/G/H/I/J/O/P/X/Y/AK/AL/AB/AC/AD | 判定纯函数与声明字面量同源；T4 三合一（11 ID 集合 `unique==11` / 五项全合法 / 合法候选 PASS）一次配齐，否则「全判 `DECLARATION_INVALID` 而 T4 全绿」假绿；T28 补 T1 数字文案断言是 M-O 唯一可红落点；声明落点按 §12.4 Q4 |
 | **2 契约持久化 + DB CAS + HTTP + 仓储列** | `model/program_registry.go`（契约 JSONB 列 + **独立行版本列** + AutoMigrate）、`store/repository.go:783`（条件 UPDATE、`DoUpdates` 按列名集合补齐契约列与行版本列）、`program_handler.go:177/:184/:663`、`admin.go:86` WARN、`evolution_handler.go`（新 3 端点）、`cmd/rsi-web/main.go`、`store/registry_cas_test.go`、`controlplane/evolution_handler_test.go`、`programs_registry_test.go` | T7 / T8 / T9 / T34 / T35 | M-K/L/M/AF/AG | 列与 `DoUpdates` 缺一即「插入成功、更新丢失」；CAS/ETag/两个 PUT 的「先 DB 后内存」写服务同源；428/412/409/403，契约 `Version`/`Hash` **不参与** CAS；仓储按「原列集合＋契约列＋行版本列、按列名集合身份」核对 |
 | **3 三门禁 × 五形态 + 结构化事件 + 冻结注入链** | `agent/agent.go`（4 角色挂点）、`optimizer/engine.go`（2 角色）、`worker/executor.go:181`、`controlplane/runner.go` + 各 `*_evolution_test.go`、`source_gate_test.go`、`tests/evolution_matrix_test.go`、`admission_role_liveness_test.go`、`evolution_liveness_test.go` | T10–T17 / T20–T24 / T26 / T27 / T13 | M-A/B/C1/C2/D/E/N/W/AE | 五形态门禁 + 结构化事件必须一个 PR 评审否则「只保一格」半成品；7 角色 ID 必须作实参进真实调用并随 7 字段事件落库；逐门禁活性每角色独立夹具；F5 门禁数 **✓✓**（不是 ✓✓✓，§12.3 Q4）；G3 不断言 claim HTTP 为零 |
 | **4 SkipRecord/过滤截断可见性/既有防线** | `optimizer/skip_record_test.go`、`tests/candidate_visibility_test.go`、`agent/candidate_count_test.go`、`optimizer/rollback_test.go` + 对应生产落点 | T25 / T29 / T30 / T31 / T32 / T33 / T26 | M-Q/R/S/T/U/V/Z/AA/AJ | 拒绝事件 `candidate_id` ↔ SkipRecord 的**独立观测链**与过滤/截断可查询记录同源；删写入或删 emit 必须直接破坏对账；被拒数**禁止用预算恒等式反算** |
@@ -1717,7 +1717,7 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 
 **覆盖校验（无遗漏）**：**T1–T37 全部 37 个 T** 覆盖（PR1 T1–T6/T18/T28；PR2 T7/T8/T9/T34/T35；
 PR3 T10–T17/T20–T24/T26/T27/T13；PR4 T25/T29–T33/T26；PR5 T15/T36；PR6 T37；PR7 T19/T34）；
-**38 个 M 编号**全部覆盖（M-A…M-AK，见各 PR「覆盖 M」列；R8 加 `M-AK` 落 PR1）；**11 程序**（PR1）；**4 入口**（PR5）；
+**39 个 M 编号（M-A…M-AL）**全部覆盖（M-A…M-AL，见各 PR「覆盖 M」列；R8 加 `M-AK` 落 PR1，R9 加 `M-AL` 落 PR1——与 `M-AK` 同文件 `internal/adapter/evolution.go`）；**11 程序**（PR1）；**4 入口**（PR5）；
 **F1–F5 五形态**（PR3 + §9 判据 9）；**三门禁**（PR3）；**CAS**（PR2）；**SkipRecord 独立观测**（PR4）；
 **旧 worker 阻断**（PR6）；**前端三态**（PR7）均**无遗漏**。
 
@@ -1906,6 +1906,75 @@ awk '/^### 7\.3 /{on=1} /^### 7\.4 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' d
 printf 'EXPECTED_M_ROWS=%s\nEXPECTED_M_DUPLICATES=%s\n' "$(wc -l < /tmp/p2-m-expected.txt | tr -d ' ')" "$(wc -l < /tmp/p2-m-duplicates.txt | tr -d ' ')"
 paste -sd' ' /tmp/p2-m-expected.txt
 ```
+
+**R10/A5：指定用例表（designated）也现场生成（不再手写）**。旧写法里 `/tmp/p2-m-designated.tsv` 是手写、无生成命令 ⇒
+判据 3 的「`exp ⊆ produced ⊆ produced ⊆ exp`」对任意观测到的失败集合都成立（循环论证：「39 条变异各自抓住**指定**用例」
+退化成「各自抓到了一些用例」）。现在改为**从 §7.3 逐行抽取**：行内点名的 `` `TestXxx[/sub]` `` 作为**精确**指定（`exact=1`），
+行内只写 T 编号的取该 T 的身份闭包（`exact=0`，粒度到 T，不细到子用例），并把行内出现的全大写失败码当作断言关键字：
+
+```bash
+cat > /tmp/p2-designated-gen.py <<'P2PY'
+from pathlib import Path
+import re
+text = Path('docs/governance/p2-design.md').read_text()
+s7 = text[text.index('### 7.3 变异清单'):text.index('### 7.4 对照变异')]
+rows = [l for l in s7.splitlines() if re.match(r'^\| M-[A-Z]+[0-9]* ', l)]
+t2ids, by_name = {}, {}
+for line in Path('/tmp/p2-t-expected.tsv').read_text().splitlines():
+    T, pkg, name = line.split('\t')
+    if pkg == '—': continue          # T19/T24/T28 复用既有身份（§9.1 记 0 个新增身份）⇒ 无新增身份可指定
+    t2ids.setdefault(T, set()).add((pkg, name)); by_name.setdefault(name, set()).add(pkg)
+out = []
+for line in rows:
+    cells = [c.strip() for c in line.strip().strip('|').split('|')]
+    mut, cell = cells[0].split()[0], cells[1]
+    explicit, kw = [], []
+    for name in re.findall(r'`(Test[^`]*)`', cell):
+        if name not in explicit: explicit.append(name)
+    for k in re.findall(r'`([A-Z][A-Z_]{5,})`', cell) + re.findall(r'"([A-Z][A-Z_]{5,})"', cell):
+        if k not in kw: kw.append(k)
+    idents = []
+    if explicit:
+        for name in explicit:
+            assert name in by_name, 'DESIGNATED_IDENTITY_NOT_IN_S9 %s %s' % (mut, name)
+            for pkg in sorted(by_name[name]): idents.append((pkg, name, 1))
+    else:
+        ts = ['T' + n for n in re.findall(r'\bT(\d+)\b', cell)]
+        assert ts, 'NO_T_AND_NO_IDENTITY %s' % mut
+        for T in sorted(set(ts)):
+            for pkg, name in sorted(t2ids.get(T, set())): idents.append((pkg, name, 0))
+    assert idents, 'NO_DESIGNATED %s' % mut
+    for pkg, name, ex in idents:
+        out.append('\t'.join([mut, pkg, name, str(ex), ';'.join(kw)]))
+Path('/tmp/p2-m-designated.tsv').write_text('\n'.join(out) + '\n')
+print('DESIGNATED_MUTS=%d DESIGNATED_ROWS=%d' % (len({o.split('\t')[0] for o in out}), len(out)))
+P2PY
+python3 /tmp/p2-designated-gen.py && cp /tmp/p2-m-designated.tsv /tmp/p2-m-designated.run1.tsv
+# 确定性：再生成一次必须逐字节相同（否则「现场生成」不成立）
+python3 /tmp/p2-designated-gen.py && diff -u /tmp/p2-m-designated.run1.tsv /tmp/p2-m-designated.tsv && echo DESIGNATED_DETERMINISTIC
+cut -f1 /tmp/p2-m-designated.tsv | sort -u | wc -l     # → 39（每条变异都有指定断言，无 NO_DESIGNATED）
+wc -l < /tmp/p2-m-designated.tsv                        # → 指定（MUT, 身份）行数
+```
+
+原始输出（R10 实测，2026-12-09；上面两段生成器是 §9.0.1 现场执行的全部输出）：
+
+```text
+EXPECTED_T_ROWS=37
+EXPECTED_GO_IDENTITIES=92
+TABLE_SUM=92
+DUPLICATE_IDENTITIES=0
+EXPECTED_M_ROWS=39
+EXPECTED_M_DUPLICATES=0
+M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-AK M-AL M-B M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
+DESIGNATED_MUTS=39 DESIGNATED_ROWS=77
+DESIGNATED_MUTS=39 DESIGNATED_ROWS=77
+DESIGNATED_DETERMINISTIC
+39
+77
+```
+
+即：**T 行 37 / Go 身份 92 / M 行 39 / M 重复 0**；designated 覆盖 **39 条变异 / 77 行（MUT, 身份）指定断言**，
+二次生成逐字节相同（`DESIGNATED_DETERMINISTIC`）——「每条变异都有一条**从 §7.3 抽出来**的指定断言」不再靠人写。
 
 原始输出：
 
@@ -2329,14 +2398,22 @@ git worktree prune
 python3 - <<'P2PY'
 from pathlib import Path
 from collections import defaultdict
-import re, sys
+import re
 names = [x.strip() for x in Path('/tmp/p2-m-expected.txt').read_text().splitlines() if x.strip()]
-# 指定用例表：MUT \t pkg/Test/sub \t 断言关键字（由 §7.3 该行「指定失败断言」逐行填写；一个 MUT 可多行）
-designated = defaultdict(set); keywords = defaultdict(list)
+# R10/A5：指定用例表**由 §7.3 现场生成**（生成命令见 §9.0.1），不再手写。
+# 列：MUT \t pkg \t TestXxx[/sub] \t exact(1=§7.3 行内点名 / 0=该 T 的身份闭包) \t 断言关键字(; 分隔，可空)
+exact = defaultdict(set); loose = defaultdict(set); keywords = defaultdict(set)
 for line in Path('/tmp/p2-m-designated.tsv').read_text().splitlines():
     if not line.strip(): continue
-    m, ident, kw = line.split('\t')
-    designated[m].add(ident); keywords[m].append(kw)
+    m, pkg, ident, ex, kw = line.split('\t')
+    (exact if ex == '1' else loose)[m].add(ident)
+    keywords[m].update(k for k in kw.split(';') if k)
+# A5 的不变量 1：39 条变异**每条**都有指定断言（不许出现 NO_DESIGNATED 的死条）
+assert set(exact) | set(loose) == set(names), 'DESIGNATED_MUT_SET_MISMATCH %s' % (
+    sorted((set(exact) | set(loose)) ^ set(names)),)
+# A5 的不变量 2：指定身份必须真出现在 §9.1 的 92 身份里（不许编造 Test 名自证）
+universe = {l.split('\t')[2] for l in Path('/tmp/p2-t-expected.tsv').read_text().splitlines() if l.split('\t')[1] != '—'}
+assert (set().union(*exact.values(), *loose.values()) if names else set()) <= universe, 'DESIGNATED_IDENTITY_UNKNOWN'
 bad = []
 for n in names:
     build = Path('/tmp/p2-mut/%s-build.log' % n)
@@ -2345,19 +2422,26 @@ for n in names:
     if not (build.exists() and fail.exists() and fail.stat().st_size > 0):
         bad.append('%s:NO_EVIDENCE' % n); continue
     produced = {mm.group(1) for mm in re.finditer(r'--- FAIL: (\S+)', fail.read_text())}
-    exp = designated.get(n, set())
-    if not exp:
+    # 只留「最深失败身份」：Go 会把父测试一并标 FAIL，父只是子失败的回声，不算新的失败目标
+    leaf = {i for i in produced if not any(j != i and j.startswith(i + '/') for j in produced)}
+    exp_exact, exp_loose = exact.get(n, set()), loose.get(n, set())
+    exp_all = exp_exact | exp_loose
+    if not exp_all:
         bad.append('%s:NO_DESIGNATED' % n); continue
-    # 指定用例必须真红（designated ⊆ fails），且不允许无关失败（fails ⊆ whitelist=designated）
-    if not exp <= produced:
-        bad.append('%s:NO_DESIGNATED_FAIL(缺 %s)' % (n, sorted(exp - produced))); continue
-    if not produced <= exp:
-        bad.append('%s:UNRELATED_FAIL(%s)' % (n, sorted(produced - exp))); continue
+    # ① 不许无关失败：失败身份必须落在 §7.3 指定的集合内（B6 的两条负样本都靠这条抓住）
+    if leaf - exp_all:
+        bad.append('%s:UNRELATED_FAIL(%s)' % (n, sorted(leaf - exp_all))); continue
+    # ② 指定目标必须真红：行内点名的身份必须全红；只写 T 编号的至少红一个该 T 的身份
+    if exp_exact and not exp_exact <= leaf:
+        bad.append('%s:NO_DESIGNATED_FAIL(缺 %s)' % (n, sorted(exp_exact - leaf))); continue
+    if not exp_exact and not (leaf & exp_all):
+        bad.append('%s:NO_DESIGNATED_FAIL' % n); continue
     logtext = log.read_text() if log.exists() else ''
-    if any(kw not in logtext for kw in keywords[n]):
-        bad.append('%s:ASSERT_KW_MISSING' % n)
+    missing_kw = [k for k in keywords[n] if k not in logtext]
+    if missing_kw:
+        bad.append('%s:ASSERT_KW_MISSING(%s)' % (n, missing_kw))
     else:
-        print('%s RED %s' % (n, sorted(produced)))
+        print('%s RED %s' % (n, sorted(leaf)))
 assert not bad, 'NO_EVIDENCE %s' % bad
 print('VERDICT=✅ %d/%d 变异指定用例真红、无无关失败、断言关键字命中' % (len(names), len(names)))
 P2PY
@@ -3189,7 +3273,7 @@ echo 'EVIDENCE_FILES=PASS (test -s 前置 + 逐文件身份字符串命中)'
 |---|---|---|---|
 | 1 | 构建 / `gofmt` / `go vet`：开工前固定 BASE、验收记录 BASE/AFTER、显式 `cd` 两个 worktree、保存上游退出码、vet 诊断身份比较、正负对照 | ❌ 未取证 | `/tmp/p2-base-meta.txt`、`/tmp/p2-base-after.txt`、`/tmp/p2-build.log`、`/tmp/p2-gofmt.log`、`/tmp/p2-vet-before.log`、`/tmp/p2-vet-after.log`、`NEW_DIAG` 输出、坏/好样本输出 |
 | 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 92 个 Go 身份、逐身份 `-run`、`go test -json` 检查 run/pass/skip/fail/进程退出码；前端与 P6 skip 单列 | ❌ 未取证 | `/tmp/p2-t-expected.tsv`、`/tmp/p2-t-ident/*.jsonl`、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、`/tmp/p2-t-ident/` 逐身份 log |
-| 3 | 39 条正式 M 编号逐条被抓（含 R8 新增 `M-AK`、R9 新增 `M-AL`）：先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
+| 3 | 39 条正式 M 编号逐条被抓（含 R8 新增 `M-AK`、R9 新增 `M-AL`）：先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（§9.0.1 生成）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / `psql "$P2_DSN"` 行版本直查（不消费 `go test ./internal/store`） | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`ROW_VERSION_V0` / `ROW_VERSION_AFTER` 的 `psql` 直查输出、`DSN_EXIT` |
