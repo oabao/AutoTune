@@ -2276,6 +2276,12 @@ R14 实跑：**T 行 37 / 唯一 T 37**（不变）；**M 行 55 / 唯一 M 55**
 ### 9.0.1 判据 2 / 3 清单点数（写表之前现场重跑）
 
 ```bash
+# R14/STEP3：§9.0.1 两个生成器也吃相对路径 —— 旧写法从别的 cwd 跑会**静默写出 0 行 tsv**
+#   （python 段先报 FileNotFoundError，但 awk 段照样 `: > /tmp/p2-m-expected.txt`，下一段就以为「0 条变异」）。
+#   故补与判据 3 同一套头：`REPO` + `cd` + `test -r`（`REPO_MISSING` / `SPEC_UNREADABLE` 二选一，不再留第二种存在性断言）。
+REPO="/Users/zmb/study/RSIPlateform"
+cd "$REPO" || { echo "REPO_MISSING"; exit 1; }
+test -r "$REPO/docs/governance/p2-design.md" || { echo "SPEC_UNREADABLE §9.0.1-expected"; exit 1; }
 python3 - <<'P2PY'
 from pathlib import Path
 import re
@@ -2319,6 +2325,10 @@ paste -sd' ' /tmp/p2-m-expected.txt
 行内只写 T 编号的取该 T 的身份闭包（`exact=0`，粒度到 T，不细到子用例），并把行内出现的全大写失败码当作断言关键字：
 
 ```bash
+# R14/STEP3：与本文件上一个生成器同一套头（`REPO` + `cd` + `test -r`），不许再出现第二种存在性断言。
+REPO="/Users/zmb/study/RSIPlateform"
+cd "$REPO" || { echo "REPO_MISSING"; exit 1; }
+test -r "$REPO/docs/governance/p2-design.md" || { echo "SPEC_UNREADABLE §9.0.1-designated"; exit 1; }
 cat > /tmp/p2-designated-gen.py <<'P2PY'
 from pathlib import Path
 import re
@@ -2386,8 +2396,9 @@ DESIGNATED_DETERMINISTIC
 
 现行口径（**只此一块作数**）：**T 行 37 / Go 身份 92 / M 行 55（含 `M-AL`、`M-AM`…`M-BB`）/ M 重复 0**；
 **designated 覆盖 92/92 身份**（R14 前 76/92，差集现场命令与输出见 §7.3「R14/A3」）；`/tmp/p2-t-expected.tsv` 与
-`/tmp/p2-m-expected.txt` 由上述命令现场生成，**判据 3 直接消费**（**R13/R3 起判据 2 不再读 `/tmp/p2-t-expected.tsv`**：
-它改为从 §9.1 表格现场 re-derive 同一份期望集，见 §9.1 判据 2 代码 ③ 段），**不写死清单**。
+`/tmp/p2-m-expected.txt` 由上述命令现场生成，**只作 §9.0.1 的交叉核对产物**——**R14/STEP3 起判据 3 不再读它们**
+（三个输入全部现场 re-derive、与四个常量比对，见 §9.1 判据 3 末尾「R14/STEP3」；同一起点**判据 2 从 R13/R3 起也不再读
+`/tmp/p2-t-expected.tsv`**：它从 §9.1 表格现场 re-derive 同一份期望集，见 §9.1 判据 2 代码 ③ 段），**不写死清单**。
 
 **历史快照（R11 前的轮次，仅存档、不作现行口径；命令与上面完全相同，只有输入正文不同）**：
 
@@ -2920,23 +2931,42 @@ grep -rnE 't\.Skipf?\(' tests/ | wc -l
 `/tmp/p2-m-expected.txt` 与 `/tmp/p2-m-duplicates.txt` 的生成命令及 **55 行**原始输出见 9.0.1（R4 快照块为 37 行、R8 重跑块为 38 行、R9 重跑块为 39 行、R14 重跑块为 55 行，各段都是现场命令产出）。
 
 ```bash
-# R14/STEP1c：本段所有相对路径（§7.3 抽取、`scripts/mut/$MUT.sh`、`/tmp/p2-*.tsv`）都以**仓库根**为基准 ——
-#   显式 `cd`，不靠调用者 cwd。
+# R14/STEP1c：本段所有相对路径（§7.3 抽取、`scripts/mut/$MUT.sh`）都以**仓库根**为基准 —— 显式 `cd`，不靠调用者 cwd。
 # R14/STEP1d：「规格文件打不开」与「§7.3 抽不出路径」必须分开报 —— 前者是 cwd/路径口径错（55 条会一起红），
 #   后者是表格写错。故在 DECLARED 抽取**就近**放一条 `test -r`（`SPEC_UNREADABLE`），段首不再另放 `test -f`（二选一）。
+# R14/STEP3（A4）：判据 3 的**三个输入全部现场 re-derive**，判定端不再读任何 /tmp 中转文件
+#   （旧口径读 /tmp/p2-t-expected.tsv / /tmp/p2-m-expected.txt / /tmp/p2-m-designated.tsv：只要往那三个文件里塞一份
+#    「最省力的指定身份」，就能 55/55 全绿而正文一个字不改；负样本 N1/N2/N3 见本节末尾「R14/STEP3（A4）」）。现行口径：
+#    输入① 期望身份集 / 包清单 ← §9.1 表格现场抽（与判据 2 代码 ③ 段**同一套解析**）
+#    输入② M 编号集 ← §7.3 表格第 2 格现场抽
+#    输入③ designated 映射 ← §7.3「期望变红」列现场抽（含祖先闭包传递，与 §7.3「R14/A3」差集脚本同一套规则）
+#   四把锚：EXPECTED_M_ROWS=55 / EXPECTED_M_TOKENS=56 / EXPECTED_SET_SHA256 / EXPECTED_DESIGNATED_SHA256。
 REPO="/Users/zmb/study/RSIPlateform"
 cd "$REPO" || { echo "REPO_MISSING"; exit 1; }
+SPEC="$REPO/docs/governance/p2-design.md"
 # B5b：变异 worktree 用被验收提交，不用开工前 BASE（BASE 只给判据 1 的 vet 基线）
 MUT_SHA="$(git rev-parse HEAD)"
-# B5：包清单按 §9.0.1 的 tsv 动态生成，并断言含 ./internal/store（不硬编码、不漏 store 包）
-PKGS=$(cut -f2 /tmp/p2-t-expected.tsv | grep -v '^—$' | sort -u | paste -sd' ' -)
+# 输入②（M 编号集）：§7.3 表第 2 格形如 ` M-A 删 G1… `，剥反引号后取**首个空格前** = 变异编号；
+#   `^### 7\.3` / `^### 7\.4` 切片，不许把 §7.4 对照变异或别处提到的 M 编号算进本条清单。
+M_LIST=$(awk -F'|' '/^### 7\.3 /{on=1} /^### 7\.4 /{on=0} on && $2 ~ /^ *M-[A-Z]/ {gsub(/`/,"",$2); split($2,a," "); print a[1]}' "$SPEC" | sort)
+M_ROWS=$(printf '%s\n' "$M_LIST" | grep -c .)
+M_UNIQ=$(printf '%s\n' "$M_LIST" | sort -u | grep -c .)
+# 全文 token 全集 56（比 §7.3 的 55 多一个历史旧合称 `M-C`，差值 1 是既有事实，不许拿 56 去改 55）
+M_TOKENS=$(grep -oE 'M-[A-Z]+[0-9]*' "$SPEC" | sort -u | grep -c .)
+printf 'EXPECTED_M_ROWS=%s\nEXPECTED_M_UNIQUE=%s\nEXPECTED_M_TOKENS=%s\n' "$M_ROWS" "$M_UNIQ" "$M_TOKENS"
+test "$M_ROWS" -eq 55 || { echo "EXPECTED_M_ROWS_MISMATCH $M_ROWS != 55"; exit 1; }
+test "$M_UNIQ" -eq 55 || { echo "EXPECTED_M_UNIQUE_MISMATCH $M_UNIQ != 55"; exit 1; }
+test "$M_TOKENS" -eq 56 || { echo "EXPECTED_M_TOKENS_MISMATCH $M_TOKENS != 56"; exit 1; }
+# 输入①（包清单）：§9.1 表第 3 格剥反引号，只留 `./…` 形态（T19/T24/T28 是 `—`）；不硬编码、不漏 store 包
+PKGS=$(awk -F'|' '/^### 9\.1 /{on=1} /^### 9\.2 /{on=0} on && $2 ~ /^ *T[0-9]+ *$/ {p=$3; gsub(/[ `]/,"",p); if (p ~ /^\.\//) print p}' "$SPEC" | sort -u | paste -sd' ' -)
 printf 'MUT_SHA=%s\nPKGS=%s\n' "$MUT_SHA" "$PKGS"
+test -n "$PKGS" || { echo 'PKGS_EMPTY'; exit 1; }
 case " $PKGS " in *" ./internal/store "*) ;; *) echo 'STORE_PKG_MISSING'; exit 1;; esac
 # R13/R4：**先清目录**。旧写法只有 `mkdir -p`，上一轮的 `$MUT.log` / `$MUT.fail.txt` / `.patch.txt` 会留到本轮
 #   ⇒ 一条本轮编译失败的变异，会被上一轮的 fail.txt 顶成 RED、凑出 39/39（正文 :1753 自己写着「不得把 [build failed] 算作活性证据」）。
 rm -rf /tmp/p2-mut && mkdir -p /tmp/p2-mut
 : > /tmp/p2-mut-status.tsv
-while IFS= read -r MUT; do
+for MUT in $M_LIST; do   # R14/STEP3：不再 `done < /tmp/p2-m-expected.txt`（M 清单已现场抽出）
   WT="/tmp/p2-mut-$MUT"
   # B5：add 前先清掉上一轮同名工树并 prune；不检查 add 退出码会在旧工树 build/test ⇒ 带上一轮变异（假红/假绿）。
   git worktree remove --force "$WT" 2>/dev/null || rm -rf "$WT"
@@ -3013,37 +3043,151 @@ while IFS= read -r MUT; do
   { printf '# MUT=%s SHA=%s\n' "$MUT" "$MUT_SHA"
     grep -nE '^--- FAIL:|^[[:space:]]+--- FAIL:' "/tmp/p2-mut/$MUT.log"; } > "/tmp/p2-mut/$MUT.fail.txt" || true
   git worktree remove --force "$WT" 2>/dev/null   # B5：每个变异收尾统一 remove（add/remove 计数持平、不残留）
-done < /tmp/p2-m-expected.txt
+done            # R14/STEP3：`for MUT in $M_LIST` 的收尾（旧写法是 `done < /tmp/p2-m-expected.txt`）
 git worktree prune
 python3 - <<'P2PY'
 from pathlib import Path
 from collections import defaultdict
-import re, subprocess
-names = [x.strip() for x in Path('/tmp/p2-m-expected.txt').read_text().splitlines() if x.strip()]
-# R13/R4：判定端**必须消费 status.tsv**（旧写法只写不读 —— 只查 exists() 与 size>0 ⇒ 编译失败的变异
-#   会被上一轮残留的 fail.txt 顶成 RED、凑出 39/39）。四条断言缺一不可：行数 / 集合身份 / build 全 0 / test 全非 0。
-MUT_SHA = subprocess.check_output(['git', 'rev-parse', 'HEAD'],
-                                  cwd='/Users/zmb/study/RSIPlateform', text=True).strip()
+import re, subprocess, sys, hashlib
+
+REPO = '/Users/zmb/study/RSIPlateform'
+SPEC = REPO + '/docs/governance/p2-design.md'
+
+# ---- 签名常量（R14/STEP3：与正文常量比对，任何一个不符即红） ----
+EXPECTED_M_ROWS = 55
+EXPECTED_M_TOKENS = 56
+EXPECTED_SET_SHA256 = '0e8e140972e36963aa90e93449cc9c7c332df8fdc47588bf477035f559a9f212'
+EXPECTED_DESIGNATED_SHA256 = '18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925'
+
+def die(m):
+    print('VERDICT=❌ ' + m); sys.exit(1)
+
+def sha(lines):
+    return hashlib.sha256('\n'.join(lines).encode()).hexdigest()
+
+text = Path(SPEC).read_text()
+
+# ---- 输入① 期望身份集：从 §9.1 表格现场 re-derive（与判据 2 代码 ③ 段逐字同一套解析） ----
+m1 = re.search(r'^### 9\.1 九条判据（逐条证据要求）$', text, re.M)
+m2 = re.search(r'^### 9\.2 逐条结果口径', text, re.M)
+if not (m1 and m2):
+    die('S91_SLICE_NOT_FOUND（按标题定位 §9.1/§9.2 失败）')
+t_rows = [l for l in text[m1.end():m2.start()].splitlines() if re.match(r'^\| T[0-9]+ \|', l)]
+expected, table_sum, t2ids = set(), 0, {}
+for line in t_rows:
+    cells = [c.strip() for c in line.strip().strip('|').split('|')]
+    pkg, ident_cell, cnt = cells[1].strip('`'), cells[2], int(cells[3])
+    tests = re.findall(r'`(Test[^`]*)`', ident_cell)
+    if cnt != len(tests):
+        die('S91_ROW_COUNT_MISMATCH %s count=%d tests=%d' % (cells[0], cnt, len(tests)))
+    table_sum += cnt
+    if pkg in ('—', ''):
+        continue
+    for name in tests:
+        expected.add((pkg, name)); t2ids.setdefault(cells[0], set()).add((pkg, name))
+if table_sum != len(expected):
+    die('TABLE_SUM_MISMATCH %d != %d' % (table_sum, len(expected)))
+print('EXPECTED_T_ROWS=%d' % len(t_rows))
+print('EXPECTED_DERIVED=%d' % len(expected))
+print('TABLE_SUM=%d' % table_sum)
+set_sha = sha(['%s\t%s' % (p, n) for p, n in sorted(expected)])
+print('EXPECTED_SET_SHA256=%s' % set_sha)
+if set_sha != EXPECTED_SET_SHA256:
+    die('EXPECTED_SET_SHA_MISMATCH %s != %s（§9.1 表被改过）' % (set_sha, EXPECTED_SET_SHA256))
+
+# ---- 输入② M 编号集：从 §7.3 变异表现场抽（不看 /tmp/p2-m-expected.txt） ----
+s7 = text[text.index('### 7.3 变异清单'):text.index('### 7.4 对照变异')]
+mrows = [l for l in s7.splitlines() if re.match(r'^\| M-[A-Z]+[0-9]* ', l)]
+names = [l.split('|')[1].strip().split()[0] for l in mrows]   # 行首 `|` ⇒ 第 1 格是变异编号+描述，取首个空格前
+tokens = sorted(set(re.findall(r'M-[A-Z]+[0-9]*', text)))
+print('EXPECTED_M_ROWS=%d' % len(names))
+print('EXPECTED_M_UNIQUE=%d' % len(set(names)))
+print('EXPECTED_M_TOKENS=%d' % len(tokens))
+if len(names) != EXPECTED_M_ROWS:
+    die('EXPECTED_M_ROWS_MISMATCH %d != %d' % (len(names), EXPECTED_M_ROWS))
+if len(set(names)) != EXPECTED_M_ROWS:
+    die('EXPECTED_M_UNIQUE_MISMATCH %d（§7.3 有重复 M 编号）' % len(set(names)))
+if len(tokens) != EXPECTED_M_TOKENS:
+    die('EXPECTED_M_TOKENS_MISMATCH %d != %d' % (len(tokens), EXPECTED_M_TOKENS))
+if set(names) - set(tokens) or (set(tokens) - set(names)) != {'M-C'}:
+    die('M_TOKEN_SET_MISMATCH 多出=%s 缺=%s' % (sorted(set(names) - set(tokens)), sorted(set(tokens) - set(names))))
+
+# ---- 输入③ designated 映射：从 §7.3「期望变红」列现场抽（与 §9.0.1 生成器同一套规则） ----
+by_name = defaultdict(set)
+for pkg, name in expected:
+    by_name[name].add(pkg)
+exact, loose, keywords = defaultdict(set), defaultdict(set), defaultdict(set)
+for line in mrows:
+    cells = [c.strip() for c in line.strip().strip('|').split('|')]
+    mut, cell = cells[0].split()[0], cells[1]      # $3（awk -F'|' 的「期望变红」列）
+    explicit, kw = [], []
+    for name in re.findall(r'`(Test[^`]*)`', cell):
+        if name not in explicit:
+            explicit.append(name)
+    for k in re.findall(r'`([A-Z][A-Z_]{5,})`', cell) + re.findall(r'"([A-Z][A-Z_]{5,})"', cell):
+        if k not in kw:
+            kw.append(k)
+    if explicit:
+        for name in explicit:
+            if name not in by_name:
+                die('DESIGNATED_IDENTITY_NOT_IN_S91 %s %s' % (mut, name))
+            for pkg in sorted(by_name[name]):
+                exact[mut].add(name); keywords[mut].update(kw)
+    else:
+        ts = ['T' + n for n in re.findall(r'\bT(\d+)\b', cell)]
+        if not ts:
+            die('NO_T_AND_NO_IDENTITY %s' % mut)
+        for T in sorted(set(ts)):
+            for pkg, name in sorted(t2ids.get(T, set())):
+                loose[mut].add(name); keywords[mut].update(kw)
+print('DESIGNATED_MUTS=%d' % len(set(exact) | set(loose)))
+# 注意：exact/loose 只存**身份名**（判据比较的是 `--- FAIL: <name>`），包归属由 universe 的 (pkg,name) 承担；
+#   triples 把「每条变异钉住的身份」按 (MUT, pkg, 身份) 展开，作为 sha256 的输入 —— 口径见下一条注释。
+triples = set()
+for mut in set(exact) | set(loose):
+    for name in exact.get(mut, set()) | loose.get(mut, set()):
+        for pkg in sorted(by_name[name]):
+            triples.add((mut, pkg, name))
+desig_sha = sha(['%s\t%s\t%s' % t for t in sorted(triples)])
+print('DESIGNATED_ROWS=%d' % len(triples))
+print('DESIGNATED_IDENTS=%d' % len({(p, n) for _, p, n in triples}))
+print('EXPECTED_DESIGNATED_SHA256=%s' % desig_sha)
+if len(set(exact) | set(loose)) != EXPECTED_M_ROWS:
+    die('DESIGNATED_MUT_SET_MISMATCH %d != %d' % (len(set(exact) | set(loose)), EXPECTED_M_ROWS))
+if set(exact) | set(loose) != set(names):
+    die('DESIGNATED_MUT_SET_MISMATCH 差集=%s' % sorted((set(exact) | set(loose)) ^ set(names)))
+if desig_sha != EXPECTED_DESIGNATED_SHA256:
+    die('DESIGNATED_SET_SHA_MISMATCH %s != %s（§7.3「期望变红」列被改过或被换成省力集合）'
+        % (desig_sha, EXPECTED_DESIGNATED_SHA256))
+# 覆盖：祖先闭包传递（与 §7.3「R14/A3」差集脚本同一套规则；父层由子层代表）
+covered = set()
+for mut, pkg, name in triples:
+    covered.add((pkg, name))
+    parts = name.split('/')
+    while len(parts) > 1:
+        parts = parts[:-1]
+        covered.add((pkg, '/'.join(parts)))
+missing = sorted(expected - covered)
+if missing:
+    die('DESIGNATED_COVERAGE_MISSING %d/%d %s' % (len(missing), len(expected), missing[:5]))
+print('DESIGNATED_COVERAGE=%d/%d' % (len(expected) - len(missing), len(expected)))
+universe = {n for _, n in expected}
+
+# ---- 证据：status.tsv / patch / log / fail 都由本段循环刚刚产出，首行绑 MUT_SHA ----
+MUT_SHA = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip()
 rows_st = [l.split('\t') for l in Path('/tmp/p2-mut-status.tsv').read_text().splitlines() if l.strip()]
-assert len(rows_st) == 55, 'STATUS_ROWS %d != 55' % len(rows_st)
-assert {r[0] for r in rows_st} == set(names), 'STATUS_MUT_SET_MISMATCH %s' % sorted({r[0] for r in rows_st} ^ set(names))
-assert all(r[1] == '0' for r in rows_st), 'BUILD_FAILED %s' % [r[0] for r in rows_st if r[1] != '0']
-assert all(r[2] != '0' for r in rows_st), 'TEST_SHOULD_FAIL %s' % [r[0] for r in rows_st if r[2] == '0']
+if len(rows_st) != EXPECTED_M_ROWS:
+    die('STATUS_ROWS %d != %d' % (len(rows_st), EXPECTED_M_ROWS))
+if {r[0] for r in rows_st} != set(names):
+    die('STATUS_MUT_SET_MISMATCH %s' % sorted({r[0] for r in rows_st} ^ set(names)))
+if not all(r[1] == '0' for r in rows_st):
+    die('BUILD_FAILED %s' % [r[0] for r in rows_st if r[1] != '0'])
+if not all(r[2] != '0' for r in rows_st):
+    die('TEST_SHOULD_FAIL %s' % [r[0] for r in rows_st if r[2] == '0'])
 print('STATUS_OK rows=%d build_all_0=True test_all_nonzero=True MUT_SHA=%s' % (len(rows_st), MUT_SHA[:12]))
-# R10/A5：指定用例表**由 §7.3 现场生成**（生成命令见 §9.0.1），不再手写。
-# 列：MUT \t pkg \t TestXxx[/sub] \t exact(1=§7.3 行内点名 / 0=该 T 的身份闭包) \t 断言关键字(; 分隔，可空)
-exact = defaultdict(set); loose = defaultdict(set); keywords = defaultdict(set)
-for line in Path('/tmp/p2-m-designated.tsv').read_text().splitlines():
-    if not line.strip(): continue
-    m, pkg, ident, ex, kw = line.split('\t')
-    (exact if ex == '1' else loose)[m].add(ident)
-    keywords[m].update(k for k in kw.split(';') if k)
-# A5 的不变量 1：55 条变异**每条**都有指定断言（不许出现 NO_DESIGNATED 的死条）
-assert set(exact) | set(loose) == set(names), 'DESIGNATED_MUT_SET_MISMATCH %s' % (
-    sorted((set(exact) | set(loose)) ^ set(names)),)
-# A5 的不变量 2：指定身份必须真出现在 §9.1 的 92 身份里（不许编造 Test 名自证）
-universe = {l.split('\t')[2] for l in Path('/tmp/p2-t-expected.tsv').read_text().splitlines() if l.split('\t')[1] != '—'}
-assert (set().union(*exact.values(), *loose.values()) if names else set()) <= universe, 'DESIGNATED_IDENTITY_UNKNOWN'
+if (set().union(*list(exact.values()) + list(loose.values())) if names else set()) - universe:
+    die('DESIGNATED_IDENTITY_UNKNOWN %s' % sorted(
+        (set().union(*list(exact.values()) + list(loose.values())) if names else set()) - universe))
 bad = []
 for n in names:
     build = Path('/tmp/p2-mut/%s-build.log' % n)
@@ -3273,6 +3417,161 @@ SHA_BINDING_OK=False first_line='# MUT=M-A SHA=deadbeef' expect_SHA=aa74ac7acc11
 即：`status.tsv` 从「只写不读」变成**判定输入**（55 行 / build 全 0 / test 全非 0 / 集合身份相等四条断言），
 `[build failed]` 再也无法被上一轮的 `fail.txt` 顶成活性证据；三件证据首行的 `# MUT=<M> SHA=<MUT_SHA>` 同时挡住
 「拿别的提交或上一轮证据顶上」（`EVIDENCE_SHA_MISMATCH`）。
+
+**R14/STEP3（A4）：判据 3 的三个输入改为现场 re-derive + 三把签名锚**
+
+> **缺陷**：R14/STEP1–STEP2 之后，判据 3 仍读三个 `/tmp` 中转文件（`/tmp/p2-t-expected.tsv` / `/tmp/p2-m-expected.txt` /
+> `/tmp/p2-m-designated.tsv`）—— 它们由 §9.0.1 生成器落盘，判定端直接消费，**无 sha256 绑定、无现场 re-derive**。
+> 这正是 R13 为判据 2 关掉的那类通道。**具体攻击**：保留「最省力的指定身份」（例如让 55 条变异全部钉同一条本来就绿的
+> `TestAdmitCandidateTable`）替换掉正文指定的身份，判定端唯一的规模锚是硬编码 `39`（应 55）与 `universe ⊆`，
+> 而 `universe` 本身也来自被污染的那个 tsv ⇒ **正文明文与判定输入脱钩，判据形同虚设**。
+> 现改为：判定端**自己从正文抽**三样输入，与四个**写死在代码里的常量**比对；`/tmp` 那三个文件只作 §9.0.1 的交叉核对产物，
+> **不作为任何判定输入**（N2 实测：把它们换成 5 行「省力版」，判定端输出逐字节不变）。
+
+**四把锚（常量值 = 2026-12-09 现场实测，不是估的）**：
+
+| 常量 | 值 | 含义 | 不符时报的码 |
+|---|---|---|---|
+| `EXPECTED_M_ROWS` | `55` | §7.3 表行数（= 变异条数） | `EXPECTED_M_ROWS_MISMATCH` |
+| `EXPECTED_M_TOKENS` | `56` | **全文** `M-[A-Z]+[0-9]*` token 去重数；比 55 多一个历史旧合称 `M-C`，差值 1 是既有事实 | `EXPECTED_M_TOKENS_MISMATCH` |
+| `EXPECTED_SET_SHA256` | `0e8e140972e36963aa90e93449cc9c7c332df8fdc47588bf477035f559a9f212` | §9.1 表抽出的 92 个 `(package, 身份)` 期望集 | `EXPECTED_SET_SHA_MISMATCH` |
+| `EXPECTED_DESIGNATED_SHA256` | `18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925` | §7.3「期望变红」列抽出的 designated `(MUT, pkg, 身份)` 三元组集（93 行 / 80 个身份 / 覆盖 92/92） | `DESIGNATED_SET_SHA_MISMATCH` |
+
+**`EXPECTED_SET_SHA256` 与判据 2 的常量是同一串**（判据 2 代码 ③ 段 `EXPECTED_SET_SHA256` 亦为 `0e8e1409…f212`）——
+R14/STEP3 现场实测**逐字相同**：两处都是从 §9.1 表按同一套解析（`^\| T[0-9]+ \|` 行 → 第 2 格包名、第 3 格反引号内 `Test*`）
+算出 `sha256("\n".join("pkg\t身份" 排序))`，所以**不是巧合、也不是我把常量抄过去**（下面复算命令可独立复现同一个值）。
+
+**三个 sha/计数口径（可逐字复算，不读任何 /tmp 文件）**：
+
+- `EXPECTED_SET_SHA256`：对 §9.1 表抽出的 `(package, 身份)` 集合去重后按字典序排，逐行拼 `pkg \t 身份`，`\n` 连接，取 `sha256` hexdigest。
+- `EXPECTED_M_ROWS` / `EXPECTED_M_TOKENS`：前者=§7.3 表行数；后者=**全文**（不是 §7.3 切片）`M-[A-Z]+[0-9]*` 去重个数。
+- `EXPECTED_DESIGNATED_SHA256`：对每条变异取 §7.3「期望变红」列 → 行内点名的 `` `TestXxx[/sub]` `` 为 `exact`、只写 `T<n>` 的取该 T 在 §9.1 的全部身份为 `loose`（与 §9.0.1 生成器同一套规则）→ 展开成 `(MUT, pkg, 身份)` 三元组、去重、按字典序排，逐行拼 `MUT \t pkg \t 身份`，`\n` 连接，取 `sha256` hexdigest。
+  「祖先闭包」**只用在不变量侧**（`DESIGNATED_COVERAGE`）：每个 designated 身份的每个前缀 `a/b → a` 都算「被钉住」，于是父层由子层代表（与 §7.3「R14/A3」差集脚本同一套传递规则），**不**把祖先塞进 `exact`（否则 `exp_exact ⊆ leaf` 会误伤父层回声）。
+
+复算命令（独立于判定端，只读正文；2026-12-09 实跑输出即上表四值）：
+
+```bash
+python3 - <<'P2PY'
+import re, hashlib
+from pathlib import Path
+text = Path('/Users/zmb/study/RSIPlateform/docs/governance/p2-design.md').read_text()
+m1 = re.search(r'^### 9\.1 九条判据（逐条证据要求）$', text, re.M)
+m2 = re.search(r'^### 9\.2 逐条结果口径', text, re.M)
+t2ids, by_name = {}, {}
+for line in text[m1.end():m2.start()].splitlines():
+    if not re.match(r'^\| T[0-9]+ \|', line):
+        continue
+    c = [x.strip() for x in line.strip().strip('|').split('|')]
+    pkg = c[1].strip('`')
+    if pkg in ('—', ''):
+        continue
+    for name in re.findall(r'`(Test[^`]*)`', c[2]):
+        t2ids.setdefault(c[0], set()).add((pkg, name))
+        by_name.setdefault(name, set()).add(pkg)
+expected = {x for s in t2ids.values() for x in s}
+print('EXPECTED_SET_SHA256=%s' % hashlib.sha256(
+    '\n'.join('%s\t%s' % x for x in sorted(expected)).encode()).hexdigest())
+s7 = text[text.index('### 7.3 变异清单'):text.index('### 7.4 对照变异')]
+mrows = [l for l in s7.splitlines() if re.match(r'^\| M-[A-Z]+[0-9]* ', l)]
+print('EXPECTED_M_ROWS=%d' % len(mrows))
+print('EXPECTED_M_TOKENS=%d' % len(set(re.findall(r'M-[A-Z]+[0-9]*', text))))
+triples = set()
+for line in mrows:
+    c = [x.strip() for x in line.strip().strip('|').split('|')]
+    mut, cell = c[0].split()[0], c[1]
+    ex = re.findall(r'`(Test[^`]*)`', cell)
+    if ex:
+        idents = {(pkg, name) for name in ex for pkg in by_name[name]}
+    else:
+        idents = {x for T in set('T' + n for n in re.findall(r'\bT(\d+)\b', cell))
+                  for x in t2ids.get(T, set())}
+    triples |= {(mut, pkg, name) for pkg, name in idents}
+print('EXPECTED_DESIGNATED_SHA256=%s' % hashlib.sha256(
+    '\n'.join('%s\t%s\t%s' % t for t in sorted(triples)).encode()).hexdigest())
+P2PY
+```
+
+原始输出：
+
+```text
+EXPECTED_SET_SHA256=0e8e140972e36963aa90e93449cc9c7c332df8fdc47588bf477035f559a9f212
+EXPECTED_M_ROWS=55
+EXPECTED_M_TOKENS=56
+EXPECTED_DESIGNATED_SHA256=18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925
+```
+
+确定性与确定性检查同源（`/tmp/p2-designated-gen.py` 二次生成逐字节相同 ⇒ `DESIGNATED_DETERMINISTIC`，见 §9.0.1）。
+
+**判定端自身的原始输出（把 §9.1 判据 3 的 bash 段 + python 段原样抠出来，配 55 条合成证据实跑；`MUT_SHA=c464f62…`）**：
+
+```text
+EXPECTED_T_ROWS=37
+EXPECTED_DERIVED=92
+TABLE_SUM=92
+EXPECTED_SET_SHA256=0e8e140972e36963aa90e93449cc9c7c332df8fdc47588bf477035f559a9f212
+EXPECTED_M_ROWS=55
+EXPECTED_M_UNIQUE=55
+EXPECTED_M_TOKENS=56
+DESIGNATED_MUTS=55
+DESIGNATED_ROWS=93
+DESIGNATED_IDENTS=80
+EXPECTED_DESIGNATED_SHA256=18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925
+DESIGNATED_COVERAGE=92/92
+STATUS_OK rows=55 build_all_0=True test_all_nonzero=True MUT_SHA=c464f6251ddf
+...
+VERDICT=✅ 55/55 变异指定用例真红、无无关失败、断言关键字命中
+```
+
+bash 段头（与 python 段同一次运行的 stdout，取自同一段）：
+
+```text
+EXPECTED_M_ROWS=55
+EXPECTED_M_UNIQUE=55
+EXPECTED_M_TOKENS=56
+MUT_SHA=c464f6251ddfcc1c93d1f0cbfa88369ca4e71aa5
+PKGS=./internal/adapter ./internal/agent ./internal/controlplane ./internal/optimizer ./internal/store ./internal/worker ./tests
+```
+
+**N1 常量失配（在临时副本上改 `EXPECTED_DESIGNATED_SHA256`，不入库）⇒ 必须红**：
+
+```text
+EXPECTED_DESIGNATED_SHA256=18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925
+VERDICT=❌ DESIGNATED_SET_SHA_MISMATCH 18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925 != 0000000000000000000000000000000000000000000000000000000000000000（§7.3「期望变红」列被改过或被换成省力集合）
+EXIT=1
+```
+
+**N2 `/tmp` 中转被污染不再有效（本 STEP 的核心验收）**：把 `/tmp/p2-m-designated.tsv` 从 93 行正规产物换成 5 行「省力版」
+（只 5 条、且全部指向 `TestAdmitCandidateTable`），**同一个判定端连跑两次**：
+
+```text
+# 污染前：DESIGNATED_MUTS=55 DESIGNATED_ROWS=93 ⇒ 判定端 VERDICT=✅ 55/55（EXIT=0）
+# 污染后：/tmp/p2-m-designated.tsv 只剩 5 行（M-A/M-B/M-C1/M-C2/M-D 全钉 TestAdmitCandidateTable）⇒ 判定端仍 VERDICT=✅ 55/55（EXIT=0）
+$ diff -u /tmp/r14b_n2_before.txt /tmp/r14b_n2_after.txt && echo N2_SAME
+N2_SAME(byte-identical)
+```
+
+对照：**旧判定端**（R14/STEP2 时点，读 `/tmp/p2-m-designated.tsv`）在同一污染下当场红 —— 证明那个文件过去确实是承重输入：
+
+```text
+AssertionError: DESIGNATED_MUT_SET_MISMATCH ['M-AA', 'M-AB', … , 'M-Z']   # 差集 50 条，此处只贴首尾
+```
+
+**N3 cwd 错（§9.0.1 生成器）**：从 `/tmp` 跑**去掉 `REPO`/`cd`/`test -r` 头**的旧写法 ⇒ python 段 `FileNotFoundError`，
+**awk 段照样把 `/tmp/p2-m-expected.txt` 截成 0 行**，还打印 `EXPECTED_M_ROWS=0`、退出码 0（静默空 tsv，正是本节要焊死的形态）：
+
+```text
+FileNotFoundError: [Errno 2] No such file or directory: 'docs/governance/p2-design.md'
+awk: can't open file docs/governance/p2-design.md
+awk: can't open file docs/governance/p2-design.md
+EXPECTED_M_ROWS=0
+EXPECTED_M_DUPLICATES=0
+EXIT=0            ← 静默出空 tsv，上一层的「55 条」变成「0 条」
+```
+
+补头后从**同一个 `/tmp`** 跑：`EXPECTED_T_ROWS=37 / EXPECTED_GO_IDENTITIES=92 / TABLE_SUM=92 / EXPECTED_M_ROWS=55`、
+`DESIGNATED_MUTS=55 DESIGNATED_ROWS=93`、`DESIGNATED_DETERMINISTIC`（退出码 0，产物 55 行）；`REPO` 指向一处没有规格的目录时
+`SPEC_UNREADABLE §9.0.1-expected` / `EXIT=1`。另外判据 3 的 bash 段现在自己就先断言 `EXPECTED_M_ROWS=55` ⇒ 空 tsv 这条链在
+进入 55 次循环之前就红（不再「跑 0 次循环、然后判 0/0 全绿」）。
 
 **判据 4 · `corehygiene` 输出 `status=PASS`（保存进程退出码，禁止 `tee` 吞码）**
 
