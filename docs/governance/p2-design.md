@@ -1018,12 +1018,13 @@ cd web && npm run build && npm run test:evolution-admission
 
 | 变异 | 期望变红 |
 |---|---|
-| M-A 删 G1（agent 配置支线） | T10 |
-| M-B 删 **G2（agent `:574`）** | T12（v1 的 M-B 指向一条构造不出超天花板候选的用例；v2 改为从生产入口驱动配置候选，`TouchedScopes` 由 schema 派生，能造出） |
-| M-C 删 G1/G2（Engine 规则路径） | T13 |
-| M-D 删 G3（executor） | T14 |
-| M-E 删 G3（源码 patch 前） | T16 |
-| M-F 比较方向 `LE`→`GE` | T1 中 `LEVEL_ABOVE_CEILING` 全行 |
+| M-A 删 G1（agent 配置支线，只删这一处） | T10 |
+| M-B 删 **G2（agent `:574`）**（只删这一处） | T12 + §6 第 8 行对应形态 Run B 副作用计数；**按 Q2 / §6 第 10 行如实口径改写**：v2「v1 的 M-B 指向一条构造不出超天花板候选的用例」表述作废——**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 能造超天花板候选；本变异破的是「按契约准入拒绝」的副作用计数（T20/T22），不是天花板 |
+| M-C1 删 G1（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeCandidateCreated`（QA P1-4：v2 把 G1/G2 合成一次删，「只删 G2」不红，故拆两条） |
+| M-C2 删 G2（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeBudget` |
+| M-D 删 G3（executor，只删这一处） | T14 |
+| M-E **先在隔离 `git worktree` 固定解除上游 G1 遮挡**，再**单独删** `G3-source-final` 的实际拒绝效果（QA P0-7：不先绕过 G1 就删 G3 无可观测效果；coding-agent 分支本就不调 `ApplyPatch`） | T16 的「Build/RunTests/评价次数为零」断言红（不许用 `ApplyPatch==0` 当证据） |
+| M-F 比较方向 `LE`→`GE` | T1 中 `LEVEL_ABOVE_CEILING` 全行；**加注**：`LEVEL_ABOVE_CEILING` 是 **T1 表驱动纯函数防御测试**（可手搓 L2 契约 + L3 候选），**不是 F1 生产可达**；**不许拿它证明 F1 天花板判据** |
 | M-G 返回内部切片（不拷贝） | T5 |
 | M-H 未声明改回「不限」 | T2 |
 | M-I 契约残缺改放行 | T3 |
@@ -1031,11 +1032,33 @@ cd web && npm run build && npm run test:evolution-admission
 | M-K `DoUpdates` 去掉 `evolution_contract` 列 | T7 第二段（更新后读回）—— **只做「插入读回」抓不到** |
 | M-L 通用 PUT 清零契约 | T8 |
 | M-M SyncPrograms 改成覆盖 DB | T9 |
-| M-N 执行处改读 `spec.ChangeKind` 而非推导 | T15 |
-| M-O reason 去掉数字 | T1 中断言 reason 含 `L2`/`L1` 的行 |
+| M-N 删掉 JobSpec 携带的冻结事实（`AdmissionFacts` / `PayloadBinding` 摘要），**改用 `Configuration` 推导 Kind**（按 Q1：不得从 `Configuration` 猜 Kind；QA P0-7 指出 `spec.ChangeKind` 在 `internal/worker/job.go` 15 字段里根本不存在，v2 该条是空转变异） | T15 的「载荷绑定不一致」断言红（`TestExecutorDetectsTamperedContract` / `TestExecutorDerivesKindFromPayload`） |
+| M-O reason 去掉数字 | T1 中「reason 含触发数量」的断言红（T28 / T1 已补该断言；QA P0-7 指出 v2 删了唯一带数字文案示例，本变异原无可红落点） |
 | M-P 判定前不做集合排序 | T18 |
 
-**变异必须在 `git worktree --detach` 里跑**（AGENTS.md 规则 4）。
+**新增变异（对应 §6 补列 5 行 + Q5 角色 ID，均一处一变异）**：
+
+| 变异 | 期望变红 |
+|---|---|
+| M-Q 删 `SkipRecord{Cause, Stage: SkipStageAdmission}` 写入（只删这一处） | T25 恒等式 `实测执行数 + 被拒数 + skip 数 == MaxExperiments` 红（§6 #16） |
+| M-R 把 G2 移到 `MarkTested` 之后（**只挪这一处**） | T26 被拒候选污染 memo ⇒「同一候选第二次仍应被重新评估」红（§6 #15） |
+| M-S 把 G2 挪到 `attemptID := gate.beginAttempt(key)` 之后（**只挪这一处**） | T26 预算白耗 ⇒「预算 N、前 N 个全拒、第 N+1 个合法候选仍能测」红（§6 #17） |
+| M-T 删 `ResetConfiguration`（`engine.go:692`，只删这一处） | 回滚 / 基座一致性用例红（§6 #18） |
+| M-U 删 `enforceCandidateCount` **下限补足**分支（只删这一处） | 「模型给 0 个候选、低于下限应补足」用例红（§6 #19） |
+| M-V 删 `enforceCandidateCount` **超量截断**（只删这一处，与 M-U 拆两处） | 「超量候选顶穿预算」用例红（§6 #19） |
+| M-W 删**角色 ID 实参**（只删这一处） | T27 结构化事件缺 `role_id` 红（Q5：ID 进真实调用 / 事件不是装饰） |
+
+**总则（AGENTS.md 规则 3 / 3b / 4，逐条硬约束）**：
+
+- 每条变异**先 `go build` 确认变异体编译通过**：命令原文
+  `CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./...`；编译失败时 `grep "^ok "` 无输出会被
+  误读成「没抓到」，必须区分 `[build failed]` 与「真红」，不得把前者算作活性证据。
+- 变异必须在 `git worktree --detach` 里跑（`git worktree add /tmp/mut --detach <commit>`），
+  **不在共享工作区原地 `cp`**（AGENTS.md 规则 4）；所有 `go test` 带 **`-count=1`**（P7b 实测 `ok (cached)` 是假绿）。
+- **一处一变异**：v2 合并的两调用点变异已拆为 M-C1 / M-C2，下限补足 / 超量截断拆为 M-U / M-V，
+  同函数多调用点各自成条（QA P1-4）；一次删两个调用点的变异无效。
+- **「删掉它就红」是活性唯一判据**：不许写「N 例穷举 ⇒ 守卫被钉住」（AGENTS.md 规则 3）；
+  `wantClean: true` 只证明「代码如我所写」；符号存在不等于行为有效，变异要落在真实调用 / 副作用上。
 
 ### 7.4 对照变异
 
