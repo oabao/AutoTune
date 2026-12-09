@@ -609,27 +609,52 @@ sed -n '780,786p' internal/agent/agent.go                                      #
 
 ---
 
-## §4 七问的唯一结论（v2 修订处已标注）
+## §4 七问的唯一结论（R1 整体重写 · 与 §3.2.0 / §5 同一套接线口径）
 
-### Q1 — 载体？（**v1 错，v2 改**）
+> 本节按 §12.3（codex 第 3 轮 Q1–Q7 唯一结论）与 §12.4（codex 第 4 轮 R1 完成判据）**逐问重写**，
+> 不复制 v2 任何一段。唯一接线口径 = **冻结契约 + G2 产出并冻结 `AdmissionFacts` + `PayloadBinding`**
+> （§3.2.0 / §3.2.1 / §5）；本节不引入第二套构造，也不把定义推给后续环节。
 
-**结论：唯一权威副本 = `model.ProgramRegistry.EvolutionContract`（表 `program_registry` 新 JSONB 列）；
-代码内 `programDef.Evolution` / `adapter.ProgramDecl.Evolution` 只作种子与缺失回填。**
+### Q1 — 载体？
 
-理由见 §2.5。v1 写的是 `model.Program`（表 `programs`）——那是**项目内接入实例**，与注册表分表、语义不同，
-运行期 `Registry`/启动同步/JobSpec 全部不读它 ⇒ 契约会被写进一个没人读的地方。
+**结论：唯一权威副本 = `model.ProgramRegistry.EvolutionContract`**（表 `program_registry` 的 JSONB 列，
+理由见 §2.5：落 `model.Program` 会写进运行期没人读的地方）；代码内 `programDef.Evolution` /
+`adapter.ProgramDecl.Evolution` **只作种子与缺失回填**，启动同步在 DB 无该字段时才回填、内容不一致记 WARN。
 
-**两套 L 不映射**；替代做法是「可实现性检查」：声明 `MaxLevel ≥ L2` 而 Adapter `CapabilityProfile.Source != WRITABLE`
-或 `Build != SOURCE` ⇒ 契约非法。Profile 为 nil 时返回 **UNVERIFIED** 并在 UI 显示「可实现性未校验」。
+**P2 自洽闭环（不与 §3.2.0 形成第二套口径）**：任务创建时从该权威副本取**深拷贝**并冻结
+`Version`/`Hash`（`FrozenContract`），显式注入 `agent.Runner`（`agent.go:105`）与 `optimizer.Engine`
+（`engine.go:197`）；**G2 从实际候选 + 权威 schema 产出并冻结 `AdmissionFacts`**；`JobSpec` 携带冻结契约、
+冻结事实与 **`PayloadBinding` 摘要**（`ContractHash`/`FactsHash`/`PayloadHash`/`Writes`）；续跑不得重读最新契约
+覆盖旧快照（`runner.go:634`）。三者构成自洽闭环，**P3 不前移、P2/P3 相对顺序不变**；Evaluator ID /
+回滚协议版本 / 目标 Object 集合仍属 P3，v2 那套「P3 必须回头改 P2 的 5 条」边界论述不再成立。
+
+**两个必须消歧的量**：契约版本（`EvolutionContract.Version`，随契约内容变更，只用于冻结副本一致性校验
+§3.2 判定 ①）与 `program_registry` 的**独立行版本列**（每次成功写入自增，供 CAS / `If-Match` / ETag 使用）
+是不同来源、不同语义的两个量，**契约 `Version` 不参与 CAS 比对**（§3.2.0 / §5 Q6）。**scope 同源规则**：
+契约 `Scopes` 与 G2 产出的 `AdmissionFacts.TouchedScopes` 必须取自同一程序、同一命名空间标识下的同一冻结
+schema 词表 `runtime/env/jvm/build/dynamic`（`internal/adapter/manifest.go:242`），不另造第二套词表、
+不建立映射（§3.3.1 / §0.2）。
+
+**两套 L 不建立映射**：Adapter `CapabilityLevel`（L0–L4，`manifest.go:23-37`）与定位 `EvolutionLevel`
+（L1–L5）不同源、不同值域；不得互相赋值、比较或由 `MaxLevel ≥ L2` 反推 `CapabilityProfile.Source/Build`
+取值来判契约非法。`CapabilityProfile` 为 nil 时记 **`UNVERIFIED`** 并在 UI 显示「可实现性未校验」；
+它**既不是准入失败也不是已验证**（§3.3.3 / §12.4 实施裁定 1），不参与 `AdmissionVerdict` 三态。
 
 ### Q2 — 「允许变更类型」谁是权威？
 
-**结论：声明是权威；`DetermineChangeType` 降级为契约写入期的自检，并因此第一次进入生产可达链路。**
+**结论：声明是权威。** `AllowedChangeTypes` 是程序的治理决策（允许动哪类内容）；能力位说的是
+「Adapter 有没有这条管线」，两者不是同一个物。判定 ⑥ 只查 `Facts.Kind ∈ AllowedChangeTypes`（§3.2.2），
+不从能力位反推；契约声明超出能力可实现范围时不改判候选，仍按 §3.2.2 的 `DECLARATION_INVALID` /
+`KIND_NOT_ALLOWED` 各自落点处理，能力可实现性另记为 `UNVERIFIED`（§3.3.3）。
 
-声明超出能力位能实现的类型 ⇒ 拒绝的是**契约**（`DECLARATION_INVALID`），不是候选。
-Profile 为 nil 时自检 UNVERIFIED（不放行也不判死，标记未校验）。
+**`DetermineChangeType` 不进入生产可达链路**：`ValidateCandidateConstraints` 所在的 N32 流水线由
+`n32_liveness_test.go` 判「全实现、无一执行」；§12.3 Q7 已删除「给它固定顺序加第 ⑦ 步」的方案，
+**原实现一行不改**，也不把它降级/改造成契约写入期自检。复跑命令：
 
-理由：能力位说的是「Adapter 有没有这条管线」，不是「这个程序允不允许动源码」。后者是程序的治理决策。
+```bash
+sed -n '9,9p' internal/controlplane/n32_liveness_test.go                          # → 23 节点「全实现、无一执行」
+git grep -n "ValidateCandidateConstraints" -- '*.go' | grep -v "_test.go"         # → 定义 :122 + 唯一非测试调用 stage_nodes_gate.go:31
+```
 
 ### Q3 — 三处门禁挂哪里？（**v1 只覆盖 2/5 形态，v2 改**）
 
