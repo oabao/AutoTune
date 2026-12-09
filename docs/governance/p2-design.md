@@ -1606,52 +1606,63 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 
 ### 7.3 变异清单（每条先 `go build` 确认变异体编译通过）
 
-| 变异 | 期望变红 |
-|---|---|
-| M-A 删 G1（agent 配置支线，只删这一处） | T10 |
-| M-B 删 **G2（agent `:574`）**（只删这一处） | T12 + §6 第 8 行对应形态 Run B 副作用计数；**按 Q2 / §6 第 10 行如实口径改写**：v2「v1 的 M-B 指向一条构造不出超天花板候选的用例」表述作废——**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 能造超天花板候选；本变异破的是「按契约准入拒绝」的副作用计数（T20/T22），不是天花板 |
-| M-C1 删 G1（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeCandidateCreated`（QA P1-4：v2 把 G1/G2 合成一次删，「只删 G2」不红，故拆两条） |
-| M-C2 删 G2（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeBudget` |
-| M-D 删 G3（executor，只删这一处） | T14 |
-| M-E **先在隔离 `git worktree` 固定解除上游 G1 遮挡**，再**单独删** `G3-source-final` 的实际拒绝效果（QA P0-7：不先绕过 G1 就删 G3 无可观测效果；coding-agent 分支本就不调 `ApplyPatch`） | T16 的「Build/RunTests/评价次数为零」断言红（不许用 `ApplyPatch==0` 当证据） |
-| M-F 比较方向 `LE`→`GE` | T1 中 `LEVEL_ABOVE_CEILING` 全行；**加注**：`LEVEL_ABOVE_CEILING` 是 **T1 表驱动纯函数防御测试**（可手搓 L2 契约 + L3 候选），**不是 F1 生产可达**；**不许拿它证明 F1 天花板判据** |
-| M-G 返回内部切片（不拷贝） | T5 |
-| M-H 未声明改回「不限」 | T2 |
-| M-I 契约残缺改放行 | T3 |
-| M-J 删「放宽需 approve」 | T6 |
-| M-K `DoUpdates` 去掉 `evolution_contract` 列 | T7 第二段（更新后读回）—— **只做「插入读回」抓不到** |
-| M-L 通用 PUT 清零契约 | T8 |
-| M-M SyncPrograms 改成覆盖 DB | T9 |
-| M-N 单点删掉 `JobSpec` 携带的冻结事实（`AdmissionFacts` / `PayloadBinding` 摘要）或 `FrozenContract` 绑定；**可编译落点** = `internal/worker/job.go` 的结构体字段与 `internal/worker/executor.go` 复校读取处同删，保留函数签名，`go build ./...` 通过（原 v2 幽灵字段引用已删：`git grep -n ChangeKind -- internal/worker/job.go` 零命中 exit 1；不得从 `Configuration` 猜 Kind） | T15 `TestExecutorDetectsTamperedContract/payload_binding_mismatch` 的 `code == "BINDING_MISMATCH"` 断言红、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` 红 |
-| M-O reason 去掉数字 | T1 中「reason 含触发数量」的断言红（T28 / T1 已补该断言；QA P0-7 指出 v2 删了唯一带数字文案示例，本变异原无可红落点） |
-| M-P 判定前不做集合排序 | T18 |
+> **R13/R8：39 条变异都补了「文件路径 + 锚点字面量」两列（第 9 轮架构师 D2 / QA P3-11 的**施工级阻塞**）**。
+> 第 9 轮实测：§7.3 共 **39** 条 M 行，其中只有 **17** 条写了 `internal/**.go` 路径，**22 条**只有语义描述
+> （原文如「M-A 删 G1（agent 配置支线，只删这一处）」「M-C1 删 G1（Engine 规则路径，只删这一处）」——无文件名/行号/锚点串）
+> ⇒ 39 个 `scripts/mut/*.sh` 里至少 22 个**写不出来**，这是下一轮必然报的施工级阻塞，本轮一并解决。
+> R13 给全部 **39** 条补齐两列（现场复跑 39/39 命中 `internal/**.go`，见本节末「R13/R8 锚点实测」）。
+> **锚点唯一性的唯一裁判是施加那一刻**：`scripts/mut/<M>.sh` 必须在**施工后的树**上断言 `MUT_ANCHOR_COUNT == 1`（恰好命中一次）。
+> 括号里的 `既有·今日 1` / `新增·今日 0→施工后 1` 是 R13 现场 `grep -c` 的**地板检查**：既有代码锚点今天必须 =1（防撞重复）；
+> **P2 新增**锚点今天必须 =0（证明它不是既有同名代码、不会被误命中），施工后必须变 1。
+> 理由：**P2 尚未施工**（`internal/adapter/evolution.go` / `evolution_handler.go` 今天不存在，
+> `git grep -n 'admit(' -- 'internal/**/*.go' ':!*_test.go'` 零命中），任何「P2 新增」锚点都不可能今天就 =1 —— 这是预期，不是缺陷。
+
+| 变异 | 期望变红 | 文件路径 | 锚点字面量（`grep -c` 必须 == 1） |
+|---|---|---|---|
+| M-A 删 G1（agent 配置支线，只删这一处） | T10 | `internal/agent/agent.go` | 锚点：`admit("G1-config-branch", req)`（整块删除该 if 准入块；新增·今日 0→施工后 1） |
+| M-B 删 **G2（agent `:574`）**（只删这一处） | T12 + §6 第 8 行对应形态 Run B 副作用计数；**按 Q2 / §6 第 10 行如实口径改写**：v2「v1 的 M-B 指向一条构造不出超天花板候选的用例」表述作废——**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 能造超天花板候选；本变异破的是「按契约准入拒绝」的副作用计数（T20/T22），不是天花板 | `internal/agent/agent.go` | 锚点：`admit("G2-candidate-loop", req)`（整块删除；新增·今日 0→施工后 1） |
+| M-C1 删 G1（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeCandidateCreated`（QA P1-4：v2 把 G1/G2 合成一次删，「只删 G2」不红，故拆两条） | `internal/optimizer/engine.go` | 锚点：`admit("G1-engine-pregen", req)`（整块删除；新增·今日 0→施工后 1） |
+| M-C2 删 G2（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeBudget` | `internal/optimizer/engine.go` | 锚点：`admit("G2-engine-loop", req)`（整块删除；新增·今日 0→施工后 1） |
+| M-D 删 G3（executor，只删这一处） | T14 | `internal/worker/executor.go` | 锚点：`admit("G3-worker-boundary", req)`（整块删除；新增·今日 0→施工后 1） |
+| M-E **先在隔离 `git worktree` 固定解除上游 G1 遮挡**，再**单独删** `G3-source-final` 的实际拒绝效果（QA P0-7：不先绕过 G1 就删 G3 无可观测效果；coding-agent 分支本就不调 `ApplyPatch`） | T16 的「Build/RunTests/评价次数为零」断言红（不许用 `ApplyPatch==0` 当证据） | `internal/agent/agent.go` | 锚点：`admit("G3-source-final", req)`（整块删除；新增·今日 0→施工后 1） |
+| M-F 比较方向 `LE`→`GE` | T1 中 `LEVEL_ABOVE_CEILING` 全行；**加注**：`LEVEL_ABOVE_CEILING` 是 **T1 表驱动纯函数防御测试**（可手搓 L2 契约 + L3 候选），**不是 F1 生产可达**；**不许拿它证明 F1 天花板判据** | `internal/adapter/evolution.go` | 锚点：`"LEVEL_ABOVE_CEILING"`（⑤ 的比较方向 `>` 改 `<=`；新增·今日 0→施工后 1） |
+| M-G 返回内部切片（不拷贝） | T5 | `internal/controlplane/programs.go` | 锚点：`func (r *Registry) GetEvolutionContract(`（函数体改成直接返回内部契约、不 `Clone()`；新增·今日 0→施工后 1） |
+| M-H 未声明改回「不限」 | T2 | `internal/adapter/evolution.go` | 锚点：`func ConservativeDefaultContract(`（未声明分支改成返回「不限」契约；新增·今日 0→施工后 1） |
+| M-I 契约残缺改放行 | T3 | `internal/adapter/evolution.go` | 锚点：`"DECLARATION_INVALID"`（删契约自校验分支 ⇒ 残缺放行；新增·今日 0→施工后 1） |
+| M-J 删「放宽需 approve」 | T6 | `internal/controlplane/evolution_handler.go` | 锚点：`ActionApprove`（删「放宽需 approve」检查分支；新增·今日 0→施工后 1） |
+| M-K `DoUpdates` 去掉 `evolution_contract` 列 | T7 第二段（更新后读回）—— **只做「插入读回」抓不到** | `internal/store/repository.go` | 锚点：`"evolution_contract"`（从 `SaveRegistryProgram` 的 `DoUpdates` 列清单删该列；新增·今日 0→施工后 1） |
+| M-L 通用 PUT 清零契约 | T8 | `internal/controlplane/program_handler.go` | 锚点：`func (h *ProgramHandler) Update(`（通用 PUT 零构造 `programDef` ⇒ 契约被静默清零；既有·今日 1） |
+| M-M SyncPrograms 改成覆盖 DB | T9 | `internal/controlplane/program_handler.go` | 锚点：`func SyncPrograms(reg *Registry, repo *store.Repository) error {`（改成无条件覆盖 DB；既有·今日 1） |
+| M-N 单点删掉 `JobSpec` 携带的冻结事实（`AdmissionFacts` / `PayloadBinding` 摘要）或 `FrozenContract` 绑定；**可编译落点** = `internal/worker/job.go` 的结构体字段与 `internal/worker/executor.go` 复校读取处同删，保留函数签名，`go build ./...` 通过（原 v2 幽灵字段引用已删：`git grep -n ChangeKind -- internal/worker/job.go` 零命中 exit 1；不得从 `Configuration` 猜 Kind） | T15 `TestExecutorDetectsTamperedContract/payload_binding_mismatch` 的 `code == "BINDING_MISMATCH"` 断言红、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` 红 | `internal/worker/job.go` + `internal/worker/executor.go` | 锚点：`AdmissionFacts`（结构体字段与复校读取处同删；`FrozenContract` / `PayloadBinding` 同法；新增·今日 0→施工后 1） |
+| M-O reason 去掉数字 | T1 中「reason 含触发数量」的断言红（T28 / T1 已补该断言；QA P0-7 指出 v2 删了唯一带数字文案示例，本变异原无可红落点） | `internal/adapter/evolution.go` | 锚点：`超过天花板`（该 reason 文案里删掉两个层级值实参；新增·今日 0→施工后 1） |
+| M-P 判定前不做集合排序 | T18 | `internal/adapter/evolution.go` | 锚点：`normalizeAdmissionSets(req)`（删判定前那一处排序/去重调用；新增·今日 0→施工后 1） |
 
 **新增变异（对应 §6 补列 5 行 + Q5 角色 ID，均一处一变异）**：
 
-| 变异 | 期望变红 |
-|---|---|
-| M-Q 删 `SkipRecord{Cause, Stage: SkipStageAdmission}` 写入（只删这一处；保留函数签名 ⇒ 变异体 `go build ./...` 通过） | T25 `independent_rejection_observation_matches_skip_record` / `budget_identity` / `all_rejected_no_measurement_message` 三条子用例 `--- FAIL`（§6 #16；被拒数来自独立观测，不许恒等式反解） |
-| M-R 把 G2 移到 `MarkTested` 之后（**只挪这一处**；变异体 `go build ./...` 通过） | T26 `TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized` 的「同一候选第二次仍应被重新评估」`--- FAIL`（§6 #15） |
-| M-S 把 G2 挪到 `attemptID := gate.beginAttempt(key)` 之后（**只挪这一处**；变异体 `go build ./...` 通过） | T26 `TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs` 的「第 N+1 个合法候选仍能测」`--- FAIL`（§6 #17） |
-| M-T 删 `ResetConfiguration`（`engine.go:692`，只删这一处；**可编译落点** = `internal/optimizer/engine.go` 候选循环内移除该调用、保留 `cm.Add` 与函数签名，`go build ./...` 通过） | T31 `TestRollbackKeepsBasePerCandidate` 的「上一候选不污染下一候选基座」断言 `--- FAIL`（§6 #18） |
-| M-U 删 `enforceCandidateCount` **下限补足**分支（只删这一处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除补足分支、保留函数返回，`go build ./...` 通过） | T32 `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` 的「低于下限应补足」断言 `--- FAIL`（§6 #19） |
-| M-V 删 `enforceCandidateCount` **超量截断**（只删这一处，与 M-U 拆两处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除截断分支、保留函数返回，`go build ./...` 通过） | T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated` 的「超量候选不顶穿预算」断言 `--- FAIL`（§6 #19） |
-| M-W 删**角色 ID 实参**（只删这一处） | T27 结构化事件缺 `role_id` 红（Q5：ID 进真实调用 / 事件不是装饰） |
-| M-X 删判定 ⑦ `TouchedScopes ⊆ Scopes` 的单点检查（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑦ 分支直接放行，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/SCOPE_NOT_ALLOWED` 的 `code == "SCOPE_NOT_ALLOWED"`（**只此一条**；T2 不列入——`Declared=false` 时按 §3.3.2 #2 跳过 ⑦，删 ⑦ 不会使 T2 红，旧写法不可达）（§6 row3） |
-| M-AK 删「`Declared == false` 时跳过 ⑦/⑧」的分支（**可编译落点**：`internal/adapter/evolution.go` 内未声明分支改为照常执行 ⑦/⑧，保留函数签名与调用参数；只删这一处，变异体 `go build ./...` 通过） | T2 `TestUndeclaredFallsBackToL1Conservative/scope_checked` 由「PASS」变 `--- FAIL`（未声明候选被 `SCOPE_NOT_ALLOWED` 误拒）；钉住「未声明保守语义」，与 M-X「已声明时 ⑦ 有效」互为两面（§6 row3 / §3.3.2 #2） |
-| M-AL **让 G1（`STAGE_BRANCH`）分支也执行 ④ 事实完整性检查**（**可编译落点**：`internal/adapter/evolution.go` 的 `AdmitCandidate` 分派里，把 ④ 的适用阶段从「仅 G2/G3」放宽到「含 STAGE_BRANCH」，保留函数签名与其余分支；只改这一处，变异体 `go build ./...` 通过） | T2 `TestUndeclaredFallsBackToL1Conservative/branch_stage_undeclared_not_incomplete` 由「PASS（`verdict != INVALID` 且 `code != FACTS_INCOMPLETE`）」变 `--- FAIL`（`Declared=false` + `STAGE_BRANCH` + 空事实被 ④ 误判 `FACTS_INCOMPLETE`）；钉住「§3.3.2 #2 与 §3.2.2 一致（④ 仅 G2/G3，G1 不执行）」（§6 row3 / §3.3.2 #2 / R9-R5-5） |
-| M-Y 删判定 ⑧ `ForbiddenTargets` 四类 `TargetKind` 匹配（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑧ 匹配返回恒 `false`，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/FORBIDDEN_TARGET` 的 `code == "FORBIDDEN_TARGET"`、T18 `TestAdmissionIsDeterministicUnderShuffle/target_kind_rules`（§6 row4） |
-| M-AJ 删门禁拒绝事件 emit 落库（**可编译落点**：保留 `AdmitCandidate` 返回值，只删 `emitAdmissionEvent(...)` 一处调用；变异体 `go build ./...` 通过） | T25 `TestSkipRecordIdentity/rejection_events_candidate_ids` 独立观测对账 `--- FAIL`（§3.5 裁定 4：删 emit 必须直接破坏对账） |
-| M-Z 删 `nonEmptyConfigs` 过滤候选的**可查询记录写入**（**不删过滤本身**；可编译落点 = `internal/agent/agent.go:1350-1358` 分支内只删记录调用，保留过滤返回；只删这一处） | T29 `TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #5 / 裁定 2） |
-| M-AA 删 `enforceCandidateCount` 超量截断后的**可查询记录写入**（**不删截断本身**；可编译落点 = `internal/agent/agent.go:1286-1312` 截断分支内只删记录调用，保留截断返回；只删这一处） | T30 `TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #19 / 裁定 2） |
-| M-AB 从 `bootstrap.Programs()` 汇总中删掉 `starrocks` 的 `DefaultProgram()` 调用（**可编译落点**：`internal/adapter/bootstrap/programs.go` 汇总切片少一个元素，保留函数签名；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/id_set_identity` 的 `unique == 11` 与 11 个 ID 集合断言 `--- FAIL`（漏一个） |
-| M-AC 把规则 4 五项自校验缩成只查 `Declared == true`（**可编译落点**：`internal/adapter/evolution.go` 契约自校验分支只保留 `Declared`，删另四项检查；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/five_field_legality` 的五项合法性逐字段断言 `--- FAIL` |
-| M-AD 把 `go-demo` 的 `Scopes` 字面量置空（**可编译落点**：`internal/controlplane/programs.go` 的 `builtinPrograms()` 内一处 `S5` 改成空切片，其余声明不动） | T4 `.../five_field_legality` 与 `.../legal_facts_pass` 的 `PASS` 断言 `--- FAIL`（防「全判 `DECLARATION_INVALID` 而测试全绿」） |
-| M-AE 删结构化拒绝事件的 `form_id` 字段落库（**可编译落点**：§3.5 事件构造处只删 `form_id` 赋值，保留 6 字段字面量与调用签名；只删这一处） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` 与 T22 `TestFiveFormsPairedFixture/form_id_in_events` `--- FAIL`；T22 夹具写出的 `/tmp/p2-matrix-events.jsonl` 随之中断 / 缺 `form_id`，判据 9 一并红（B6 生产者条款） |
-| M-AF 删 `If-Match` 前置条件检查（**可编译落点**：`internal/controlplane/evolution_handler.go` 只移除 428 前置分支、保留其余 handler 分支；只删这一处） | T34 `TestEvolutionHTTPStatusMatrix/missing_if_match_428` 的 `428` 断言 `--- FAIL` |
-| M-AG 把 `SaveRegistryProgram` 的条件 UPDATE 改回无条件 upsert（**可编译落点**：`internal/store/repository.go:783` 去掉 `WHERE id=? AND version=?`、保留 upsert 调用；只删这一处） | T35 `TestRegistryCASRowVersion/concurrent_write_412` 与 `.../etag_matches_row_version` 的 `412` / ETag 断言 `--- FAIL` |
-| M-AH 只改 `controlplane.remoteJobSpec` **一处**漏填 `PayloadBinding` 摘要（**可编译落点**：`internal/controlplane/runner.go:814` 包装入口少赋一个字段，函数签名不变；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/controlplane_remoteJobSpec` 的字段名集合身份断言 `--- FAIL` |
-| M-AI 删 claim 时 `min_worker_version` / 带版本准入能力检查（**可编译落点**：`internal/worker/worker.go:225` 分配循环内移除该检查、保留循环与返回值；只删这一处） | T37 `TestOldWorkerClaimRejected/below_min_worker_version` 与 `.../missing_prerecheck_capability` 的拒绝断言 `--- FAIL`（§9 判据 8-B） |
+| 变异 | 期望变红 | 文件路径 | 锚点字面量（`grep -c` 必须 == 1） |
+|---|---|---|---|
+| M-Q 删 `SkipRecord{Cause, Stage: SkipStageAdmission}` 写入（只删这一处；保留函数签名 ⇒ 变异体 `go build ./...` 通过） | T25 `independent_rejection_observation_matches_skip_record` / `budget_identity` / `all_rejected_no_measurement_message` 三条子用例 `--- FAIL`（§6 #16；被拒数来自独立观测，不许恒等式反解） | `internal/agent/agent.go` | 锚点：`Stage: SkipStageAdmission`（只删这一处 `SkipRecord` 写入、保留签名；新增·今日 0→施工后 1） |
+| M-R 把 G2 移到 `MarkTested` 之后（**只挪这一处**；变异体 `go build ./...` 通过） | T26 `TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized` 的「同一候选第二次仍应被重新评估」`--- FAIL`（§6 #15） | `internal/agent/agent.go` | 锚点：`MarkTested(`（把 G2 准入块挪到该调用之后；既有·今日 1） |
+| M-S 把 G2 挪到 `attemptID := gate.beginAttempt(key)` 之后（**只挪这一处**；变异体 `go build ./...` 通过） | T26 `TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs` 的「第 N+1 个合法候选仍能测」`--- FAIL`（§6 #17） | `internal/agent/agent.go` | 锚点：`attemptID := gate.beginAttempt(key)`（把 G2 准入块挪到该行之后；既有·今日 1） |
+| M-T 删 `ResetConfiguration`（`engine.go:692`，只删这一处；**可编译落点** = `internal/optimizer/engine.go` 候选循环内移除该调用、保留 `cm.Add` 与函数签名，`go build ./...` 通过） | T31 `TestRollbackKeepsBasePerCandidate` 的「上一候选不污染下一候选基座」断言 `--- FAIL`（§6 #18） | `internal/optimizer/engine.go` | 锚点：`adapter.ResetConfiguration(actx, baselineConfig)`（删该调用、保留函数签名；既有·今日 1） |
+| M-U 删 `enforceCandidateCount` **下限补足**分支（只删这一处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除补足分支、保留函数返回，`go build ./...` 通过） | T32 `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` 的「低于下限应补足」断言 `--- FAIL`（§6 #19） | `internal/agent/agent.go` | 锚点：`floor := lim.CandidateFloor(n)`（删下限补足分支、保留返回；既有·今日 1） |
+| M-V 删 `enforceCandidateCount` **超量截断**（只删这一处，与 M-U 拆两处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除截断分支、保留函数返回，`go build ./...` 通过） | T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated` 的「超量候选不顶穿预算」断言 `--- FAIL`（§6 #19） | `internal/agent/agent.go` | 锚点：`if len(cfgs) > n {`（删超量截断分支、保留返回；既有·今日 1） |
+| M-W 删**角色 ID 实参**（只删这一处） | T27 结构化事件缺 `role_id` 红（Q5：ID 进真实调用 / 事件不是装饰） | `internal/controlplane/admission_event.go` | 锚点：`RoleID:`（删事件构造里的 role_id 实参，`emitAdmissionEvent` 形参保留；新增·今日 0→施工后 1） |
+| M-X 删判定 ⑦ `TouchedScopes ⊆ Scopes` 的单点检查（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑦ 分支直接放行，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/SCOPE_NOT_ALLOWED` 的 `code == "SCOPE_NOT_ALLOWED"`（**只此一条**；T2 不列入——`Declared=false` 时按 §3.3.2 #2 跳过 ⑦，删 ⑦ 不会使 T2 红，旧写法不可达）（§6 row3） | `internal/adapter/evolution.go` | 锚点：`"SCOPE_NOT_ALLOWED"`（⑦ 分支直接放行、保留签名；新增·今日 0→施工后 1） |
+| M-AK 删「`Declared == false` 时跳过 ⑦/⑧」的分支（**可编译落点**：`internal/adapter/evolution.go` 内未声明分支改为照常执行 ⑦/⑧，保留函数签名与调用参数；只删这一处，变异体 `go build ./...` 通过） | T2 `TestUndeclaredFallsBackToL1Conservative/scope_checked` 由「PASS」变 `--- FAIL`（未声明候选被 `SCOPE_NOT_ALLOWED` 误拒）；钉住「未声明保守语义」，与 M-X「已声明时 ⑦ 有效」互为两面（§6 row3 / §3.3.2 #2） | `internal/adapter/evolution.go` | 锚点：`req.Contract.Declared`（删「`Declared == false` 跳过 ⑦/⑧」分支；新增·今日 0→施工后 1） |
+| M-AL **让 G1（`STAGE_BRANCH`）分支也执行 ④ 事实完整性检查**（**可编译落点**：`internal/adapter/evolution.go` 的 `AdmitCandidate` 分派里，把 ④ 的适用阶段从「仅 G2/G3」放宽到「含 STAGE_BRANCH」，保留函数签名与其余分支；只改这一处，变异体 `go build ./...` 通过） | T2 `TestUndeclaredFallsBackToL1Conservative/branch_stage_undeclared_not_incomplete` 由「PASS（`verdict != INVALID` 且 `code != FACTS_INCOMPLETE`）」变 `--- FAIL`（`Declared=false` + `STAGE_BRANCH` + 空事实被 ④ 误判 `FACTS_INCOMPLETE`）；钉住「§3.3.2 #2 与 §3.2.2 一致（④ 仅 G2/G3，G1 不执行）」（§6 row3 / §3.3.2 #2 / R9-R5-5） | `internal/adapter/evolution.go` | 锚点：`STAGE_BRANCH`（④ 的适用阶段放宽到含 `STAGE_BRANCH`；新增·今日 0→施工后 1） |
+| M-Y 删判定 ⑧ `ForbiddenTargets` 四类 `TargetKind` 匹配（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑧ 匹配返回恒 `false`，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/FORBIDDEN_TARGET` 的 `code == "FORBIDDEN_TARGET"`、T18 `TestAdmissionIsDeterministicUnderShuffle/target_kind_rules`（§6 row4） | `internal/adapter/evolution.go` | 锚点：`"FORBIDDEN_TARGET"`（⑧ 四类 `TargetKind` 匹配恒 `false`；新增·今日 0→施工后 1） |
+| M-AJ 删门禁拒绝事件 emit 落库（**可编译落点**：保留 `AdmitCandidate` 返回值，只删 `emitAdmissionEvent(...)` 一处调用；变异体 `go build ./...` 通过） | T25 `TestSkipRecordIdentity/rejection_events_candidate_ids` 独立观测对账 `--- FAIL`（§3.5 裁定 4：删 emit 必须直接破坏对账） | `internal/controlplane/admission_event.go` | 锚点：`func emitAdmissionEvent(`（宿主改成空实现 = 删 emit 落库的唯一入口，`AdmitCandidate` 返回值不变；新增·今日 0→施工后 1） |
+| M-Z 删 `nonEmptyConfigs` 过滤候选的**可查询记录写入**（**不删过滤本身**；可编译落点 = `internal/agent/agent.go:1350-1358` 分支内只删记录调用，保留过滤返回；只删这一处） | T29 `TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #5 / 裁定 2） | `internal/agent/agent.go` | 锚点：`func nonEmptyConfigs(out proposalsResult) []map[string]interface{} {`（分支内只删可查询记录写入、保留过滤；既有·今日 1） |
+| M-AA 删 `enforceCandidateCount` 超量截断后的**可查询记录写入**（**不删截断本身**；可编译落点 = `internal/agent/agent.go:1286-1312` 截断分支内只删记录调用，保留截断返回；只删这一处） | T30 `TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #19 / 裁定 2） | `internal/agent/agent.go` | 锚点：`cfgs = cfgs[:n]`（截断分支内只删记录写入、保留截断；既有·今日 1） |
+| M-AB 从 `bootstrap.Programs()` 汇总中删掉 `starrocks` 的 `DefaultProgram()` 调用（**可编译落点**：`internal/adapter/bootstrap/programs.go` 汇总切片少一个元素，保留函数签名；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/id_set_identity` 的 `unique == 11` 与 11 个 ID 集合断言 `--- FAIL`（漏一个） | `internal/adapter/bootstrap/programs.go` | 锚点：`starrocks.DefaultProgram(),`（汇总切片删该元素、保留函数签名；既有·今日 1） |
+| M-AC 把规则 4 五项自校验缩成只查 `Declared == true`（**可编译落点**：`internal/adapter/evolution.go` 契约自校验分支只保留 `Declared`，删另四项检查；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/five_field_legality` 的五项合法性逐字段断言 `--- FAIL` | `internal/adapter/evolution.go` | 锚点：`func validateDeclaration(`（缩成只查 `Declared == true`、删另四项；新增·今日 0→施工后 1） |
+| M-AD 把 `go-demo` 的 `Scopes` 字面量置空（**可编译落点**：`internal/controlplane/programs.go` 的 `builtinPrograms()` 内一处 `S5` 改成空切片，其余声明不动） | T4 `.../five_field_legality` 与 `.../legal_facts_pass` 的 `PASS` 断言 `--- FAIL`（防「全判 `DECLARATION_INVALID` 而测试全绿」） | `internal/controlplane/programs.go` | 锚点：`ID: "go-demo", Name:`（该 `programDef` 的 `Evolution.Scopes` 字面量置空；既有·今日 1） |
+| M-AE 删结构化拒绝事件的 `form_id` 字段落库（**可编译落点**：§3.5 事件构造处只删 `form_id` 赋值，保留 6 字段字面量与调用签名；只删这一处） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` 与 T22 `TestFiveFormsPairedFixture/form_id_in_events` `--- FAIL`；T22 夹具写出的 `/tmp/p2-matrix-events.jsonl` 随之中断 / 缺 `form_id`，判据 9 一并红（B6 生产者条款） | `internal/controlplane/admission_event.go` | 锚点：`FormID:`（删事件构造里的 form_id 赋值、保留 6 字段与签名；新增·今日 0→施工后 1） |
+| M-AF 删 `If-Match` 前置条件检查（**可编译落点**：`internal/controlplane/evolution_handler.go` 只移除 428 前置分支、保留其余 handler 分支；只删这一处） | T34 `TestEvolutionHTTPStatusMatrix/missing_if_match_428` 的 `428` 断言 `--- FAIL` | `internal/controlplane/evolution_handler.go` | 锚点：`If-Match`（删 428 前置分支、保留其余 handler 分支；新增·今日 0→施工后 1） |
+| M-AG 把 `SaveRegistryProgram` 的条件 UPDATE 改回无条件 upsert（**可编译落点**：`internal/store/repository.go:783` 去掉 `WHERE id=? AND version=?`、保留 upsert 调用；只删这一处） | T35 `TestRegistryCASRowVersion/concurrent_write_412` 与 `.../etag_matches_row_version` 的 `412` / ETag 断言 `--- FAIL` | `internal/store/repository.go` | 锚点：`func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {`（条件 UPDATE 改回无条件 upsert；既有·今日 1） |
+| M-AH 只改 `controlplane.remoteJobSpec` **一处**漏填 `PayloadBinding` 摘要（**可编译落点**：`internal/controlplane/runner.go:814` 包装入口少赋一个字段，函数签名不变；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/controlplane_remoteJobSpec` 的字段名集合身份断言 `--- FAIL` | `internal/controlplane/runner.go` | 锚点：`func remoteJobSpec(`（只该入口少赋 `PayloadBinding` 摘要字段；既有·今日 1） |
+| M-AI 删 claim 时 `min_worker_version` / 带版本准入能力检查（**可编译落点**：`internal/worker/worker.go:225` 分配循环内移除该检查、保留循环与返回值；只删这一处） | T37 `TestOldWorkerClaimRejected/below_min_worker_version` 与 `.../missing_prerecheck_capability` 的拒绝断言 `--- FAIL`（§9 判据 8-B） | `internal/worker/worker.go` | 锚点：`min_worker_version`（claim 分配循环内删版本准入检查、保留循环与返回；新增·今日 0→施工后 1） |
 
 **R12/S3 变异夹具：`scripts/mut/<MUT>.sh`（39 个，每个对应 §7.3 的一条 M）**
 
@@ -1761,6 +1772,40 @@ EXIT=1
   同函数多调用点各自成条（QA P1-4）；一次删两个调用点的变异无效。
 - **「删掉它就红」是活性唯一判据**：不许写「N 例穷举 ⇒ 守卫被钉住」（AGENTS.md 规则 3）；
   `wantClean: true` 只证明「代码如我所写」；符号存在不等于行为有效，变异要落在真实调用 / 副作用上。
+
+**R13/R8 锚点实测（2026-12-09，抽 4 条；`grep -c` 原样输出）**：
+
+```bash
+cd /Users/zmb/study/RSIPlateform
+# §7.3 的 39 条 M 行里，带 `internal/**.go` 路径的行数（R13 前是 17）
+awk '/^### 7\.3 /{on=1} /^### 7\.4 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | grep -c 'internal/[a-z/_]*\.go'
+# M-A：锚点是 P2 新增（今日必须 0）；落点函数 `(*Runner).Run` 必须唯一存在（今日 1）——脚本的 F= 路径今天就对
+grep -c 'admit("G1-config-branch"' internal/agent/agent.go
+grep -cE '^func \(r \*Runner\) Run\(' internal/agent/agent.go
+# M-T / M-AG / M-AB / M-AD / M-U：既有代码锚点，今天必须 == 1
+grep -c 'adapter.ResetConfiguration(actx, baselineConfig)' internal/optimizer/engine.go
+grep -c 'func (r \*Repository) SaveRegistryProgram(row \*model.ProgramRegistry) error {' internal/store/repository.go
+grep -c 'starrocks.DefaultProgram(),' internal/adapter/bootstrap/programs.go
+grep -c 'ID: "go-demo", Name:' internal/controlplane/programs.go
+grep -c 'floor := lim.CandidateFloor(n)' internal/agent/agent.go
+```
+
+原始输出：
+
+```text
+39
+0
+1
+1
+1
+1
+1
+1
+```
+
+即：**39/39 条 M 行都有 `internal/**.go` 落点**（R13 前 17）；**5 条既有锚点全部恰好 1**（M-T / M-AG / M-AB / M-AD / M-U）；
+**M-A 的两段如实分开**：锚点 `admit("G1-config-branch", req)` 今日 **0**（P2 新增，施工后必须 1，由 `MUT_ANCHOR_COUNT` 守），
+落点函数 `^func (r *Runner) Run(` 今日 **1**（证明脚本要改的文件/函数今天就唯一存在）。
 
 ### 7.4 对照变异
 
