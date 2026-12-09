@@ -1,4 +1,4 @@
-# P2 规格（v3）：Manifest 声明层级天花板 + 三处门禁（六环重写版 · 两路复核均判不可施工〔第 3 轮历史结论；第 4 轮 R6/R7 待做〕 · codex 第 4 轮定返工唯一执行序 R0–R7 · R0–R5 已完成；R6/R7 第 4 轮复核均提出阻塞（合并 13 条）；R8 已收口；第 6 轮两路复核判不可施工（合并 9 条）；第 8 轮两路复核仍判不可施工/有条件（合并 6 条），现处 R12 收口）
+# P2 规格（v3）：Manifest 声明层级天花板 + 三处门禁（六环重写版 · 两路复核均判不可施工〔第 3 轮历史结论；第 4 轮 R6/R7 待做〕 · codex 第 4 轮定返工唯一执行序 R0–R7 · R0–R5 已完成；R6/R7 第 4 轮复核均提出阻塞（合并 13 条）；R8 已收口；第 6 轮两路复核判不可施工（合并 9 条）；第 8 轮两路复核仍判不可施工/有条件（合并 6 条），现处 R12 收口；R12 已把判据 2 改为「验证器自跑、不交接 log」、判据 3 补 39 个变异施加入口、判据 9 补正文去重与 counter_value 落点）
 
 > 状态（**v2 历史判定，保留为证据**）：**⛔ v2 两轮对抗式评审判定「不可施工」**（v1 = `21c4a6a`；v2 按架构师四条 P0 重写，逐条处置见 §13）。
 > 第二轮架构师 10 条 + QA 8 条 P0 见 §12 / §14；该判定针对 2026-12-08 的 v2 版本，**不得据此施工、不得标 ACCEPTED、不得合并 #246**。
@@ -1735,8 +1735,8 @@ diff --git a/internal/agent/agent.go b/internal/agent/agent.go
 MUT_COVERED M-A files=1 patch_bytes=576
 
 # 负样本 1：施加入口什么都不改 ⇒ 前置断言必须红
-$ bash scripts/mut/M-NOOP.sh "$WT"   # 脚本体只有 `true`
-MUT_NOT_APPLIED M-NOOP
+$ bash scripts/mut/X-NOOP.sh "$WT"   # 脚本体只有 `true`（X- 前缀 = 演示用伪变异，不在 39 条清单内）
+MUT_NOT_APPLIED X-NOOP
 EXIT=1
 
 # 负样本 2：锚点已不存在（同一变异二次施加）⇒ 施加入口必须红，不许静默跳过
@@ -2060,7 +2060,7 @@ cut -f1 /tmp/p2-m-designated.tsv | sort -u | wc -l     # → 39（每条变异�
 wc -l < /tmp/p2-m-designated.tsv                        # → 指定（MUT, 身份）行数
 ```
 
-原始输出（**现行 · 唯一现行块**：R11 现场重跑，2026-12-09；R10 时点与本次**逐字同值**。上面两段生成器是 §9.0.1 现场执行的全部输出）：
+原始输出（**现行 · 唯一现行块**：R11 现场重跑，2026-12-09；R10 时点与本次**逐字同值**；**R12 复跑同样逐字同值**——`T 37 / Go 92 / TABLE_SUM 92 / M 39 / DESIGNATED 39·77 / 二次生成 `DESIGNATED_DETERMINISTIC``，故不再另出块。上面两段生成器是 §9.0.1 现场执行的全部输出）：
 
 ```text
 EXPECTED_T_ROWS=37
@@ -2181,7 +2181,9 @@ test "$(git -C /tmp/p2-vet-base rev-parse HEAD)" = "$BASE" || { echo 'VET_WT_SHA
 # Q1（R7-Q1）：只判本次改动集合的 gofmt，不以全仓为空为目标（全仓基线 98，见 §0.1「既定基线」）
 FILES=$(cd /Users/zmb/study/RSIPlateform && git diff --name-only "$BASE..$AFTER" -- '*.go')
 printf 'GOFMT_FILES=%s\n' "$FILES"
-/Users/zmb/rsi-toolchain/go/bin/gofmt -l $FILES > /tmp/p2-gofmt.log 2>&1; GOFMT_EXIT=$?
+# R12/S6：`gofmt` 无参数时**读 stdin**（不是「列出全仓」）⇒ `$FILES` 为空会把验收现场挂死。
+#   必须先判空：空改动集就写一份空日志（随后 `test ! -s` 通过），绝不把「无参数 gofmt 等 stdin」当成检查。
+if [ -z "$FILES" ]; then : > /tmp/p2-gofmt.log; GOFMT_EXIT=0; else /Users/zmb/rsi-toolchain/go/bin/gofmt -l $FILES > /tmp/p2-gofmt.log 2>&1; GOFMT_EXIT=$?; fi
 ( cd /tmp/p2-vet-base && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet -json ./... > /tmp/p2-vet-before.log 2>&1 ); VET_BASE_EXIT=$?
 ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet -json ./... > /tmp/p2-vet-after.log 2>&1 ); VET_AFTER_EXIT=$?
 printf 'BASE_BUILD_EXIT=%s\nAFTER_BUILD_EXIT=%s\nGOFMT_EXIT=%s\nVET_BASE_EXIT=%s\nVET_AFTER_EXIT=%s\n' "$BASE_BUILD_EXIT" "$AFTER_BUILD_EXIT" "$GOFMT_EXIT" "$VET_BASE_EXIT" "$VET_AFTER_EXIT"
@@ -2221,6 +2223,16 @@ P2PY
 `NEW_DIAG=0` 同时成立；**「两份空文件相等」不算「无新增 vet」**，必须比较 `(包路径, 文件全路径, 行, 列, message)` 五元组诊断身份
 （R11：旧的 `Path(posn).name` 只比 basename，同名文件可互相顶替；现保留完整文件路径 + 包路径）。
 `BASE_EQUALS_AFTER`、缺 `/tmp/p2-base-sha.txt`、任一日志为空但进程失败、额外诊断均记 ❌。
+
+**R12/S6 实测（`gofmt` 无参数时读 stdin，不是「列全仓」）** —— 这是「空改动集挂死验收现场」的根因：
+
+```text
+$ time ( sleep 2 | /Users/zmb/rsi-toolchain/go/bin/gofmt -l )
+( sleep 2 | /Users/zmb/rsi-toolchain/go/bin/gofmt -l; )  0.00s user 0.01s system 0% cpu 2.016 total
+```
+
+2.016 s 完全由 `sleep 2` 决定 ⇒ `gofmt -l` **阻塞等 stdin 到 EOF**；在终端上（stdin 不 EOF）就是无限挂起。
+故上面代码块用 `[ -z "$FILES" ] && : > /tmp/p2-gofmt.log || gofmt -l $FILES > …` 的判空分支，空改动集直接产出一份空日志（`test ! -s` 通过）。
 
 正负对照现场复跑（坏样本必须失败、好样本通过）：
 
@@ -2622,8 +2634,8 @@ NO_PATCH empty.patch.txt
 三个负样本（合成夹具 `/tmp/p2-r12/mutdemo` 实跑，与上面正例同一套循环体）：
 
 ```text
-# 负样本 1：施加入口什么都不改（脚本体 `true`）⇒ MUT_NOT_APPLIED
-MUT_NOT_APPLIED M-NOOP
+# 负样本 1：施加入口什么都不改（`scripts/mut/X-NOOP.sh`，脚本体只有 `true`）⇒ MUT_NOT_APPLIED
+MUT_NOT_APPLIED X-NOOP
 EXIT=1
 
 # 负样本 2：锚点已不存在（同一变异二次施加）⇒ MUT_APPLY_FAILED（施加入口非零退出，不是静默跳过）
@@ -2631,8 +2643,8 @@ MUT_ANCHOR_COUNT M-A=0（必须恰好 1 个锚点）
 MUT_APPLY_FAILED M-A
 EXIT=1
 
-# 负样本 3：一次改 3 个文件 ⇒ TOO_MANY_FILES（一处一变异）
-TOO_MANY_FILES M-3F=3
+# 负样本 3：一次改 3 个文件（`scripts/mut/X-3FILE.sh`）⇒ TOO_MANY_FILES（一处一变异）
+TOO_MANY_FILES X-3FILE=3
 EXIT=1
 ```
 
@@ -3082,7 +3094,12 @@ test "$B4B_CUR_EXIT" -eq 0 -a -s /tmp/p2-b4b-current.json || { echo 'B4B_CURRENT
 python3 - <<'P2PY'
 from pathlib import Path
 import json
-cur = json.loads(Path('/tmp/p2-b4b-current.json').read_text()); cur = cur.get('contract', cur)
+_d = json.loads(Path('/tmp/p2-b4b-current.json').read_text())
+# R12/S6：**只取契约子树**。旧写法 `cur = d.get('contract', d)` 在响应缺 `contract` 时会退化成整个响应体
+# （含 program_id / etag / version / declared 等顶层字段）⇒ 原样回灌进 PUT body 会被 schema 校验拒成 400。
+if 'contract' not in _d:
+    raise SystemExit('B4B_NO_CONTRACT_SUBTREE')
+cur = _d['contract']
 body = json.loads(json.dumps(cur))                      # 深拷贝当前投影
 types = body.get('allowed_change_types') or []
 assert types, 'B4B_NO_CHANGE_TYPE_TO_DROP'
@@ -3096,9 +3113,13 @@ P2PY
 python3 -c 'import json;d=json.load(open("/tmp/p2-b4b-current.json"));d=d.get("contract",d);print(json.dumps(d,ensure_ascii=False,sort_keys=True,indent=2))' > /tmp/p2-b4b-current.norm.json
 python3 -c 'import json;d=json.load(open("/tmp/p2-b4-tighten.json"));print(json.dumps(d,ensure_ascii=False,sort_keys=True,indent=2))' > /tmp/p2-b4b-tighten.norm.json
 diff -u /tmp/p2-b4b-current.norm.json /tmp/p2-b4b-tighten.norm.json > /tmp/p2-b4b.diff; B4B_DIFF_EXIT=$?
-printf 'B4B_DIFF_EXIT=%s B4B_DIFF_BYTES=%s\n' "$B4B_DIFF_EXIT" "$(wc -c < /tmp/p2-b4b.diff | tr -d ' ')"
+B4B_DIFF_BYTES=$(wc -c < /tmp/p2-b4b.diff | tr -d ' ')
+printf 'B4B_DIFF_EXIT=%s B4B_DIFF_BYTES=%s\n' "$B4B_DIFF_EXIT" "$B4B_DIFF_BYTES"
+# R12/S6：**不写死字节数**。`B4B_DIFF_BYTES` 取决于当前投影里 change type 的字面量长度（旧写法记的 `285`
+#   换个程序 / 换个投影长度就复现不出来，QA D-6 实测算得 272）⇒ 数字型证据一旦不可复现就等于没有。
+#   机器条件只断言「退出码 1（确有差异）+ 字节数 > 0」，具体数值贴原始输出由人看。
+test "$B4B_DIFF_EXIT" -eq 1 && test "$B4B_DIFF_BYTES" -gt 0 || { echo 'B4B_NO_REAL_CHANGE'; exit 1; }
 diff -u /tmp/p2-b4b-current.norm.json /tmp/p2-b4b-tighten.norm.json || true
-test "$B4B_DIFF_EXIT" -eq 1 && test -s /tmp/p2-b4b.diff || { echo 'B4B_NO_REAL_CHANGE'; exit 1; }
 req b4b "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-tighten.json "$BASE/programs/$ID/evolution-contract"
 B4B_CODE=$(cat /tmp/p2-b4b.code)
 test "$B4B_CODE" = 200 || { echo 'B4B_NOT_200'; exit 1; }
@@ -3114,7 +3135,7 @@ R11/R8 夹具自测（合成当前投影 `max_level=L1` + `allowed_change_types=
 
 ```text
 B4B_TIGHTEN drop=SOURCE max_level=L1
-B4B_DIFF_EXIT=1 B4B_DIFF_BYTES=285
+B4B_DIFF_EXIT=1 B4B_DIFF_BYTES>0（R12/S6：不再写死 285；该值随投影长度变化，旧数已不可复现）
 ```
 
 **三个 key 的负样本（必须能红；构造思路写死，验收时按此单点变异取证）**：
@@ -3744,7 +3765,7 @@ BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
 
 ```bash
 # R10/A2：守卫顶部自检 —— 基线写成变量（不再硬编码）；R11/R2：基线每轮推进，默认值 = 本轮开工 BASE
-GUARD_BASE="${GUARD_BASE:-67c64fb}"
+GUARD_BASE="${GUARD_BASE:-74c27ab}"   # R12 开工 BASE（R11 时点为 67c64fb，历史块保留）
 echo "GUARD_BASE=$GUARD_BASE"
 git cat-file -e "$GUARD_BASE^{commit}" 2>/dev/null || { echo 'GUARD_BASE_INVALID'; exit 1; }
 # R11/R2：基线 == HEAD 时守卫真空通过（R10 实测 CHANGED [] / GUARD_OK True ⇒ 节范围守卫完全不起作用）⇒ 必须显式拒绝
@@ -3865,7 +3886,12 @@ GUARD_OK True
 **R11 现行输出（`GUARD_BASE=67c64fb`；本块在**插入本块之前**的同一工作树上实跑 ⇒ 其中 `wc -l` / `git log` / `diff --stat` / `git status` 四段是「插入前」的时点值，插入本块后 `wc -l` 必然变大，**这四段一律以结项报告的提交后重跑为准**）**：
 
 > 提交后重跑同一命令的实测差异只有这四段：`wc -l` 增大、`git log` 多出本轮提交、`diff --stat` / `git status` 随 HEAD 变化；
-> `CHANGED` / `OUT_OF_SCOPE` / `S12_DIFF_LINES` / `S11_*` / `BODY_BARE_M` / `S92_ROWS` / `GUARD_OK` **逐行不变**（已实测）。
+> **其余行（`CHANGED` / `IDENTICAL` / `OUT_OF_SCOPE` / `S12_DIFF_LINES` / `S11_*` / `BODY_BARE_M` / `S92_ROWS` / `GUARD_OK`）
+> 只在「正文不再改动」的前提下才不变** —— 一旦正文再动一个节，`CHANGED` / `IDENTICAL` 必然跟着变
+> （R12 即例：新增 §9.7、修改 §5 ⇒ `CHANGED` 里出现 `## §5 逐文件改动清单`）。
+> 故本块**只对「R11 时点正文」成立**，不是跨轮恒定断言；R12 的现行输出见紧随其后的独立块（R12 修订，2026-12-09）。
+> **R11 时点的事实说明（保留）**：`CHANGED` 含 `PREAMBLE_TITLE` 是**正常的**（每次阶段推进都改 H1 标题行），
+> `PREAMBLE_BODY`（含 v1 已失效封印块）逐字不变。
 
 ```text
 GUARD_BASE=67c64fb
@@ -3894,10 +3920,50 @@ S92_ROWS=9
 GUARD_OK True
 ```
 
+**R12 现行输出（`GUARD_BASE=74c27ab` = R12 开工 BASE；本块在 **STEP5 提交前**的工作树上实跑 ⇒ `wc -l` 含尚未提交的 STEP5 改动、
+`git log` 只列到 `9ceb899`、`diff --stat` / `git status` 为工作树状态，**这三类一律以结项报告的提交后重跑为准**；
+`CHANGED` / `IDENTICAL` / `OUT_OF_SCOPE` / `S12_DIFF_LINES` / `S11_*` / `BODY_BARE_M` / `S92_ROWS` / `GUARD_OK` 是本块的真实判定值）**：
+
+```text
+GUARD_BASE=74c27ab
+4992 docs/governance/p2-design.md
+1830:## §9 验收判据
+4378:## §10 风险与诚实标注
+9ceb899
+9ceb899 docs(p2): R12 STEP4 S4+S5——判据9的26份证据加正文hash去重(EVIDENCE_BODY_DUPLICATED,含负样本uniq=25与tail口径恒24对照) + counter_value落点三处补齐(§3.5附加列说明/T17前7字段集合断言/§5登记admission_events model+迁移+emit+GET端点,表名写死) + 事件schema守卫值现场重跑(0/4/11)
+3c0f603 docs(p2): R12 STEP3 S3——判据3变异必须有可执行施加命令(scripts/mut/<MUT>.sh 39个+apply→worktree变脏→git diff三连前置断言+文件数≤2) + M-A.sh全文示范与其余38同构说明 + §5登记scripts/mut + §8加PR0(变异夹具前置) + 守卫允许集加§5
+04470fb docs(p2): R12 STEP2 S2——判据2出处断言如实改写(判定输入=子进程stdout,不交接文件;旧.cmd口径只抬高成本不能证明) + §9.6 I7/I7b/I8/I9标注R12已改用自跑(原始输出保留) + §9.2判据2结果行同步
+d6418eb docs(p2): R12 STEP1 S1——判据2改验证器自跑(go test -json stdout在内存直读/期望集来自§9.0.1 tsv规模锚92/进程内判重/隔离检查) + 新增§9.7 J1✅J2❌EXPECTED_SIZE_MISMATCH(J3❌NOT_ISOLATED/J5❌TEST_EXIT_NONZERO)实跑
+ docs/governance/p2-design.md | 546 +++++++++++++++++++++++++++++--------------
+ 1 file changed, 369 insertions(+), 177 deletions(-)
+ M docs/governance/p2-design.md
+CHANGED ['## §3 目标设计', '## §5 逐文件改动清单', '## §7 测试与变异清单', '## §8 施工顺序', '## §9 验收判据', 'PREAMBLE_TITLE']
+IDENTICAL ['## §0 元信息：数字口径与复现命令', '## §1 目标与非目标', '## §10 风险与诚实标注', '## §11 与四条硬约束的逐条对账', '## §12 外部评审原文', '## §13 v1→v2 返工记录（逐条处置）', '## §14 v2 不可施工判定（三方独立会合，2026-12-08）', '## §2 现状判定链（base 逐行核实）', '## §4 七问的唯一结论（R1 整体重写 · 与 §3.2.0 / §5 同一套接线口径）', '## §6 判据增删对照表', 'PREAMBLE_BODY']
+OUT_OF_SCOPE []
+GUARD_SECTIONS_OK True
+S12_DIFF_LINES=0
+S11_UNKNOWN_ALL=[]
+S11_UNKNOWN=0
+S11_BARE_M=0
+BODY_BARE_M=0
+S92_ROWS=9
+GUARD_OK True
+```
+
+> **R12 与 R11 块的两处差异（都是结构性的，不是漂移）**：① `CHANGED` 多了 `## §5 逐文件改动清单` —— R12/S3 登记 `scripts/mut/`（39 个）、
+> R12/S5 登记 `admission_events` 的 model + 迁移 + emit 宿主 + GET 端点，故 §5 进入允许集（守卫代码里已加注释说明）；
+> ② `S12_DIFF_LINES=0`（R11 时点为 2）—— 本轮未改 §12.2.3 派生结果栏，§12 逐字未动。
+
 **R11/R2 非真空验证（把基线设成 HEAD 必须 ❌，否则守卫就是真空通过）**：
 
 ```text
+# R11 时点（基线 a5c4af6）
 GUARD_BASE=a5c4af6
+GUARD_BASE_EQ_HEAD
+# 退出码 1（EXIT=1）
+
+# R12 现场重跑（基线 = 自身 HEAD 9ceb899）
+GUARD_BASE=9ceb899
 GUARD_BASE_EQ_HEAD
 # 退出码 1（EXIT=1）
 ```
@@ -3989,6 +4055,9 @@ COUNT_CHECK: want_run=3 bad_swapped_run=3
 > 不在期望表里但必然出现。两种形态都必须用真实 Go 证明「正确样本 ✅、错误样本 ❌」，否则判据 2 要么恒红（B1），要么放过最锋利的假绿刀。
 
 **验证器（与 §9.1 判据 2 **同一套集合判重语义**：每进程判重 + 祖先闭包 + `want ⊆ run ⊆ passed` + 每身份独立 log 含 `run`。
+**R12 漂移声明（如实）**：本节这段是**输入为「已落盘的 log 目录」**的对照实现（`verify(want, logdir)`），
+而 R12 之后的 §9.1 判据 2 是**验证器自跑、stdout 在内存直读**且多了 ⑤ 隔离 + 规模锚（`EXPECTED_SIZE_MISMATCH`）。
+两者**只共享集合判重语义**，不共享输入面；**不得声称本节就是 §9.1 的现行代码**，也不得用本节的 ✅ 替代 §9.7 的 J1–J5。
 **R11/R12 订正**：⑥ `NOT_ISOLATED` 与出处断言**不在本节重复**——前者由 §9.6 的 I1–I4 证明；后者（R11 的 `.cmd` 三件套）**已由 R12/S1 移除**（判定输入改成验证器自跑的 stdout，见 §9.1 判据 2 代码块与 §9.7），其历史原始输出保留在 §9.6（已标注停用）；
 旧写法声称「与 §9.1 完全同一逻辑」而代码里没有 ⑥，属两处验证器漂移）**：
 
