@@ -2237,37 +2237,122 @@ cat /tmp/p2-b4a.code /tmp/p2-b4a.headers /tmp/p2-b4a.json /tmp/p2-b4b.code /tmp/
 
 本条在 §9.2 **单独列结果**，不得并入「其他」；P2 未施工期间仍记 `❌ 未取证`，不标 ACCEPTED。
 
-**判据 8 · JobSpec 字段名集合身份 + 4 个包装入口 + 冻结事实逐个断言（§5 Q1 / §14.3 第 12 条）**
+**判据 8 · JobSpec 字段名集合身份 + 4 个包装入口 + 冻结事实逐个断言（§5 Q1 / §12.4 R4）**
 
-- **唯一基础构造函数** `worker.NewJobSpec`（`internal/worker/job.go:121`，命令见 9.0）；
-  包装入口 **4 个**（命令见 9.0）：`agent.candidateJobSpec`（`agent.go:893`）、
-  `worker.NewJobSpecWithAdapter`（`adapter_identity.go:151`）、
-  `RegistryJobSpecSource.BuildJobSpecForRun`（`job_spec_source.go:182`，`:218` 直调基础构造函数）、
-  `controlplane.remoteJobSpec`（`runner.go:814`）。**不许按生产者计数口径验收**。
-- **按字段名集合身份断言，不按字段数计数**（防等量替换：删一个旧字段、补一个新字段仍凑得出原数）。
-  原 15 字段名集合（命令见 9.0）：
-  `JobID` / `IdempotencyKey` / `Attempt` / `ExperimentID` / `CandidateID` / `TaskID` /
-  `ProgramID` / `AdapterID` / `AdapterVersion` / `Configuration` / `Workload` / `Rounds` /
-  `SandboxLimits` / `Source` / `Requirements`；
-  新增三组按 §3.2.0 字段名逐个存在且非空：
-  `FrozenContract{Version, Hash, Body}`、`AdmissionFacts{Kind, Level, TouchedScopes, Targets}`、
-  `PayloadBinding{ContractHash, FactsHash, PayloadHash, Writes}`。
-  ```bash
-  printf '%s\n' JobID IdempotencyKey Attempt ExperimentID CandidateID TaskID ProgramID AdapterID AdapterVersion Configuration Workload Rounds SandboxLimits Source Requirements | sort > /tmp/p2-jobspec-base.txt
-  awk '/^type JobSpec struct \{/,/^\}/' internal/worker/job.go | grep -oE '^[[:space:]]+[A-Z][A-Za-z]+[[:space:]]' | tr -d '[:space:]' | sort > /tmp/p2-jobspec-now.txt
-  comm -23 /tmp/p2-jobspec-base.txt /tmp/p2-jobspec-now.txt | wc -l     # 期望 0（旧字段一个不少）
-  git grep -nE 'FrozenContract|AdmissionFacts|PayloadBinding' -- internal/worker/job.go
-  ```
-  4 个包装入口**逐个**贴冻结契约 + `AdmissionFacts` + `PayloadBinding` 摘要的赋值原文，
-  以及 `JobSpec` JSON 往返（含新字段）运行时解码测试；`git grep` 命中 0 不算「不存在」，
-  也不算「已验证」。
-- **判据 8-B（单独列，Q1 已并入 P2，不得省略、不得并入「其他」）· 旧 worker 阻断**：
-  claim 时**拒绝低于 `min_worker_version` / 不支持执行前复校的 worker**；
-  `internal/worker/worker.go:225` 分配时逐项检查带版本能力，缺该能力即
-  `ErrCapabilityMismatch` / `ErrWorkerUnavailable`（§5 旧 worker 阻断）。
-  证据 = 老 worker 夹具 claim 被拒 + 新 worker 放行 + 标准 `json` 解码的运行时测试
-  （`git grep -nE 'json\.(NewDecoder|Unmarshal)|DisallowUnknownFields' -- internal/worker/client.go` → `:63`/`:70`、无 `DisallowUnknownFields`）。
-  本条与 G1/G2/G3 挂点活性并列，结项四问里单独给结果，不许标「已完成」。
+- **唯一基础构造函数** `worker.NewJobSpec`（`internal/worker/job.go:121`）；包装入口 **4 个**：
+  `agent.candidateJobSpec`（`agent.go:893`）、`worker.NewJobSpecWithAdapter`（`adapter_identity.go:151`）、
+  `RegistryJobSpecSource.BuildJobSpecForRun`（`job_spec_source.go:182`）、`controlplane.remoteJobSpec`（`runner.go:814`）。
+  **不许按生产者计数口径验收**；4 入口逐个贴 `FrozenContract` / `AdmissionFacts` / `PayloadBinding` 摘要赋值原文。
+- **按字段名集合身份断言，不按字段数计数**：`tr -d '[:space:]'` 会删掉换行并把字段粘成一行，
+  旧写法 `awk ... | tr -d '[:space:]' | sort` 作废；改用 `sed -E 's/^[[:space:]]+//; s/[[:space:]].*$//'` 保留换行。
+  现场复跑命令与原始输出：
+
+```bash
+printf '%s\n' JobID IdempotencyKey Attempt ExperimentID CandidateID TaskID ProgramID AdapterID AdapterVersion Configuration Workload Rounds SandboxLimits Source Requirements | sort > /tmp/p2-jobspec-base.txt
+awk '/^type JobSpec struct \{/,/^\}/' internal/worker/job.go | grep -oE '^[[:space:]]+[A-Z][A-Za-z]+[[:space:]]' | sed -E 's/^[[:space:]]+//; s/[[:space:]].*$//' | sort > /tmp/p2-jobspec-now.txt
+printf 'JOBSPEC_NOW_LINES=%s\n' "$(wc -l < /tmp/p2-jobspec-now.txt | tr -d ' ')"
+cat /tmp/p2-jobspec-now.txt
+comm -23 /tmp/p2-jobspec-base.txt /tmp/p2-jobspec-now.txt > /tmp/p2-jobspec-missing-old.txt
+printf 'MISSING_BASE_FIELDS=%s\n' "$(wc -l < /tmp/p2-jobspec-missing-old.txt | tr -d ' ')"
+git grep -nE 'FrozenContract|AdmissionFacts|PayloadBinding' -- internal/worker/job.go; echo "NEW_GROUPS_EXIT=$?"
+git grep -n "func NewJobSpec" -- internal/worker/job.go
+git grep -nE 'func \(r \*Runner\) candidateJobSpec|func \(s \*RegistryJobSpecSource\) BuildJobSpecForRun|func remoteJobSpec|func NewJobSpecWithAdapter' -- 'internal/**/*.go' ':!*_test.go' > /tmp/p2-jobspec-wrappers.txt
+cat /tmp/p2-jobspec-wrappers.txt
+printf 'FOUR_WRAPPERS=%s\n' "$(wc -l < /tmp/p2-jobspec-wrappers.txt | tr -d ' ')"
+```
+
+原始输出（P2 未施工时的开工基线；`NEW_GROUPS_EXIT=1` 只说明当前源码尚无新结构，**不算验证、也不算「不存在」**）：
+
+```text
+JOBSPEC_NOW_LINES=15
+AdapterID
+AdapterVersion
+Attempt
+CandidateID
+Configuration
+ExperimentID
+IdempotencyKey
+JobID
+ProgramID
+Requirements
+Rounds
+SandboxLimits
+Source
+TaskID
+Workload
+MISSING_BASE_FIELDS=0
+NEW_GROUPS_EXIT=1
+internal/worker/job.go:121:func NewJobSpec(actx *adapter.Context, rs benchmark.RunSpec, wl benchmark.Workload, rounds int, req Requirements) JobSpec {
+internal/agent/agent.go:893:func (r *Runner) candidateJobSpec(actx *adapter.Context) worker.JobSpec {
+internal/controlplane/job_spec_source.go:182:func (s *RegistryJobSpecSource) BuildJobSpecForRun(
+internal/controlplane/runner.go:814:func remoteJobSpec(reg *Registry, actx *adapter.Context, spec benchmark.RunSpec, wl benchmark.Workload, rounds int, a adapter.Adapter) (worker.JobSpec, error) {
+internal/worker/adapter_identity.go:151:func NewJobSpecWithAdapter(
+FOUR_WRAPPERS=4
+```
+
+新增三组按 §3.2.0 字段名逐个存在且非空，**集合身份 + `diff -u` 退出码**一起验，不用字段数凑数：
+
+```bash
+printf '%s\n' Version Hash Body | sort > /tmp/p2-frozen-expected.txt
+printf '%s\n' Kind Level TouchedScopes Targets | sort > /tmp/p2-facts-expected.txt
+printf '%s\n' ContractHash FactsHash PayloadHash Writes | sort > /tmp/p2-binding-expected.txt
+for group in FrozenContract AdmissionFacts PayloadBinding; do
+  file=$(git grep -l "^type ${group} struct" -- 'internal/**/*.go' | head -1)
+  if [ -z "$file" ]; then echo "MISSING_STRUCT_$group"; exit 1; fi
+  awk -v g="$group" '$0 ~ "^type " g " struct \\{" {on=1} on && /^\}/{exit} on' "$file" \
+    | grep -oE '^[[:space:]]+[A-Z][A-Za-z]+[[:space:]]' | sed -E 's/^[[:space:]]+//; s/[[:space:]].*$//' | sort > "/tmp/p2-${group}-now.txt"
+done
+diff -u /tmp/p2-frozen-expected.txt /tmp/p2-FrozenContract-now.txt; FROZEN_DIFF=$?
+diff -u /tmp/p2-facts-expected.txt /tmp/p2-AdmissionFacts-now.txt; FACTS_DIFF=$?
+diff -u /tmp/p2-binding-expected.txt /tmp/p2-PayloadBinding-now.txt; BINDING_DIFF=$?
+printf 'FROZEN_DIFF=%s FACTS_DIFF=%s BINDING_DIFF=%s\n' "$FROZEN_DIFF" "$FACTS_DIFF" "$BINDING_DIFF"
+test "$FROZEN_DIFF" -eq 0 -a "$FACTS_DIFF" -eq 0 -a "$BINDING_DIFF" -eq 0 -a ! -s /tmp/p2-jobspec-missing-old.txt || { echo 'JOBSPEC_FIELD_IDENTITY_FAILED'; exit 1; }
+```
+
+4 个包装入口**逐个**贴三组摘要赋值原文与 `JobSpec` JSON 往返（含新字段）运行时解码测试；
+`git grep` 命中 0 不算「不存在」，也不算「已验证」：
+
+```bash
+for f in internal/agent/agent.go internal/worker/adapter_identity.go internal/controlplane/job_spec_source.go internal/controlplane/runner.go; do
+  echo "--- $f ---"
+  git grep -nE 'FrozenContract|AdmissionFacts|PayloadBinding' -- "$f" || true
+done
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./tests -run '^TestJobSpecFourWrappers/(agent_candidateJobSpec|worker_NewJobSpecWithAdapter|RegistryJobSpecSource_BuildJobSpecForRun|controlplane_remoteJobSpec|json_roundtrip)$' -count=1 -v > /tmp/p2-jobspec-wrappers.log 2>&1; T36_EXIT=$?
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/worker -run '^TestExecutorDetectsTamperedContract/payload_binding_mismatch$' -count=1 -v > /tmp/p2-jobspec-same-kind-changed-payload.log 2>&1; T15_EXIT=$?
+printf 'T36_EXIT=%s T15_EXIT=%s\n' "$T36_EXIT" "$T15_EXIT"
+grep -nE '^=== RUN|^--- PASS|^--- FAIL|JobSpec|FrozenContract|AdmissionFacts|PayloadBinding' /tmp/p2-jobspec-wrappers.log /tmp/p2-jobspec-same-kind-changed-payload.log
+```
+
+判定：旧 15 字段一个不少、三组新字段集合各自 `diff` exit 0、4 入口赋值原文齐备、
+T36 JSON 往返与 4 子用例绿、T15「同 `Kind` 改载荷」断言红/绿对账成立；
+**删旧字段、漏新事实、同 `Kind` 改载荷**任一负样本不失败即记 ❌（正负对照脚本见 9.3）。
+
+**判据 8-B（单独列，Q1 已并入 P2，不得省略、不得并入「其他」）· 旧 worker 阻断**
+
+claim 时**拒绝低于 `min_worker_version` / 不支持执行前复校的 worker**；
+`internal/worker/worker.go:225` 分配时逐项检查带版本能力，缺该能力即
+`ErrCapabilityMismatch` / `ErrWorkerUnavailable`；标准 `json` 解码静默忽略新字段
+（`client.go:63` / `:70`、无 `DisallowUnknownFields`）是「写好但不跑」的第四个形态，
+**不留人工豁免、不归 §12.2.2 #11 人工确认**。现场坐标与 T37 取证命令：
+
+```bash
+git grep -nE 'json\.(NewDecoder|Unmarshal)|DisallowUnknownFields' -- internal/worker/client.go
+sed -n '225,225p' internal/worker/worker.go
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/worker -run '^TestOldWorkerClaimRejected/(below_min_worker_version|missing_prerecheck_capability)$' -count=1 -v > /tmp/p2-judge8b-claim.log 2>&1; T37_EXIT=$?
+printf 'T37_EXIT=%s\n' "$T37_EXIT"
+grep -nE '^=== RUN|^--- PASS|^--- FAIL|old_worker_rejected|new_worker_allowed|standard_json_decoder|min_worker_version' /tmp/p2-judge8b-claim.log
+```
+
+原始坐标输出：
+
+```text
+internal/worker/client.go:63:		_ = json.Unmarshal(data, &e)
+internal/worker/client.go:70:		if err := json.Unmarshal(data, out); err != nil {
+	for _, cap := range req.Capabilities {
+```
+
+证据 = 老 worker 夹具 claim 被拒 + 新 worker 放行 + 标准 `json` 解码运行时测试 + T37 两个子用例原始输出。
+本条与 G1/G2/G3 挂点活性并列，§9.2 单独给结果，不并入「其他」，P2 未施工期间仍记 `❌ 未取证`。
 
 **判据 9 · 五形态矩阵逐格取证（Q2 / Q4 / Q5 / §7.4）**
 
