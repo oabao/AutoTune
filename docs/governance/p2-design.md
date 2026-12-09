@@ -2223,166 +2223,118 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 「逐身份独立 `-run`」由 ⑥ 承重（A1：只有 ⑤ 时，6 个身份全指向同一份父 log 仍 ✅，见 §9.6 的 I2/I3）。** 正负对照见 §9.5（A/B 正确样本必须 ✅）与 §9.6（I1/I4 正例 ✅、I2/I3 反例 ❌）。
 
 ```bash
-# 本段必须在 bash 下执行（go test 的包词分割依赖 shell，见 §9.0.1「shell 口径」）。
+# 本段必须在 bash 下执行（heredoc + go 的包词分割依赖 bash，见 §9.0.1「shell 口径」）。
+# R12/S1 结构改造（2026-12-09）：判据 2 的判定面从「施工方交 log、验收方读 log」改为
+#   「验证器自己跑 go test、在内存里读 stdout、自己判定」——不再交接任何日志文件。
+#   ① 期望身份来自 §9.0.1 现场生成的 /tmp/p2-t-expected.tsv（**规模锚**，断言 92；不是循环自己写出的 resolved）；
+#   ② go test 的 stdout 由 subprocess 在内存里直接读（capture_output=True），不落盘再读回 ⇒ 没有「交接面」可伪造；
+#   ③ NO_GO_TEST_OUTPUT 只作**防御性**断言（自己跑必然有 output），不再是主要鉴别手段；
+#   ④ /tmp/p2-t-ident/*.jsonl 仍落盘，但只作**证据展示**（供人看），不作为判定输入；
+#   ⑤ 断言规模 == 92（EXPECTED_SIZE_MISMATCH），并断言期望集合全跑到（MISSING）。
 mkdir -p /tmp/p2-t /tmp/p2-t-ident
-: > /tmp/p2-t-status.tsv
-: > /tmp/p2-t-expected-resolved.tsv
-: > /tmp/p2-t-runre.log
-while IFS=$'\t' read -r T_ID PKG TEST_NAME; do
-  IMPORT_PATH=$(cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go list -f '{{.ImportPath}}' "$PKG")
-  # B1/D10：每身份独立 log 文件（不再覆盖同一 T 的 /tmp/p2-t/${T_ID}.jsonl）。
-  LOG="/tmp/p2-t-ident/${T_ID}-$(printf '%s' "$TEST_NAME" | tr '/' '_').jsonl"
-  # R11/R1+R3：出处记录与 log 同目录同名（仅扩展名不同），验证器据此断言「真跑过」且 `-run` 逐字等于本身份期望正则
-  CMDLOG="${LOG%.jsonl}.cmd"
-  # B3：含 / 的身份拆成 '^PARENT$/^SUB$'；否则尾部 $ 只锁最后一段、会多拉同前缀兄弟测试。
-  if [[ "$TEST_NAME" == */* ]]; then
-    P="${TEST_NAME%%/*}"; S="${TEST_NAME#*/}"
-    RUN_RE="^${P}\$/^${S}\$"
-  else
-    RUN_RE="^${TEST_NAME}\$"
-  fi
-  printf '%s\t%s\n' "$TEST_NAME" "$RUN_RE" >> /tmp/p2-t-runre.log
-  ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test "$IMPORT_PATH" -run "$RUN_RE" -count=1 -json > "$LOG" 2>&1 ); TEST_EXIT=$?
-  # R11/R1+R3：落出处记录（首行命令逐字可复核；`-run` 必须是本身份的正则，父身份不得写后代的 `-run`）
-  printf '# CMD: go test %s -run %s -count=1 -json\n# EXIT: %s\n' "$IMPORT_PATH" "$RUN_RE" "$TEST_EXIT" > "$CMDLOG"
-  printf '%s\t%s\t%s\t%s\n' "$T_ID" "$IMPORT_PATH/$TEST_NAME" "$TEST_EXIT" "$LOG" >> /tmp/p2-t-status.tsv
-  # resolved tsv 四列：importPath \t TestXxx[/sub] \t 退出码 \t 该身份独立 log（供下面逐身份断言）
-  printf '%s\t%s\t%s\t%s\n' "$IMPORT_PATH" "$TEST_NAME" "$TEST_EXIT" "$LOG" >> /tmp/p2-t-expected-resolved.tsv
-done < /tmp/p2-t-expected.tsv
 python3 - <<'P2PY'
-from pathlib import Path
+import subprocess, json, sys, os, re
 from collections import Counter
-import json, sys
-def fail(msg):
-    print('VERDICT=❌ ' + msg); sys.exit(1)
-def ancestors(t):
-    parts = t.split('/')
-    return {'/'.join(parts[:i]) for i in range(1, len(parts) + 1)}
-# resolved tsv 四列：importPath \t TestXxx[/sub] \t 退出码 \t 该身份独立 log
-resolved = []
-for line in Path('/tmp/p2-t-expected-resolved.tsv').read_text().splitlines():
-    pkg, test, ex, log = line.split('\t')
-    resolved.append((pkg, test, int(ex), log))
-def expected_run_re(test):
-    # 与上面循环里的 RUN_RE 构造规则**同一口径**：含 / 拆 '^PARENT$/^SUB$'，否则 '^TEST$'
-    if '/' in test:
-        p, s = test.split('/', 1)
-        return '^%s$/^%s$' % (p, s)
-    return '^%s$' % test
-# R11/R1+R3：出处断言 —— 必须在读 run/pass 之前先过这一关（旧验证器只读 Action，两份裸 JSON 就能伪造）
-for pkg, test, _e, log in resolved:
-    cmdlog = log[:-len('.jsonl')] + '.cmd' if log.endswith('.jsonl') else log + '.cmd'
-    if not Path(cmdlog).exists():
-        fail('NO_PROVENANCE %s（该 log 无同目录 .cmd 出处记录）' % log)
-    txt = Path(log).read_text()
-    if not txt.strip(): fail('EMPTY_LOG %s' % log)
-    # go test -json 的真实输出必然含 Action="output" 行（=== RUN / --- PASS / ok 等），伪造两行裸 JSON 不满足
-    outputs = 0
-    for raw in txt.splitlines():
-        if not raw.strip(): continue
-        try: obj = json.loads(raw)
-        except json.JSONDecodeError: continue
-        if obj.get('Action') == 'output': outputs += 1
-    if outputs == 0:
-        fail('NO_GO_TEST_OUTPUT %s（log 内无 Action=output，疑似手工伪造）' % log)
-    cmdtxt = Path(cmdlog).read_text()
-    if ('-count=1' not in cmdtxt) or ('-json' not in cmdtxt):
-        fail('BAD_CMD %s（缺 -count=1 或 -json）' % cmdlog)
-    # R3：`.cmd` 首行必须逐字等于本身份的期望命令 —— 父身份用后代 log/后代 cmd 顶替会在此处被抓
-    want_line = '# CMD: go test %s -run %s -count=1 -json' % (pkg, expected_run_re(test))
-    if cmdtxt.splitlines()[0] != want_line:
-        fail('CMD_RUN_MISMATCH %s（首行 %r != 期望 %r）' % (cmdlog, cmdtxt.splitlines()[0], want_line))
-want = {(pkg, test) for pkg, test, _e, _l in resolved}
-run, passed, skipped, failed = set(), set(), set(), set()
-# B1：按进程判重 —— 每个 -count=1 log 文件内每个身份最多 run 一次；
-# 同一身份在不同进程各 run 一次（父测试被每个子身份子进程重跑）是正常，不算重复。
-for _pkg, _test, _ex, log in resolved:
-    txt = Path(log).read_text()
-    if not txt.strip(): fail('EMPTY_LOG %s' % log)
-    proc_run = Counter()
-    for raw in txt.splitlines():
-        raw = raw.strip()
-        if not raw: continue
-        try: obj = json.loads(raw)
-        except json.JSONDecodeError: continue
-        if 'Test' not in obj: continue
-        ident = (obj.get('Package', ''), obj['Test'])
-        act = obj.get('Action')
-        if act == 'run': proc_run[ident] += 1; run.add(ident)
-        elif act == 'pass': passed.add(ident)
-        elif act == 'skip': skipped.add(ident)
-        elif act == 'fail': failed.add(ident)
-    dup = {k: v for k, v in proc_run.items() if v > 1}
-    if dup: fail('DUPLICATE (same process) %s in %s' % (sorted(dup), log))
-# want 用祖先闭包比较：允许中间层（如 .../F1）作为祖先多出；run ⊆ closure(want)、want ⊆ run ⊆ passed
-closure = set()
-for pkg, t in want:
-    for anc in ancestors(t):
-        closure.add((pkg, anc))
-extra = run - closure
-missing = want - run
-pass_missing = want - passed
-nonzero = [r for r in resolved if r[2] != 0]
-print('WANT=%d RUN=%d PASS=%d SKIP=%d FAIL=%d PROC_EXIT_NONZERO=%d' % (
-    len(want), len(run), len(passed), len(skipped), len(failed), len(nonzero)))
-print('EXTRA=%s MISSING=%s PASS_MISSING=%s' % (sorted(extra), sorted(missing), sorted(pass_missing)))
-if nonzero: fail('TEST_EXIT_NONZERO')
-if extra: fail('EXTRA %s' % sorted(extra))
-if missing: fail('MISSING %s' % sorted(missing))
-if pass_missing: fail('PASS_MISSING %s' % sorted(pass_missing))
-if skipped: fail('SKIP != 0 %s' % sorted(skipped))
-if failed: fail('FAIL != 0 %s' % sorted(failed))
-# 每个期望身份的独立 log 必须真含该身份的 Action="run"
-for pkg, test, _e, log in resolved:
-    ok = False
-    for raw in Path(log).read_text().splitlines():
-        raw = raw.strip()
-        if not raw: continue
-        try: obj = json.loads(raw)
-        except json.JSONDecodeError: continue
-        if obj.get('Action') == 'run' and (obj.get('Package'), obj.get('Test')) == (pkg, test):
-            ok = True; break
-    if not ok: fail('NO_RUN_ACTION_FOR %s/%s' % (pkg, test))
-# R10/A1：逐身份隔离断言 —— 「每个身份一条独立 -run」这件事必须有断言承重（R9 只修了恒红）。
-# 规则：该身份的自有 log 里出现的每个 Action="run" 身份，必须与本身份**同路径**
-#       （同一身份 / 本身份的祖先 / 本身份的后代）；出现任何「同族兄弟」⇒ 说明 -run 没锁住这一支 ⇒ 失败。
-# 为什么允许后代：本身份就是父测试（如 `TestFiveFormsPairedFixture`）时，`-run '^Parent$'` 必然把整棵子树跑出来，
-#   只允许 {自身} ∪ 严格祖先会把 6+ 个父身份判成 NOT_ISOLATED（「正确实现恒红」= B1 复发，实测见 §9.6）。
-#   兄弟（如 `TestFixture/form_id_in_events` 之于 `TestFixture/F1/RunA`）既不前缀也不被前缀，仍被抓住。
+from pathlib import Path
+
+REPO = os.environ.get('P2_REPO', '/Users/zmb/study/RSIPlateform')
+GO   = os.environ.get('P2_GO', '/Users/zmb/rsi-toolchain/go/bin/go')
+EXPECTED_TSV = os.environ.get('P2_EXPECTED_TSV', '/tmp/p2-t-expected.tsv')
+EXPECTED_N   = int(os.environ.get('P2_EXPECTED_N', '92'))   # 验收口径固定 92；仅 §9.7 样本对照覆写为样本真实规模
+EVID_DIR     = os.environ.get('P2_EVID_DIR', '/tmp/p2-t-ident')
+Path(EVID_DIR).mkdir(parents=True, exist_ok=True)
+
+def fail(m):
+    print('VERDICT=❌ ' + m); sys.exit(1)
+
+# ① 期望身份来自 §9.0.1 现场生成的 expected.tsv（规模锚），不是循环自己写出的 resolved
+expected = set()
+for line in Path(EXPECTED_TSV).read_text().splitlines():
+    if not line.strip(): continue
+    cells = line.split('\t')
+    if len(cells) == 3:              # §9.0.1 现场生成格式：T \t pkg \t TestXxx[/sub]
+        t, pkg, name = cells; names = [name]
+    elif len(cells) == 4:            # 兼容 §9.1 表格行格式：T \t pkg \t `TestXxx`… \t 数
+        t, pkg, cell, _cnt = cells; names = re.findall(r'`(Test[^`]*)`', cell) or [cell]
+    else:
+        fail('EXPECTED_TSV_BAD_ROW %r' % line)
+    if pkg in ('—', ''): continue
+    for name in names: expected.add((pkg, name))
+if len(expected) != EXPECTED_N:
+    fail('EXPECTED_SIZE_MISMATCH %d != %d' % (len(expected), EXPECTED_N))
+
 def path_related(a, b):
     return a == b or a.startswith(b + '/') or b.startswith(a + '/')
-not_isolated = []
-for pkg, test, _e, log in resolved:
-    own = set()
-    for raw in Path(log).read_text().splitlines():
+
+run_all, pass_all, run_expected = set(), set(), set()
+for pkg, test in sorted(expected):
+    # ② 验证器自己解析 import path
+    ip = subprocess.run([GO, 'list', '-f', '{{.ImportPath}}', pkg], cwd=REPO, capture_output=True, text=True)
+    if ip.returncode != 0 or not ip.stdout.strip():
+        fail('GO_LIST_FAILED %s: %s' % (pkg, (ip.stderr or '').strip()[:200]))
+    importpath = ip.stdout.strip()
+    if test.count('/'):
+        parent, sub = test.split('/', 1); runre = '^%s$/^%s$' % (parent, sub)
+    else:
+        runre = '^%s$' % test
+    # ③ 自己跑、自己读 stdout（-count=1 必须）；stdout 只在内存，不落盘再读回
+    p = subprocess.run([GO, 'test', importpath, '-run', runre, '-count=1', '-json'],
+                       cwd=REPO, capture_output=True, text=True,
+                       env={**os.environ, 'CGO_ENABLED': '0'})
+    if p.returncode != 0:
+        fail('TEST_EXIT_NONZERO %s/%s rc=%d\n%s' % (pkg, test, p.returncode, (p.stdout or '')[-2000:]))
+    # 证据展示：本次 stdout 原样留档（判定只用 p.stdout，不回读此文件）
+    ev = Path(EVID_DIR) / ((pkg.strip('./').replace('/', '_') + '-' + test).replace('/', '_') + '.jsonl')
+    ev.write_text(p.stdout or '')
+    proc_run, proc_pass, own, saw_output = Counter(), set(), set(), False
+    for raw in (p.stdout or '').splitlines():
         raw = raw.strip()
         if not raw: continue
-        try: obj = json.loads(raw)
+        try: o = json.loads(raw)
         except json.JSONDecodeError: continue
-        if 'Test' in obj and obj.get('Action') == 'run' and obj.get('Package') == pkg:
-            own.add(obj['Test'])
-    extra_sib = sorted(t for t in own if not path_related(t, test))
-    if extra_sib:
-        not_isolated.append((pkg, test, extra_sib, log))
-print('NOT_ISOLATED=%s' % [(p, t, e) for p, t, e, _l in not_isolated])
-if not_isolated:
-    _p, _t, _e, _l = not_isolated[0]
-    fail('NOT_ISOLATED %s/%s 的 log 里出现非本路径身份 %s（该 -run 没锁住这一支, log=%s）' % (_p, _t, _e, _l))
-print('VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want), 每身份自有 log 只含本路径 (%d identities) / SKIP+FAIL+DUPLICATE=0' % len(want))
+        act = o.get('Action')
+        if act == 'output': saw_output = True
+        if 'Test' not in o: continue
+        ident = (o.get('Package', ''), o['Test'])
+        if act == 'run': proc_run[ident] += 1; own.add(ident); run_all.add(ident)
+        elif act == 'pass': proc_pass.add(ident); pass_all.add(ident)
+        elif act == 'skip': fail('SKIP %s in %s/%s' % (ident, pkg, test))
+        elif act == 'fail': fail('FAIL %s in %s/%s' % (ident, pkg, test))
+    if not saw_output:
+        fail('NO_GO_TEST_OUTPUT %s/%s（本次执行没有任何 Action=output，不是真的 go test）' % (pkg, test))
+    # ④ 进程内判重（同一身份在本进程内只能 run 一次）
+    dup = {k: v for k, v in proc_run.items() if v > 1}
+    if dup: fail('DUPLICATE (same process) %s in %s/%s' % (sorted(dup), pkg, test))
+    # ⑤ 隔离：本进程出现 run 的身份必须与本身份同路径
+    bad = [x for x in own if not path_related(test, x[1])]
+    if bad: fail('NOT_ISOLATED %s/%s 含兄弟 %s' % (pkg, test, sorted(x[1] for x in bad)))
+    # ⑥ 期望身份自己必须真跑到并 PASS
+    if (importpath, test) not in own: fail('NO_RUN_ACTION_FOR %s/%s' % (pkg, test))
+    if (importpath, test) not in proc_pass: fail('NOT_PASSED %s/%s' % (pkg, test))
+    run_expected.add((pkg, test))
+
+# ⑦ 规模 + 期望集合全跑到（B-1 的正面修法）
+if len(run_all) == 0: fail('NO_RUN_AT_ALL')
+missing = sorted(expected - run_expected)
+if missing: fail('MISSING %s' % missing[:5])
+print('EXPECTED=%d RUN=%d PASS=%d' % (len(expected), len(run_all), len(pass_all)))
+print('VERDICT=✅ 逐身份自跑 %d 个身份，各自独立 -run、进程内判重、隔离检查、规模与期望集合一致' % len(expected))
 P2PY
 ```
 
-判定：脚本输出 `VERDICT=✅` 且同时满足 **`want ⊆ run`**（每个期望身份都真跑到，`MISSING` 为空）、
-**`run ⊆ ancestors_closure(want)`**（`run` 中每个身份都是某个 `want` 的祖先或自身，`EXTRA` 为空）、
-**`want ⊆ passed`**（每个期望身份都 PASS，`PASS_MISSING` 为空）；`SKIP=0`、`FAIL=0`、所有 `TEST_EXIT=0`、
-每个期望身份独立 log 都含其 `Action="run"`、**同一进程内无重复 `run`**、**`NOT_ISOLATED=[]`（逐身份隔离，R10/A1）**、
-**每份 log 都有同目录 `.cmd`、log 内有 `Action="output"`、`.cmd` 的 `-run` 与本身份期望正则逐字相等（R11/R1+R3）**。
-缺文件 / 空输出 / `ok` 冒充覆盖 / 正则未命中 / 错测试 / 漏一个（`MISSING`）/ 多一个无关身份（`EXTRA`）/
-同进程重复（`DUPLICATE`）/ **`-run` 没锁住这一支（`NOT_ISOLATED`，见 §9.6）** /
-**无出处（`NO_PROVENANCE`）/ log 内无 `Action="output"`（`NO_GO_TEST_OUTPUT`）/ `.cmd` 的 `-run` 不匹配（`CMD_RUN_MISMATCH`）** 任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
-**本判据不再用「拼接后全局计数」判重**（那会把父测试 N 次 `run` 误判 `dup`，任何正确实现都必红，见 B1）；
-也不再要求 `run == want`（3 层身份的中间层是合法祖先）。**四个坏样本 + 两个正确样本（A 1 级 / B 3 层，均须 ✅）
-的正负对照见 §9.5**；§9.4 的简化 1 层对照保留但不足以证明鉴别力（见 §9.4 开头）。
+判定：脚本输出 `VERDICT=✅` 且同时满足 **`EXPECTED == 92`**（规模锚，`EXPECTED_SIZE_MISMATCH` 未触发）、
+**`EXPECTED ⊆ RUN`**（每个期望身份都由验证器自己跑出 `Action="run"`，`MISSING` 为空）、
+**每个期望身份自己 `Action="pass"`**（`NOT_PASSED` 未触发）、**`SKIP=0` / `FAIL=0` / 所有子进程退出码 0**（`TEST_EXIT_NONZERO` 未触发）、
+**同一进程内无重复 `run`**（`DUPLICATE`）、**`NOT_ISOLATED` 未触发（逐身份隔离，R10/A1）**。
+缺文件 / 正则未命中 / 错测试 / 漏一个（`MISSING`）/ 同进程重复（`DUPLICATE`）/
+**`-run` 没锁住这一支（`NOT_ISOLATED`，见 §9.6）** / 期望规模不是 92（`EXPECTED_SIZE_MISMATCH`）/
+子进程非零退出（`TEST_EXIT_NONZERO`）任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
+**R12/S1 改动后的鉴别面（如实写）**：判定输入是**验证器自己执行 `go test` 拿到的 stdout**（`p.stdout`，在内存里），
+不是任何落盘文件 ⇒ 不存在「手写两行裸 JSON + 一份 `.cmd`」这种通道（旧口径的 `NO_PROVENANCE` / `CMD_RUN_MISMATCH`
+只能抬高伪造成本、不能证明真伪，已在 R12 移除，历史说明保留在 §9.6）。本判据仍**不用「拼接后全局计数」判重**
+（那会把父测试 N 次 `run` 误判 `dup`，任何正确实现都必红，见 B1），也不要求 `run == want`（3 层身份的中间层是合法祖先）。
+**正负对照**：§9.5（A 1 级 / B 3 层必须 ✅；C/D/E 必须 ❌ 抓法）、§9.6（I1/I4 正例 ✅、I2/I3 反例 ❌）、
+**§9.7（J1 ✅ / J2 规模 ❌ / J3 隔离 ❌ / J4 伪造不可能 / J5 失败传播 ❌，用本节代码原样实跑）**。
 
 前端与 P6 单独取证（不混入 92 个 Go 身份）：
 
@@ -4153,6 +4105,86 @@ VERDICT=❌ CMD_RUN_MISMATCH /tmp/p2-r11/i8/02-TestAdmit_SCOPE_NOT_ALLOWED.cmd�
 > 兄弟仍被抓住（I2/I3 红），父身份不再误红（I1/I4 绿）。§9.5 的 B（`RUN=8` 却 `EXTRA=[]`）与本节的 I1 用的是同一条判据语义。
 
 ---
+
+### 9.7 判据 2「验证器自跑」正负对照（R12/S1：J1–J5，用 §9.1 判据 2 的 python 段原样实跑）
+
+> **为什么必须新增本节（第 8 轮 QA B-1 / 架构师 BLK-2 / 主理人实测）**：旧验证器的期望集是「循环自己刚写出的 resolved tsv」，
+> 从不与 §9.0.1 的 92 身份期望表比对 ⇒ 只给 **1 个**身份的 resolved 就 `VERDICT=✅`；而「施工方交 log、验收方读 log」
+> 这条交接面又让 3 行裸 JSON（`run` + `output` + `pass`）+ 1 行 `.cmd`、**零 `go test`** 也能过。
+> R12 的解法不是再加一条文本锚（`Package`/`Elapsed`/`Time`/`-run` 逐字相等**全部可伪造**，log hash 重跑对账**不可行**——
+> `Time`/`Elapsed`/`ok 0.161s` 每次都变），而是**验证器自己跑 `go test`、在内存里读 stdout、自己判定**（§9.1 代码原样）。
+> 本节用 5 个样本证明这条改造**能红也能绿**：J1 正例必须 ✅，J2（规模）/ J3（隔离）/ J5（失败传播）必须 ❌。
+
+**样本构造（`/tmp/p2-r12`，`go1.22.5`；验证器 = §9.1 判据 2 的 python 段逐字原样，仅用 `P2_REPO` / `P2_EXPECTED_TSV` /
+`P2_EXPECTED_N` / `P2_EVID_DIR` 四个环境变量指向内联样本模块；**验收时一律用默认值**（REPO=仓库、TSV=`/tmp/p2-t-expected.tsv`、N=92））**：
+
+| 样本 | 构造 | 期望 |
+|---|---|---|
+| **J1（正例·3 身份）** | `/tmp/p2-r12/j1` 的 `TestAdmit` + 2 个子测试；expected.tsv 3 行；`P2_EXPECTED_N=3`（样本真实规模） | **✅** |
+| **J2（规模·B-1 的攻击）** | 同一模块，但 expected.tsv **只有 1 行**（`TestAdmit`），N 用**默认 92** | **❌ `EXPECTED_SIZE_MISMATCH`** |
+| **J3（隔离）** | 同一模块 + 同一 3 行 expected，但把 `-run` 退化成 `'^%s$' % test.split('/')[0]`（即 `^Parent$`） | **❌ `NOT_ISOLATED`** |
+| **J4（伪造不可能）** | 论证 + 实证：验证器只 `read_text()` 一份 expected.tsv，`go test` 的 stdout 用 `subprocess.run(capture_output=True)` 在内存里直读；证据 jsonl 是**输出**不是**输入** | **无可交接文件 ⇒ 无「伪造日志」通道** |
+| **J5（失败传播）** | 同一模块，把 `TestAdmit/SCOPE_NOT_ALLOWED` 改成 `t.Fatal(...)` | **❌ `TEST_EXIT_NONZERO`**（不是 ✅） |
+
+原始输出（2026-12-09 实跑，逐字）：
+
+```text
+# J1（正例：真实 3 身份，各自独立 -run）⇒ 必须 ✅
+EXPECTED=3 RUN=3 PASS=3
+VERDICT=✅ 逐身份自跑 3 个身份，各自独立 -run、进程内判重、隔离检查、规模与期望集合一致
+J1_EXIT=0
+
+# J2（规模：expected.tsv 只有 1 个身份，默认断言 92）⇒ 必须 ❌（这正是 QA B-1 的攻击，旧验证器给 ✅）
+VERDICT=❌ EXPECTED_SIZE_MISMATCH 1 != 92
+J2_EXIT=1
+
+# J3（隔离：-run 退化成 ^Parent$）⇒ 必须 ❌
+VERDICT=❌ NOT_ISOLATED ./TestAdmit/FORBIDDEN_TARGET 含兄弟 ['TestAdmit/SCOPE_NOT_ALLOWED']
+J3_EXIT=1
+
+# J5（失败传播：把一个子测试改成 t.Fatal）⇒ 必须 ❌（第一行 + stdout 尾部节选，完整见 /tmp/p2-r12/j5.out）
+VERDICT=❌ TEST_EXIT_NONZERO ./TestAdmit rc=1
+:"p2sample","Test":"TestAdmit","Output":"=== RUN   TestAdmit\n"}
+{"Time":"2026-12-09T18:59:48.470168+08:00","Action":"run","Package":"p2sample","Test":"TestAdmit/SCOPE_NOT_ALLOWED"}
+…（stdout[-2000:] 中段省略，含 `s_test.go:6: J5：…` 与 `--- FAIL: TestAdmit/SCOPE_NOT_ALLOWED`）…
+{"Time":"2026-12-09T18:59:48.470561+08:00","Action":"output","Package":"p2sample","Output":"FAIL\tp2sample\t0.181s\n"}
+{"Time":"2026-12-09T18:59:48.470574+08:00","Action":"fail","Package":"p2sample","Elapsed":0.181}
+J5_EXIT=1
+```
+
+**J4 的实证（判定输入是子进程 stdout，不存在可写的日志交接面）**：
+
+```text
+grep -n 'read_text\|write_text' verify2.py
+17:for line in Path(EXPECTED_TSV).read_text().splitlines():     # 唯一被读入的文件：期望身份表
+53:    ev.write_text(p.stdout or '')                              # 证据 jsonl 只写不读
+
+python3 -c "import subprocess;p=subprocess.run(['/Users/zmb/rsi-toolchain/go/bin/go','version'],capture_output=True,text=True);print('STDOUT_IN_MEMORY=%r'%p.stdout.strip());print('HANDOFF_FILE=None')"
+STDOUT_IN_MEMORY='go version go1.22.5 darwin/arm64'
+HANDOFF_FILE=None
+
+# 删掉证据目录后重跑（证明证据 jsonl 不是判定输入，判定发生在写盘之前）
+rm -rf /tmp/p2-r12/ev1
+EXPECTED=3 RUN=3 PASS=3
+VERDICT=✅ 逐身份自跑 3 个身份，各自独立 -run、进程内判重、隔离检查、规模与期望集合一致
+EXIT=0
+```
+
+**J1–J5 的通过硬条件**：J1 必须 ✅ 且 `EXPECTED=3 RUN=3 PASS=3`；J2 必须 ❌ 且错误码是 `EXPECTED_SIZE_MISMATCH`（不是 `MISSING`）；
+J3 必须 ❌ 且错误码是 `NOT_ISOLATED`；J5 必须 ❌ 且错误码是 `TEST_EXIT_NONZERO`（不是 ✅、也不是 `FAIL`——失败在子进程退出码这一关就被抓住）。
+任一条不符 ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
+
+**在真实仓库上跑同一份验证器（规模锚 92 生效、但 P2 未施工故记 ❌ 的实证）**：
+
+```text
+cd /Users/zmb/study/RSIPlateform && python3 /tmp/p2-r12/verify2.py
+VERDICT=❌ NO_RUN_ACTION_FOR ./internal/adapter/TestAdmitCandidateTable
+REAL_EXIT=1
+```
+
+即：92 身份的期望表**被真的读进去了**（没有 `EXPECTED_SIZE_MISMATCH`）、验证器**真的去跑了** `./internal/adapter`，
+只是 P2 的三处门禁与 T1 测试尚未施工（`TestAdmitCandidateTable` 不存在）⇒ 如实记 ❌。**这正是「规格未施工」的预期输出，
+不得把它写成施工方问题，也不得用样本 J1 的 ✅ 冒充真实件的 ✅。**
 
 ## §10 风险与诚实标注
 
