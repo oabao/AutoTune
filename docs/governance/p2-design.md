@@ -1222,12 +1222,12 @@ git grep -n "type ProgramRegistry struct" -- internal/model/             # → p
 
 | # | 既有判据 | P2 之后 | 判定 | 活性证据（删掉就红的用例 / 变异，一处一变异） |
 |---|---|---|---|---|
-| 1 | `CapabilityLevel` 仅格式校验 | 层级进入准入 ④ | **变强** | 删准入④层级比较（或 M-F 比较方向 `LE`→`GE`）⇒ T1 `TestAdmitCandidateTable` 的 `LEVEL_ABOVE_CEILING` 行全红 |
+| 1 | `CapabilityLevel` 仅格式校验 | 判定 **⑤** `Level ≤ MaxLevel` → `LEVEL_ABOVE_CEILING`（**④** 实为 `FACTS_INCOMPLETE`，不得按旧编号删生产代码） | **变强** | 删准入⑤层级比较（或 M-F 比较方向 `LE`→`GE`）⇒ T1 `TestAdmitCandidateTable` 的 `LEVEL_ABOVE_CEILING` 行全红 |
 | 2 | 「允许变更类型」零调用 | 能力位自检分流为 UNVERIFIED（10 个内置 nil Profile 全转 UNVERIFIED，见 §3.4 / §14.3 #13），尚未构成可验证的判定提升 | **不变**（原记『提升』系空话，如实改） | 无独立可红用例：`DetermineChangeType` 在 10 个内置 nil Profile 下恒走 UNVERIFIED，删它不会让任何行为用例红 ⇒ 如实改记不变 |
-| 3 | 作用域从不参与预筛 | 准入 ⑥ | **变强** | 删准入⑥作用域检查（只删这一处）⇒ T1 中 `SCOPE_NOT_ALLOWED` 行 + T2 红 |
-| 4 | 禁止边界：无 | 新增 ⑦（四类 TargetKind） | **变强** | 删⑦ 四类 TargetKind 匹配规则（只删这一处）⇒ T1 对应 TargetKind 行 + T18 确定性用例红 |
+| 3 | 作用域从不参与预筛 | 判定 **⑦** `TouchedScopes ⊆ Scopes` → `SCOPE_NOT_ALLOWED`（**⑥** 实为 `KIND_NOT_ALLOWED`） | **变强** | 删准入⑦作用域检查（只删这一处，M-X）⇒ T1 中 `SCOPE_NOT_ALLOWED` 行 + T2 红 |
+| 4 | 禁止边界：无 | 判定 **⑧** `FORBIDDEN_TARGET`（四类 `TargetKind` 匹配规则；**⑦** 实为 `SCOPE_NOT_ALLOWED`） | **变强** | 删判定⑧ 四类 `TargetKind` 匹配规则（只删这一处，M-Y）⇒ T1 对应 `FORBIDDEN_TARGET` 行 + T18 确定性用例红 |
 | 5 | 静默丢弃（`nonEmptyConfigs`） | 空 config 仍由 `nonEmptyConfigs`（`agent.go:1350-1358`）静默过滤，未新增结构化拒绝；结构化拒绝只覆盖门禁态（见 #15/#16） | **不变**（原记『结构化拒绝』系空话，如实改） | 无：`nonEmptyConfigs` 过滤既无 reason 也无事件，删它只会让空候选进下游（另见 #19），凑不出可红的『提升』用例 |
-| 6 | 执行前零校验 | 指纹 + 载荷推导 Kind | **变强**（限新 worker） | M-N（执行处改读 `spec.ChangeKind` 而非载荷推导）⇒ T15 `TestExecutorDerivesKindFromPayload`/`TestExecutorDetectsTamperedContract` 红；**R4 存量老 worker 不复校，缺口归 §12.2.2 #11 人工确认** |
+| 6 | 执行前零校验 | `JobSpec` 携带 `FrozenContract` / `AdmissionFacts` / `PayloadBinding` 摘要，G3 完整复校 + 核对事实与实际载荷绑定（**不**从 `Configuration` 猜 Kind） | **变强** | M-N（单点删掉 `JobSpec` 携带的冻结事实 `AdmissionFacts` / `PayloadBinding` 摘要或 `FrozenContract` 绑定，只删这一处）⇒ T15 `TestExecutorDetectsTamperedContract` / `TestExecutorDerivesKindFromPayload` 的「载荷绑定不一致 / `BINDING_MISMATCH`」断言红。旧 worker 阻断**并入 P2**：claim 按带版本准入能力 + `min_worker_version` 拒绝（§5「旧 worker 阻断并入 P2」、§9 判据 8-B），**不留人工豁免、不归 §12.2.2 #11 人工确认** |
 | 7 | 「未声明 ⇒ 不限制」先例 | 未声明 ⇒ L1 最小权限 | **变强** | M-H（未声明改回「不限」）⇒ T2 `TestUndeclaredFallsBackToL1Conservative` 红 |
 | 8 | **今天一条门禁都没有**（五形态全裸） | **五形态矩阵全覆盖** | **变强** | T20 `TestOverCeilingRejectedInAllFiveExecutionForms`；逐形态**一处一变异** M-B/M-C1/M-C2/M-D/M-E，各自破对应形态 Run B 的副作用计数（F1 超天花板不可构造的偏差见 #10） |
 | 9 | 契约唯一副本：今天不存在 | `program_registry` 单权威 + 回填不覆盖 + 不一致 WARN | **变强 + 一处有意的可见性削弱，须人工确认**（R10） | M-M（`SyncPrograms` 改成覆盖 DB）⇒ T9 `TestSyncProgramsBackfillsOnlyWhenMissing` 红；M-K（`DoUpdates` 去掉 `evolution_contract` 列）⇒ T7 第二段红。**R10「代码写 L1、线上 L3」属可见性削弱；§10 R10 正文已由第 6 环按 Q6 改写（见 R10 段）** |
@@ -1242,6 +1242,33 @@ git grep -n "type ProgramRegistry struct" -- internal/model/             # → p
 | 18 | dirty rollback（`engine.go:692` `ResetConfiguration` 在 `cm.Add` `:699` 之前） | 不变（每个候选基座一致、回滚顺序原样保留） | **不变**（v3 补列） | 删 `ResetConfiguration`（**只此一处**）⇒ 上一候选残留污染下一候选 ⇒ 回滚/基座一致性用例红 |
 | 19 | `enforceCandidateCount`（`agent.go:1286-1312`；`nonEmptyConfigs` `:1350-1358` 静默丢弃） | 不变（超量截断 / 少于下限补足 / 空 config 静默过滤均原样保留，本行只钉活性） | **不变**（v3 补列） | 删下限补足分支（**只此一处**）⇒「模型给 0 个候选、低于下限应补足」用例红；删超量截断（**只此一处**）⇒「超量候选顶穿预算」用例红 |
 | **变松的** | — | — | **0 条** | 逐行复核见文末「0 变松」段 |
+
+**判定编号现场复跑（R3；按章节标题定位，不沿用旧行号）**：
+
+```bash
+sed -n '399,415p' docs/governance/p2-design.md
+grep -nE 'LEVEL_ABOVE_CEILING|SCOPE_NOT_ALLOWED|FORBIDDEN_TARGET|FACTS_INCOMPLETE' docs/governance/p2-design.md
+git grep -n ChangeKind -- internal/worker/job.go; echo "ChangeKind exit=$?"
+```
+
+原始输出（判定表 ①–⑨ 与四个失败码在同一张表里，M-F/M-N/M-X/M-Y 按现行编号删生产代码）：
+
+```text
+#### 3.2.2 判定顺序固定，失败码唯一
+| ④ | 事实完整性：… | `FACTS_INCOMPLETE` | INVALID | Q3 |
+| ⑤ | `Level ≤ MaxLevel` | `LEVEL_ABOVE_CEILING` | REJECTED | §10.6 |
+| ⑥ | `Kind ∈ AllowedChangeTypes` | `KIND_NOT_ALLOWED` | REJECTED | §10.6 |
+| ⑦ | `TouchedScopes ⊆ Scopes` | `SCOPE_NOT_ALLOWED` | REJECTED | §10.6 |
+| ⑧ | `Targets` 不命中 `ForbiddenTargets` | `FORBIDDEN_TARGET` | REJECTED | §10.6 |
+| ⑨ | G3：`Facts` 与 `PayloadBinding` 对齐实际执行内容 | `BINDING_MISMATCH` | REJECTED | Q2 |
+406:| ④ | … `FACTS_INCOMPLETE` …
+407:| ⑤ | … `LEVEL_ABOVE_CEILING` …
+409:| ⑦ | … `SCOPE_NOT_ALLOWED` …
+410:| ⑧ | … `FORBIDDEN_TARGET` …
+ChangeKind exit=1
+```
+
+`git grep -n ChangeKind -- internal/worker/job.go` **零命中、exit 1**：`JobSpec` 15 字段里没有该幽灵字段（§14.3 #9 亦自认「空转变异」），故 M-N 只能删真实存在的冻结事实 / 载荷绑定落点。
 
 ### §6 补列判据说明（QA P0-6，编号 15–19）
 
@@ -1375,7 +1402,7 @@ cd web && npm run build && npm run test:evolution-admission
 | M-K `DoUpdates` 去掉 `evolution_contract` 列 | T7 第二段（更新后读回）—— **只做「插入读回」抓不到** |
 | M-L 通用 PUT 清零契约 | T8 |
 | M-M SyncPrograms 改成覆盖 DB | T9 |
-| M-N 删掉 JobSpec 携带的冻结事实（`AdmissionFacts` / `PayloadBinding` 摘要），**改用 `Configuration` 推导 Kind**（按 Q1：不得从 `Configuration` 猜 Kind；QA P0-7 指出 `spec.ChangeKind` 在 `internal/worker/job.go` 15 字段里根本不存在，v2 该条是空转变异） | T15 的「载荷绑定不一致」断言红（`TestExecutorDetectsTamperedContract` / `TestExecutorDerivesKindFromPayload`） |
+| M-N 单点删掉 `JobSpec` 携带的冻结事实（`AdmissionFacts` / `PayloadBinding` 摘要）或 `FrozenContract` 绑定；**可编译落点** = `internal/worker/job.go` 的结构体字段与 `internal/worker/executor.go` 复校读取处同删，保留函数签名，`go build ./...` 通过（原 v2 幽灵字段引用已删：`git grep -n ChangeKind -- internal/worker/job.go` 零命中 exit 1；不得从 `Configuration` 猜 Kind） | T15 `TestExecutorDetectsTamperedContract/payload_binding_mismatch` 的 `code == "BINDING_MISMATCH"` 断言红、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` 红 |
 | M-O reason 去掉数字 | T1 中「reason 含触发数量」的断言红（T28 / T1 已补该断言；QA P0-7 指出 v2 删了唯一带数字文案示例，本变异原无可红落点） |
 | M-P 判定前不做集合排序 | T18 |
 
