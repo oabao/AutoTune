@@ -1895,7 +1895,7 @@ for line in table_lines:
         rows.append((t, pkg, name))
     assert count == len(tests), (t, count, tests)
 want = [(pkg, name) for _, pkg, name in rows if pkg != '—']
-# R9/B2 断言：package 列绝不允许残留反引号（否则判据 2 的 91 身份 / 判据 3 的 M 全会因包名非法而失败）
+# R9/B2 断言：package 列绝不允许残留反引号（否则判据 2 的 92 身份 / 判据 3 的 39 条 M 全会因包名非法而失败）
 assert not any('`' in p for p, _ in want), 'PKG_HAS_BACKTICK'
 dups = [k for k, v in Counter(want).items() if v > 1]
 print('EXPECTED_T_ROWS=' + str(len(table_lines)))
@@ -1959,7 +1959,7 @@ cut -f1 /tmp/p2-m-designated.tsv | sort -u | wc -l     # → 39（每条变异�
 wc -l < /tmp/p2-m-designated.tsv                        # → 指定（MUT, 身份）行数
 ```
 
-原始输出（R10 实测，2026-12-09；上面两段生成器是 §9.0.1 现场执行的全部输出）：
+原始输出（**现行 · 唯一现行块**：R11 现场重跑，2026-12-09；R10 时点与本次**逐字同值**。上面两段生成器是 §9.0.1 现场执行的全部输出）：
 
 ```text
 EXPECTED_T_ROWS=37
@@ -1979,7 +1979,12 @@ DESIGNATED_DETERMINISTIC
 即：**T 行 37 / Go 身份 92 / M 行 39 / M 重复 0**；designated 覆盖 **39 条变异 / 77 行（MUT, 身份）指定断言**，
 二次生成逐字节相同（`DESIGNATED_DETERMINISTIC`）——「每条变异都有一条**从 §7.3 抽出来**的指定断言」不再靠人写。
 
-原始输出：
+现行口径（**只此一块作数**）：**T 行 37 / Go 身份 92 / M 行 39（含 M-AL）/ M 重复 0**；`/tmp/p2-t-expected.tsv` 与
+`/tmp/p2-m-expected.txt` 由上述命令现场生成，判据 2 / 判据 3 直接消费，**不写死清单**。
+
+**历史快照（R11 前的轮次，仅存档、不作现行口径；命令与上面完全相同，只有输入正文不同）**：
+
+- **R4 时点（91 Go 身份 / 37 M 行）**：
 
 ```text
 EXPECTED_T_ROWS=37
@@ -1991,8 +1996,7 @@ EXPECTED_M_DUPLICATES=0
 M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-B M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
 ```
 
-**R8 现场重跑（2026-12-09，B2 加 `M-AK` 后）**：上方块是 R4 时点快照（`EXPECTED_M_ROWS=37`），保留为历史；
-现行实测把 `M-AK` 计入，命令不变，输出如下：
+- **R8 时点（91 Go 身份 / 38 M 行，加 `M-AK`）**：
 
 ```text
 EXPECTED_T_ROWS=37
@@ -2004,10 +2008,7 @@ EXPECTED_M_DUPLICATES=0
 M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-AK M-B M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
 ```
 
-现行口径：**T 行 37 / Go 身份 92 / M 行 39（含 M-AL）/ M 重复 0**；`/tmp/p2-t-expected.tsv` 与
-`/tmp/p2-m-expected.txt` 由上述命令现场生成，判据 2 / 判据 3 直接消费，**不写死清单**。
-
-**R9 现场重跑（2026-12-09，加 `M-AL` + T2 子用例后）**：上方块是 R4/R8 时点快照（91/38），保留为历史；现行实测把 `M-AL` 与 T2 子用例计入：
+- **R9 时点（92 Go 身份 / 39 M 行，加 `M-AL` 与 T2 子用例；designated 段与现行同值）**：
 
 ```text
 EXPECTED_T_ROWS=37
@@ -2095,16 +2096,17 @@ def diag(path):
             continue
         try: obj = json.loads(raw)
         except json.JSONDecodeError: continue
-        for _, groups in obj.items():
+        for pkgpath, groups in obj.items():
             for items in (groups or {}).values():
                 for item in (items if isinstance(items, list) else [items]):
                     if not isinstance(item, dict): continue
                     posn = str(item.get('posn', ''))
                     m = re.match(r'(.*?):(\d+)(?::(\d+))?$', posn)
-                    fname = Path(m.group(1)).name if m else posn
+                    # R11：保留**完整文件路径**（旧写法 Path(...).name 只比 basename ⇒ 同名文件互相顶替）
+                    fname = m.group(1) if m else posn
                     line = m.group(2) if m else ''
                     col = (m.group(3) or '') if m else ''
-                    ids.append((fname, line, col, str(item.get('message', ''))))
+                    ids.append((pkgpath, fname, line, col, str(item.get('message', ''))))
     return sorted(ids)
 before, after = diag('/tmp/p2-vet-before.log'), diag('/tmp/p2-vet-after.log')
 new = [x for x in after if x not in before]
@@ -2115,7 +2117,8 @@ P2PY
 
 判定：`AFTER_BUILD_EXIT=0`、**`/tmp/p2-gofmt.log` 为空**（`test ! -s /tmp/p2-gofmt.log`，只判改动集 `$FILES`；
 **删掉恒真条件 `GOFMT_EXIT=0`**——`gofmt -l` 即使列出未格式化文件也 exit 0，且全仓基线本就有 98 个未格式化文件）、`VET_AFTER_EXIT=0`、
-`NEW_DIAG=0` 同时成立；**「两份空文件相等」不算「无新增 vet」**，必须比较 `posn + message` 诊断身份。
+`NEW_DIAG=0` 同时成立；**「两份空文件相等」不算「无新增 vet」**，必须比较 `(包路径, 文件全路径, 行, 列, message)` 五元组诊断身份
+（R11：旧的 `Path(posn).name` 只比 basename，同名文件可互相顶替；现保留完整文件路径 + 包路径）。
 `BASE_EQUALS_AFTER`、缺 `/tmp/p2-base-sha.txt`、任一日志为空但进程失败、额外诊断均记 ❌。
 
 正负对照现场复跑（坏样本必须失败、好样本通过）：
@@ -2769,7 +2772,9 @@ func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {
 | B1 | 缺必要 `If-Match` | **428** |
 | B2 | 版本不匹配 / CAS `RowsAffected == 0`（用成功更新后的 stale ETag） | **412** |
 | B3 | T34 独立业务状态冲突夹具（**仅此一类，不得与 412 混用**） | **409** |
-| B4 | 真实放宽无 `ActionApprove` ⇒ **403**；同表收紧带 `If-Match` ⇒ 200 | **403 / 200** |
+| B4a | 真实放宽、`developer`（**有 `create_program`、无 `approve`**）⇒ 业务层 **403 + `APPROVAL_REQUIRED`** | **403** |
+| B4a′ | 同一请求换 `viewer`（**无 `create_program`**）⇒ RBAC 前置 **403 + `权限不足`**（负样本，**不含** `APPROVAL_REQUIRED`） | **403** |
+| B4b | 收紧（**内容真变**，见 §9 判据 7 的 R11/R8）带 `If-Match` ⇒ **200**（在**判据 7** 发；判据 6 只负责 b1/b2/b3/b4a/b4a′） | **200** |
 
 真实 `program_id`、`ETAG_V0`、成功更新制造 `STALE_ETAG`、行版本读回（不写空变量 / 占位符）：
 
@@ -2963,8 +2968,10 @@ python3 - <<'P2PY'
 from pathlib import Path
 import json
 def norm(p):
-    d = json.loads(Path(p).read_text()); c = d.get('contract', d)
-    return json.dumps(c, ensure_ascii=False, sort_keys=True, indent=2) + '\n'
+    # R11：取**完整 JSON 全字段**（含顶层 declared / effective_level / version / etag / program_id 等）。
+    # 旧写法 `c = d.get('contract', d)` 只比契约子树 ⇒ 顶层字段被先改后回滚也 diff 为 0（假绿）。
+    d = json.loads(Path(p).read_text())
+    return json.dumps(d, ensure_ascii=False, sort_keys=True, indent=2) + '\n'
 Path('/tmp/p2-judge7-proj-before.norm.json').write_text(norm('/tmp/p2-judge7-proj-before.json'))
 Path('/tmp/p2-judge7-proj-after.norm.json').write_text(norm('/tmp/p2-judge7-proj-after.json'))
 P2PY
@@ -3746,6 +3753,43 @@ GUARD_OK True
 
 > 本块为 **R10 STEP6 提交前**在同一工作树上实跑；提交后同一命令再跑一次，除 `git log`/`diff --stat`/`git status` 三行随新 commit 变化外，`CHANGED`/`OUT_OF_SCOPE`/`S12_DIFF_LINES`/`S11_*`/`BODY_BARE_M`/`S92_ROWS`/`GUARD_OK` 完全一致（结项报告贴提交后那次的原样输出）。
 
+**R11 现行输出（`GUARD_BASE=67c64fb`，STEP6 提交前在同一工作树上实跑；提交后同一命令再跑一次，除 `git log` / `diff --stat` / `git status` 三段输出随新 commit 变化外，其余各行（`CHANGED` / `OUT_OF_SCOPE` / `S12_DIFF_LINES` / `S11_*` / `BODY_BARE_M` / `S92_ROWS` / `GUARD_OK`）完全一致）**：
+
+```text
+GUARD_BASE=67c64fb
+4731 docs/governance/p2-design.md
+1729:## §9 验收判据
+4117:## §10 风险与诚实标注
+a5c4af6
+a5c4af6 docs(p2): R11 STEP5 R7—B4a身份viewer→developer(rbac:create_program无approve)+viewer 403权限不足负样本b4a_viewer+§3.6 approve在create_program之后; R8—b4b收紧body从当前投影构造(去一个change type)内容真变+diff退出码断言
+4500822 docs(p2): R11 STEP4 R5判据9证据身份唯一(N/A:F3/N/A:F4+F4②改^F4$+(pkg,-run)元组唯一=26,实测24/25→26)+R6 PASS行缩进容错(^[[:space:]]*--- PASS:, === RUN 不动)
+a3eb151 docs(p2): R11 STEP3 R4——判据3的39份 $MUT.patch.txt 加生产者(变异后git diff>patch.txt+test -s,判定端assert size>0)+空patch负样本实测
+e699819 docs(p2): R11 STEP2 R2守卫非真空(GUARD_BASE!=HEAD + 非空commit断言, 默认基线改67c64fb) + GUARD_BASE=HEAD实测❌GUARD_BASE_EQ_HEAD/正常基线GUARD_OK True
+5cf43af docs(p2): R11 STEP1 R1判据2出处断言(同目录.cmd+Action=output+CMD_RUN_MISMATCH)+R3- run逐字相等+§9.6 I7伪造❌/I7b/I8真实✅/I9顶替❌实测
+ docs/governance/p2-design.md | 272 +++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 238 insertions(+), 34 deletions(-)
+ M docs/governance/p2-design.md
+CHANGED ['## §3 目标设计', '## §7 测试与变异清单', '## §9 验收判据']
+IDENTICAL ['## §0 元信息：数字口径与复现命令', '## §1 目标与非目标', '## §10 风险与诚实标注', '## §11 与四条硬约束的逐条对账', '## §12 外部评审原文', '## §13 v1→v2 返工记录（逐条处置）', '## §14 v2 不可施工判定（三方独立会合，2026-12-08）', '## §2 现状判定链（base 逐行核实）', '## §4 七问的唯一结论（R1 整体重写 · 与 §3.2.0 / §5 同一套接线口径）', '## §5 逐文件改动清单', '## §6 判据增删对照表', '## §8 施工顺序', 'PREAMBLE_BODY', 'PREAMBLE_TITLE']
+OUT_OF_SCOPE []
+GUARD_SECTIONS_OK True
+S12_DIFF_LINES=0
+S11_UNKNOWN_ALL=[]
+S11_UNKNOWN=0
+S11_BARE_M=0
+BODY_BARE_M=0
+S92_ROWS=9
+GUARD_OK True
+```
+
+**R11/R2 非真空验证（把基线设成 HEAD 必须 ❌，否则守卫就是真空通过）**：
+
+```text
+GUARD_BASE=a5c4af6
+GUARD_BASE_EQ_HEAD
+# 退出码 1（EXIT=1）
+```
+
 
 本环不 push、不改 `docs/development/global-development-plan.md`、不合并 #246、不标 ACCEPTED、不进 TDD；
 R5 负责 §8 / §0 / 标题与 17 项人工结果栏，R6 / R7 负责同一最终正文的架构师第 4 轮与 QA 第 4 轮复核。
@@ -3832,7 +3876,9 @@ COUNT_CHECK: want_run=3 bad_swapped_run=3
 > **(1) 父测试被每个子身份子进程重发 `Action="run"`**（跨进程重复——旧全局 `Counter` 必误判 dup）；**(2) 3 层身份的中间层**（如 `.../F1`）
 > 不在期望表里但必然出现。两种形态都必须用真实 Go 证明「正确样本 ✅、错误样本 ❌」，否则判据 2 要么恒红（B1），要么放过最锋利的假绿刀。
 
-**验证器（与 §9.1 判据 2 完全同一逻辑：每进程判重 + 祖先闭包 + `want ⊆ run ⊆ passed` + 每身份独立 log 含 `run`）**：
+**验证器（与 §9.1 判据 2 **同一套集合判重语义**：每进程判重 + 祖先闭包 + `want ⊆ run ⊆ passed` + 每身份独立 log 含 `run`。
+**R11 订正**：⑥ `NOT_ISOLATED` 与 R11 的 `.cmd` 出处断言**不在本节重复**——前者由 §9.6 的 I1–I4 证明，后者由 §9.6 的 I7–I9 用现行 §9.1 代码原样证明；
+旧写法声称「与 §9.1 完全同一逻辑」而代码里没有 ⑥，属两处验证器漂移）**：
 
 ```python
 from pathlib import Path
@@ -3985,8 +4031,10 @@ func TestDup(t *testing.T) {
 `go test . -run '^TestDup$' -count=1 -json` 的 `run` 身份是 `TestDup`、`TestDup/SCOPE_NOT_ALLOWED`、`TestDup/SCOPE_NOT_ALLOWED#01`——
 Go 自己给同名子测试加 `#01` 后缀，**不会**让同一身份在同一进程里出现两次 `run`。故：
 
-- 本样本由 **`EXTRA`** 抓住（`TestDup/SCOPE_NOT_ALLOWED#01` 不在 `want` 的祖先闭包里），**不是** `DUPLICATE`；
-  §9.6 的 ⑥ 对同一份 log 还会同时报 `NOT_ISOLATED`（同一现象的第二个观测），两者都必须出现，不许只贴一个。
+- 本样本由 **`EXTRA`** 抓住（`TestDup/SCOPE_NOT_ALLOWED#01` 不在 `want` 的祖先闭包里），**不是** `DUPLICATE`。
+  **R11 订正措辞**：§9.1 判据 2 的验证器在 `EXTRA` 处已 `raise`/`exit`，**不可能**在同一份 log 上再打印 `NOT_ISOLATED`；
+  若把 ⑥ 挪到 `EXTRA` 之前跑，同一份 log 会额外报 `NOT_ISOLATED`（同一现象的第二个观测）。本节只要求 `EXTRA` 抓住它，
+  **不许声称「同时出现」**（旧写法「还会同时报 NOT_ISOLATED」是错的：验证器根本走不到那一步）。
 - **`DUPLICATE` 分支在 `-count=1` 单进程纪律下不可达**（真实 Go 不产出同身份重复 `run`），保留为**防御性断言**：
   合成一份同身份两次 `run` 的 JSONL（`/tmp/p2-r10/e5-synth/01-synth.jsonl`）后它仍会红——原始输出：
 
@@ -4010,6 +4058,8 @@ A 或 B 任一 ❌ ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
 样本与 §9.5 同一份源码（`package p2r9samples`，`a_test.go` = `TestAdmit` 1 级、`b_test.go` = `TestFixture` 3 层），
 每身份一条独立 `go test . -run '^<PARENT>$/^<SUB>$' -count=1 -json`（1 级为 `-run '^<TEST>$'`），
 `resolved` tsv 四列仍为 `pkg \t test \t 退出码 \t 该身份独立 log`。
+> **R11 订正**：下面 I1–I4 的输出是 **R10 时点**的验证器产出（当时尚无 R11 的 `.cmd` 出处断言）；
+> R11 的 `.cmd` / `Action="output"` / `CMD_RUN_MISMATCH` 三条由紧随其后的 **I7 / I7b / I8 / I9** 用**现行 §9.1 代码原样**证明。
 
 **四个样本的构造差异（这是本节的全部意义）**：
 
