@@ -1164,15 +1164,23 @@ git grep -n "type ProgramRegistry struct" -- internal/model/             # → p
 | `internal/worker/job.go` | `JobSpec` 携带契约副本 / `AdmissionFacts` / `PayloadBinding` 摘要；按**字段名集合身份**断言，不按计数 | Q1 |
 | `internal/agent/agent.go`（`:893`）、`internal/worker/adapter_identity.go`（`:151`）、`internal/controlplane/job_spec_source.go`（`:182`/`:218`）、`internal/controlplane/runner.go`（`:814`） | **4 个 JobSpec 包装入口**全部填契约/事实/载荷摘要；**不许写「三个生产者」** | Q1 |
 | `internal/worker/worker.go`（`:225`）、`internal/worker/client.go`（`:63`/`:70`） | claim 按**带版本准入能力** + `min_worker_version` 拒绝旧 worker；标准 `json` 解码无 `DisallowUnknownFields` 是根因 | Q1 |
-| `internal/controlplane/hypothesis_validation.go` | `DetermineChangeType` 接入契约自检（首次进入生产可达链） | Q1 |
+| `internal/controlplane/hypothesis_validation.go` | **不改**：`DetermineChangeType` **不进入生产可达链路**（§4 Q2），N32 流水线原实现一行不改；该文件仅作为 `AllowedChangeTypes` 的 5 个 `ChangeType` 枚举来源（`:32-40`）。**声明是权威、能力位只说明 Adapter 有没有管线**，不从能力位反推判定；也**不得**再写「给它固定顺序加第 ⑦ 步」或「接入契约自检（首次进入生产可达链）」 | Q2 |
 | `internal/controlplane/evolution_handler.go`（新） | `GET/PUT /programs/:id/evolution-contract` + `POST /programs/:id/candidate-admission`；放宽需 `ActionApprove` | Q1 / Q6 |
 | `cmd/rsi-web/main.go` | 注册 3 条路由 | Q1 / Q6 |
 | `internal/model/program_registry.go`（`:18`）、`internal/store/repository.go`（`:783`/`:460`） | 加**契约 JSONB 列 + 独立行版本列**（`AutoMigrate` 补列）；`SaveRegistryProgram` 改条件 `UPDATE … WHERE id=? AND version=?`，**DoUpdates 手写 15 列必须同时补契约列与行版本列**；`RowsAffected==0 ⇒ ErrVersionConflict` | Q6 |
 | `internal/controlplane/program_handler.go`（`:177`/`:184`/`:663`） | 通用 PUT 与专用契约 PUT 共用「**先 DB 后内存**」写服务；修 `:177`→`:184` 顺序；未带契约保留 DB 当前值；`SyncPrograms` 在本文件 `:663` | Q6 |
 | `internal/controlplane/evolution_handler.go`（HTTP 层）、`cmd/rsi-web/main.go` | 428 / 412 / 409 / 403 口径 + `If-Match` / ETag 与行版本一致 + `ActionApprove`；3 条路由注册 | Q6 |
-| `internal/controlplane/programs.go` | `programDef` 加 `Evolution`、8 条内置字面量填声明、`programDefsFromDecls` 加字段；`Registry.Get/SetEvolutionContract` 走共用写服务（深拷贝）；`evolutionContractToMap` / `FromMap` + 往返与精度测试 | Q6 |
+| `internal/controlplane/programs.go` | `programDef` 加 `Evolution`、**9 条语言 demo 字面量填声明**（`builtinPrograms()` 函数体，含多行 `js-serve-demo` `:218`；**不是「8 条」**）、`programDefsFromDecls` 加字段；`Registry.Get/SetEvolutionContract` 走共用写服务（深拷贝）；`evolutionContractToMap` / `FromMap` + 往返与精度测试 | Q7 / Q6 |
+| `internal/adapter/starrocks/programs.go` | `DefaultProgram()` 填 StarRocks 五项声明（`MaxLevel=L1` / `T2` / `S5` / `V1` / `A`，见 §4 Q7 表 #10）；**领域声明落 Adapter、不落 Core**（Core 只放中性 `EvolutionContract` 类型，不认识产品 ID） | Q7 |
+| `internal/adapter/pulsar/programs.go` | `DefaultProgram()` 填 Pulsar 五项声明（`MaxLevel=L1` / `T2` / `S5` / `V1` / `A`，见 §4 Q7 表 #11）；**领域声明落 Adapter、不落 Core** | Q7 |
+| `internal/adapter/bootstrap/programs.go` | `Programs()` 汇总接线：继续调用两个 `DefaultProgram()` + 语言 demo 声明，合计 **11 个程序**（9 demo + 2 领域）；T4 的 Registry＋bootstrap 集成夹具放 `tests/`，**不得在 `controlplane/*_test.go` 新增 bootstrap 依赖** | Q4 / Q7 |
 | `internal/controlplane/admin.go`（`:86`） | 代码声明与 DB 不一致的 WARN 落 `AdminService.Audit("system", …)` | Q6 |
 | **合计/口径** | 上表全部挂点在活路径；**本环不新增生产不可达判定**；行号按开头复跑命令重跑 | Q7 / Q1 / Q6 |
+
+> **11 个程序 vs 10 个 Adapter 实例（不同源，不许机械替换）**：`builtinPrograms()` 9 个 demo +
+> `bootstrap.Programs()` 汇总 2 个领域程序 = **11 个程序**（`program_ids total 11 unique 11`）；
+> 而 `Instances()`（`bootstrap.go:23`）内 `New(` = **10 个 Adapter 实例**——两者是不同量，
+> **不许全文机械把「10」换成「11」**（复跑命令见 §0.1 与本节开头）。
 
 ### 前端逐文件改动清单
 
