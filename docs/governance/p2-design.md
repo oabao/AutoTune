@@ -94,6 +94,12 @@ PY
 
 > 规则：本文件任何计数若要改，必须重跑上表命令，不许按记忆改数字。
 
+> **既定基线（R8/Q1，2026-12-09 现场实测）**：全仓 `gofmt -l $(git ls-files '*.go') | wc -l` 在 `4e770bc` 基线为 **98**
+> （pinned toolchain `/Users/zmb/rsi-toolchain/go/bin/gofmt`，`go version go1.22.5 darwin/arm64`）。
+> **§9 判据 1 的 gofmt 不以全仓为空为目标**（否则判据恒假）：它只判本次改动集合
+> `git diff --name-only "$BASE..$AFTER" -- '*.go'` 的 `gofmt -l` 输出为空。**全仓格式化另立 PR**，不并入 P2、不阻塞 P2。
+> 另注：`gofmt -l` 即使列出未格式化文件也返回 exit 0，故「`GOFMT_EXIT=0`」是恒真条件、不得作为判定项（R7-Q1）。
+
 ### 0.2 术语（先消歧，否则整份规格会被读错）
 
 | 词 | 含义 | 代码载体 |
@@ -1899,7 +1905,10 @@ printf 'BASE=%s\nAFTER=%s\n' "$BASE" "$AFTER" > /tmp/p2-base-after.txt
 git worktree add --detach /tmp/p2-vet-base "$BASE"
 ( cd /tmp/p2-vet-base && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > /tmp/p2-vet-base-build.log 2>&1 ); BASE_BUILD_EXIT=$?
 ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > /tmp/p2-build.log 2>&1 ); AFTER_BUILD_EXIT=$?
-/Users/zmb/rsi-toolchain/go/bin/gofmt -l $(cd /Users/zmb/study/RSIPlateform && git ls-files '*.go') > /tmp/p2-gofmt.log 2>&1; GOFMT_EXIT=$?
+# Q1（R7-Q1）：只判本次改动集合的 gofmt，不以全仓为空为目标（全仓基线 98，见 §0.1「既定基线」）
+FILES=$(cd /Users/zmb/study/RSIPlateform && git diff --name-only "$BASE..$AFTER" -- '*.go')
+printf 'GOFMT_FILES=%s\n' "$FILES"
+/Users/zmb/rsi-toolchain/go/bin/gofmt -l $FILES > /tmp/p2-gofmt.log 2>&1; GOFMT_EXIT=$?
 ( cd /tmp/p2-vet-base && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet -json ./... > /tmp/p2-vet-before.log 2>&1 ); VET_BASE_EXIT=$?
 ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet -json ./... > /tmp/p2-vet-after.log 2>&1 ); VET_AFTER_EXIT=$?
 printf 'BASE_BUILD_EXIT=%s\nAFTER_BUILD_EXIT=%s\nGOFMT_EXIT=%s\nVET_BASE_EXIT=%s\nVET_AFTER_EXIT=%s\n' "$BASE_BUILD_EXIT" "$AFTER_BUILD_EXIT" "$GOFMT_EXIT" "$VET_BASE_EXIT" "$VET_AFTER_EXIT"
@@ -1933,7 +1942,8 @@ print('NEW_DIAGNOSTICS=' + json.dumps(new, ensure_ascii=False))
 P2PY
 ```
 
-判定：`AFTER_BUILD_EXIT=0`、`GOFMT_EXIT=0` 且 `/tmp/p2-gofmt.log` 为空、`VET_AFTER_EXIT=0`、
+判定：`AFTER_BUILD_EXIT=0`、**`/tmp/p2-gofmt.log` 为空**（`test ! -s /tmp/p2-gofmt.log`，只判改动集 `$FILES`；
+**删掉恒真条件 `GOFMT_EXIT=0`**——`gofmt -l` 即使列出未格式化文件也 exit 0，且全仓基线本就有 98 个未格式化文件）、`VET_AFTER_EXIT=0`、
 `NEW_DIAG=0` 同时成立；**「两份空文件相等」不算「无新增 vet」**，必须比较 `posn + message` 诊断身份。
 `BASE_EQUALS_AFTER`、缺 `/tmp/p2-base-sha.txt`、任一日志为空但进程失败、额外诊断均记 ❌。
 
@@ -2323,6 +2333,12 @@ P2PY
 
 **判据 6 · API 契约权威载体 + A1–A4 期望体 + 428 / 412 / 409 / 403 独立取证（§5 Q6 / §3.5）**
 
+**同 DSN 取证（Q6 / R8，强制）**：本判据**所有 HTTP 与读回必须同一 DSN**。`internal/store/db.go` 里
+`DefaultDSN` = `dbname=rsi`（`cmd/rsi-web` 默认库）、`TestDSN` = `dbname=rsi_test`（`go test ./internal/store` 用库）是**两个库**；
+HTTP PUT 写 `rsi`、T35 读回读 `rsi_test` ⇒ 证据链不是同一个物，且 T35 自己先 update 再读回「值一定递增」，
+只断言递增会让**与本次 HTTP 写入无关**的跨库读回也显示为绿。故本判据统一：`export RSI_DB_DSN="$TestDSN"`
+（`cmd/rsi-web/main.go:156` 已支持 `RSI_DB_DSN` 覆盖）后启动服务，读回也用同一 DSN，并贴 DSN 原文与 `SELECT version` 输出。
+
 **契约权威载体是 `model.ProgramRegistry.EvolutionContract`（表 `program_registry` 的 JSONB 列）**；
 `GET /programs/:id` 响应里的 `evolution_contract` 只是只读投影，不得当作权威副本验收。
 ETag 由 `program_registry` 的**独立行版本列**生成；契约 `Version` / `Hash` 只用于冻结副本一致性，
@@ -2376,6 +2392,15 @@ func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {
 真实 `program_id`、`ETAG_V0`、成功更新制造 `STALE_ETAG`、行版本读回（不写空变量 / 占位符）：
 
 ```bash
+# Q6：本判据所有 HTTP 与读回同一 DSN（与 internal/store/db.go 的 TestDSN 逐字一致；现场核对后填）
+TestDSN="host=localhost user=rsi password=rsi_dev dbname=rsi_test port=5432 sslmode=disable"
+export RSI_DB_DSN="$TestDSN"
+printf 'RSI_DB_DSN=%s\n' "$RSI_DB_DSN"
+psql "$RSI_DB_DSN" -At -c 'SELECT version()' > /tmp/p2-dsn-version.txt 2>&1; DSN_EXIT=$?
+cat /tmp/p2-dsn-version.txt; printf 'DSN_EXIT=%s\n' "$DSN_EXIT"
+# 同一 DSN 启动服务（不带 RSI_DB_DSN 会用 DefaultDSN=dbname=rsi，跨库）
+( RSI_DB_DSN="$RSI_DB_DSN" CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go run ./cmd/rsi-web > /tmp/p2-rsi-web.log 2>&1 & echo $! > /tmp/p2-rsi-web.pid )
+for i in 1 2 3 4 5; do curl -sS -f http://127.0.0.1:8088/api/v1/programs > /dev/null && break; sleep 1; done
 BASE=http://127.0.0.1:8088/api/v1
 normalize_etag() { tr -d '\r' | awk 'tolower($1)=="etag:"{gsub(/^W\//,"",$2); gsub(/"/,"",$2); print $2}'; }
 curl -sS -f "$BASE/programs" > /tmp/p2-programs.json; PROGRAMS_EXIT=$?
@@ -2384,6 +2409,10 @@ ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); xs=d if isinstance(d,l
 curl -sS -f -D /tmp/p2-get-v0.headers -o /tmp/p2-contract-v0.json "$BASE/programs/$ID/evolution-contract"; GET_V0_EXIT=$?
 ETAG_V0=$(normalize_etag < /tmp/p2-get-v0.headers)
 : "${ETAG_V0:?NO_ETAG_V0}"; printf 'GET_V0_EXIT=%s ETAG_V0=%s\n' "$GET_V0_EXIT" "$ETAG_V0"
+# Q6：同一 DSN 直查行版本（跨库读回会得到与本次 HTTP 无关的值）
+ROW_VERSION_V0=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
+: "${ROW_VERSION_V0:?NO_ROW_VERSION_V0}"; printf 'ROW_VERSION_V0=%s\n' "$ROW_VERSION_V0"
+test "$ETAG_V0" = "$ROW_VERSION_V0" || { echo 'ETAG_V0_ROW_VERSION_MISMATCH'; exit 1; }
 CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/store -run '^TestRegistryCASRowVersion/etag_matches_row_version$' -count=1 -v > /tmp/p2-rowversion-before.log 2>&1; RV_BEFORE_EXIT=$?
 grep -nE '^(row_version|etag)=' /tmp/p2-rowversion-before.log
 python3 -c 'import json; d=json.load(open("/tmp/p2-contract-v0.json")); c=d.get("contract",d); c["max_level"]="L1"; print(json.dumps(c))' > /tmp/p2-contract-tighten.json
@@ -2395,6 +2424,12 @@ STALE_ETAG="$ETAG_V0"
 printf 'UPDATE_EXIT=%s HTTP=%s ETAG_V1=%s STALE_ETAG=%s\n' "$UPDATE_EXIT" "$(cat /tmp/p2-update-v1.code)" "$ETAG_V1" "$STALE_ETAG"
 CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/store -run '^TestRegistryCASRowVersion/etag_matches_row_version$' -count=1 -v > /tmp/p2-rowversion-after-v1.log 2>&1; RV_AFTER_EXIT=$?
 grep -nE '^(row_version|etag)=' /tmp/p2-rowversion-after-v1.log
+# Q6：断言【数值相等】而不是只断言「递增」；读回与 HTTP 用同一 DSN（$RSI_DB_DSN）
+ROW_VERSION_AFTER=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
+: "${ROW_VERSION_AFTER:?NO_ROW_VERSION_AFTER}"
+printf 'ETAG_V1=%s ROW_VERSION_AFTER=%s\n' "$ETAG_V1" "$ROW_VERSION_AFTER"
+test "$ETAG_V1" = "$ROW_VERSION_AFTER" || { echo 'ETAG_ROW_VERSION_MISMATCH'; exit 1; }
+test "$ROW_VERSION_AFTER" -gt "$ROW_VERSION_V0" || { echo 'ROW_VERSION_NOT_INCREASED'; exit 1; }
 ```
 
 B1 / B2 / B3 / B4 各自独立构造；每条保存 `curl` 退出码、`-w '%{http_code}'`、响应体与 ETag 头，不用 `tee`：
@@ -2432,8 +2467,9 @@ P2PY
 B3 必须由独立业务状态冲突夹具造出，响应带 `BUSINESS_CONFLICT`，**不得用 stale ETag 的 412 冒充**；
 B4a 必须是「真实放宽 + 权限不足」的 403，B4b 收紧 200 单列；428 / 412 / 409 / 403 的
 `curl` 退出码、`http_code`、响应体、ETag 头原文全部贴入报告，不许只写「接口返回正确」。
-ETag 与行版本一致性判定：`ETAG_V0 != ETAG_V1`、T35 前后 `row_version` 读回值递增、
-`ETag` 归一化值与读回行版本一致；契约 `Version` 不参与该比较。
+ETag 与行版本一致性判定（Q6 / R8）：`ETAG_V0 != ETAG_V1`、**`ETAG_V1` 与同一 DSN 直查的 `ROW_VERSION_AFTER` 数值相等**
+（`test "$ETAG_V1" = "$ROW_VERSION_AFTER"`；`ROW_VERSION_V0` 亦须与 `ETAG_V0` 相等）、`ROW_VERSION_AFTER > ROW_VERSION_V0`（递增作为**辅助**断言保留）；
+契约 `Version` 不参与该比较。**只断言「递增」不够**：T35 自己先 update 再读回，值一定递增，跨库读回也会显示为绿。
 
 **判据 7 · 放宽 / 收紧审批语义（并入判据 6 的 CAS 语义，单独给结果行）**
 
