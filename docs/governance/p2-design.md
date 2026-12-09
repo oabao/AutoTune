@@ -1251,6 +1251,7 @@ git grep -n "type ProgramRegistry struct" -- internal/model/             # → p
 | `internal/adapter/pulsar/programs.go` | `DefaultProgram()` 填 Pulsar 五项声明（`MaxLevel=L1` / `T2` / `S5` / `V1` / `A`，见 §4 Q7 表 #11）；**领域声明落 Adapter、不落 Core** | Q7 |
 | `internal/adapter/bootstrap/programs.go` | `Programs()` 汇总接线：继续调用两个 `DefaultProgram()` + 语言 demo 声明，合计 **11 个程序**（9 demo + 2 领域）；T4 的 Registry＋bootstrap 集成夹具放 `tests/`，**不得在 `controlplane/*_test.go` 新增 bootstrap 依赖** | Q4 / Q7 |
 | `internal/controlplane/admin.go`（`:86`） | 代码声明与 DB 不一致的 WARN 落 `AdminService.Audit("system", …)` | Q6 |
+| `scripts/mut/<MUT>.sh`（**新，39 个**，非 Go 验收夹具） | 每条 §7.3 变异一个脚本：`set -euo pipefail` + 接收 worktree `$1` + 锚点恰好一次 + 只施加一处（按 §7.3「可编译落点」）+ 保留函数签名；示范全文见 §7.3「R12/S3 变异夹具」的 `M-A.sh`，其余 38 个同构；**每个脚本必须能独立 apply 且 `go build ./...` 通过** | R12/S3（§9.1 判据 3） |
 | **合计/口径** | 上表全部挂点在活路径；**本环不新增生产不可达判定**；行号按开头复跑命令重跑 | Q7 / Q1 / Q6 |
 
 > **11 个程序 vs 10 个 Adapter 实例（不同源，不许机械替换）**：`builtinPrograms()` 9 个 demo +
@@ -1646,6 +1647,99 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 | M-AH 只改 `controlplane.remoteJobSpec` **一处**漏填 `PayloadBinding` 摘要（**可编译落点**：`internal/controlplane/runner.go:814` 包装入口少赋一个字段，函数签名不变；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/controlplane_remoteJobSpec` 的字段名集合身份断言 `--- FAIL` |
 | M-AI 删 claim 时 `min_worker_version` / 带版本准入能力检查（**可编译落点**：`internal/worker/worker.go:225` 分配循环内移除该检查、保留循环与返回值；只删这一处） | T37 `TestOldWorkerClaimRejected/below_min_worker_version` 与 `.../missing_prerecheck_capability` 的拒绝断言 `--- FAIL`（§9 判据 8-B） |
 
+**R12/S3 变异夹具：`scripts/mut/<MUT>.sh`（39 个，每个对应 §7.3 的一条 M）**
+
+> **为什么必须有它**：§7.3 每条变异只写了「可编译落点」这份**文字**，而 §9.1 判据 3 的循环体里**没有任何施加命令**
+> ⇒ `--detach` 的干净 worktree 上 `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + `exit 1`，39 条一条都不执行
+> （第 7 轮 QA C-3 → 第 8 轮架构师 BLK-1，主理人实测 `PATCH_EXIT=0` 但 patch 文件为空）。
+> 现把「可编译落点」做成**可执行夹具**：`scripts/mut/M-A.sh` … `scripts/mut/M-AL.sh` 共 **39 个**（与 §9.0.1 的
+> `/tmp/p2-m-expected.txt` 39 行一一对应），每个脚本：
+> ① 只接收 worktree 绝对路径（`$1`）、`set -euo pipefail`；
+> ② 只施加**一处**修改（精确 `sed`/`python`，按 §7.3 该行的落点），保留函数签名与其余挂点；
+> ③ 锚点必须**恰好命中一次**，否则非零退出（`MUT_ANCHOR_COUNT`）⇒ 绝不静默跳过；
+> ④ 施加后变异体必须 `go build ./...` 通过（由 §9.1 判据 3 循环里的 build 把关，编译失败记 `[build failed]`、不算活性证据）。
+> 判据 3 的循环体**先** `bash "scripts/mut/$MUT.sh" "$WT"`（失败 ⇒ `MUT_APPLY_FAILED`）、**再**断言
+> `git -C "$WT" status --porcelain` 非空（`MUT_NOT_APPLIED`）、`git diff` 非空（`NO_PATCH`）、`diff --stat` 非空（`EMPTY_DIFF`）、
+> 改动文件数 ≤ 2（`TOO_MANY_FILES`）。
+
+**示范：`scripts/mut/M-A.sh` 全文（按 §7.3 M-A 的落点：删 `G1-config-branch` 配置支线准入，只删这一处）**
+
+```bash
+#!/usr/bin/env bash
+# scripts/mut/M-A.sh —— 变异 M-A：删 G1（agent 配置支线，只删这一处）
+# 依据：§7.3 M-A「删 G1（agent 配置支线，只删这一处）⇒ T10」；
+# 落点：`internal/agent/agent.go` 的 `G1-config-branch` 挂点（§5 角色表第 1 行，`(*Runner).Run` 配置支线、调模型之前）
+# 用法：bash scripts/mut/M-A.sh <worktree-绝对路径>
+# 契约：① 只改一处；② 保留函数签名与其余 6 个挂点 ⇒ 变异体 `go build ./...` 必须通过；
+#       ③ 锚点必须**恰好出现一次**，否则非零退出（绝不静默跳过，否则判据 3 会退化成「变异没施加却记绿」）
+set -euo pipefail
+WT="${1:?usage: M-A.sh <worktree>}"
+F="$WT/internal/agent/agent.go"
+test -f "$F" || { echo "MUT_TARGET_MISSING $F"; exit 2; }
+python3 - "$F" <<'PY'
+import re, sys
+path = sys.argv[1]
+lines = open(path, encoding='utf-8').read().splitlines(keepends=True)
+hits = [i for i, l in enumerate(lines) if 'admit("G1-config-branch"' in l]
+if len(hits) != 1:
+    sys.exit('MUT_ANCHOR_COUNT M-A=%d（必须恰好 1 个锚点）' % len(hits))
+i = hits[0]
+start = i
+while start > 0 and not re.match(r'\s*if\b', lines[start]):
+    start -= 1
+if not re.match(r'\s*if\b', lines[start]):
+    sys.exit('MUT_ANCHOR_UNSUPPORTED M-A（锚点不在 if 块内）')
+depth, end = 0, None
+for j in range(start, len(lines)):
+    depth += lines[j].count('{') - lines[j].count('}')
+    if depth == 0 and j > start:
+        end = j
+        break
+if end is None:
+    sys.exit('MUT_BLOCK_UNTERMINATED M-A')
+del lines[start:end + 1]        # 只删这一个 if 块 = 整个 G1 配置支线准入
+open(path, 'w', encoding='utf-8').write(''.join(lines))
+print('MUT_APPLIED M-A deleted lines %d-%d' % (start + 1, end + 1))
+PY
+```
+
+**其余 38 个同构**（`M-B` … `M-AL`）：结构、`set -euo pipefail`、锚点恰好一次、只删/改一处、保留函数签名全部相同，
+只换三样东西——目标文件（按 §7.3 该行的「可编译落点」）、锚点字符串（§5 / §7.3 点名的符号或角色 ID）、施加方式
+（删一处 / 改比较方向 `LE`→`GE` / 挪一行位置 / 少赋一个字段 / 只删记录调用不删分支）。**每个脚本必须能独立 apply 且 `go build ./...` 通过**。
+
+**实跑证据（2026-12-09，`/tmp/p2-r12/mutdemo` 合成夹具：把上面脚本原样落到 `scripts/mut/M-A.sh`、`agent.go` 含 2 个挂点）**：
+
+```text
+# 正例：施加成功 → worktree 变脏 → patch 非空 → 只改 1 个文件
+$ bash scripts/mut/M-A.sh "$WT"
+MUT_APPLIED M-A deleted lines 5-8
+DIRTY=1 FILES_CHANGED=1
+patch bytes=576
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+@@ -2,10 +2,6 @@ package agent
+ // Run 是配置支线（F2）的真实挂点（合成夹具，仅用于证明 M-A.sh 会真的施加一处变异）
+ func (r *Runner) Run(goal *Goal, actx *Context) (*Report, error) {
+-	if res := admit("G1-config-branch", req); res.Verdict != Pass {
+-		r.record(res)
+-		return nil, res.Err
+-	}
+ 	if res := admit("G2-candidate-loop", req); res.Verdict != Pass {   # ← 其余挂点保留（一处一变异）
+ 		return nil, res.Err
+ 	}
+MUT_COVERED M-A files=1 patch_bytes=576
+
+# 负样本 1：施加入口什么都不改 ⇒ 前置断言必须红
+$ bash scripts/mut/M-NOOP.sh "$WT"   # 脚本体只有 `true`
+MUT_NOT_APPLIED M-NOOP
+EXIT=1
+
+# 负样本 2：锚点已不存在（同一变异二次施加）⇒ 施加入口必须红，不许静默跳过
+$ bash scripts/mut/M-A.sh "$WT"      # 第二次
+MUT_ANCHOR_COUNT M-A=0（必须恰好 1 个锚点）
+MUT_APPLY_FAILED M-A
+EXIT=1
+```
+
 **总则（AGENTS.md 规则 3 / 3b / 4，逐条硬约束）**：
 
 - 每条变异**先 `go build` 确认变异体编译通过**：命令原文
@@ -1709,6 +1803,7 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 
 | PR | 改动范围 | 覆盖 T | 覆盖 M | 必须同 PR 的原因 |
 |---|---|---|---|---|
+| **0 变异夹具（前置，不新增功能面）** | `scripts/mut/M-A.sh` … `scripts/mut/M-AL.sh`（**39 个**，与 §9.0.1 的 39 行 M 一一对应；示范见 §7.3「R12/S3 变异夹具」） | 无新增 T | 提供 **39 个 M 的施加面**（不含期望变红断言） | 判据 3 的**施加入口**必须先于任何 M 验收存在：没有它，`--detach` 的干净 worktree 上 `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + exit 1，39 条变异一条都不执行（第 8 轮 BLK-1）；每个脚本须可独立 apply 且 `go build ./...` 通过 |
 | **1 纯函数 + 能力契约 + 11 程序声明** | `internal/adapter/evolution.go`（新）、`program_decl.go`、`evolution_test.go`、`controlplane/programs.go`（9 demo 五项字面量 + 两转换函数）、`adapter/starrocks/programs.go`、`adapter/pulsar/programs.go`、`bootstrap/programs.go`、`tests/program_declaration_identity_test.go` | T1–T6 / T18 / T28 / T4 | M-F/G/H/I/J/O/P/X/Y/AK/AL/AB/AC/AD | 判定纯函数与声明字面量同源；T4 三合一（11 ID 集合 `unique==11` / 五项全合法 / 合法候选 PASS）一次配齐，否则「全判 `DECLARATION_INVALID` 而 T4 全绿」假绿；T28 补 T1 数字文案断言是 M-O 唯一可红落点；声明落点按 §12.4 Q4 |
 | **2 契约持久化 + DB CAS + HTTP + 仓储列** | `model/program_registry.go`（契约 JSONB 列 + **独立行版本列** + AutoMigrate）、`store/repository.go:783`（条件 UPDATE、`DoUpdates` 按列名集合补齐契约列与行版本列）、`program_handler.go:177/:184/:663`、`admin.go:86` WARN、`evolution_handler.go`（新 3 端点）、`cmd/rsi-web/main.go`、`store/registry_cas_test.go`、`controlplane/evolution_handler_test.go`、`programs_registry_test.go` | T7 / T8 / T9 / T34 / T35 | M-K/L/M/AF/AG | 列与 `DoUpdates` 缺一即「插入成功、更新丢失」；CAS/ETag/两个 PUT 的「先 DB 后内存」写服务同源；428/412/409/403，契约 `Version`/`Hash` **不参与** CAS；仓储按「原列集合＋契约列＋行版本列、按列名集合身份」核对 |
 | **3 三门禁 × 五形态 + 结构化事件 + 冻结注入链** | `agent/agent.go`（4 角色挂点）、`optimizer/engine.go`（2 角色）、`worker/executor.go:181`、`controlplane/runner.go` + 各 `*_evolution_test.go`、`source_gate_test.go`、`tests/evolution_matrix_test.go`、`admission_role_liveness_test.go`、`evolution_liveness_test.go` | T10–T17 / T20–T24 / T26 / T27 / T13 | M-A/B/C1/C2/D/E/N/W/AE | 五形态门禁 + 结构化事件必须一个 PR 评审否则「只保一格」半成品；7 角色 ID 必须作实参进真实调用并随 7 字段事件落库；逐门禁活性每角色独立夹具；F5 门禁数 **✓✓**（不是 ✓✓✓，§12.3 Q4）；G3 不断言 claim HTTP 为零 |
@@ -1722,7 +1817,7 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 PR3 T10–T17/T20–T24/T26/T27/T13；PR4 T25/T29–T33/T26；PR5 T15/T36；PR6 T37；PR7 T19/T34）；
 **39 个 M 编号（M-A…M-AL）**全部覆盖（M-A…M-AL，见各 PR「覆盖 M」列；R8 加 `M-AK` 落 PR1，R9 加 `M-AL` 落 PR1——与 `M-AK` 同文件 `internal/adapter/evolution.go`）；**11 程序**（PR1）；**4 入口**（PR5）；
 **F1–F5 五形态**（PR3 + §9 判据 9）；**三门禁**（PR3）；**CAS**（PR2）；**SkipRecord 独立观测**（PR4）；
-**旧 worker 阻断**（PR6）；**前端三态**（PR7）均**无遗漏**。
+**旧 worker 阻断**（PR6）；**前端三态**（PR7）均**无遗漏**。**PR0 不新增 T / M 编号**，只提供 39 条变异的可执行施加面（`scripts/mut/<MUT>.sh`），供 §9.1 判据 3 循环调用。
 
 ---
 
@@ -2390,11 +2485,20 @@ while IFS= read -r MUT; do
   git worktree add --detach "$WT" "$MUT_SHA"
   test $? -eq 0 || { echo "WT_ADD_FAILED $MUT"; exit 1; }
   test "$(git -C "$WT" rev-parse HEAD)" = "$MUT_SHA" || { echo "WT_HEAD_MISMATCH $MUT"; exit 1; }
-  # 施工夹具：按 §7.3 该 M 行的「可编译落点」只改一处，并写 /tmp/p2-mut/$MUT.patch.txt 供复核。
-  # R11/R4：变异一旦落到 worktree，**必须当场产生** patch 证据 —— 旧写法只有这句承诺、循环体无生成命令，
-  # 而 §9.2 判据 3 与本节都把 $MUT.patch.txt 列为必备证据 ⇒ 判据 3 恒 ❌（第 7 轮 QA C-3 / 主理人实测）。
+  # R12/S3 变异施加（**这是本条变异唯一的施加入口**，39 个脚本见 §7.3「R12/S3 变异夹具」）：
+  #   旧写法只有一句注释「按 §7.3 该 M 行的可编译落点只改一处」、循环体**没有任何施加命令**，
+  #   而 `--detach` 出来的 worktree 是干净的 ⇒ `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + exit 1，
+  #   39 条变异一条都不执行（第 7 轮 QA C-3 → 第 8 轮架构师 BLK-1，主理人实测 `PATCH_EXIT=0 但文件空`）。
+  bash "scripts/mut/$MUT.sh" "$WT" || { echo "MUT_APPLY_FAILED $MUT"; exit 1; }
+  # 前置断言：worktree **必须先变脏**，再谈 patch —— 否则「patch 非空」只可能来自上一轮残留
+  DIRTY=$(git -C "$WT" status --porcelain | wc -l | tr -d ' ')
+  test "$DIRTY" -ge 1 || { echo "MUT_NOT_APPLIED $MUT"; exit 1; }
   ( cd "$WT" && git diff > "/tmp/p2-mut/$MUT.patch.txt" ); PATCH_EXIT=$?
   test $PATCH_EXIT -eq 0 && test -s "/tmp/p2-mut/$MUT.patch.txt" || { echo "NO_PATCH $MUT"; exit 1; }
+  test "$(git -C "$WT" diff --stat | wc -l | tr -d ' ')" -ge 1 || { echo "EMPTY_DIFF $MUT"; exit 1; }
+  # 一处一变异：改动文件数必须 <= 2（跨文件同一语义单元最多 2，如 M-N 的 job.go + executor.go）
+  FILES_CHANGED=$(git -C "$WT" diff --name-only | wc -l | tr -d ' ')
+  test "$FILES_CHANGED" -le 2 || { echo "TOO_MANY_FILES $MUT=$FILES_CHANGED"; exit 1; }
   ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > "/tmp/p2-mut/$MUT-build.log" 2>&1 ); BUILD_EXIT=$?
   if [ "$BUILD_EXIT" -ne 0 ]; then printf '[build failed] %s\n' "$MUT"; git worktree remove --force "$WT" 2>/dev/null; continue; fi
   ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test $PKGS -count=1 -v > "/tmp/p2-mut/$MUT.log" 2>&1 ); TEST_EXIT=$?
@@ -2504,6 +2608,26 @@ test -s /tmp/p2-r11/empty.patch.txt || echo 'NO_PATCH empty.patch.txt'
 
 ```text
 NO_PATCH empty.patch.txt
+```
+
+**R12/S3：patch 之前先证明「变异真的被施加」**（第 8 轮 BLK-1 的直接修法）。判据 3 的循环体顺序固定为
+**`bash scripts/mut/$MUT.sh "$WT"` → `git status --porcelain` 非空 → `git diff > patch.txt` → `test -s` → `diff --stat` 非空 → 改动文件数 ≤ 2**，
+任何一个前置断言不成立就当场退出，绝不允许「干净 worktree 上产出空 patch 然后记 `NO_PATCH` 后继续跑下一轮」。
+三个负样本（合成夹具 `/tmp/p2-r12/mutdemo` 实跑，与上面正例同一套循环体）：
+
+```text
+# 负样本 1：施加入口什么都不改（脚本体 `true`）⇒ MUT_NOT_APPLIED
+MUT_NOT_APPLIED M-NOOP
+EXIT=1
+
+# 负样本 2：锚点已不存在（同一变异二次施加）⇒ MUT_APPLY_FAILED（施加入口非零退出，不是静默跳过）
+MUT_ANCHOR_COUNT M-A=0（必须恰好 1 个锚点）
+MUT_APPLY_FAILED M-A
+EXIT=1
+
+# 负样本 3：一次改 3 个文件 ⇒ TOO_MANY_FILES（一处一变异）
+TOO_MANY_FILES M-3F=3
+EXIT=1
 ```
 
 **判据 4 · `corehygiene` 输出 `status=PASS`（保存进程退出码，禁止 `tee` 吞码）**
@@ -3465,7 +3589,7 @@ R11/R5 实测（直接对 `p2-evidence-plan.tsv` 量；`cut -f4` / `cut -f2,3` �
 |---|---|---|---|
 | 1 | 构建 / `gofmt` / `go vet`：开工前固定 BASE、验收记录 BASE/AFTER、显式 `cd` 两个 worktree、保存上游退出码、vet 诊断身份比较、正负对照 | ❌ 未取证 | `/tmp/p2-base-meta.txt`、`/tmp/p2-base-after.txt`、`/tmp/p2-build.log`、`/tmp/p2-gofmt.log`、`/tmp/p2-vet-before.log`、`/tmp/p2-vet-after.log`、`NEW_DIAG` 输出、坏/好样本输出 |
 | 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 92 个 Go 身份；**验证器自跑 `go test -json`、stdout 在内存直读（不交接 log，R12/S1）**、规模锚 92、进程内判重、逐身份隔离检查、子进程退出码；前端与 P6 skip 单列；正负对照见 §9.7（J1–J5） | ❌ 未取证 | `/tmp/p2-t-expected.tsv`（规模锚，§9.0.1 生成）、`/tmp/p2-t-ident/*.jsonl`（**仅证据展示，不是判定输入**）、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、§9.7 的 J1–J5 原始输出 |
-| 3 | 39 条正式 M 编号逐条被抓（含 R8 新增 `M-AK`、R9 新增 `M-AL`）：先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（§9.0.1 生成）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
+| 3 | 39 条正式 M 编号逐条被抓（含 R8 新增 `M-AK`、R9 新增 `M-AL`）：**变异由 `scripts/mut/<MUT>.sh` 施加（R12/S3，apply → worktree 变脏 → patch 三连前置断言，`MUT_APPLY_FAILED` / `MUT_NOT_APPLIED` / `TOO_MANY_FILES` 任一即停）**、先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `scripts/mut/*.sh`（39 个施加入口）、`/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（§9.0.1 生成）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / `psql "$P2_DSN"` 行版本直查（不消费 `go test ./internal/store`） | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`ROW_VERSION_V0` / `ROW_VERSION_AFTER` 的 `psql` 直查输出、`DSN_EXIT` |
@@ -3629,8 +3753,10 @@ changed = sorted(k for k in a if a[k] != b[k])
 identical = sorted(k for k in a if a[k] == b[k])
 print('CHANGED', changed)
 print('IDENTICAL', identical)
-ALLOWED = {'PREAMBLE_TITLE', '## §3 目标设计', '## §7 测试与变异清单', '## §8 施工顺序',
-           '## §9 验收判据', '## §11 与四条硬约束的逐条对账', '## §12 外部评审原文'}
+# R12：允许集新增 `## §5`——S5 要求把「事件表 + model + 迁移 + emit 宿主 + GET 端点」登记进 §5 逐文件清单、
+#      S3 要求把 `scripts/mut/`（39 个）登记进 §5；§5 自此是**会被 R12 修改的节**（此前只读，故未列入允许集）。
+ALLOWED = {'PREAMBLE_TITLE', '## §3 目标设计', '## §5 逐文件改动清单', '## §7 测试与变异清单',
+           '## §8 施工顺序', '## §9 验收判据', '## §11 与四条硬约束的逐条对账', '## §12 外部评审原文'}
 out_of_scope = sorted(set(changed) - ALLOWED)
 print('OUT_OF_SCOPE', out_of_scope)
 assert not out_of_scope, 'OUT_OF_SCOPE %s' % out_of_scope
