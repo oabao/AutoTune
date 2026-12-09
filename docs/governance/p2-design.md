@@ -1266,10 +1266,14 @@ sed -n '204,204p' internal/governance/corehygiene/cmd/corehygiene/main.go
   `grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go` → **8**，+ 2 个领域产品 = **10**），
   ⇒ 必须在本行与报告里明确标注「**路由拦截构造，不冒充真实后端**」，不许写成真实后端证据。
 - 有头 Chrome 用 Playwright 缓存中的 Chrome for Testing（`chromium.launch({ headless: false })`，照 P7b 阶段报告 §4.5）；
-  环境偏差如实写，不冒充用户桌面 Chrome。三份 dump 合并硬断言：
+  环境偏差如实写，不冒充用户桌面 Chrome。
+  **「必含 `REJECTED`/`LEVEL_ABOVE_CEILING`/`L2`/`L1`」是三态 dump 合并后的硬断言**（`REJECTED`/`LEVEL_ABOVE_CEILING`
+  由 ② 拒绝态提供，`L2`/`L1` 由 ① 天花板与 ② 带数字的 reason 共同提供；③ 是 L1 保守默认，
+  不要求出现 `L2`，也**不许**把 `Declared=false` 显示成 `L1`）；**「必不含 `PASS`」对每态 dump 各自成立**。
   ```bash
   cat /tmp/p2-shot-*.innerText.txt | grep -oE 'REJECTED|LEVEL_ABOVE_CEILING|L2|L1' | sort -u | wc -l   # 期望 4
   cat /tmp/p2-shot-*.innerText.txt | grep -cE '(^|[^[:alpha:]])PASS([^[:alpha:]]|$)'              # 期望 0
+  for f in /tmp/p2-shot-*.innerText.txt; do grep -cE '(^|[^[:alpha:]])PASS([^[:alpha:]]|$)' "$f"; done   # 每行输出须为 0
   ```
 
 **判据 6 · API 契约权威载体 + 表驱动期望体 + 428 / 412 / 409 / 403（§5 Q6 / §3.5）**
