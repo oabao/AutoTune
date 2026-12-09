@@ -2126,7 +2126,8 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 ⇒ 只删 `dup` 会让 §9.4 的 `bad_duplicate_identity` 因 `run == want` 变绿（最锋利的假绿刀）。故本判据改为：
 **① 每身份独立 log（不再覆盖同一 T 的 log）；② 按进程（每个 `-count=1` log 文件）分别判重；③ `want` 用祖先闭包比较
 （`run ⊆ ancestors_closure(want)`，允许 3 层身份的中间层 `F1`/`F2` 这类祖先多出）；④ `passed ⊇ want`（中间层也 PASS）；
-⑤ 每个期望身份的独立 log 必须真含该身份的 `Action="run"`。** 正负对照见 §9.5（A/B 正确样本必须 ✅）。
+⑤ 每个期望身份的独立 log 必须真含该身份的 `Action="run"`；⑥ **该 log 里出现的所有 `run` 身份必须与本身份同路径（同身份 / 祖先 / 后代），出现同族兄弟即 `NOT_ISOLATED`**——
+「逐身份独立 `-run`」由 ⑥ 承重（A1：只有 ⑤ 时，6 个身份全指向同一份父 log 仍 ✅，见 §9.6 的 I2/I3）。** 正负对照见 §9.5（A/B 正确样本必须 ✅）与 §9.6（I1/I4 正例 ✅、I2/I3 反例 ❌）。
 
 ```bash
 # 本段必须在 bash 下执行（go test 的包词分割依赖 shell，见 §9.0.1「shell 口径」）。
@@ -2216,16 +2217,41 @@ for pkg, test, _e, log in resolved:
         if obj.get('Action') == 'run' and (obj.get('Package'), obj.get('Test')) == (pkg, test):
             ok = True; break
     if not ok: fail('NO_RUN_ACTION_FOR %s/%s' % (pkg, test))
-print('VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want) (%d identities) / SKIP+FAIL+DUPLICATE=0' % len(want))
+# R10/A1：逐身份隔离断言 —— 「每个身份一条独立 -run」这件事必须有断言承重（R9 只修了恒红）。
+# 规则：该身份的自有 log 里出现的每个 Action="run" 身份，必须与本身份**同路径**
+#       （同一身份 / 本身份的祖先 / 本身份的后代）；出现任何「同族兄弟」⇒ 说明 -run 没锁住这一支 ⇒ 失败。
+# 为什么允许后代：本身份就是父测试（如 `TestFiveFormsPairedFixture`）时，`-run '^Parent$'` 必然把整棵子树跑出来，
+#   只允许 {自身} ∪ 严格祖先会把 6+ 个父身份判成 NOT_ISOLATED（「正确实现恒红」= B1 复发，实测见 §9.6）。
+#   兄弟（如 `TestFixture/form_id_in_events` 之于 `TestFixture/F1/RunA`）既不前缀也不被前缀，仍被抓住。
+def path_related(a, b):
+    return a == b or a.startswith(b + '/') or b.startswith(a + '/')
+not_isolated = []
+for pkg, test, _e, log in resolved:
+    own = set()
+    for raw in Path(log).read_text().splitlines():
+        raw = raw.strip()
+        if not raw: continue
+        try: obj = json.loads(raw)
+        except json.JSONDecodeError: continue
+        if 'Test' in obj and obj.get('Action') == 'run' and obj.get('Package') == pkg:
+            own.add(obj['Test'])
+    extra_sib = sorted(t for t in own if not path_related(t, test))
+    if extra_sib:
+        not_isolated.append((pkg, test, extra_sib, log))
+print('NOT_ISOLATED=%s' % [(p, t, e) for p, t, e, _l in not_isolated])
+if not_isolated:
+    _p, _t, _e, _l = not_isolated[0]
+    fail('NOT_ISOLATED %s/%s 的 log 里出现非本路径身份 %s（该 -run 没锁住这一支, log=%s）' % (_p, _t, _e, _l))
+print('VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want), 每身份自有 log 只含本路径 (%d identities) / SKIP+FAIL+DUPLICATE=0' % len(want))
 P2PY
 ```
 
 判定：脚本输出 `VERDICT=✅` 且同时满足 **`want ⊆ run`**（每个期望身份都真跑到，`MISSING` 为空）、
 **`run ⊆ ancestors_closure(want)`**（`run` 中每个身份都是某个 `want` 的祖先或自身，`EXTRA` 为空）、
 **`want ⊆ passed`**（每个期望身份都 PASS，`PASS_MISSING` 为空）；`SKIP=0`、`FAIL=0`、所有 `TEST_EXIT=0`、
-每个期望身份独立 log 都含其 `Action="run"`、**同一进程内无重复 `run`**。
+每个期望身份独立 log 都含其 `Action="run"`、**同一进程内无重复 `run`**、**`NOT_ISOLATED=[]`（逐身份隔离，R10/A1）**。
 缺文件 / 空输出 / `ok` 冒充覆盖 / 正则未命中 / 错测试 / 漏一个（`MISSING`）/ 多一个无关身份（`EXTRA`）/
-同进程重复（`DUPLICATE`）任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
+同进程重复（`DUPLICATE`）/ **`-run` 没锁住这一支（`NOT_ISOLATED`，见 §9.6）** 任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
 **本判据不再用「拼接后全局计数」判重**（那会把父测试 N 次 `run` 误判 `dup`，任何正确实现都必红，见 B1）；
 也不再要求 `run == want`（3 层身份的中间层是合法祖先）。**四个坏样本 + 两个正确样本（A 1 级 / B 3 层，均须 ✅）
 的正负对照见 §9.5**；§9.4 的简化 1 层对照保留但不足以证明鉴别力（见 §9.4 开头）。
@@ -3484,6 +3510,66 @@ VERDICT=❌ DUPLICATE (same process) [('p2r9samples', 'TestAdmit/SCOPE_NOT_ALLOW
 **判定（本 STEP 通过硬条件）**：样本 A（正确 1 级）与样本 B（正确 3 层）**都必须 ✅**；样本 C/D/E **都必须 ❌**
 （`MISSING` / `EXTRA` / `DUPLICATE (same process)` 各命中）。A 或 B 任一 ❌ ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
 样本源码放在 `/tmp` 内联构造，**不碰生产文件**；验收时用真实 `/tmp/p2-t-ident/*.jsonl` 跑同一验证器。
+
+### 9.6 逐身份隔离正负对照（R10/A1，I1/I4 必须 ✅、I2/I3 必须 ❌）
+
+> **A1 缺陷（第 6 轮 QA D-3/D-4 + 主理人实测）**：R9 只修了「恒红」。若只跑一次 `-run '^TestFixture$'`（父测试自动跑出全部子测试），
+> 得到 **1 份** log，用 6 身份期望表判定仍是 `WANT=6 RUN=8 EXTRA=[] MISSING=[] VERDICT=✅ rc=0`；把 §9.1 的 `for` 循环退化成
+> 一句 `-run '^Parent$'`，92 个身份照样全绿 ⇒ 「逐身份独立 `-run`」没有任何断言承重。§9.1 的 ⑥ `NOT_ISOLATED` 断言就是补这把刀，
+> 本节用真实 Go 证明它会红、且不会把正确实现判红。
+
+**验证器 = §9.1 判据 2 的 python 段原样**（`want ⊆ run ⊆ passed` + 每进程判重 + 每身份独立 log 含 `run` + ⑥ `NOT_ISOLATED`），
+样本与 §9.5 同一份源码（`package p2r9samples`，`a_test.go` = `TestAdmit` 1 级、`b_test.go` = `TestFixture` 3 层），
+每身份一条独立 `go test . -run '^<PARENT>$/^<SUB>$' -count=1 -json`（1 级为 `-run '^<TEST>$'`），
+`resolved` tsv 四列仍为 `pkg \t test \t 退出码 \t 该身份独立 log`。
+
+**四个样本的构造差异（这是本节的全部意义）**：
+
+| 样本 | 构造 | 期望 |
+|---|---|---|
+| **I1（正例·3 层）** | want 6 身份（`TestFixture` + `form_id_in_events` + `F1/F2·RunA/RunB`），每身份一条独立 `-run` | **✅** |
+| **I4（正例·1 级）** | want 3 身份（`TestAdmit` + 2 个子测试），每身份一条独立 `-run` | **✅** |
+| **I2（反例·未隔离）** | 6 身份各自的 log 全部是**同一份父 log 的拷贝**（`-run '^TestFixture$'` 跑一次后 `cp` 6 份） | **❌ NOT_ISOLATED** |
+| **I3（反例·`-run` 退化）** | `for` 循环退化成一句 `-run '^TestFixture$'`，6 身份 `resolved` **全部指向同一个文件** | **❌ NOT_ISOLATED** |
+
+**实测输出（2026-12-09，真实 `go1.22.5` + 上面验证器；I1/I4 必须 ✅、I2/I3 必须 ❌）**：
+
+```text
+# I1（正例·3 层，want 6 身份，每身份独立 -run）
+WANT=6 RUN=8 PASS=8 SKIP=0 FAIL=0
+EXTRA=[] MISSING=[]
+NOT_ISOLATED=[]
+VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want), 每身份自有 log 只含本路径 (6 identities) / SKIP+FAIL+DUPLICATE=0
+
+# I4（正例·1 级，want 3 身份，每身份独立 -run）
+WANT=3 RUN=3 PASS=3 SKIP=0 FAIL=0
+EXTRA=[] MISSING=[]
+NOT_ISOLATED=[]
+VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want), 每身份自有 log 只含本路径 (3 identities) / SKIP+FAIL+DUPLICATE=0
+
+# I2（反例·6 身份各自的 log 全是同一份父 log 的拷贝）
+PARENT_EXIT=0
+WANT=6 RUN=8 PASS=8 SKIP=0 FAIL=0
+EXTRA=[] MISSING=[]
+NOT_ISOLATED=[('p2r9samples', 'TestFixture/form_id_in_events', [('p2r9samples', 'TestFixture/F1'), ('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/F2/RunB')]), ('p2r9samples', 'TestFixture/F1/RunA', [('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/F2/RunB'), ('p2r9samples', 'TestFixture/form_id_in_events')]), ('p2r9samples', 'TestFixture/F1/RunB', [('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F2'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/F2/RunB'), ('p2r9samples', 'TestFixture/form_id_in_events')]), ('p2r9samples', 'TestFixture/F2/RunA', [('p2r9samples', 'TestFixture/F1'), ('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2/RunB'), ('p2r9samples', 'TestFixture/form_id_in_events')]), ('p2r9samples', 'TestFixture/F2/RunB', [('p2r9samples', 'TestFixture/F1'), ('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/form_id_in_events')])]
+VERDICT=❌ NOT_ISOLATED p2r9samples/TestFixture/form_id_in_events 的 log 里出现非本路径身份 [('p2r9samples', 'TestFixture/F1'), ('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/F2/RunB')]（该 -run 没锁住这一支, log=/tmp/p2-r10/i2/02-copy.jsonl）
+
+# I3（反例·-run 退化成 ^TestFixture$，6 身份共用同一份 log）
+WANT=6 RUN=8 PASS=8 SKIP=0 FAIL=0
+EXTRA=[] MISSING=[]
+NOT_ISOLATED=[('p2r9samples', 'TestFixture/form_id_in_events', [('p2r9samples', 'TestFixture/F1'), ('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/F2/RunB')]), ('p2r9samples', 'TestFixture/F1/RunA', [('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/F2/RunB'), ('p2r9samples', 'TestFixture/form_id_in_events')]), ('p2r9samples', 'TestFixture/F1/RunB', [('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F2'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/F2/RunB'), ('p2r9samples', 'TestFixture/form_id_in_events')]), ('p2r9samples', 'TestFixture/F2/RunA', [('p2r9samples', 'TestFixture/F1'), ('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2/RunB'), ('p2r9samples', 'TestFixture/form_id_in_events')]), ('p2r9samples', 'TestFixture/F2/RunB', [('p2r9samples', 'TestFixture/F1'), ('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/form_id_in_events')])]
+VERDICT=❌ NOT_ISOLATED p2r9samples/TestFixture/form_id_in_events 的 log 里出现非本路径身份 [('p2r9samples', 'TestFixture/F1'), ('p2r9samples', 'TestFixture/F1/RunA'), ('p2r9samples', 'TestFixture/F1/RunB'), ('p2r9samples', 'TestFixture/F2'), ('p2r9samples', 'TestFixture/F2/RunA'), ('p2r9samples', 'TestFixture/F2/RunB')]（该 -run 没锁住这一支, log=/tmp/p2-r10/i2/00-parent.jsonl）
+```
+
+**为什么 I2/I3 只有 5 个身份红、父身份 `TestFixture` 不红**：父身份用 `-run '^TestFixture$'` 跑出整棵子树是**它的正确语义**（log 里全是它的后代），
+并非「没锁住」。但**同一份 log 冒充 5 个子身份**必然把兄弟跑出来 ⇒ 5 条 `NOT_ISOLATED` ⇒ 整体 `VERDICT=❌`。
+这正是 R9 放过的假绿：旧验证器对 I2/I3 给 `VERDICT=✅`（主理人实测 `NO_RUN_ACTION_FOR=[]` 也为空），现在必红。
+
+> **R10 订正（施工单原式的实测反例，必须记）**：若把 ⑥ 写成「只允许 `{自身} ∪ 严格祖先`」，则**正确**的 I1 样本里父身份
+> `TestFixture` 会因为 log 里出现自己的后代（`F1` / `F1/RunA` / `form_id_in_events` …）被判 `NOT_ISOLATED`：
+> 实测 `TestFixture EXTRA=['TestFixture/F1','TestFixture/F1/RunA','TestFixture/F1/RunB','TestFixture/F2','TestFixture/F2/RunA','TestFixture/F2/RunB','TestFixture/form_id_in_events']`，
+> 其余 5 个身份 `EXTRA=[]` ⇒ **正确实现恒红 = B1 复发**。故 ⑥ 落成「同路径（自身 / 祖先 / 后代）」而非「自身 + 严格祖先」：
+> 兄弟仍被抓住（I2/I3 红），父身份不再误红（I1/I4 绿）。§9.5 的 B（`RUN=8` 却 `EXTRA=[]`）与本节的 I1 用的是同一条判据语义。
 
 ---
 
