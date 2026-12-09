@@ -1945,37 +1945,167 @@ M-X–M-AJ 的 T29/T30/T4/T17/T22/T34/T35/T36/T37/T25 目标同样取自 §7.3 �
 每条贴 `/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log` 的 `--- FAIL` 行与断言差异全文、
 以及 `/tmp/p2-mut/$MUT.patch.txt`；`NO_EVIDENCE`、缺 `--- FAIL`、额外变异、未显式 `cd` 或编译失败都记 ❌。
 
-**判据 4 · `corehygiene` 输出 `status=PASS`**
+**判据 4 · `corehygiene` 输出 `status=PASS`（保存进程退出码，禁止 `tee` 吞码）**
 
 ```bash
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go run ./internal/governance/corehygiene/cmd/corehygiene 2>&1 | tee /tmp/p2-corehygiene.log
-grep -n 'status=PASS' /tmp/p2-corehygiene.log
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go run ./internal/governance/corehygiene/cmd/corehygiene > /tmp/p2-corehygiene.log 2>&1
+CORE_EXIT=$?
+printf 'COREHYGIENE_EXIT=%s\n' "$CORE_EXIT"
+cat /tmp/p2-corehygiene.log
+printf 'STATUS_PASS_LINES=%s\n' "$(grep -c 'status=PASS' /tmp/p2-corehygiene.log || true)"
 sed -n '204,204p' internal/governance/corehygiene/cmd/corehygiene/main.go
+test -s /tmp/p2-corehygiene.log || { echo 'EMPTY_COREHYGIENE_LOG'; exit 1; }
+test "$CORE_EXIT" -eq 0 || { echo 'COREHYGIENE_FAILED'; exit 1; }
+test "$(grep -c 'status=PASS' /tmp/p2-corehygiene.log || true)" -eq 1 || { echo 'STATUS_PASS_NOT_UNIQUE'; exit 1; }
 ```
 
-贴 stdout 原文与 exit code；`grep -n 'status=PASS'` 必须命中（`status=` 落点在 `main.go:204`）。
+原始输出（现场复跑）：
 
-**判据 5 · 真实 Chrome 有头三张图，每态 `innerText` dump + 硬断言（§14.3 第 10 条）**
+```text
+COREHYGIENE_EXIT=0
+扫描根 /Users/zmb/study/RSIPlateform
+文件 476  违规 0  依赖边 0
 
-| 态 | 造法 | 截图 / dump | 硬断言 |
-|---|---|---|---|
-| ① 六项声明 + 天花板 | 真实后端 `GET /programs/:id/evolution-contract` 只读投影 | `/tmp/p2-shot-1.png` + `/tmp/p2-shot-1.innerText.txt` | `innerText` 含六项声明与 `L1` 天花板；**不含 `PASS`** |
-| ② 超天花板拒绝原因 | 真实后端在「候选准入校验」表单提交 `kind=SOURCE, level=L2`（§4 Q6） | `/tmp/p2-shot-2.png` + `/tmp/p2-shot-2.innerText.txt` | **必含 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1`**（reason 带自己触发的数字，T28/M-O 落点）；**不含 `PASS`** |
-| ③ 未声明程序 | **路由拦截构造**：仅拦截契约响应、把 `declared` 改为 false 并走 `ConservativeDefaultContract()`；其余请求仍走真实后端 | `/tmp/p2-shot-3.png` + `/tmp/p2-shot-3.innerText.txt` | 含「未声明（按 L1 保守）」、**不许显示成 `L1`**（§3.3.2 #1）；**不含 `PASS`** |
+--- 按类别 ---
+C1    0 条（0 个文件）
+C2    0 条（0 个文件）
+C3    0 条（0 个文件）
 
-- **③「未声明态」生产上构造不出**：上线当天 10 个内置全 `Declared=true`（T4 钉死；
-  `grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go` → **8**，+ 2 个领域产品 = **10**），
-  ⇒ 必须在本行与报告里明确标注「**路由拦截构造，不冒充真实后端**」，不许写成真实后端证据。
-- 有头 Chrome 用 Playwright 缓存中的 Chrome for Testing（`chromium.launch({ headless: false })`，照 P7b 阶段报告 §4.5）；
-  环境偏差如实写，不冒充用户桌面 Chrome。
-  **「必含 `REJECTED`/`LEVEL_ABOVE_CEILING`/`L2`/`L1`」是三态 dump 合并后的硬断言**（`REJECTED`/`LEVEL_ABOVE_CEILING`
-  由 ② 拒绝态提供，`L2`/`L1` 由 ① 天花板与 ② 带数字的 reason 共同提供；③ 是 L1 保守默认，
-  不要求出现 `L2`，也**不许**把 `Declared=false` 显示成 `L1`）；**「必不含 `PASS`」对每态 dump 各自成立**。
-  ```bash
-  cat /tmp/p2-shot-*.innerText.txt | grep -oE 'REJECTED|LEVEL_ABOVE_CEILING|L2|L1' | sort -u | wc -l   # 期望 4
-  cat /tmp/p2-shot-*.innerText.txt | grep -cE '(^|[^[:alpha:]])PASS([^[:alpha:]]|$)'              # 期望 0
-  for f in /tmp/p2-shot-*.innerText.txt; do grep -cE '(^|[^[:alpha:]])PASS([^[:alpha:]]|$)' "$f"; done   # 每行输出须为 0
-  ```
+--- 按产品 ---
+
+--- 按目录 ---
+
+--- 判定 ---
+status=PASS  违规 0  依赖边 0
+口径指纹 9917e827358cac4f（钉死 9917e827358cac4f）
+STATUS_PASS_LINES=1
+	fmt.Fprintf(w, "status=%s  违规 %d  依赖边 %d\n",
+```
+
+判定：`CORE_EXIT=0`、日志非空、`STATUS_PASS_LINES=1`、`status=` 落点与 `main.go:204` 一致；
+空日志、坏退出码、重复或缺失 `status=PASS` 都记 ❌。
+
+**判据 5 · 真实 Chrome 有头三态：逐态非空、六项 / 五项口径分开、文本集合与 badge 机器判定**
+
+**两组口径不得互相改写**：§3.1「六项声明」是程序详情页 / 契约结构的完整视图
+（最高支持层、支持的作用域、允许的变更类型、禁止修改的边界、对应验证契约、所需先验与审批等级）；
+§4 Q7「五项合法字段」是 11 个内置程序的 P2 最小声明合法集合
+（`MaxLevel` / `AllowedChangeTypes` / `Scopes` / `VerificationByLevel` / `ApprovalLevel`）。
+上线当天 **9 个语言 demo + 2 个领域程序 = 11 个程序 ID `unique 11`**；
+`Instances()` 的 **10 个 Adapter 实例**是另一个量，不同源，**不机械把 10 改成 11**。
+现场点数命令与原始输出：
+
+```bash
+awk '/^\*\*六项逐项对齐/{on=1} /^\*\*载体与权威顺序/{on=0} on && /^\| (最高支持层|支持的作用域|允许的变更类型|禁止修改的边界|对应验证契约|所需先验与审批等级) \|/{n++} END{print n+0}' docs/governance/p2-design.md
+awk '/^### Q7 /{on=1;next} /^### /{on=0} on && /^\| `(MaxLevel|AllowedChangeTypes|Scopes|VerificationByLevel|ApprovalLevel)` \|/{n++} END{print n+0}' docs/governance/p2-design.md
+sed -n '158,281p' internal/controlplane/programs.go | grep -cE 'ID:[[:space:]]*"[^"]*-demo"'
+sed -n '/^func Instances/,/^}/p' internal/adapter/bootstrap/bootstrap.go | grep -c "New("
+python3 - <<'P2PY'
+from pathlib import Path
+import re
+p = Path('internal/controlplane/programs.go').read_text()
+body = p.split('func builtinPrograms() []programDef {', 1)[1].split('\n}\n', 1)[0]
+ids = re.findall(r'\bID:\s*"([^"]+)"', body)
+for name in ('starrocks', 'pulsar'):
+    ids += re.findall(r'\bID:\s*"([^"]+)"', Path('internal/adapter/' + name + '/programs.go').read_text())
+print('PROGRAM_IDS_TOTAL=%d UNIQUE=%d' % (len(ids), len(set(ids))))
+P2PY
+```
+
+原始输出：
+
+```text
+6
+5
+9
+10
+PROGRAM_IDS_TOTAL=11 UNIQUE=11
+```
+
+有头 Chrome 用 Playwright 缓存中的 Chrome for Testing（`chromium.launch({ headless: false })`）；
+三态造法：① 真实后端 `GET /programs/:id/evolution-contract` 只读投影；
+② 真实后端「候选准入校验」表单显式提交 `kind=SOURCE, level=L2`（高层事实防御夹具，不宣称生产自然产生）；
+③ **仅拦截契约响应**把 `declared` 改为 `false` 并走 `ConservativeDefaultContract()`，其余请求仍走真实后端，
+**必须标注「路由拦截构造，不冒充真实后端」**。脚本同时写三张图、三份 `innerText` dump、③ 的 badge JSON 与进程退出码：
+
+```bash
+node --input-type=module > /tmp/p2-chrome.log 2>&1 <<'JS'
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+const browser = await chromium.launch({ headless: false });
+const base = 'http://127.0.0.1:8088';
+async function dump(page, i) {
+  await page.screenshot({ path: `/tmp/p2-shot-${i}.png`, fullPage: true });
+  fs.writeFileSync(`/tmp/p2-shot-${i}.innerText.txt`, await page.locator('body').innerText());
+}
+const p1 = await browser.newPage();
+await p1.goto(`${base}/programs/go-demo`); await dump(p1, 1);
+const p2 = await browser.newPage();
+await p2.goto(`${base}/programs/go-demo`);
+await p2.getByLabel('kind').fill('SOURCE'); await p2.getByLabel('level').fill('L2');
+await p2.getByRole('button', { name: '候选准入校验' }).click(); await dump(p2, 2);
+const p3 = await browser.newPage();
+await p3.route('**/api/v1/programs/*/evolution-contract', async route => {
+  const response = await route.fetch();
+  const body = await response.json();
+  body.declared = false;
+  await route.fulfill({ response, json: body });
+});
+await p3.goto(`${base}/programs/go-demo`); await dump(p3, 3);
+fs.writeFileSync('/tmp/p2-shot-3.badges.json', JSON.stringify(
+  await p3.locator('[data-testid="contract-badge"]').evaluateAll(nodes => nodes.map(n => ({
+    testid: n.getAttribute('data-testid'), state: n.getAttribute('data-state'), text: n.innerText.trim()
+  }))), null, 2));
+await browser.close();
+JS
+CHROME_EXIT=$?
+printf 'CHROME_EXIT=%s\n' "$CHROME_EXIT"
+cat /tmp/p2-chrome.log
+```
+
+逐态文件与文本机器断言（不先去重、不先裁掉额外 token；`grep -cE PASS` 无命中返回 1，故用 `|| true`；
+空 dump `test -s` 直接硬失败）：
+
+```bash
+for i in 1 2 3; do
+  test -s "/tmp/p2-shot-$i.png" || { echo "MISSING_OR_EMPTY_PNG=$i"; exit 1; }
+  test -s "/tmp/p2-shot-$i.innerText.txt" || { echo "MISSING_OR_EMPTY_DUMP=$i"; exit 1; }
+done
+test -s /tmp/p2-shot-3.badges.json || { echo 'MISSING_BADGE_JSON'; exit 1; }
+printf 'PASS_LINES_1=%s\nPASS_LINES_2=%s\nPASS_LINES_3=%s\n' \
+  "$(grep -cE '(^|[^[:alpha:]])PASS([^[:alpha:]]|$)' /tmp/p2-shot-1.innerText.txt || true)" \
+  "$(grep -cE '(^|[^[:alpha:]])PASS([^[:alpha:]]|$)' /tmp/p2-shot-2.innerText.txt || true)" \
+  "$(grep -cE '(^|[^[:alpha:]])PASS([^[:alpha:]]|$)' /tmp/p2-shot-3.innerText.txt || true)"
+python3 - <<'P2PY'
+from pathlib import Path
+from collections import Counter
+import json, re
+s1 = Path('/tmp/p2-shot-1.innerText.txt').read_text()
+s2 = Path('/tmp/p2-shot-2.innerText.txt').read_text()
+s3 = Path('/tmp/p2-shot-3.innerText.txt').read_text()
+six = ['最高支持层','支持的作用域','允许的变更类型','禁止修改的边界','对应验证契约','所需先验与审批等级']
+c1 = Counter(re.findall('|'.join(map(re.escape, six)) + r'|PASS', s1))
+c2 = Counter(re.findall(r'REJECTED|LEVEL_ABOVE_CEILING|L2|L1|PASS', s2))
+badges = json.loads(Path('/tmp/p2-shot-3.badges.json').read_text())
+undeclared = [b for b in badges if b.get('testid') == 'contract-badge' and b.get('state') == 'undeclared' and b.get('text') == '未声明']
+marker = s3.count('未声明（按 L1 保守）')
+pass3 = len(re.findall(r'(^|[^[:alpha:]])PASS([^[:alpha:]]|$)', s3))
+cond = {
+  'STATE1_SIX_LABELS_ONCE': all(c1[x] == 1 for x in six) and c1['PASS'] == 0,
+  'STATE2_REQUIRED_TOKENS': c2['REJECTED'] == 1 and c2['LEVEL_ABOVE_CEILING'] == 1 and c2['L2'] >= 1 and c2['L1'] >= 1 and c2['PASS'] == 0,
+  'STATE3_FULL_MARKER_AND_BADGE': marker == 1 and len(undeclared) == 1 and len(badges) == 1 and pass3 == 0,
+}
+for k, v in cond.items(): print('%s=%s' % (k, 'OK' if v else 'FAIL'))
+print('STATE_CHECKS=%s' % ('PASS' if all(cond.values()) else 'FAIL'))
+P2PY
+```
+
+③ 还要检查「完整未声明标记及对应 badge」：``未声明（按 L1 保守）`` 恰好一次、
+`[data-testid="contract-badge"]` 只有一枚且 `data-state="undeclared"` / 文案「未声明」、
+`PASS` 零命中；**不许把 `Declared=false` 显示成 L1**，也不许用「只含 L1 子串」代替完整标记。
+验收贴三态 `innerText` 原文、三张 PNG、③ badge JSON、`CHROME_EXIT` 与上面逐态断言输出；
+合并硬断言仍要求 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1` 四个 token 齐备，
+但**每态 `PASS` 零命中**、文件非空、badge 唯一、额外或重复六项标签任一命中都记 ❌。
 
 **判据 6 · API 契约权威载体 + 表驱动期望体 + 428 / 412 / 409 / 403（§5 Q6 / §3.5）**
 
