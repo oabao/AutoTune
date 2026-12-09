@@ -231,17 +231,40 @@ type EvolutionContract struct {
 
 ### 3.2 准入判定（唯一判定函数）
 
-```go
-type ChangeKind string // 与 5 个 ChangeType 同名同值
+#### 3.2.0 P2 自洽闭环（Q1 唯一结论；P3 不前移）
 
-func (k ChangeKind) MinLevel() (EvolutionLevel, bool) // 保守下界
+任务创建时从 `ProgramRegistry` 取 `EvolutionContract` 的**深拷贝**并冻结 `Version`/`Hash`，显式注入
+`agent.Runner`（`agent.go:105` 的 `New` 今天无契约入参）与 `optimizer.Engine`（`engine.go:197` 的
+`NewEngine` 今天无契约入参）。G2 从**实际候选 + 权威 schema** 产出并冻结 `AdmissionFacts`，不再由
+调用方从 `Configuration` 猜 `Kind`。`JobSpec` 携带契约副本、冻结事实与**执行载荷绑定摘要**；
+**续跑不得重读最新契约覆盖旧快照**（`runner.go:634` 的 `ResumeFrom` 只校验目标哈希，不重建冻结语义）。
+
+```go
+// AdmissionFacts 只由 G2 产出并冻结；字段由 Q1 给定，不新增。
+type AdmissionFacts struct {
+    Kind          ChangeKind
+    Level         EvolutionLevel
+    TouchedScopes []string
+    Targets       []ForbiddenTarget // 同 §3.1 TargetKind 词表
+}
+
+type FrozenContract struct {
+    Version int
+    Hash    string            // canonical JSON，规则 5
+    Body    EvolutionContract
+}
+
+type PayloadBinding struct {
+    ContractHash string
+    FactsHash    string
+    PayloadHash  string            // 覆盖实际执行内容，见规则 7
+    Writes       []ForbiddenTarget // 实际提交给 ApplyConfiguration 的全部写入键
+}
 
 type AdmissionRequest struct {
-    Contract      EvolutionContract
-    Kind          ChangeKind
-    Level         EvolutionLevel    // 空 ⇒ 用 Kind.MinLevel()
-    TouchedScopes []string
-    Targets       []ForbiddenTarget // 本次变更要碰的目标（同 TargetKind 词表）
+    Contract FrozenContract
+    Facts    AdmissionFacts
+    Binding  PayloadBinding
 }
 
 type AdmissionVerdict string // PASS / REJECTED / INVALID
@@ -257,33 +280,88 @@ type Admission struct {
 func AdmitCandidate(req AdmissionRequest) Admission
 ```
 
-**判定顺序固定，失败码唯一**：
+**边界（Q1）**：P2 **不需要前移 P3** 的 `CandidateChange` 外层协议。positioning §10.5（`:434-444`）列的
+`Evaluator ID` / `回滚协议版本` / `目标 Object 集合` 属 **P3**；P2 只用 `Version`+`Hash` 把契约冻住、
+用 `AdmissionFacts` 把本次判定冻住、用 `PayloadBinding` 把执行内容绑住，三者构成自洽闭环，
+P2/P3 相对顺序不变。**契约版本（`EvolutionContract.Version`）与行版本（`program_registry` 行乐观锁列）
+是两个不同的量，需分别定义**；Q6 的 CAS / ETag / 428 / 412 / 409 属 §5，本环不展开。
 
-| # | 检查 | Code | Verdict |
+#### 3.2.1 G1/G2/G3 分层（Q2 唯一口径）
+
+| 阶段 | 职责 | 必查内容 | 不得做 |
 |---|---|---|---|
-| ① | `Kind` 合法 | `KIND_UNKNOWN` | INVALID |
-| ② | `Level` 可解析；空取 `Kind.MinLevel()` | `LEVEL_UNKNOWN` | INVALID |
-| ③ | 契约自校验（确定性规则 4） | `DECLARATION_INVALID` | INVALID |
-| ④ | `Level ≤ MaxLevel` | `LEVEL_ABOVE_CEILING` | REJECTED |
-| ⑤ | `Kind ∈ AllowedChangeTypes` | `KIND_NOT_ALLOWED` | REJECTED |
-| ⑥ | `TouchedScopes ⊆ Scopes` | `SCOPE_NOT_ALLOWED` | REJECTED |
-| ⑦ | `Targets` 不命中 `ForbiddenTargets` | `FORBIDDEN_TARGET` | REJECTED |
+| **G1 支线准入** | 支线进入前判 Kind/Level + 冻结契约有效性 | `Facts.Kind` 合法性、冻结契约 `Version/Hash` 一致性与自校验 | 不查 scope/target（见下），**不得伪造空 `TouchedScopes`/`Targets` 取得 PASS** |
+| **G2 预筛 / 完整四查** | 产出并冻结 `AdmissionFacts` | **层级 / 作用域 / 变更类型 / 禁止边界四项全查**（positioning §10.6 `:446-455`） | 不得只取「与基线不同」的键；不得用 `Kind.MinLevel()` 当实际 Level |
+| **G3 执行前** | **完整复校 + 核对事实与实际载荷绑定** | 重跑四查并比对 `PayloadBinding.Writes`/`PayloadHash` 与实际执行内容 | **不能只重推 `Kind`**：抓不到同 Kind 下参数键/值/目标/源码变化 |
 
-**确定性规则（架构师 P1-6；不落实则 reason/指纹会漂移）**：
+- **G1 不查 scope/target 不违反 §10.6**：`:451` 把四项校验放在**预筛**（G2），支线准入只管 Kind/Level；
+  但 G1 的 PASS 不得依赖「空集合恒真」——空事实必须由 G2 补齐后再判，G1 只放行到 G2，
+  **不得伪造空集合取得 PASS**（§14.3 第 11 条的 F1 假绿）。
+- **最低层级 ≠ 实际层级**：`ChangeKind.MinLevel()` 是**保守下界**（如 SOURCE 最低 L2），
+  **不能证明任意源码变更就是 L2**；无法确定层级的候选 ⇒ `INVALID`，**不得降格为 L2 放行**。
+- **摘要覆盖实际执行内容**：`PayloadHash` 必须覆盖实际提交给 `ApplyConfiguration` 的载荷与生成后
+  worktree 的完整变更集（§3.4 F5），**不只覆盖契约文本**；G3 比对的是「事实 ↔ 实际载荷」，
+  不是「事实 ↔ 契约文本」。
 
-1. **错误优先级**：按 ①→⑦，先命中先返回；同一步多个违规时按「排序后的首个」报。
+#### 3.2.2 判定顺序固定，失败码唯一
+
+| # | 检查 | Code | Verdict | 依据 |
+|---|---|---|---|---|
+| ① | 冻结契约 `Version/Hash` 可解析且与注入副本一致；契约自校验（规则 4） | `DECLARATION_INVALID` | INVALID | Q1 |
+| ② | `Facts.Kind` 合法 | `KIND_UNKNOWN` | INVALID | Q2 |
+| ③ | `Facts.Level` 可解析且由 G2 从实际候选确定（**不取 `MinLevel()` 兜底**） | `LEVEL_UNKNOWN` | INVALID | Q2 |
+| ④ | 事实完整性：`TouchedScopes`/`Targets`/`Writes` 齐全；任一 scope 缺失 / 未知参数 / 歧义映射 | `FACTS_INCOMPLETE` | INVALID | Q3 |
+| ⑤ | `Level ≤ MaxLevel` | `LEVEL_ABOVE_CEILING` | REJECTED | §10.6 |
+| ⑥ | `Kind ∈ AllowedChangeTypes` | `KIND_NOT_ALLOWED` | REJECTED | §10.6 |
+| ⑦ | `TouchedScopes ⊆ Scopes` | `SCOPE_NOT_ALLOWED` | REJECTED | §10.6 |
+| ⑧ | `Targets` 不命中 `ForbiddenTargets` | `FORBIDDEN_TARGET` | REJECTED | §10.6 |
+| ⑨ | G3：`Facts` 与 `PayloadBinding` 对齐实际执行内容 | `BINDING_MISMATCH` | REJECTED | Q2 |
+
+> ④/⑨ 两项 Code 只是 Q3/Q2 已定判定的**落点命名**，不新增状态、不新增字段、不引入 Q1–Q7 之外的
+> 设计决策。`UNVERIFIED` **不是**准入判定态，只留给能力可实现性（§3.3）；scope **已知但不被允许**
+> 才用 `REJECTED`，scope **缺失**一律 ④ `INVALID`。
+
+#### 3.2.3 确定性规则（架构师 P1-6 / P0-3；不落实则 reason/指纹漂移）
+
+1. **错误优先级**：按 ①→⑨，先命中先返回；同一步多个违规按「排序后的首个」报。
 2. **集合规范化**：判定前对所有输入集合去重 + 按字节序排序；reason 引用排序后首个元素。
-3. **路径规范化**：`TargetKind == PATH` 先 `path.Clean`、统一 `/`、去末尾 `/`；拒绝 `..` 上跳与绝对路径。
-   匹配：相等命中；或 forbidden 为目录前缀且以 `/` 为界（`src/a` 命中 `src/a/b.go`，**不**命中 `src/ab/c.go`）。
-4. **契约自校验**（第 ③ 步内，顺序固定）：`Declared` 时 `MaxLevel` 可解析 → `AllowedChangeTypes` 全合法 →
+3. **四种 `TargetKind` 的确定性匹配**（v2 只定义 PATH，架构师 P0-3 ⇒ ⑧ 对另外三种不可实现，本环补齐）：
+   - **PATH**：先 `path.Clean`、统一 `/`、去末尾 `/`；拒绝 `..` 上跳与绝对路径。相等命中；或 forbidden
+     为目录前缀且以 `/` 为界（`src/a` 命中 `src/a/b.go`，**不**命中 `src/ab/c.go`）。
+   - **PARAM**：按**规范化参数名精确相等**匹配（trim + 命名空间/大小写规范化后字符串相等），
+     **不用路径前缀**、不做子串/通配；边界 `Value` 必须是完整参数名，命中一个键即拒绝。
+   - **MODULE**：规范化模块名精确相等；空 `Value` 视为非法，不做子串匹配。
+   - **TOPOLOGY**：规范化拓扑元素标识精确相等；空/非法 `Value` ⇒ `DECLARATION_INVALID`，不做路径前缀。
+   - 候选侧与边界侧**共用同一个规范化函数**；`Kind` 不在 `PARAM/PATH/MODULE/TOPOLOGY` 词表或
+     `Value` 为空 ⇒ 契约自校验失败（INVALID），**不得静默忽略第 ⑧ 步**。
+4. **契约自校验**（第 ① 步，顺序固定）：`Declared` 时 `MaxLevel` 可解析 → `AllowedChangeTypes` 全合法 →
    `Scopes` 非空 → `VerificationByLevel` 至少覆盖 `MaxLevel` → `ApprovalLevel` 合法。
-   **任一项不满足即 INVALID，拒绝一切候选**（声明了一半的契约不是「宽松」，是「错」）。
-5. **canonical JSON**：`Hash` 用「字段固定顺序 + map key 排序 + nil 与空切片统一 `[]` + 不转义 HTML + 数字最小表示」，
-   由**一个函数**产出，禁止调用方各自 `json.Marshal`。
+   任一项不满足即 `INVALID`，拒绝一切候选（声明了一半的契约不是「宽松」，是「错」）；
+   `Declared=false` 的跳过规则见 §3.3。
+5. **canonical JSON**：`Hash` 用「字段固定顺序 + map key 排序 + nil 与空切片统一 `[]` + 不转义 HTML +
+   数字最小表示」，由**一个函数**产出，禁止调用方各自 `json.Marshal`。
+6. **层级来源**：`Kind.MinLevel()` 只作下界展示，**不得**作为 `Facts.Level` 的缺省值参与 ⑤；
+   `Level` 由 G2 从实际候选 + 冻结 schema 确定，无法确定 ⇒ ③ `INVALID`。
+7. **载荷摘要**：`PayloadBinding.Writes` = 实际提交给 `ApplyConfiguration`
+   （`internal/optimizer/engine.go:700`）的候选**全部写入键**排序去重；`PayloadHash` 覆盖这些键与生成后
+   worktree 的完整变更集（§3.4 F5），**不只覆盖契约文本**。
 
-**为什么只有三态、没有 `BLOCKED`**：准入是 `(契约, 候选)` 的**纯函数**，不依赖拓扑/基线/外部可达性，
-不存在「当前无法验证」。`PrefilterVerdict` 需要 `BLOCKED` 是因为它读基线指标与依赖观测（`candidate_prefilter.go:75-80`）。
-搬进来只会造出永远不可能出现的分支 —— 装饰断言。
+**为什么只有三态、没有 `BLOCKED` / `UNVERIFIED`**：准入是 `(冻结契约, 冻结事实, 载荷绑定)` 的
+**纯函数**，不依赖拓扑/基线/外部可达性，不存在「当前无法验证」。`PrefilterVerdict` 需要 `BLOCKED`
+是因为它读基线指标与依赖观测（`candidate_prefilter.go:75-80`）；`UNVERIFIED` 只描述能力 Profile
+可实现性（§3.3）。搬进来只会造出永远不可能出现的分支 —— 装饰断言。
+
+**数字纪律（每个行号附复跑命令；POSIX ERE 不认 `\s`/`\b`，一律 `[[:space:]]`）**：
+
+```bash
+git grep -n "ApplyConfiguration" -- internal/optimizer/engine.go   # → :700
+git grep -n "Scope" -- internal/optimizer/space.go                  # → :67 / :171
+sed -n '240,244p' internal/adapter/manifest.go                      # → Scope 词表 runtime/env/jvm/build/dynamic
+sed -n '434,455p' docs/architecture/platform-positioning.md        # → §10.5 / §10.6
+git grep -n "ResumeFrom" -- internal/controlplane/runner.go         # → :634 续跑不重建冻结契约
+sed -n '103,107p' internal/agent/agent.go                           # → :105 New 无契约入参
+sed -n '195,199p' internal/optimizer/engine.go                      # → :197 NewEngine 无契约入参
+```
 
 ### 3.3 未声明 / 契约残缺
 
