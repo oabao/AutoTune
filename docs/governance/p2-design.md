@@ -2325,8 +2325,19 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 `printf` 出来的（自签），`Package` 等于 `go list`、`Elapsed`/`Time` 存在、`Test` 与 `-run` 一致**全部可伪造**，
 log 正文 hash 与重跑对账**不可行**（`Time`/`Elapsed`/`ok 0.161s` 每次都变，归一化又变回可写文本）。
 ⇒ **R12 改成结构性改造**：判据 2 的判定输入是**验证器自己执行 `go test` 得到的 stdout**（`subprocess.run(..., capture_output=True)`
-在内存里直读，见下方代码块），**不交接任何日志文件** ⇒ 不存在「伪造日志」这个通道。旧口径（施工方交 log + 同目录 `.cmd`）
+在内存里直读，见下方代码块），**不交接任何日志文件** ⇒ 关掉了「施工方交 log、验收方读 log」这个交接面。旧口径（施工方交 log + 同目录 `.cmd`）
 已在 R12 移除；其历史说明保留在 §9.6（I7 / I7b / I8 / I9），并标注「R12 已改用自跑，不再需要」。
+
+**R13 如实降级（2026-12-09，第 9 轮 QA P1-2 + 主理人完整复现）**：R12 原文的「**不交接任何日志文件 ⇒ 不存在「伪造日志」这个通道**」
+**是过度声明，本轮作废**。`go test -json` **信任被测进程的 stdout**：一个**只有 `TestMain`、包内零个 `Test` 函数**的包
+（`flag.Parse()` 后从 `-test.run` 反推身份、`printf "=== RUN …"` + `"--- PASS: …"` + `"PASS"`、`os.Exit(0)` 且**不调 `m.Run()`**）
+照样让 `go test -json` 输出完整的 `run`/`output`/`pass` 事件序列，R12 验证器给出
+`EXPECTED=1 RUN=1 PASS=1 / VERDICT=✅ / EXIT=0`（**伪造面只是从「日志文件」下移到「`TestMain`」，成本量级不变**）。
+⇒ **判据 2 的鉴别边界（R13 现行口径，唯一作数）**：验证器自己执行 `go test` 并读取其 `-json` stdout，消除了
+「施工方伪造日志文件」这一条通道，但**不能证明「断言真的被执行过」**——它只证明「**某进程输出了 run/pass**」。
+**行为真锚是判据 3（变异注入必红）与判据 9 的 DB 导出对账**；判据 2 只作「跑没跑、跑的是不是这一支」的前置闸门。
+R13 另加一道**静态清单加固**（能抓 `TestMain` 伪造）：每个身份执行前先跑 `go test -list '^Test'`，断言期望身份的**顶层测试**
+在该清单内（`TEST_NOT_IN_STATIC_LIST`），见下方代码段 **⓪** 与 §9.7 **J6**（伪造包 ❌ / 真实包 ✅ 的原样输出）。
 
 **R9/B1 结构订正（2026-12-09）**：`go test` 每跑一个子身份都会**重发父测试的 `Action="run"`**。旧写法把各身份输出
 `cat` 拼成一个 `/tmp/p2-t-all.jsonl` 后做**全局** `Counter`，父测试在 N 个子进程里 N 次 `run` 必被误判成 `dup`
@@ -2392,6 +2403,18 @@ for pkg, test in sorted(expected):
         parent, sub = test.split('/', 1); runre = '^%s$/^%s$' % (parent, sub)
     else:
         runre = '^%s$' % test
+    # ⓪ R13：静态清单加固（能抓 `TestMain` 伪造：只有 TestMain 的包在 -list 下**列出 0 个测试**，
+    #   因为 -list 本身就会执行 TestMain 并立刻 os.Exit(0)）⇒ 不能证明断言被执行，但能证明「顶层测试真的被编译进这个包」。
+    listed = subprocess.run([GO, 'test', importpath, '-list', '^Test', '-count=1'],
+                            cwd=REPO, capture_output=True, text=True,
+                            env={**os.environ, 'CGO_ENABLED': '0'}, timeout=120)
+    if listed.returncode != 0:
+        fail('GO_TEST_LIST_FAILED %s/%s\n%s' % (pkg, test, (listed.stderr or '')[-800:]))
+    static = {l.strip() for l in listed.stdout.splitlines() if l.strip().startswith('Test')}
+    top = test.split('/')[0]
+    if top not in static:
+        fail('TEST_NOT_IN_STATIC_LIST %s/%s（`go test -list` 未列出该顶层测试 ⇒ TestMain 伪造或无该测试；实测 static=%s）'
+             % (pkg, test, sorted(static)))
     # ③ 自己跑、自己读 stdout（-count=1 必须）；stdout 只在内存，不落盘再读回
     p = subprocess.run([GO, 'test', importpath, '-run', runre, '-count=1', '-json'],
                        cwd=REPO, capture_output=True, text=True,
@@ -2440,16 +2463,19 @@ P2PY
 判定：脚本输出 `VERDICT=✅` 且同时满足 **`EXPECTED == 92`**（规模锚，`EXPECTED_SIZE_MISMATCH` 未触发）、
 **`EXPECTED ⊆ RUN`**（每个期望身份都由验证器自己跑出 `Action="run"`，`MISSING` 为空）、
 **每个期望身份自己 `Action="pass"`**（`NOT_PASSED` 未触发）、**`SKIP=0` / `FAIL=0` / 所有子进程退出码 0**（`TEST_EXIT_NONZERO` 未触发）、
-**同一进程内无重复 `run`**（`DUPLICATE`）、**`NOT_ISOLATED` 未触发（逐身份隔离，R10/A1）**。
+**同一进程内无重复 `run`**（`DUPLICATE`）、**`NOT_ISOLATED` 未触发（逐身份隔离，R10/A1）**、
+**每个期望身份的顶层测试在 `go test -list '^Test'` 静态清单内（R13/R1，`TEST_NOT_IN_STATIC_LIST` 未触发）**。
 缺文件 / 正则未命中 / 错测试 / 漏一个（`MISSING`）/ 同进程重复（`DUPLICATE`）/
 **`-run` 没锁住这一支（`NOT_ISOLATED`，见 §9.6）** / 期望规模不是 92（`EXPECTED_SIZE_MISMATCH`）/
-子进程非零退出（`TEST_EXIT_NONZERO`）任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
-**R12/S1 改动后的鉴别面（如实写）**：判定输入是**验证器自己执行 `go test` 拿到的 stdout**（`p.stdout`，在内存里），
-不是任何落盘文件 ⇒ 不存在「手写两行裸 JSON + 一份 `.cmd`」这种通道（旧口径的 `NO_PROVENANCE` / `CMD_RUN_MISMATCH`
-只能抬高伪造成本、不能证明真伪，已在 R12 移除，历史说明保留在 §9.6）。本判据仍**不用「拼接后全局计数」判重**
+**静态清单里没有该顶层测试（`TEST_NOT_IN_STATIC_LIST`）** / 子进程非零退出（`TEST_EXIT_NONZERO`；含编译失败）任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
+**R13 鉴别面（如实写，替代 R12 的「无伪造通道」）**：判定输入是**验证器自己执行 `go test` 拿到的 stdout**（`p.stdout`，在内存里），
+不是任何落盘文件 ⇒ 「手写两行裸 JSON + 一份 `.cmd`」这条通道**已关闭**（旧口径的 `NO_PROVENANCE` / `CMD_RUN_MISMATCH`
+已在 R12 移除，历史说明保留在 §9.6）。但**这不能证明断言被执行**：伪造面下移到被测进程的 `TestMain`（§9.7 J6 实测：R12 式验证器对
+零 `Test` 函数的包给 ✅，R13 的 ⓪ 给它 ❌）。⇒ 判据 2 的结论**只写「某进程输出了 run/pass 且顶层测试存在」**，
+**真伪结论由判据 3（变异必红）+ 判据 9（DB 导出对账）承重**。本判据仍**不用「拼接后全局计数」判重**
 （那会把父测试 N 次 `run` 误判 `dup`，任何正确实现都必红，见 B1），也不要求 `run == want`（3 层身份的中间层是合法祖先）。
 **正负对照**：§9.5（A 1 级 / B 3 层必须 ✅；C/D/E 必须 ❌ 抓法）、§9.6（I1/I4 正例 ✅、I2/I3 反例 ❌）、
-**§9.7（J1 ✅ / J2 规模 ❌ / J3 隔离 ❌ / J4 伪造不可能 / J5 失败传播 ❌，用本节代码原样实跑）**。
+**§9.7（J1 ✅ / J2 规模 ❌ / J3 隔离 ❌ / J4 鉴别边界如实降级 / J5 失败传播 ❌ / J6 静态清单 ❌伪造·✅真实，用本节代码原样实跑）**。
 
 前端与 P6 单独取证（不混入 92 个 Go 身份）：
 
@@ -4335,14 +4361,15 @@ VERDICT=❌ CMD_RUN_MISMATCH /tmp/p2-r11/i8/02-TestAdmit_SCOPE_NOT_ALLOWED.cmd�
 
 ---
 
-### 9.7 判据 2「验证器自跑」正负对照（R12/S1：J1–J5，用 §9.1 判据 2 的 python 段原样实跑）
+### 9.7 判据 2「验证器自跑」正负对照（R12/S1：J1–J5；**R13：J4 如实降级 + 新增 J6 静态清单**，用 §9.1 判据 2 的 python 段原样实跑）
 
 > **为什么必须新增本节（第 8 轮 QA B-1 / 架构师 BLK-2 / 主理人实测）**：旧验证器的期望集是「循环自己刚写出的 resolved tsv」，
 > 从不与 §9.0.1 的 92 身份期望表比对 ⇒ 只给 **1 个**身份的 resolved 就 `VERDICT=✅`；而「施工方交 log、验收方读 log」
 > 这条交接面又让 3 行裸 JSON（`run` + `output` + `pass`）+ 1 行 `.cmd`、**零 `go test`** 也能过。
 > R12 的解法不是再加一条文本锚（`Package`/`Elapsed`/`Time`/`-run` 逐字相等**全部可伪造**，log hash 重跑对账**不可行**——
 > `Time`/`Elapsed`/`ok 0.161s` 每次都变），而是**验证器自己跑 `go test`、在内存里读 stdout、自己判定**（§9.1 代码原样）。
-> 本节用 5 个样本证明这条改造**能红也能绿**：J1 正例必须 ✅，J2（规模）/ J3（隔离）/ J5（失败传播）必须 ❌。
+> 本节用 6 个样本证明这条改造**能红也能绿**：J1 正例必须 ✅，J2（规模）/ J3（隔离）/ J5（失败传播）/ **J6（静态清单：伪造包 ❌、真实包 ✅）** 必须按列出的错误码红；
+> **J4 不再是「伪造不可能」的论证，而是如实的鉴别边界声明**（R13：伪造面下移到被测进程的 `TestMain`，`go test -json` 信任它）。
 
 **样本构造（`/tmp/p2-r12`，`go1.22.5`；验证器 = §9.1 判据 2 的 python 段逐字原样，仅用 `P2_REPO` / `P2_EXPECTED_TSV` /
 `P2_EXPECTED_N` / `P2_EVID_DIR` 四个环境变量指向内联样本模块；**验收时一律用默认值**（REPO=仓库、TSV=`/tmp/p2-t-expected.tsv`、N=92））**：
@@ -4352,8 +4379,9 @@ VERDICT=❌ CMD_RUN_MISMATCH /tmp/p2-r11/i8/02-TestAdmit_SCOPE_NOT_ALLOWED.cmd�
 | **J1（正例·3 身份）** | `/tmp/p2-r12/j1` 的 `TestAdmit` + 2 个子测试；expected.tsv 3 行；`P2_EXPECTED_N=3`（样本真实规模） | **✅** |
 | **J2（规模·B-1 的攻击）** | 同一模块，但 expected.tsv **只有 1 行**（`TestAdmit`），N 用**默认 92** | **❌ `EXPECTED_SIZE_MISMATCH`** |
 | **J3（隔离）** | 同一模块 + 同一 3 行 expected，但把 `-run` 退化成 `'^%s$' % test.split('/')[0]`（即 `^Parent$`） | **❌ `NOT_ISOLATED`** |
-| **J4（伪造不可能）** | 论证 + 实证：验证器只 `read_text()` 一份 expected.tsv，`go test` 的 stdout 用 `subprocess.run(capture_output=True)` 在内存里直读；证据 jsonl 是**输出**不是**输入** | **无可交接文件 ⇒ 无「伪造日志」通道** |
+| **J4（鉴别边界·R13 如实降级）** | 论证 + 实证：验证器只读入一份期望来源（R13 起为**从 §9.1 表格现场 re-derive**，见 §9.1 代码），`go test` 的 stdout 用 `subprocess.run(capture_output=True)` 在内存里直读；证据 jsonl 是**输出**不是**输入** | **这条改造只消除「交接日志文件」通道；不能证明断言被执行（伪造面下移到 `TestMain`）⇒ 判据 2 只证明「某进程输出了 run/pass」，真锚是判据 3 + 判据 9** |
 | **J5（失败传播）** | 同一模块，把 `TestAdmit/SCOPE_NOT_ALLOWED` 改成 `t.Fatal(...)` | **❌ `TEST_EXIT_NONZERO`**（不是 ✅） |
+| **J6（静态清单·R13 新增）** | `/tmp/p2-r13/fake`：**只有 `TestMain`、包内 0 个 `Test` 函数**的包（从 `-test.run` 反推身份后 printf `=== RUN` / `--- PASS` / `PASS`，`os.Exit(0)` 不调 `m.Run()`）；`/tmp/p2-r13/real`：真实 `TestAdmit` + 2 子测试 | **伪造包 ❌ `TEST_NOT_IN_STATIC_LIST`（R12 式验证器同一样本给 ✅）；真实包 ✅** |
 
 原始输出（2026-12-09 实跑，逐字）：
 
@@ -4381,7 +4409,8 @@ VERDICT=❌ TEST_EXIT_NONZERO ./TestAdmit rc=1
 J5_EXIT=1
 ```
 
-**J4 的实证（判定输入是子进程 stdout，不存在可写的日志交接面）**：
+**J4 的实证（R12 时点，历史块保留；R13 已如实降级，见下方 J6）**：判定输入是子进程 stdout，**不存在可写的日志交接面**——
+这半句成立；但「因此没有伪造通道」**不成立**（R13 第 9 轮 QA P1-2 / 主理人实测）。
 
 ```text
 grep -n 'read_text\|write_text' verify2.py
@@ -4391,16 +4420,57 @@ grep -n 'read_text\|write_text' verify2.py
 python3 -c "import subprocess;p=subprocess.run(['/Users/zmb/rsi-toolchain/go/bin/go','version'],capture_output=True,text=True);print('STDOUT_IN_MEMORY=%r'%p.stdout.strip());print('HANDOFF_FILE=None')"
 STDOUT_IN_MEMORY='go version go1.22.5 darwin/arm64'
 HANDOFF_FILE=None
-
-# 删掉证据目录后重跑（证明证据 jsonl 不是判定输入，判定发生在写盘之前）
-rm -rf /tmp/p2-r12/ev1
-EXPECTED=3 RUN=3 PASS=3
-VERDICT=✅ 逐身份自跑 3 个身份，各自独立 -run、进程内判重、隔离检查、规模与期望集合一致
-EXIT=0
 ```
 
-**J1–J5 的通过硬条件**：J1 必须 ✅ 且 `EXPECTED=3 RUN=3 PASS=3`；J2 必须 ❌ 且错误码是 `EXPECTED_SIZE_MISMATCH`（不是 `MISSING`）；
-J3 必须 ❌ 且错误码是 `NOT_ISOLATED`；J5 必须 ❌ 且错误码是 `TEST_EXIT_NONZERO`（不是 ✅、也不是 `FAIL`——失败在子进程退出码这一关就被抓住）。
+**J6 原始输出（R13 现场实跑，`go1.22.5`；样本 = `/tmp/p2-r13/{fake,real}`，验证器 = §9.1 判据 2 的 python 段原样，仅样本目录不同）**：
+
+```text
+# ① 伪造包：只有 TestMain、包内 0 个真实 Test 函数。先证明 R12 式（无静态清单断言）会被它骗过
+$ python3 verify_r12_nostatic.py fake        # = R12 验证器（删掉 ⓪ 后的同构副本）
+EXPECTED=2 RUN=2 PASS=2
+VERDICT=✅ 逐身份自跑 2 个身份，各自独立 -run、静态清单命中、进程内判重、隔离检查
+R12_STYLE_EXIT=0
+# 它真的输出了 run/output/pass（同一进程 stdout 原样节选）：
+$ go test . -run '^TestAdmit$' -count=1 -json
+{"Time":"2026-12-09T19:18:42.328207+08:00","Action":"start","Package":"fakesample"}
+{"Time":"2026-12-09T19:18:42.464889+08:00","Action":"run","Package":"fakesample","Test":"TestAdmit"}
+{"Time":"2026-12-09T19:18:42.464912+08:00","Action":"output","Package":"fakesample","Test":"TestAdmit","Output":"=== RUN   TestAdmit\n"}
+{"Time":"2026-12-09T19:18:42.464947+08:00","Action":"output","Package":"fakesample","Test":"TestAdmit","Output":"--- PASS: TestAdmit (0.00s)\n"}
+{"Time":"2026-12-09T19:18:42.464953+08:00","Action":"pass","Package":"fakesample","Test":"TestAdmit","Elapsed":0}
+{"Time":"2026-12-09T19:18:42.464956+08:00","Action":"output","Package":"fakesample","Output":"PASS\n"}
+
+# ② 同一伪造包 + R13 的 ⓪ 静态清单断言 ⇒ 必须 ❌
+$ python3 verify_samples.py fake
+VERDICT=❌ TEST_NOT_IN_STATIC_LIST ./TestAdmit（`go test -list` 未列出该顶层测试 ⇒ TestMain 伪造或无该测试；实测 static=[]）
+FAKE_EXIT=1
+# 为什么 static=[]：`-list` 本身会执行 TestMain 并立刻 os.Exit(0)，一个真实测试也列不出来
+$ go test . -list '^Test' -count=1
+=== RUN   
+--- PASS:  (0.00s)
+PASS
+ok  	fakesample	0.453s
+LIST_EXIT=0
+
+# ③ 真实包（TestAdmit + 2 子测试）：静态清单命中 ⇒ 必须 ✅（不误红）
+$ python3 verify_samples.py real
+EXPECTED=2 RUN=3 PASS=3
+VERDICT=✅ 逐身份自跑 2 个身份，各自独立 -run、静态清单命中、进程内判重、隔离检查
+REAL_EXIT=0
+$ go test . -list '^Test' -count=1
+TestAdmit
+ok  	realsample	0.473s
+```
+
+> **⓪ 的边界（不许再放大成「无伪造通道」）**：`go test -list` 断言的是「**该顶层测试真的被编译进这个包**」，
+> 它挡住「包内零测试、只在 `TestMain` 里 printf」这一类；**挡不住**「真实测试函数存在但断言被删空 / `t.Skip` 改 `return`」。
+> 后一类只能由判据 3（删掉生产逻辑 ⇒ 该测试必红）抓。三层关系写死：**判据 2 前置（跑了、跑的是这一支、顶层测试存在）
+> → 判据 3 承重（删了生产代码就必红）→ 判据 9 承重（DB 导出与生产计数器对账）**。
+
+
+**J1–J6 的通过硬条件**：J1 必须 ✅ 且 `EXPECTED=3 RUN=3 PASS=3`；J2 必须 ❌ 且错误码是 `EXPECTED_SIZE_MISMATCH`（不是 `MISSING`）；
+J3 必须 ❌ 且错误码是 `NOT_ISOLATED`；J5 必须 ❌ 且错误码是 `TEST_EXIT_NONZERO`（不是 ✅、也不是 `FAIL`——失败在子进程退出码这一关就被抓住）；
+**J6 必须：伪造包 ❌ 且错误码是 `TEST_NOT_IN_STATIC_LIST`、真实包 ✅**（任一反向 ⇒ 静态清单加固无效）。
+**J4 不是通过条件，是边界声明**：不得再用 J1–J3/J5/J6 的 ✅ 推出「判据 2 无法伪造」。
 任一条不符 ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
 
 **在真实仓库上跑同一份验证器（规模锚 92 生效、但 P2 未施工故记 ❌ 的实证）**：
