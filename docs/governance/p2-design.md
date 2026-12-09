@@ -696,7 +696,18 @@ sed -n '780,786p' internal/agent/agent.go                                      #
 
 - `GET /programs/:id/evolution-contract`（只读副本，**深拷贝**）。
 - `PUT /programs/:id/evolution-contract`：首次/收紧需 `create_program`；**放宽**（`MaxLevel` 升高或允许集合扩大）额外需 `ActionApprove`（`rbac.go:21`，审批角色 `:42`）。
-- 写入用 `Version` 乐观锁（`If-Match` 语义），避免通用 PUT 与专用 PUT 互相覆盖。
+- **写入用 `program_registry` 的独立行版本列做乐观锁（`If-Match` 语义），不是用契约 `Version`**：
+  `program_registry` 增加**独立行版本列**（每次成功写入自增），同事务内 `UPDATE … WHERE id=? AND version=?`；
+  **契约 `Version` / `Hash` 不参与 CAS 比对**（它们只用于冻结副本一致性校验，§3.2 判定 ①）。
+  **ETag 由该独立行版本列生成**（与实际 CAS 行版本一致），**不由契约 JSON 生成**。
+  - 契约版本（`EvolutionContract.Version`，随契约内容变更）与行版本（`program_registry` 独立乐观锁列，每次写自增）
+    是**两个不同来源、不同语义的量**，不必相等、不得互相代用（§5「数据库 CAS 写服务」「HTTP 口径」）。
+- **通用 `PUT /programs/:id` 与专用契约 PUT 共用「先提交数据库、后发布内存状态」写服务**：
+  未带契约时**保留 DB 当前值**（防通用 PUT 从零构造 `programDef` 静默清零契约），带契约时执行**完全相同**的
+  校验与授权。`internal/controlplane/program_handler.go:177`（先更内存 `h.reg.UpdateProgram`）/
+  `:184`（后持久化 `h.persist`）的**顺序必须一起修**——现状是先内存后 DB，失败会留下「内存已变、DB 未变」。
+- **HTTP 语义（Q6，与 §5 一致）**：缺必要 `If-Match` → **428**；行版本不匹配（含并发 CAS 失败、`RowsAffected==0`）
+  → **412**；**独立业务状态冲突** → **409**（仅此一类，不得与 412 混用）；审批不足 → **403**。
 - 运行期只读：`Registry.GetEvolutionContract` 返回深拷贝；`AdmitCandidate` 值传递。
 
 ---
