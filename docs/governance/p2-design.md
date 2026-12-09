@@ -1,4 +1,4 @@
-# P2 规格（v3）：Manifest 声明层级天花板 + 三处门禁（六环重写版 · 两路复核均判不可施工〔第 3 轮历史结论；第 4 轮 R6/R7 待做〕 · codex 第 4 轮定返工唯一执行序 R0–R7 · R0–R5 已完成；R6/R7 第 4 轮复核均提出阻塞（合并 13 条）；R8 已收口；第 6 轮两路复核仍判不可施工（合并 9 条），现处 R10 收口）
+# P2 规格（v3）：Manifest 声明层级天花板 + 三处门禁（六环重写版 · 两路复核均判不可施工〔第 3 轮历史结论；第 4 轮 R6/R7 待做〕 · codex 第 4 轮定返工唯一执行序 R0–R7 · R0–R5 已完成；R6/R7 第 4 轮复核均提出阻塞（合并 13 条）；R8 已收口；第 6 轮两路复核判不可施工（合并 9 条）；R10 已收口这 9 条（A1–A9，6 STEP），待第 7 轮回核）
 
 > 状态（**v2 历史判定，保留为证据**）：**⛔ v2 两轮对抗式评审判定「不可施工」**（v1 = `21c4a6a`；v2 按架构师四条 P0 重写，逐条处置见 §13）。
 > 第二轮架构师 10 条 + QA 8 条 P0 见 §12 / §14；该判定针对 2026-12-08 的 v2 版本，**不得据此施工、不得标 ACCEPTED、不得合并 #246**。
@@ -2153,43 +2153,43 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 
 | T | package | 期望身份（`TestXxx[/sub]`） | 期望身份数 | 原始输出 |
 |---|---|---|---:|---|
-| T1 | `./internal/adapter` | `TestAdmitCandidateTable`、`TestAdmitCandidateTable/SCOPE_NOT_ALLOWED`、`TestAdmitCandidateTable/FORBIDDEN_TARGET`、`TestAdmitCandidateTable/LEVEL_ABOVE_CEILING` | 4 | `/tmp/p2-t/T1.jsonl` |
+| T1 | `./internal/adapter` | `TestAdmitCandidateTable`、`TestAdmitCandidateTable/SCOPE_NOT_ALLOWED`、`TestAdmitCandidateTable/FORBIDDEN_TARGET`、`TestAdmitCandidateTable/LEVEL_ABOVE_CEILING` | 4 | `/tmp/p2-t-ident/T1-*.jsonl` |
 | T2 | `./internal/adapter` | `TestUndeclaredFallsBackToL1Conservative`、`TestUndeclaredFallsBackToL1Conservative/scope_checked`、`TestUndeclaredFallsBackToL1Conservative/branch_stage_undeclared_not_incomplete` | 3 | `/tmp/p2-t-ident/T2-*.jsonl` |
-| T3 | `./internal/adapter` | `TestDeclaredButIncompleteIsInvalid` | 1 | `/tmp/p2-t/T3.jsonl` |
-| T4 | `./tests` | `TestEveryRegisteredProgramDeclaresContract`、`TestEveryRegisteredProgramDeclaresContract/id_set_identity`、`TestEveryRegisteredProgramDeclaresContract/five_field_legality`、`TestEveryRegisteredProgramDeclaresContract/legal_facts_pass` | 4 | `/tmp/p2-t/T4.jsonl` |
-| T5 | `./tests` | `TestGetEvolutionContractReturnsCopy` | 1 | `/tmp/p2-t/T5.jsonl` |
-| T6 | `./tests` | `TestRaisingCeilingRequiresApprove` | 1 | `/tmp/p2-t/T6.jsonl` |
-| T7 | `./internal/controlplane` | `TestRegistryContractRoundTrip`、`TestSaveRegistryProgramUpdatesContract` | 2 | `/tmp/p2-t/T7.jsonl` |
-| T8 | `./internal/controlplane` | `TestGenericProgramUpdateKeepsContract` | 1 | `/tmp/p2-t/T8.jsonl` |
-| T9 | `./internal/controlplane` | `TestSyncProgramsBackfillsOnlyWhenMissing` | 1 | `/tmp/p2-t/T9.jsonl` |
-| T10 | `./internal/agent` | `TestConfigBranchRejectedBeforeModelCall` | 1 | `/tmp/p2-t/T10.jsonl` |
-| T11 | `./internal/agent` | `TestSourceBranchRejectedBeforeWorktree` | 1 | `/tmp/p2-t/T11.jsonl` |
-| T12 | `./internal/agent` | `TestCandidateRejectedBeforeBudgetReserved` | 1 | `/tmp/p2-t/T12.jsonl` |
-| T13 | `./internal/optimizer` | `TestRulePathRejectedBeforeCandidateCreated`、`TestRulePathRejectedBeforeBudget` | 2 | `/tmp/p2-t/T13.jsonl` |
-| T14 | `./internal/worker` | `TestExecutorRejectsBeforeResolvingAdapter` | 1 | `/tmp/p2-t/T14.jsonl` |
-| T15 | `./internal/worker` | `TestExecutorDetectsTamperedContract`、`TestExecutorDetectsTamperedContract/payload_binding_mismatch`、`TestExecutorDerivesKindFromPayload`、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` | 4 | `/tmp/p2-t/T15.jsonl` |
-| T16 | `./internal/agent` | `TestSourcePatchRejectedBeforeWrite` | 1 | `/tmp/p2-t/T16.jsonl` |
-| T17 | `./internal/controlplane` | `TestAdmissionRoleIDIdentitiesAreComplete`、`TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` | 3 | `/tmp/p2-t/T17.jsonl` |
-| T18 | `./internal/controlplane` | `TestAdmissionIsDeterministicUnderShuffle`、`TestAdmissionIsDeterministicUnderShuffle/target_kind_rules` | 2 | `/tmp/p2-t/T18.jsonl` |
+| T3 | `./internal/adapter` | `TestDeclaredButIncompleteIsInvalid` | 1 | `/tmp/p2-t-ident/T3-*.jsonl` |
+| T4 | `./tests` | `TestEveryRegisteredProgramDeclaresContract`、`TestEveryRegisteredProgramDeclaresContract/id_set_identity`、`TestEveryRegisteredProgramDeclaresContract/five_field_legality`、`TestEveryRegisteredProgramDeclaresContract/legal_facts_pass` | 4 | `/tmp/p2-t-ident/T4-*.jsonl` |
+| T5 | `./tests` | `TestGetEvolutionContractReturnsCopy` | 1 | `/tmp/p2-t-ident/T5-*.jsonl` |
+| T6 | `./tests` | `TestRaisingCeilingRequiresApprove` | 1 | `/tmp/p2-t-ident/T6-*.jsonl` |
+| T7 | `./internal/controlplane` | `TestRegistryContractRoundTrip`、`TestSaveRegistryProgramUpdatesContract` | 2 | `/tmp/p2-t-ident/T7-*.jsonl` |
+| T8 | `./internal/controlplane` | `TestGenericProgramUpdateKeepsContract` | 1 | `/tmp/p2-t-ident/T8-*.jsonl` |
+| T9 | `./internal/controlplane` | `TestSyncProgramsBackfillsOnlyWhenMissing` | 1 | `/tmp/p2-t-ident/T9-*.jsonl` |
+| T10 | `./internal/agent` | `TestConfigBranchRejectedBeforeModelCall` | 1 | `/tmp/p2-t-ident/T10-*.jsonl` |
+| T11 | `./internal/agent` | `TestSourceBranchRejectedBeforeWorktree` | 1 | `/tmp/p2-t-ident/T11-*.jsonl` |
+| T12 | `./internal/agent` | `TestCandidateRejectedBeforeBudgetReserved` | 1 | `/tmp/p2-t-ident/T12-*.jsonl` |
+| T13 | `./internal/optimizer` | `TestRulePathRejectedBeforeCandidateCreated`、`TestRulePathRejectedBeforeBudget` | 2 | `/tmp/p2-t-ident/T13-*.jsonl` |
+| T14 | `./internal/worker` | `TestExecutorRejectsBeforeResolvingAdapter` | 1 | `/tmp/p2-t-ident/T14-*.jsonl` |
+| T15 | `./internal/worker` | `TestExecutorDetectsTamperedContract`、`TestExecutorDetectsTamperedContract/payload_binding_mismatch`、`TestExecutorDerivesKindFromPayload`、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` | 4 | `/tmp/p2-t-ident/T15-*.jsonl` |
+| T16 | `./internal/agent` | `TestSourcePatchRejectedBeforeWrite` | 1 | `/tmp/p2-t-ident/T16-*.jsonl` |
+| T17 | `./internal/controlplane` | `TestAdmissionRoleIDIdentitiesAreComplete`、`TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` | 3 | `/tmp/p2-t-ident/T17-*.jsonl` |
+| T18 | `./internal/controlplane` | `TestAdmissionIsDeterministicUnderShuffle`、`TestAdmissionIsDeterministicUnderShuffle/target_kind_rules` | 2 | `/tmp/p2-t-ident/T18-*.jsonl` |
 | T19 | — | 前端 `npm run test:evolution-admission` 单列，不混入 Go 身份 | 0 | `/tmp/p2-t/T19.log` |
-| T20 | `./tests` | `TestOverCeilingRejectedInAllFiveExecutionForms`、`TestOverCeilingRejectedInAllFiveExecutionForms/F1`、`TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`TestOverCeilingRejectedInAllFiveExecutionForms/F3`、`TestOverCeilingRejectedInAllFiveExecutionForms/F4`、`TestOverCeilingRejectedInAllFiveExecutionForms/F5` | 6 | `/tmp/p2-t/T20.jsonl` |
-| T21 | `./tests` | `TestEachAdmissionRoleHasIndependentFixture` | 1 | `/tmp/p2-t/T21.jsonl` |
-| T22 | `./tests` | `TestFiveFormsPairedFixture`、`TestFiveFormsPairedFixture/form_id_in_events`、`TestFiveFormsPairedFixture/F1/RunA`、`TestFiveFormsPairedFixture/F1/RunB`、`TestFiveFormsPairedFixture/F2/RunA`、`TestFiveFormsPairedFixture/F2/RunB`、`TestFiveFormsPairedFixture/F3/RunA`、`TestFiveFormsPairedFixture/F3/RunB`、`TestFiveFormsPairedFixture/F4/RunA`、`TestFiveFormsPairedFixture/F4/RunB`、`TestFiveFormsPairedFixture/F5/RunA`、`TestFiveFormsPairedFixture/F5/RunB` | 12 | `/tmp/p2-t/T22.jsonl` |
-| T23 | `./tests` | `TestSideEffectIdentityPerForm` | 1 | `/tmp/p2-t/T23.jsonl` |
-| T24 | — | 补 T14 断言、用例名沿用，**不新增身份** | 0 | `/tmp/p2-t/T14.jsonl` |
-| T25 | `./internal/optimizer` | `TestSkipRecordIdentity`、`TestSkipRecordIdentity/independent_rejection_observation_matches_skip_record`、`TestSkipRecordIdentity/budget_identity`、`TestSkipRecordIdentity/all_rejected_no_measurement_message`、`TestSkipRecordIdentity/rejection_events_candidate_ids` | 5 | `/tmp/p2-t/T25.jsonl` |
-| T26 | `./internal/agent` | `TestG2BetweenIsTestedAndMarkTested`、`TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`、`TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs` | 3 | `/tmp/p2-t/T26.jsonl` |
-| T27 | `./internal/controlplane` | `TestAdmissionRoleIDPresentInEvents` | 1 | `/tmp/p2-t/T27.jsonl` |
-| T28 | — | 补 T1 断言、用例名沿用，**不新增身份** | 0 | `/tmp/p2-t/T1.jsonl` |
-| T29 | `./tests` | `TestFilteredCandidateVisibilityRecord`、`TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` | 2 | `/tmp/p2-t/T29.jsonl` |
-| T30 | `./tests` | `TestTruncatedCandidateVisibilityRecord`、`TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` | 2 | `/tmp/p2-t/T30.jsonl` |
-| T31 | `./internal/optimizer` | `TestRollbackKeepsBasePerCandidate` | 1 | `/tmp/p2-t/T31.jsonl` |
-| T32 | `./internal/agent` | `TestCandidateCountLowerBoundBackfill`、`TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` | 2 | `/tmp/p2-t/T32.jsonl` |
-| T33 | `./internal/agent` | `TestCandidateCountUpperBoundTruncation`、`TestCandidateCountUpperBoundTruncation/over_budget_truncated` | 2 | `/tmp/p2-t/T33.jsonl` |
-| T34 | `./internal/controlplane` | `TestEvolutionHTTPStatusMatrix`、`TestEvolutionHTTPStatusMatrix/missing_if_match_428`、`TestEvolutionHTTPStatusMatrix/stale_etag_412`、`TestEvolutionHTTPStatusMatrix/business_conflict_409`、`TestEvolutionHTTPStatusMatrix/raise_without_approve_403`、`TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200` | 6 | `/tmp/p2-t/T34.jsonl` |
-| T35 | `./internal/store` | `TestRegistryCASRowVersion`、`TestRegistryCASRowVersion/concurrent_write_412`、`TestRegistryCASRowVersion/etag_matches_row_version`、`TestRegistryCASRowVersion/do_updates_contract_and_version_columns`、`TestRegistryCASRowVersion/map_struct_roundtrip_precision` | 5 | `/tmp/p2-t/T35.jsonl` |
-| T36 | `./tests` | `TestJobSpecFourWrappers`、`TestJobSpecFourWrappers/agent_candidateJobSpec`、`TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter`、`TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun`、`TestJobSpecFourWrappers/controlplane_remoteJobSpec`、`TestJobSpecFourWrappers/json_roundtrip` | 6 | `/tmp/p2-t/T36.jsonl` |
-| T37 | `./internal/worker` | `TestOldWorkerClaimRejected`、`TestOldWorkerClaimRejected/below_min_worker_version`、`TestOldWorkerClaimRejected/missing_prerecheck_capability` | 3 | `/tmp/p2-t/T37.jsonl` |
+| T20 | `./tests` | `TestOverCeilingRejectedInAllFiveExecutionForms`、`TestOverCeilingRejectedInAllFiveExecutionForms/F1`、`TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`TestOverCeilingRejectedInAllFiveExecutionForms/F3`、`TestOverCeilingRejectedInAllFiveExecutionForms/F4`、`TestOverCeilingRejectedInAllFiveExecutionForms/F5` | 6 | `/tmp/p2-t-ident/T20-*.jsonl` |
+| T21 | `./tests` | `TestEachAdmissionRoleHasIndependentFixture` | 1 | `/tmp/p2-t-ident/T21-*.jsonl` |
+| T22 | `./tests` | `TestFiveFormsPairedFixture`、`TestFiveFormsPairedFixture/form_id_in_events`、`TestFiveFormsPairedFixture/F1/RunA`、`TestFiveFormsPairedFixture/F1/RunB`、`TestFiveFormsPairedFixture/F2/RunA`、`TestFiveFormsPairedFixture/F2/RunB`、`TestFiveFormsPairedFixture/F3/RunA`、`TestFiveFormsPairedFixture/F3/RunB`、`TestFiveFormsPairedFixture/F4/RunA`、`TestFiveFormsPairedFixture/F4/RunB`、`TestFiveFormsPairedFixture/F5/RunA`、`TestFiveFormsPairedFixture/F5/RunB` | 12 | `/tmp/p2-t-ident/T22-*.jsonl` |
+| T23 | `./tests` | `TestSideEffectIdentityPerForm` | 1 | `/tmp/p2-t-ident/T23-*.jsonl` |
+| T24 | — | 补 T14 断言、用例名沿用，**不新增身份** | 0 | `/tmp/p2-t-ident/T14-*.jsonl` |
+| T25 | `./internal/optimizer` | `TestSkipRecordIdentity`、`TestSkipRecordIdentity/independent_rejection_observation_matches_skip_record`、`TestSkipRecordIdentity/budget_identity`、`TestSkipRecordIdentity/all_rejected_no_measurement_message`、`TestSkipRecordIdentity/rejection_events_candidate_ids` | 5 | `/tmp/p2-t-ident/T25-*.jsonl` |
+| T26 | `./internal/agent` | `TestG2BetweenIsTestedAndMarkTested`、`TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`、`TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs` | 3 | `/tmp/p2-t-ident/T26-*.jsonl` |
+| T27 | `./internal/controlplane` | `TestAdmissionRoleIDPresentInEvents` | 1 | `/tmp/p2-t-ident/T27-*.jsonl` |
+| T28 | — | 补 T1 断言、用例名沿用，**不新增身份** | 0 | `/tmp/p2-t-ident/T1-*.jsonl` |
+| T29 | `./tests` | `TestFilteredCandidateVisibilityRecord`、`TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` | 2 | `/tmp/p2-t-ident/T29-*.jsonl` |
+| T30 | `./tests` | `TestTruncatedCandidateVisibilityRecord`、`TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` | 2 | `/tmp/p2-t-ident/T30-*.jsonl` |
+| T31 | `./internal/optimizer` | `TestRollbackKeepsBasePerCandidate` | 1 | `/tmp/p2-t-ident/T31-*.jsonl` |
+| T32 | `./internal/agent` | `TestCandidateCountLowerBoundBackfill`、`TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` | 2 | `/tmp/p2-t-ident/T32-*.jsonl` |
+| T33 | `./internal/agent` | `TestCandidateCountUpperBoundTruncation`、`TestCandidateCountUpperBoundTruncation/over_budget_truncated` | 2 | `/tmp/p2-t-ident/T33-*.jsonl` |
+| T34 | `./internal/controlplane` | `TestEvolutionHTTPStatusMatrix`、`TestEvolutionHTTPStatusMatrix/missing_if_match_428`、`TestEvolutionHTTPStatusMatrix/stale_etag_412`、`TestEvolutionHTTPStatusMatrix/business_conflict_409`、`TestEvolutionHTTPStatusMatrix/raise_without_approve_403`、`TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200` | 6 | `/tmp/p2-t-ident/T34-*.jsonl` |
+| T35 | `./internal/store` | `TestRegistryCASRowVersion`、`TestRegistryCASRowVersion/concurrent_write_412`、`TestRegistryCASRowVersion/etag_matches_row_version`、`TestRegistryCASRowVersion/do_updates_contract_and_version_columns`、`TestRegistryCASRowVersion/map_struct_roundtrip_precision` | 5 | `/tmp/p2-t-ident/T35-*.jsonl` |
+| T36 | `./tests` | `TestJobSpecFourWrappers`、`TestJobSpecFourWrappers/agent_candidateJobSpec`、`TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter`、`TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun`、`TestJobSpecFourWrappers/controlplane_remoteJobSpec`、`TestJobSpecFourWrappers/json_roundtrip` | 6 | `/tmp/p2-t-ident/T36-*.jsonl` |
+| T37 | `./internal/worker` | `TestOldWorkerClaimRejected`、`TestOldWorkerClaimRejected/below_min_worker_version`、`TestOldWorkerClaimRejected/missing_prerecheck_capability` | 3 | `/tmp/p2-t-ident/T37-*.jsonl` |
 
 逐身份执行命令（不拼一个宽松正则；每个 `-run` 精确锁定 `^TestXxx[/sub]$`，缺文件 / 空输出 / 正则未命中 / 漏一个 / skip / 错测试 / 额外或重复身份一律失败）：
 
@@ -3545,19 +3545,33 @@ echo 'GUARD_OK True'
 
 ```text
 GUARD_BASE=3992631
-4231 docs/governance/p2-design.md
+4497 docs/governance/p2-design.md
 1726:## §9 验收判据
-3617:## §10 风险与诚实标注
-710eb78
+3883:## §10 风险与诚实标注
+706c880
+706c880 docs(p2): R10 STEP5 A6建库CREATE DATABASE rsi_test_p2+viewer建号(POST /users+membership role断言) + A7 26份证据唯一生成命令+首行CMD/RUN/PASS三件套+身份串全表唯一
+4db73b8 docs(p2): R10 STEP4 A5判据3 designated从§7.3现场生成(39变异/77行/二次生成逐字节相同,判据3改leaf级+两级断言) + A8 §8改39个M编号(M-A…M-AL,M-AL落PR1)
+1693e24 docs(p2): R10 STEP3 A3判据1 worktree(remove/prune/exit/HEAD断言+收尾remove) + A4判据7三key(请求前V_BEFORE/窗口二次读/全字段diff;b4b移出判据6避合法抬版本)
+8ce5bd6 docs(p2): R10 STEP2 A2——§9.3.1守卫结构性收口(GUARD_BASE变量化/PREAMBLE拆H1/§12仅12.2.3一行/裸旧合称token全文清零+变量拼接/comm白名单) + 实跑GUARD_OK True
 710eb78 docs(p2): R10 STEP1 A1——判据2逐身份隔离断言(NOT_ISOLATED 同路径规则)+§9.6 I1/I4正例✅、I2/I3反例❌实测
- docs/governance/p2-design.md | 94 ++++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 90 insertions(+), 4 deletions(-)
+ docs/governance/p2-design.md | 590 +++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 478 insertions(+), 112 deletions(-)
  M docs/governance/p2-design.md
-CHANGED ['## §11 与四条硬约束的逐条对账', '## §7 测试与变异清单', '## §9 验收判据']
-IDENTICAL ['## §0 元信息：数字口径与复现命令', '## §1 目标与非目标', '## §10 风险与诚实标注', '## §12 外部评审原文', '## §13 v1→v2 返工记录（逐条处置）', '## §14 v2 不可施工判定（三方独立会合，2026-12-08）', '## §2 现状判定链（base 逐行核实）', '## §3 目标设计', '## §4 七问的唯一结论（R1 整体重写 · 与 §3.2.0 / §5 同一套接线口径）', '## §5 逐文件改动清单', '## §6 判据增删对照表', '## §8 施工顺序', 'PREAMBLE_BODY', 'PREAMBLE_TITLE']
+CHANGED ['## §11 与四条硬约束的逐条对账', '## §12 外部评审原文', '## §7 测试与变异清单', '## §8 施工顺序', '## §9 验收判据', 'PREAMBLE_TITLE']
+IDENTICAL ['## §0 元信息：数字口径与复现命令', '## §1 目标与非目标', '## §10 风险与诚实标注', '## §13 v1→v2 返工记录（逐条处置）', '## §14 v2 不可施工判定（三方独立会合，2026-12-08）', '## §2 现状判定链（base 逐行核实）', '## §3 目标设计', '## §4 七问的唯一结论（R1 整体重写 · 与 §3.2.0 / §5 同一套接线口径）', '## §5 逐文件改动清单', '## §6 判据增删对照表', 'PREAMBLE_BODY']
 OUT_OF_SCOPE []
 GUARD_SECTIONS_OK True
-S12_DIFF_LINES=0
+S12_DIFF_LINES=2
+--- /tmp/p2-guard-s12-base.txt	2026-12-09 18:27:38
++++ /tmp/p2-guard-s12-head.txt	2026-12-09 18:27:38
+@@ -122,7 +122,7 @@
+ | 2 | POST 四输入：R4 判据 6 的 A1–A4 + T34（`TestEvolutionHTTPStatusMatrix`）+ M-O/T28 补 reason 带数字断言 ⇒ 已闭合为机器断言 | `❌ 未取证，转 TDD`（断言就位，未实跑） |
+ | 3 | 放宽 403 / 收紧 200：R4 判据 7 的 B4a/B4b + T34 + 行版本读回 ⇒ 已闭合为机器断言 | `❌ 未取证，转 TDD` |
+ | 4 | `go vet 无新增`：R4 判据 1 施工前固定 BASE + 比较实际 vet 诊断身份 + 正负对照 ⇒ 「无基线定义」缺陷已消除 | `❌ 未取证，转 TDD` |
+-| 5 | T1–T20 实跑：R4 判据 2 按 `package + TestXxx/sub` 身份、**37 个 T 行 / 91 个 Go 身份**（§9.0）展开 ⇒ 已闭合。原表本条「T1–T28」标注是第 6 环时点；**现行 T1–T37 / 37 T 行 / 91 Go 身份，原「T1–T28」保留为历史** | `❌ 未取证，转 TDD` |
++| 5 | T1–T20 实跑：R4 判据 2 按 `package + TestXxx/sub` 身份、**37 个 T 行 / 91 个 Go 身份**（§9.0，**R8 时点 91；R9 加 T2 子用例后现行为 92**）展开 ⇒ 已闭合。原表本条「T1–T28」标注是第 6 环时点；**现行 T1–T37 / 37 T 行 / 92 Go 身份（R9），原「T1–T28」与 91 保留为 R8 时点历史** | `❌ 未取证，转 TDD` |
+ | 6 | 老 worker 15 字段：R4 判据 8 按字段名集合身份 + 三组结构 + JSON 往返 + 4 入口；判据 8-B + T37/M-AI ⇒ 已闭合 | `❌ 未取证，转 TDD` |
+ | 7 | 五形态缺一格：R4 判据 9 值域先验 + 25 摘要身份及重数 + Run A/B 副作用机器判定 +「任一格未验证 ⇒ 不 ACCEPTED」，R8 人工逃生口已删 ⇒ 已全面机械化闭合 | `❌ 未取证，转 TDD` |
 S11_UNKNOWN_ALL=[]
 S11_UNKNOWN=0
 S11_BARE_M=0
@@ -3565,6 +3579,9 @@ BODY_BARE_M=0
 S92_ROWS=9
 GUARD_OK True
 ```
+
+> 本块为 **R10 STEP6 提交前**在同一工作树上实跑；提交后同一命令再跑一次，除 `git log`/`diff --stat`/`git status` 三行随新 commit 变化外，`CHANGED`/`OUT_OF_SCOPE`/`S12_DIFF_LINES`/`S11_*`/`BODY_BARE_M`/`S92_ROWS`/`GUARD_OK` 完全一致（结项报告贴提交后那次的原样输出）。
+
 
 本环不 push、不改 `docs/development/global-development-plan.md`、不合并 #246、不标 ACCEPTED、不进 TDD；
 R5 负责 §8 / §0 / 标题与 17 项人工结果栏，R6 / R7 负责同一最终正文的架构师第 4 轮与 QA 第 4 轮复核。
@@ -3783,12 +3800,39 @@ WANT=3 RUN=4 PASS=4 SKIP=0 FAIL=0
 EXTRA=[('p2r9samples', 'TestOther')] MISSING=[]
 VERDICT=❌ EXTRA [('p2r9samples', 'TestOther')]
 
-# 样本 E：同一进程内同身份重复 run（双 t.Run 同名样本）
-VERDICT=❌ DUPLICATE (same process) [('p2r9samples', 'TestAdmit/SCOPE_NOT_ALLOWED')] in .../01-TestAdmit.jsonl
+# 样本 E（R10/A9 如实重写）：同名子测试（`e_test.go` 里 `t.Run("SCOPE_NOT_ALLOWED")` 写两次）
+# 真实 Go 会把第二个改名为 `TestDup/SCOPE_NOT_ALLOWED#01` ⇒ 实际由 EXTRA 抓住，**不是** DUPLICATE
+WANT=2 RUN=3 PASS=3 SKIP=0 FAIL=0
+EXTRA=[('p2r9samples', 'TestDup/SCOPE_NOT_ALLOWED#01')] MISSING=[]
+VERDICT=❌ EXTRA [('p2r9samples', 'TestDup/SCOPE_NOT_ALLOWED#01')]
 ```
 
-**判定（本 STEP 通过硬条件）**：样本 A（正确 1 级）与样本 B（正确 3 层）**都必须 ✅**；样本 C/D/E **都必须 ❌**
-（`MISSING` / `EXTRA` / `DUPLICATE (same process)` 各命中）。A 或 B 任一 ❌ ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
+**R10/A9 如实订正（样本 E 此前贴的输出与真实不符）**：`e_test.go` 是
+
+```go
+package p2r9samples
+import "testing"
+func TestDup(t *testing.T) {
+	t.Run("SCOPE_NOT_ALLOWED", func(t *testing.T) {})
+	t.Run("SCOPE_NOT_ALLOWED", func(t *testing.T) {})
+}
+```
+
+`go test . -run '^TestDup$' -count=1 -json` 的 `run` 身份是 `TestDup`、`TestDup/SCOPE_NOT_ALLOWED`、`TestDup/SCOPE_NOT_ALLOWED#01`——
+Go 自己给同名子测试加 `#01` 后缀，**不会**让同一身份在同一进程里出现两次 `run`。故：
+
+- 本样本由 **`EXTRA`** 抓住（`TestDup/SCOPE_NOT_ALLOWED#01` 不在 `want` 的祖先闭包里），**不是** `DUPLICATE`；
+  §9.6 的 ⑥ 对同一份 log 还会同时报 `NOT_ISOLATED`（同一现象的第二个观测），两者都必须出现，不许只贴一个。
+- **`DUPLICATE` 分支在 `-count=1` 单进程纪律下不可达**（真实 Go 不产出同身份重复 `run`），保留为**防御性断言**：
+  合成一份同身份两次 `run` 的 JSONL（`/tmp/p2-r10/e5-synth/01-synth.jsonl`）后它仍会红——原始输出：
+
+```text
+VERDICT=❌ DUPLICATE (same process) [('p2r9samples', 'TestDup/SCOPE_NOT_ALLOWED')] in /tmp/p2-r10/e5-synth/01-synth.jsonl
+```
+
+**判定（本 STEP 通过硬条件）**：样本 A（正确 1 级）与样本 B（正确 3 层）**都必须 ✅**；样本 C/D **都必须 ❌**（`MISSING` / `EXTRA`），
+样本 E 由 **`EXTRA`（`#01`）** 抓住（不是 `DUPLICATE`，见上面的如实订正）；`DUPLICATE (same process)` 只由合成 JSONL 证明仍活。
+A 或 B 任一 ❌ ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
 样本源码放在 `/tmp` 内联构造，**不碰生产文件**；验收时用真实 `/tmp/p2-t-ident/*.jsonl` 跑同一验证器。
 
 ### 9.6 逐身份隔离正负对照（R10/A1，I1/I4 必须 ✅、I2/I3 必须 ❌）
@@ -3974,7 +4018,7 @@ ChangeKind exit=1
 |---|---|---|---|---|
 | **① 不许「写好但不跑」** | T10 / T11 / T12 / T13 / T14 / T16 / T17 / T21 / T22 / T23 / T25 / T27 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-W / M-AE / M-AH / M-AI / M-AJ | M-A 删 `G1-config-branch` ⇒ T10 红；M-C1 ⇒ T13 `TestRulePathRejectedBeforeCandidateCreated` 红；M-C2 ⇒ T13 `TestRulePathRejectedBeforeBudget` 红；M-B ⇒ T12 红；M-D ⇒ T14 红；M-E ⇒ T16 红；M-W ⇒ T27 / T17 `role_identities` 红；M-AE ⇒ T17 `event_schema_seven_fields` / T22 红；M-AH ⇒ T36 `controlplane_remoteJobSpec` 红；M-AI ⇒ T37 红；M-AJ ⇒ T25 `rejection_events_candidate_ids` 红 | T21 **每角色独立夹具**：正常上游放行后在该边界构造违规，「完整实现绿 + 单点变异红」逐角色成对输出；T17 按「文件 + 接收者限定函数 + 角色 ID」集合核对、**每角色恰好一次**，`admit(roleID, req)` 实参必须进真实调用并随 §3.5 的 **7 字段** `{stage, candidate_id, role_id, form_id, verdict, code, reason}` 事件落库，不得是注释或闲置常量。T36 逐个验收 4 包装入口，T37 与 §9 判据 8-B 单独给旧 worker 阻断（`min_worker_version`）结果行、不并入「其他」。Q7 已从活路径删掉死流水线第⑦步，故**不设「加第⑦步」变异**（§6 #11：空转锚点）；`ValidateCandidateConstraints` 原实现一行不改 |
 | **② 不许只覆盖一种形态** | T13 / T20 / T21 / T22 / T23 / T29 / T30（逐形态另见 T10 / T12 / T14 / T16） | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-Z / M-AA | 逐形态各一处：F1 ⇒ **T13 + M-C1/M-C2**（真实支线拒绝与完整四查）、T20 的 F1 形态 + M-F（防御测试）；F2 ⇒ M-A（T10）/ M-B（T12）；F3 ⇒ M-D（T14）；F4 ⇒ M-B（T12、T22 的 F4 Run B）；F5 ⇒ M-E（T16）；过滤 / 截断可见性 ⇒ M-Z（T29）/ M-AA（T30）。各自破对应形态 Run B 的副作用计数，不是「删任一门禁都红」（G1 拒绝会让 G2/G3 到不了，Q5） | `form_id` 按**集合身份**断言（命令见 §9 判据 9 的 `form_id` 值域与摘要身份重数比对代码块：完整解析 JSONL、先验证值域，再 `diff -u` 值域集合并检查预期摘要身份及重数，exit 0 才算，值域精确匹配、不按计数）；5 形态 × Run A/B 共 **10** 份独立原始输出，Run A 副作用 > 0、Run B 同一副作用 == 0、事件带 `stage` / `code` / `form_id`。**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选，**不得用 `SCOPE_NOT_ALLOWED` 代证 `LEVEL_ABOVE_CEILING`**；F1 完整四查证据按 §7.4 用 `T13 + M-C1/M-C2`，不用 F2 的零模型调用 / agent 配置支线变异；F5 门禁数 **✓✓**、不许 ✓✓✓。**「任一格未验证 ⇒ 不 ACCEPTED」**由文件存在性 + `diff` 退出码机器判定，**不许留 R8 的人工逃生口** |
-| **③ 不许「未声明 ⇒ 不限制」** | T2 / T3 / T4 / T19 / T28 | M-H / M-AK / M-I / M-AB / M-AC / M-AD / M-O | M-H 把未声明改回「不限」⇒ T2 `TestUndeclaredFallsBackToL1Conservative` 红；M-AK 删「`Declared=false` 跳过 ⑦/⑧」⇒ T2 `.../scope_checked` 由 PASS 变 `--- FAIL`（未声明被 `SCOPE_NOT_ALLOWED` 误拒）；M-I 契约残缺改放行 ⇒ T3 红；M-AB ⇒ T4 `id_set_identity` 的 `unique == 11` 红；M-AC ⇒ T4 `five_field_legality` 红；M-AD ⇒ T4 `legal_facts_pass` 的 `PASS` 红；M-O ⇒ T1 / T28 的 reason 带触发数量断言红 | **T4 三合一**：§4 Q7 表 11 个 ID 精确齐备、`unique == 11`（漏 / 多 / 重复都红）、逐程序五项声明全合法、每组声明下合法 `AdmissionFacts` 断言 `PASS`；真实 Registry + `bootstrap.Programs()` 夹具放 `tests/` 验收层，**不得**在 Core 的 `controlplane/*_test.go` 新增 bootstrap 依赖。`ConservativeDefaultContract()` 的 `Declared=false` 一路回传、UI 显示「未声明（按 L1 保守）」**不许显示成 L1**；`Declared=false` 只跳过 §3.2 ⑦/⑧，④⑤⑥ 照常执行（§3.3.2 #2）；能力可实现性 `UNVERIFIED` 只描述未知，**不得当准入失败或已验证 / PASS**（§3.3.3）。Chrome 三态按 §9 判据 5 逐态 `test -s`、`grep -cE PASS ... || true`、文本集合与重数、③ 完整未声明标记 + 对应 badge 取证；合并硬断言仍必含 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1`、每态必不含 `PASS`；③「未声明态」生产构造不出 ⇒ 明确标注「**路由拦截构造，不冒充真实后端**」。T19 保证「未校验 / 未声明」不渲染成通过 |
+| **③ 不许「未声明 ⇒ 不限制」** | T2 / T3 / T4 / T19 / T28 | M-H / M-AK / M-I / M-AB / M-AC / M-AD / M-O | M-H 把未声明改回「不限」⇒ T2 `TestUndeclaredFallsBackToL1Conservative` 红；M-AK 删「`Declared=false` 跳过 ⑦/⑧」⇒ T2 `.../scope_checked` 由 PASS 变 `--- FAIL`（未声明被 `SCOPE_NOT_ALLOWED` 误拒）；M-I 契约残缺改放行 ⇒ T3 红；M-AB ⇒ T4 `id_set_identity` 的 `unique == 11` 红；M-AC ⇒ T4 `five_field_legality` 红；M-AD ⇒ T4 `legal_facts_pass` 的 `PASS` 红；M-O ⇒ T1 / T28 的 reason 带触发数量断言红 | **T4 三合一**：§4 Q7 表 11 个 ID 精确齐备、`unique == 11`（漏 / 多 / 重复都红）、逐程序五项声明全合法、每组声明下合法 `AdmissionFacts` 断言 `PASS`；真实 Registry + `bootstrap.Programs()` 夹具放 `tests/` 验收层，**不得**在 Core 的 `controlplane/*_test.go` 新增 bootstrap 依赖。`ConservativeDefaultContract()` 的 `Declared=false` 一路回传、UI 显示「未声明（按 L1 保守）」**不许显示成 L1**；`Declared=false` 只跳过 §3.2 ⑦/⑧；④ 本就**只在 G2/G3** 执行（G1/`STAGE_BRANCH` 不执行 ④，§3.2.2 适用阶段列 / M-AL 钉住），⑤⑥ 三分阶段照常执行（§3.3.2 #2）；能力可实现性 `UNVERIFIED` 只描述未知，**不得当准入失败或已验证 / PASS**（§3.3.3）。Chrome 三态按 §9 判据 5 逐态 `test -s`、`grep -cE PASS ... || true`、文本集合与重数、③ 完整未声明标记 + 对应 badge 取证；合并硬断言仍必含 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1`、每态必不含 `PASS`；③「未声明态」生产构造不出 ⇒ 明确标注「**路由拦截构造，不冒充真实后端**」。T19 保证「未校验 / 未声明」不渲染成通过 |
 | **④ 不许判据变松** | T1 / T2 / T3 / T4 / T5 / T6 / T7 / T8 / T9 / T10 / T11 / T12 / T13 / T14 / T15 / T16 / T17 / T18 / T19 / T20 / T21 / T22 / T23 / T24 / T25 / T26 / T27 / T28 / T29 / T30 / T31 / T32 / T33 / T34 / T35 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-G / M-H / M-I / M-J / M-K / M-L / M-M / M-N / M-O / M-P / M-Q / M-R / M-S / M-T / M-U / M-V / M-W / M-X / M-Y / M-Z / M-AA / M-AB / M-AC / M-AD / M-AE / M-AF / M-AG / M-AH / M-AI / M-AJ / M-AK / M-AL | 逐对钉住（完整表见 §7.3）：M-F→T1、M-G→T5、M-H→T2、M-I→T3、M-J→T6、M-K→T7 第二段、M-L→T8、M-M→T9、M-N→T15、M-O→T1/T28、M-P→T18、M-Q→T25、M-R/M-S→T26、M-W→T27、M-A→T10、M-B→T12/T20/T22、M-C1/M-C2→T13、M-D→T14、M-E→T16、M-X→T1（只 T1，T2 归 M-AK）、M-AK→T2（`scope_checked`）、M-AL→T2（`branch_stage_undeclared_not_incomplete`）、M-Y→T1/T18、M-Z→T29、M-AA→T30、**M-T→T31、M-U→T32、M-V→T33**（已配正式编号子用例）、M-AB/M-AC/M-AD→T4、M-AE→T17/T22、M-AF→T34、M-AG→T35、M-AH→T36、M-AI→T37、M-AJ→T25。每个变异都有可编译落点与指定 `--- FAIL` 断言 | 汇总按「**§6 汇总 第一段**」（按标题定位，不再写漂移的旧坐标）现场重跑：`19 12 7`、`grep -c` 输出 `12` / `7` / `0` / `2`，即 **19 行 / 12 强 / 7 不变 / 0 松**；变松行数由 11.1 第 9 行命令输出 `0`。**v2 的 `11 强 / 3 不变`、`9 强 / 5 不变` 与 v3 旧账 `10 强 / 9 不变` 一律作废**；§6 #5 / #19 按裁定 2 重判为变强（补结构化可见性，不删行为），第 10/11 行是如实口径修正、第 12–14 行原样保留转 P3、第 15–19 行是把既有防线补进账并钉活性。**任何一行被标「变松」即硬约束④不满足，须停下修、不得带病收口** |
 
 **「0 变松」人工语义结论（单列，不与机器条件混写）**：逐行比较 P2 前后「拦截 / 拒绝的触发条件是否被放宽」是**人工语义判定**（§6 汇总第五段、§12.2.2 #14），**不得**写入「自动化测试通过」结论，也不由 11.1 的计数命令代替。**人工项由 R5 在 17 项清单里给结果栏**（§12.2.2 #14）；R3 只在 §6 / §11 指明归属、不填结果、不改 §12.2。
@@ -4125,7 +4169,7 @@ PR **#246 仍 OPEN、不合并、不标 ACCEPTED、不进 TDD**；本节不构�
 | 2 | POST 四输入：R4 判据 6 的 A1–A4 + T34（`TestEvolutionHTTPStatusMatrix`）+ M-O/T28 补 reason 带数字断言 ⇒ 已闭合为机器断言 | `❌ 未取证，转 TDD`（断言就位，未实跑） |
 | 3 | 放宽 403 / 收紧 200：R4 判据 7 的 B4a/B4b + T34 + 行版本读回 ⇒ 已闭合为机器断言 | `❌ 未取证，转 TDD` |
 | 4 | `go vet 无新增`：R4 判据 1 施工前固定 BASE + 比较实际 vet 诊断身份 + 正负对照 ⇒ 「无基线定义」缺陷已消除 | `❌ 未取证，转 TDD` |
-| 5 | T1–T20 实跑：R4 判据 2 按 `package + TestXxx/sub` 身份、**37 个 T 行 / 91 个 Go 身份**（§9.0）展开 ⇒ 已闭合。原表本条「T1–T28」标注是第 6 环时点；**现行 T1–T37 / 37 T 行 / 91 Go 身份，原「T1–T28」保留为历史** | `❌ 未取证，转 TDD` |
+| 5 | T1–T20 实跑：R4 判据 2 按 `package + TestXxx/sub` 身份、**37 个 T 行 / 91 个 Go 身份**（§9.0，**R8 时点 91；R9 加 T2 子用例后现行为 92**）展开 ⇒ 已闭合。原表本条「T1–T28」标注是第 6 环时点；**现行 T1–T37 / 37 T 行 / 92 Go 身份（R9），原「T1–T28」与 91 保留为 R8 时点历史** | `❌ 未取证，转 TDD` |
 | 6 | 老 worker 15 字段：R4 判据 8 按字段名集合身份 + 三组结构 + JSON 往返 + 4 入口；判据 8-B + T37/M-AI ⇒ 已闭合 | `❌ 未取证，转 TDD` |
 | 7 | 五形态缺一格：R4 判据 9 值域先验 + 25 摘要身份及重数 + Run A/B 副作用机器判定 +「任一格未验证 ⇒ 不 ACCEPTED」，R8 人工逃生口已删 ⇒ 已全面机械化闭合 | `❌ 未取证，转 TDD` |
 | 8 | WARN 审计：R2 已落 `AdminService.Audit("system",…)`、§10 R10 按 Q6 改写；但「代码写 L1、线上 L3」的**可见性削弱确认**是全文唯一明确保留的人工项 | **保留人工确认，单列**，不得混入自动化结论 |
