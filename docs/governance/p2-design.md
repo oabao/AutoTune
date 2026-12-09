@@ -2204,14 +2204,16 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 `-run '^TestParse/天语法$'` 跑出 **4** 个身份（多拉 `TestParse/小数天语法` 与 `TestParseZeroDefault`），
 `-run '^TestParse$/^天语法$'` 才精确跑 **2** 个。故**含 `/` 的身份必须拆成 `'^PARENT$/^SUB$'`**，否则判据 2 对任何子测试身份都失效（正确实现也必判 ❌）。
 
-**R11/R1+R3 出处断言（2026-12-09，判据 2 的主判据不许可伪造）**：判据 2 是「测试真跑过」的**主判据**，而 R10 只把「首行 `# CMD:` + `=== RUN` + `--- PASS`」三件套加在判据 9 的 26 份证据上，
-判据 2 的 92 份 log 曾可被 `printf` 两份裸 JSON（`{"Action":"run",…}` + `{"Action":"pass",…}`）**零成本伪造**：
-主理人实测旧验证器对 3 份手写 log 报 `WANT=3 RUN=3 PASS=3 / NOT_ISOLATED=[] / VERDICT=✅`（这 3 份 log 的 `grep -c CMD` = **0**）。
-故本判据为每份 log 落一份**同目录 `.cmd` 出处记录**，验证器逐身份断言：① `.cmd` 存在（`NO_PROVENANCE`）；
-② log 内至少一行 `Action="output"`（`NO_GO_TEST_OUTPUT`）——`go1.22.5` 的 `go test -json` 对 `=== RUN` / `--- PASS` / `ok` 都会发 `Action="output"`（实测每份 6–8 行，见 §9.6 I8），
-两行裸 JSON 不含该 action；③ `.cmd` 首行命令里的 `-run` 与**本身份**的期望正则**逐字相等**（`CMD_RUN_MISMATCH`）。
-其中 ③ 同时封死 R3：`path_related` 对称允许「父身份用自己的后代 log」，但父身份 `.cmd` 的 `-run` 是 `^Self$`、后代是 `^Parent$/^Sub$`，
-**逐字不同** ⇒ 父身份拿后代的 log + 后代的 `.cmd` 顶替必被抓（实测 §9.6 I9）。正负对照见 §9.6 的 I7（伪造 ❌）/ I8（真实 ✅）。
+**R12/S1 判定面订正（2026-12-09，判定输入是子进程 stdout，不交接文件）**：判据 2 是「测试真跑过」的**主判据**，
+而 R10 只把「首行 `# CMD:` + `=== RUN` + `--- PASS`」三件套加在判据 9 的 26 份证据上，判据 2 的 92 份 log 曾可被 `printf` 两份裸 JSON
+（`{"Action":"run",…}` + `{"Action":"pass",…}`）**零成本伪造**：主理人实测旧验证器对 3 份手写 log 报
+`WANT=3 RUN=3 PASS=3 / NOT_ISOLATED=[] / VERDICT=✅`（这 3 份 log 的 `grep -c CMD` = **0**）；R11 的 `.cmd` 出处三件套
+（`NO_PROVENANCE` / `NO_GO_TEST_OUTPUT` / `CMD_RUN_MISMATCH`）**只抬高伪造成本、不能证明真伪**——`.cmd` 是判据 2 自己的循环
+`printf` 出来的（自签），`Package` 等于 `go list`、`Elapsed`/`Time` 存在、`Test` 与 `-run` 一致**全部可伪造**，
+log 正文 hash 与重跑对账**不可行**（`Time`/`Elapsed`/`ok 0.161s` 每次都变，归一化又变回可写文本）。
+⇒ **R12 改成结构性改造**：判据 2 的判定输入是**验证器自己执行 `go test` 得到的 stdout**（`subprocess.run(..., capture_output=True)`
+在内存里直读，见下方代码块），**不交接任何日志文件** ⇒ 不存在「伪造日志」这个通道。旧口径（施工方交 log + 同目录 `.cmd`）
+已在 R12 移除；其历史说明保留在 §9.6（I7 / I7b / I8 / I9），并标注「R12 已改用自跑，不再需要」。
 
 **R9/B1 结构订正（2026-12-09）**：`go test` 每跑一个子身份都会**重发父测试的 `Action="run"`**。旧写法把各身份输出
 `cat` 拼成一个 `/tmp/p2-t-all.jsonl` 后做**全局** `Counter`，父测试在 N 个子进程里 N 次 `run` 必被误判成 `dup`
@@ -3462,7 +3464,7 @@ R11/R5 实测（直接对 `p2-evidence-plan.tsv` 量；`cut -f4` / `cut -f2,3` �
 | # | 判据 | 结果 | 原始输出（必须贴出，缺则记 ❌） |
 |---|---|---|---|
 | 1 | 构建 / `gofmt` / `go vet`：开工前固定 BASE、验收记录 BASE/AFTER、显式 `cd` 两个 worktree、保存上游退出码、vet 诊断身份比较、正负对照 | ❌ 未取证 | `/tmp/p2-base-meta.txt`、`/tmp/p2-base-after.txt`、`/tmp/p2-build.log`、`/tmp/p2-gofmt.log`、`/tmp/p2-vet-before.log`、`/tmp/p2-vet-after.log`、`NEW_DIAG` 输出、坏/好样本输出 |
-| 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 92 个 Go 身份、逐身份 `-run`、`go test -json` 检查 run/pass/skip/fail/进程退出码；每份 log 有同目录 `.cmd` 出处且 `-run` 逐字等于本身份（R11/R1+R3）；前端与 P6 skip 单列 | ❌ 未取证 | `/tmp/p2-t-expected.tsv`、`/tmp/p2-t-ident/*.jsonl`、`/tmp/p2-t-ident/*.cmd`（出处）、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、`/tmp/p2-t-ident/` 逐身份 log |
+| 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 92 个 Go 身份；**验证器自跑 `go test -json`、stdout 在内存直读（不交接 log，R12/S1）**、规模锚 92、进程内判重、逐身份隔离检查、子进程退出码；前端与 P6 skip 单列；正负对照见 §9.7（J1–J5） | ❌ 未取证 | `/tmp/p2-t-expected.tsv`（规模锚，§9.0.1 生成）、`/tmp/p2-t-ident/*.jsonl`（**仅证据展示，不是判定输入**）、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、§9.7 的 J1–J5 原始输出 |
 | 3 | 39 条正式 M 编号逐条被抓（含 R8 新增 `M-AK`、R9 新增 `M-AL`）：先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（§9.0.1 生成）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
@@ -3832,7 +3834,7 @@ COUNT_CHECK: want_run=3 bad_swapped_run=3
 > 不在期望表里但必然出现。两种形态都必须用真实 Go 证明「正确样本 ✅、错误样本 ❌」，否则判据 2 要么恒红（B1），要么放过最锋利的假绿刀。
 
 **验证器（与 §9.1 判据 2 **同一套集合判重语义**：每进程判重 + 祖先闭包 + `want ⊆ run ⊆ passed` + 每身份独立 log 含 `run`。
-**R11 订正**：⑥ `NOT_ISOLATED` 与 R11 的 `.cmd` 出处断言**不在本节重复**——前者由 §9.6 的 I1–I4 证明，后者由 §9.6 的 I7–I9 用现行 §9.1 代码原样证明；
+**R11/R12 订正**：⑥ `NOT_ISOLATED` 与出处断言**不在本节重复**——前者由 §9.6 的 I1–I4 证明；后者（R11 的 `.cmd` 三件套）**已由 R12/S1 移除**（判定输入改成验证器自跑的 stdout，见 §9.1 判据 2 代码块与 §9.7），其历史原始输出保留在 §9.6（已标注停用）；
 旧写法声称「与 §9.1 完全同一逻辑」而代码里没有 ⑥，属两处验证器漂移）**：
 
 ```python
@@ -4002,7 +4004,9 @@ VERDICT=❌ DUPLICATE (same process) [('p2r9samples', 'TestDup/SCOPE_NOT_ALLOWED
 A 或 B 任一 ❌ ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
 样本源码放在 `/tmp` 内联构造，**不碰生产文件**；验收时用真实 `/tmp/p2-t-ident/*.jsonl` 跑同一验证器。
 
-### 9.6 逐身份隔离 + 出处断言正负对照（R10/A1 的 I1/I4 必须 ✅、I2/I3 必须 ❌；R11/R1+R3 的 I7/I7b/I9 必须 ❌、I8 必须 ✅）
+### 9.6 逐身份隔离 + 出处断言正负对照（R10/A1 的 I1/I4 必须 ✅、I2/I3 必须 ❌；R11/R1+R3 的 I7/I7b/I9 必须 ❌、I8 必须 ✅【**R12 历史标注：这三条 `.cmd` 出处断言已停用**】）
+
+> **R12/S1 历史标注（2026-12-09）**：本节 I7 / I7b / I8 / I9 证明的是 **R11 的 `.cmd` 出处三件套**（`NO_PROVENANCE` / `NO_GO_TEST_OUTPUT` / `CMD_RUN_MISMATCH`）。**R12 已改用「验证器自跑」**（§9.1 判据 2 代码块 + §9.7 J1–J5）：不再生成 `.cmd`、不再读任何 log 文件，判定输入是**子进程 stdout**，故这三条断言与 `.cmd` 文件**不再需要**（本轮从判据 2 移除，`NO_PROVENANCE` / `CMD_RUN_MISMATCH` 两条**已删**；`NO_GO_TEST_OUTPUT` 降级为防御性断言）。**但它们的历史原始输出必须保留**（证据链不得静默删除）——它们记录了「从假绿 → 抬高成本 → 结构性自跑」的完整推进。**R12 之后判据 2 的现行正负对照以 §9.7（J1–J5）为准**，本节 I1–I4（隔离）语义仍与 §9.1 的 ⑤ 一致、继续有效。
 
 > **A1 缺陷（第 6 轮 QA D-3/D-4 + 主理人实测）**：R9 只修了「恒红」。若只跑一次 `-run '^TestFixture$'`（父测试自动跑出全部子测试），
 > 得到 **1 份** log，用 6 身份期望表判定仍是 `WANT=6 RUN=8 EXTRA=[] MISSING=[] VERDICT=✅ rc=0`；把 §9.1 的 `for` 循环退化成
@@ -4013,8 +4017,9 @@ A 或 B 任一 ❌ ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
 样本与 §9.5 同一份源码（`package p2r9samples`，`a_test.go` = `TestAdmit` 1 级、`b_test.go` = `TestFixture` 3 层），
 每身份一条独立 `go test . -run '^<PARENT>$/^<SUB>$' -count=1 -json`（1 级为 `-run '^<TEST>$'`），
 `resolved` tsv 四列仍为 `pkg \t test \t 退出码 \t 该身份独立 log`。
-> **R11 订正**：下面 I1–I4 的输出是 **R10 时点**的验证器产出（当时尚无 R11 的 `.cmd` 出处断言）；
-> R11 的 `.cmd` / `Action="output"` / `CMD_RUN_MISMATCH` 三条由紧随其后的 **I7 / I7b / I8 / I9** 用**现行 §9.1 代码原样**证明。
+> **R11 订正（R12 已标注停用）**：下面 I1–I4 的输出是 **R10 时点**的验证器产出（当时尚无 R11 的 `.cmd` 出处断言）；
+> R11 的 `.cmd` / `Action="output"` / `CMD_RUN_MISMATCH` 三条由紧随其后的 **I7 / I7b / I8 / I9** 用**R11 时点的 §9.1 代码**证明——
+> **R12/S1 起这三条断言已从判据 2 移除**（改为验证器自跑），本节 I7–I9 只作历史证据保留，不得再当作现行验收闸门。
 
 **四个样本的构造差异（这是本节的全部意义）**：
 
