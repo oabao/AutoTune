@@ -2669,7 +2669,7 @@ comm -23 /tmp/p2-s11-names.txt /tmp/p2-s7-names.txt
 awk '/^## §11 /{on=1} /^## §12 /{on=0} on{print}' docs/governance/p2-design.md | grep -nE 'M-C([^0-9A-Z]|$)' || true
 awk '/^### 9\.2 /,/^## §10 /' docs/governance/p2-design.md | grep -cE '^\| [0-9]+ \|.*❌ 未取证'
 awk '/^## §9 /{on=1} /^### 9\.3 /{on=0} on' docs/governance/p2-design.md | grep -nE 'T1–T28|M-A ~ M-W|24 条变异|19 10 9|8 \+ 2 = 10|未编号行为用例|第 6 环|架构师第 3 轮|由第 6 环收口' || true
-grep -n 'or any(v > 1 for v in c.values())' docs/governance/p2-design.md || true
+awk '/^## §9 /{on=1} /^### 9\.2 /{on=0} on' docs/governance/p2-design.md | grep -n 'or any(v > 1 for v in c.values())' || true
 ```
 
 本环不 push、不改 `docs/development/global-development-plan.md`、不合并 #246、不标 ACCEPTED、不进 TDD；
