@@ -1655,115 +1655,293 @@ internal/worker/job.go:121:func NewJobSpec(actx *adapter.Context, rs benchmark.R
 角色 ID 清单 **7**（恒定断言「每角色恰好一次」，不是总数恒定）；`JobSpec` 原字段 **15**、`worker.NewJobSpec` 在 `job.go:121`、包装入口 **4**；
 默认监听 `:8088`（`cmd/rsi-web/main.go:1468`）、API 前缀 `/api/v1`（`router.go:15`）、`status=` 落 `corehygiene/main.go:204`、
 `(*Runner).Run` 在 `agent.go:286`（小写 `run` 零命中）。
-**§9 判据 2 期望数合计按最终 T1–T37 表逐行点数 = 37**（T7/T13/T15 各 2、T19/T24/T28 各 0、T29–T37 各 1 ⇒ 37 行合计仍 37；
-复跑命令与原始输出见 9.1 判据 2 表下，步骤 8 守卫再复跑一次）。**本节不新增任何未复跑的数字。**
+**§9 判据 2 期望数按身份而非按 T 编号点数**：§9.1 判据 2 的期望表有 **37 个 T 行**；
+按裁定 3 展开 `package + TestXxx[/sub]` 后是 **90 个 Go 身份**（T19 前端单列、T24/T28 复用既有身份各记 **0 个新增身份**），
+**T 编号数 ≠ Go 身份数 ≠ 子用例数 ≠ 前端用例数**。判据 3 的 M 清单由 §7.3 现场生成 **37 行**，
+包含 M-X–M-AJ 与已配 T31/T32/T33 的 M-T/M-U/M-V。完整命令与原始输出见 9.0.1；步骤 8 守卫再复跑一次。
+**本节不新增任何未复跑的数字。**
+
+### 9.0.1 判据 2 / 3 清单点数（写表之前现场重跑）
+
+```bash
+python3 - <<'P2PY'
+from pathlib import Path
+import re
+from collections import Counter
+text = Path('docs/governance/p2-design.md').read_text()
+s = text.split('### 9.1 九条判据（逐条证据要求）', 1)[1].split('### 9.2 逐条结果口径', 1)[0]
+rows = []
+for line in s.splitlines():
+    if not re.match(r'^\| T[0-9]+ \|', line):
+        continue
+    cells = [c.strip() for c in line.strip().strip('|').split('|')]
+    t, pkg, ident_cell, count = cells[0], cells[1], cells[2], int(cells[3])
+    tests = re.findall(r'`(Test[^`]*)`', ident_cell)
+    for name in tests:
+        rows.append((t, pkg, name))
+    assert count == len(tests), (t, count, tests)
+want = [(pkg, name) for _, pkg, name in rows if pkg != '—']
+dups = [k for k, v in Counter(want).items() if v > 1]
+print('EXPECTED_T_ROWS=' + str(len({t for t, _, _ in rows})))
+print('EXPECTED_GO_IDENTITIES=' + str(len(want)))
+print('TABLE_SUM=' + str(sum(int([c.strip() for c in l.strip().strip('|').split('|')][3]) for l in s.splitlines() if re.match(r'^\| T[0-9]+ \|', l))))
+print('DUPLICATE_IDENTITIES=' + str(len(dups)))
+Path('/tmp/p2-t-expected.tsv').write_text('\n'.join('\t'.join(r) for r in rows) + '\n')
+P2PY
+awk '/^### 7\.3 /{on=1} /^### 7\.4 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort > /tmp/p2-m-expected.txt
+awk '/^### 7\.3 /{on=1} /^### 7\.4 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort | uniq -d > /tmp/p2-m-duplicates.txt
+printf 'EXPECTED_M_ROWS=%s\nEXPECTED_M_DUPLICATES=%s\n' "$(wc -l < /tmp/p2-m-expected.txt | tr -d ' ')" "$(wc -l < /tmp/p2-m-duplicates.txt | tr -d ' ')"
+paste -sd' ' /tmp/p2-m-expected.txt
+```
+
+原始输出：
+
+```text
+EXPECTED_T_ROWS=37
+EXPECTED_GO_IDENTITIES=90
+TABLE_SUM=90
+DUPLICATE_IDENTITIES=0
+EXPECTED_M_ROWS=37
+EXPECTED_M_DUPLICATES=0
+M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-B M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
+```
+
 
 ### 9.1 九条判据（逐条证据要求）
 
-**判据 1 · 构建与静态检查（base 明确）**
+**判据 1 · 构建 / `gofmt` / `go vet`（开工前固定 BASE，显式 `cd` 两个 worktree）**
+
+`tee` / 管道末端退出码不是被测进程退出码：`false | cat; echo PIPELINE_EXIT=$?` 实测 `PIPELINE_EXIT=0`。
+本节一律用 `> log 2>&1; CODE=$?; cat log; echo "EXIT=$CODE"` 保存上游退出码；`set -o pipefail` 与 `PIPESTATUS` 只有在同一次管道内读取才等价，不把管道末端 `$?` 当构建结果。
+
+开工前（**不在验收现场把 HEAD 当 BASE**）固定基线并落盘：
 
 ```bash
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... 2>&1 | tee /tmp/p2-build.log; echo "EXIT=$?"
-gofmt -l $(git ls-files '*.go') | tee /tmp/p2-gofmt.log | wc -l
-BASE=$(git rev-parse HEAD); echo "$BASE" > /tmp/p2-vet-base-sha.txt
-git worktree add /tmp/p2-vet-base --detach "$BASE"
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet ./... 2>&1 | tee /tmp/p2-vet-after.log
-(cd /tmp/p2-vet-base && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet ./... 2>&1) | tee /tmp/p2-vet-before.log
-diff -u /tmp/p2-vet-before.log /tmp/p2-vet-after.log
+git rev-parse HEAD > /tmp/p2-base-sha.txt
+git show -s --format='BASE=%H%nBASE_TIME=%cI%nBASE_SUBJECT=%s' "$(cat /tmp/p2-base-sha.txt)" > /tmp/p2-base-meta.txt
+cat /tmp/p2-base-meta.txt
 ```
 
-`EXIT=0`、`gofmt -l | wc -l` → **0**、`diff -u` 无输出三者同时成立才算覆盖；
-`go vet` 的 base 是 `/tmp/p2-vet-base-sha.txt` 里落盘的开工 HEAD，不是「某次看起来干净的输出」。
-三条原始输出各贴一份。
-
-**判据 2 · T1–T28 实跑，`=== RUN` 实测数与期望数相等（§7.1 / §14.3 第 10 条）**
+验收时同时记录 `BASE` / `AFTER`；两个 worktree 都显式 `cd`，before/after 不共用一份代码：
 
 ```bash
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/adapter/ ./internal/controlplane/ ./internal/agent/ ./internal/optimizer/ ./internal/worker/ ./tests -count=1 -v 2>&1 | tee /tmp/p2-t-all.log
-grep -hE '^=== RUN[[:space:]]+Test[A-Z][A-Za-z0-9_]*$' /tmp/p2-t-all.log | sed -E 's/^=== RUN[[:space:]]+//' | sort -u | wc -l
-cd web && npm run build && npm run test:evolution-admission
+BASE="$(cat /tmp/p2-base-sha.txt)"; AFTER="$(git rev-parse HEAD)"
+test -s /tmp/p2-base-sha.txt && git cat-file -e "$BASE^{commit}" || { echo 'BASE_INVALID'; exit 1; }
+test "$BASE" != "$AFTER" || { echo 'BASE_EQUALS_AFTER'; exit 1; }
+printf 'BASE=%s\nAFTER=%s\n' "$BASE" "$AFTER" > /tmp/p2-base-after.txt
+git worktree add --detach /tmp/p2-vet-base "$BASE"
+( cd /tmp/p2-vet-base && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > /tmp/p2-vet-base-build.log 2>&1 ); BASE_BUILD_EXIT=$?
+( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > /tmp/p2-build.log 2>&1 ); AFTER_BUILD_EXIT=$?
+/Users/zmb/rsi-toolchain/go/bin/gofmt -l $(cd /Users/zmb/study/RSIPlateform && git ls-files '*.go') > /tmp/p2-gofmt.log 2>&1; GOFMT_EXIT=$?
+( cd /tmp/p2-vet-base && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet -json ./... > /tmp/p2-vet-before.log 2>&1 ); VET_BASE_EXIT=$?
+( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet -json ./... > /tmp/p2-vet-after.log 2>&1 ); VET_AFTER_EXIT=$?
+printf 'BASE_BUILD_EXIT=%s\nAFTER_BUILD_EXIT=%s\nGOFMT_EXIT=%s\nVET_BASE_EXIT=%s\nVET_AFTER_EXIT=%s\n' "$BASE_BUILD_EXIT" "$AFTER_BUILD_EXIT" "$GOFMT_EXIT" "$VET_BASE_EXIT" "$VET_AFTER_EXIT"
+cat /tmp/p2-build.log /tmp/p2-gofmt.log /tmp/p2-vet-before.log /tmp/p2-vet-after.log
+python3 - <<'P2PY'
+from pathlib import Path
+import json, re
+def diag(path):
+    ids = []
+    for raw in Path(path).read_text().splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try: obj = json.loads(raw)
+        except json.JSONDecodeError: continue
+        for _, groups in obj.items():
+            for items in (groups or {}).values():
+                for item in (items if isinstance(items, list) else [items]):
+                    if not isinstance(item, dict): continue
+                    posn = str(item.get('posn', ''))
+                    m = re.match(r'(.*?):(\d+)(?::(\d+))?$', posn)
+                    fname = Path(m.group(1)).name if m else posn
+                    line = m.group(2) if m else ''
+                    col = (m.group(3) or '') if m else ''
+                    ids.append((fname, line, col, str(item.get('message', ''))))
+    return sorted(ids)
+before, after = diag('/tmp/p2-vet-before.log'), diag('/tmp/p2-vet-after.log')
+new = [x for x in after if x not in before]
+print('BASE_DIAG=%d AFTER_DIAG=%d NEW_DIAG=%d' % (len(before), len(after), len(new)))
+print('NEW_DIAGNOSTICS=' + json.dumps(new, ensure_ascii=False))
+P2PY
 ```
 
-逐条贴 `=== RUN` 计数**与期望数**，两者相等才算覆盖；`ok` 只说明「匹配到的都过了」，
-**不许拿全量 `ok` 冒充全绿**。期望数按下表点数（合计 **28**，命令见 9.0 第 6 行）：
+判定：`AFTER_BUILD_EXIT=0`、`GOFMT_EXIT=0` 且 `/tmp/p2-gofmt.log` 为空、`VET_AFTER_EXIT=0`、
+`NEW_DIAG=0` 同时成立；**「两份空文件相等」不算「无新增 vet」**，必须比较 `posn + message` 诊断身份。
+`BASE_EQUALS_AFTER`、缺 `/tmp/p2-base-sha.txt`、任一日志为空但进程失败、额外诊断均记 ❌。
 
-| T | 期望顶层 `=== RUN` 数 | 用例名 / 说明 | 原始输出 |
-|---|---|---|---|
-| T1 | 1 | `TestAdmitCandidateTable`（表驱动 ≥18 行，§7.2；T28 在此补断言） | `/tmp/p2-t/T1.log` |
-| T2 | 1 | `TestUndeclaredFallsBackToL1Conservative` | `/tmp/p2-t/T2.log` |
-| T3 | 1 | `TestDeclaredButIncompleteIsInvalid`（5 个残缺维度各一行） | `/tmp/p2-t/T3.log` |
-| T4 | 1 | `TestEveryRegisteredProgramDeclaresContract`（真实 Registry，含 `bootstrap.Programs()`） | `/tmp/p2-t/T4.log` |
-| T5 | 1 | `TestGetEvolutionContractReturnsCopy` | `/tmp/p2-t/T5.log` |
-| T6 | 1 | `TestRaisingCeilingRequiresApprove` | `/tmp/p2-t/T6.log` |
-| T7 | 2 | `TestRegistryContractRoundTrip` + `TestSaveRegistryProgramUpdatesContract` | `/tmp/p2-t/T7.log` |
-| T8 | 1 | `TestGenericProgramUpdateKeepsContract` | `/tmp/p2-t/T8.log` |
-| T9 | 1 | `TestSyncProgramsBackfillsOnlyWhenMissing` | `/tmp/p2-t/T9.log` |
-| T10 | 1 | `TestConfigBranchRejectedBeforeModelCall` | `/tmp/p2-t/T10.log` |
-| T11 | 1 | `TestSourceBranchRejectedBeforeWorktree`（须造出 `len(evals)>0`） | `/tmp/p2-t/T11.log` |
-| T12 | 1 | `TestCandidateRejectedBeforeBudgetReserved` | `/tmp/p2-t/T12.log` |
-| T13 | 2 | `TestRulePathRejectedBeforeCandidateCreated` + `TestRulePathRejectedBeforeBudget` | `/tmp/p2-t/T13.log` |
-| T14 | 1 | `TestExecutorRejectsBeforeResolvingAdapter`（T24 在此补断言） | `/tmp/p2-t/T14.log` |
-| T15 | 2 | `TestExecutorDetectsTamperedContract` + `TestExecutorDerivesKindFromPayload` | `/tmp/p2-t/T15.log` |
-| T16 | 1 | `TestSourcePatchRejectedBeforeWrite` | `/tmp/p2-t/T16.log` |
-| T17 | 1 | `TestAdmissionRoleIDIdentitiesAreComplete` | `/tmp/p2-t/T17.log` |
-| T18 | 1 | `TestAdmissionIsDeterministicUnderShuffle` | `/tmp/p2-t/T18.log` |
-| T19 | 0 | `web/tests/evolutionAdmission.test.ts`（前端，期望数取 `[SUMMARY] RUN=` 与该 TS 文件声明数相等，不预填） | `/tmp/p2-t/T19.log` |
-| T20 | 1 | `TestOverCeilingRejectedInAllFiveExecutionForms` | `/tmp/p2-t/T20.log` |
-| T21 | 1 | `TestEachAdmissionRoleHasIndependentFixture` | `/tmp/p2-t/T21.log` |
-| T22 | 1 | `TestFiveFormsPairedFixture` | `/tmp/p2-t/T22.log` |
-| T23 | 1 | `TestSideEffectIdentityPerForm` | `/tmp/p2-t/T23.log` |
-| T24 | 0 | 补 T14 断言、用例名沿用，**不新增顶层 RUN**；证据落在 `/tmp/p2-t/T14.log` | `/tmp/p2-t/T14.log` |
-| T25 | 1 | `TestSkipRecordIdentity` | `/tmp/p2-t/T25.log` |
-| T26 | 1 | `TestG2BetweenIsTestedAndMarkTested` | `/tmp/p2-t/T26.log` |
-| T27 | 1 | `TestAdmissionRoleIDPresentInEvents` | `/tmp/p2-t/T27.log` |
-| T28 | 0 | 补 T1 断言、用例名沿用，**不新增顶层 RUN**；证据落在 `/tmp/p2-t/T1.log` | `/tmp/p2-t/T1.log` |
-
-- **`t.Skipf` 一律改 `t.Fatalf`**：证据缺失（夹具没造出、事件没落库、命令没跑到）⇒ 红，不许静默绿；
-  跳过只允许出现在明确登记的人工确认项，不出现在自动化判据里。核对命令：
-  ```bash
-  git grep -nE 't\.Skipf?\(' -- '*_test.go' | grep -E 'evolution|admission|liveness|matrix|skip_record|source_gate|executor_evolution' | wc -l
-  ```
-  期望 **0**（命中即返工）。
-- **`./tests` 全量含 `t.Skipf` 的 P6 用例单列**：静态调用点
-  `grep -rnE 't\.Skipf?\(' tests/ | wc -l` → **38** 处（这是调用点数，**不是**运行时跳过用例数）；
-  运行时数 N 由下面命令数出，报告里必须单列「**已跳过 N 个，未计入**」，
-  本批 T1–T28 的期望数只统计本批用例，不许拿全量 `ok` 混入：
-  ```bash
-  CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./tests -count=1 -v 2>&1 | tee /tmp/p2-tests-full.log
-  grep -c '^--- SKIP:' /tmp/p2-tests-full.log
-  ```
-
-**判据 3 · 变异 M-A ~ M-W 共 24 条逐条被抓（§7.3 / §7.4 / §14.3 第 10 条）**
+正负对照现场复跑（坏样本必须失败、好样本通过）：
 
 ```bash
-git worktree add /tmp/p2-mut --detach $(git rev-parse HEAD)
-MUT=<本次变异名，如 M-C1>          # 24 条逐条替换，日志名随变异名走
-# 每个变异体在 /tmp/p2-mut 内改完，先编译，再跑；编译失败记 [build failed]，不算活性证据
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... 2>&1 | tee /tmp/p2-mut/$MUT-build.log
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/adapter/ ./internal/controlplane/ ./internal/agent/ ./internal/optimizer/ ./internal/worker/ ./tests -count=1 -v 2>&1 | tee /tmp/p2-mut/$MUT.log
+set +e
+bash -c 'false | cat; echo PIPELINE_EXIT=$?'
+BAD=$(mktemp -d /tmp/p2-vet-bad-XXXXXX); GOOD=$(mktemp -d /tmp/p2-vet-good-XXXXXX)
+printf 'package main\nimport "fmt"\nfunc main(){fmt.Printf("%%d", "x")}\n' > "$BAD/main.go"
+printf 'package main\nimport "fmt"\nfunc main(){fmt.Printf("%%d", 1)}\n' > "$GOOD/main.go"
+( cd "$BAD" && GO111MODULE=off CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet ./... > /tmp/p2-vet-bad.log 2>&1 ); VET_BAD_EXIT=$?
+GOFMT_BAD_LINES=$(/Users/zmb/rsi-toolchain/go/bin/gofmt -l "$BAD/main.go" | wc -l)
+/Users/zmb/rsi-toolchain/go/bin/gofmt -w "$GOOD/main.go"
+( cd "$GOOD" && GO111MODULE=off CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet ./... > /tmp/p2-vet-good.log 2>&1 ); VET_GOOD_EXIT=$?
+GOFMT_GOOD_LINES=$(/Users/zmb/rsi-toolchain/go/bin/gofmt -l "$GOOD/main.go" | wc -l)
+printf 'VET_BAD_EXIT=%s\nGOFMT_BAD_LINES=%s\nVET_GOOD_EXIT=%s\nGOFMT_GOOD_LINES=%s\n' "$VET_BAD_EXIT" "$GOFMT_BAD_LINES" "$VET_GOOD_EXIT" "$GOFMT_GOOD_LINES"
+grep -oE '\./main\.go.*' /tmp/p2-vet-bad.log || true
 ```
 
-统一 **`git worktree --detach` + `-count=1`**，不在共享工作区原地 `cp`（AGENTS.md 规则 4）；
-一条变异只删一处（M-C1/M-C2、M-U/M-V 已拆）。每条贴「变异后哪条用例红」的原始输出
-（`--- FAIL:` 行 + 断言差异全文），不是「被抓」四个字：
+原始输出：
 
-| 变异 | 期望变红（原始输出文件） | 变异 | 期望变红（原始输出文件） |
-|---|---|---|---|
-| M-A | T10（`/tmp/p2-mut/M-A.log`） | M-B | T12 与 T20/T22 的 Run B 副作用计数（`/tmp/p2-mut/M-B.log`） |
-| M-C1 | T13 `TestRulePathRejectedBeforeCandidateCreated`（`/tmp/p2-mut/M-C1.log`） | M-C2 | T13 `TestRulePathRejectedBeforeBudget`（`/tmp/p2-mut/M-C2.log`） |
-| M-D | T14（`/tmp/p2-mut/M-D.log`） | M-E | T16「Build/RunTests/评价次数为零」（`/tmp/p2-mut/M-E.log`） |
-| M-F | T1 中 `LEVEL_ABOVE_CEILING` 全行（`/tmp/p2-mut/M-F.log`） | M-G | T5（`/tmp/p2-mut/M-G.log`） |
-| M-H | T2（`/tmp/p2-mut/M-H.log`） | M-I | T3（`/tmp/p2-mut/M-I.log`） |
-| M-J | T6（`/tmp/p2-mut/M-J.log`） | M-K | T7 第二段 `TestSaveRegistryProgramUpdatesContract`（`/tmp/p2-mut/M-K.log`） |
-| M-L | T8（`/tmp/p2-mut/M-L.log`） | M-M | T9（`/tmp/p2-mut/M-M.log`） |
-| M-N | T15 载荷绑定不一致（`/tmp/p2-mut/M-N.log`） | M-O | T1/T28「reason 含触发数量」（`/tmp/p2-mut/M-O.log`） |
-| M-P | T18（`/tmp/p2-mut/M-P.log`） | M-Q | T25 恒等式（`/tmp/p2-mut/M-Q.log`） |
-| M-R | T26 memo 污染（`/tmp/p2-mut/M-R.log`） | M-S | T26 预算白耗（`/tmp/p2-mut/M-S.log`） |
-| M-T | §6 #18 回滚 / 基座一致性用例（`/tmp/p2-mut/M-T.log`） | M-U | §6 #19「模型给 0 个候选、低于下限应补足」用例（`/tmp/p2-mut/M-U.log`） |
-| M-V | §6 #19「超量候选顶穿预算」用例（`/tmp/p2-mut/M-V.log`） | M-W | T27 事件缺 `role_id`（`/tmp/p2-mut/M-W.log`） |
+```text
+PIPELINE_EXIT=0
+VET_BAD_EXIT=1
+GOFMT_BAD_LINES=1
+VET_GOOD_EXIT=0
+GOFMT_GOOD_LINES=0
+./main.go:3:13: fmt.Printf format %d has arg "x" of wrong type string
+```
 
-> M-T/M-U/M-V 在 §7.3 配的是 §6 #18/#19 的**未编号行为用例**（§7 本环不改）；
-> 结项仍须贴各自 `--- FAIL` 原始输出，不许以「有变异名」代替用例名；该缺口列第 6 环收口清单。
+**判据 2 · T1–T37 按 `package + TestXxx/sub` 身份实跑（§7.1 / §7.2 / §7.2.1 / §7.2.2 / §12.4 R4）**
+
+不数全仓顶层 `=== RUN`，不把 `ok` 当覆盖；用 `go test -json` 逐身份检查 `run` / `pass` / `skip` / `fail` 与进程退出码。
+期望身份表按最终清单展开，**37 个 T 行 / 90 个 Go 身份 / 0 个重复身份**（命令与原始输出见 9.0.1）；
+T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6 运行时 `--- SKIP:` 单列「已跳过 N 个，未计入」。
+
+| T | package | 期望身份（`TestXxx[/sub]`） | 期望身份数 | 原始输出 |
+|---|---|---|---:|---|
+| T1 | `./internal/adapter` | `TestAdmitCandidateTable`、`TestAdmitCandidateTable/SCOPE_NOT_ALLOWED`、`TestAdmitCandidateTable/FORBIDDEN_TARGET`、`TestAdmitCandidateTable/LEVEL_ABOVE_CEILING` | 4 | `/tmp/p2-t/T1.jsonl` |
+| T2 | `./internal/adapter` | `TestUndeclaredFallsBackToL1Conservative`、`TestUndeclaredFallsBackToL1Conservative/scope_checked` | 2 | `/tmp/p2-t/T2.jsonl` |
+| T3 | `./internal/adapter` | `TestDeclaredButIncompleteIsInvalid` | 1 | `/tmp/p2-t/T3.jsonl` |
+| T4 | `./tests` | `TestEveryRegisteredProgramDeclaresContract`、`TestEveryRegisteredProgramDeclaresContract/id_set_identity`、`TestEveryRegisteredProgramDeclaresContract/five_field_legality`、`TestEveryRegisteredProgramDeclaresContract/legal_facts_pass` | 4 | `/tmp/p2-t/T4.jsonl` |
+| T5 | `./tests` | `TestGetEvolutionContractReturnsCopy` | 1 | `/tmp/p2-t/T5.jsonl` |
+| T6 | `./tests` | `TestRaisingCeilingRequiresApprove` | 1 | `/tmp/p2-t/T6.jsonl` |
+| T7 | `./internal/controlplane` | `TestRegistryContractRoundTrip`、`TestSaveRegistryProgramUpdatesContract` | 2 | `/tmp/p2-t/T7.jsonl` |
+| T8 | `./internal/controlplane` | `TestGenericProgramUpdateKeepsContract` | 1 | `/tmp/p2-t/T8.jsonl` |
+| T9 | `./internal/controlplane` | `TestSyncProgramsBackfillsOnlyWhenMissing` | 1 | `/tmp/p2-t/T9.jsonl` |
+| T10 | `./internal/agent` | `TestConfigBranchRejectedBeforeModelCall` | 1 | `/tmp/p2-t/T10.jsonl` |
+| T11 | `./internal/agent` | `TestSourceBranchRejectedBeforeWorktree` | 1 | `/tmp/p2-t/T11.jsonl` |
+| T12 | `./internal/agent` | `TestCandidateRejectedBeforeBudgetReserved` | 1 | `/tmp/p2-t/T12.jsonl` |
+| T13 | `./internal/optimizer` | `TestRulePathRejectedBeforeCandidateCreated`、`TestRulePathRejectedBeforeBudget` | 2 | `/tmp/p2-t/T13.jsonl` |
+| T14 | `./internal/worker` | `TestExecutorRejectsBeforeResolvingAdapter` | 1 | `/tmp/p2-t/T14.jsonl` |
+| T15 | `./internal/worker` | `TestExecutorDetectsTamperedContract`、`TestExecutorDetectsTamperedContract/payload_binding_mismatch`、`TestExecutorDerivesKindFromPayload`、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` | 4 | `/tmp/p2-t/T15.jsonl` |
+| T16 | `./internal/agent` | `TestSourcePatchRejectedBeforeWrite` | 1 | `/tmp/p2-t/T16.jsonl` |
+| T17 | `./internal/controlplane` | `TestAdmissionRoleIDIdentitiesAreComplete`、`TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` | 3 | `/tmp/p2-t/T17.jsonl` |
+| T18 | `./internal/controlplane` | `TestAdmissionIsDeterministicUnderShuffle`、`TestAdmissionIsDeterministicUnderShuffle/target_kind_rules` | 2 | `/tmp/p2-t/T18.jsonl` |
+| T19 | — | 前端 `npm run test:evolution-admission` 单列，不混入 Go 身份 | 0 | `/tmp/p2-t/T19.log` |
+| T20 | `./tests` | `TestOverCeilingRejectedInAllFiveExecutionForms`、`TestOverCeilingRejectedInAllFiveExecutionForms/F1`、`TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`TestOverCeilingRejectedInAllFiveExecutionForms/F3`、`TestOverCeilingRejectedInAllFiveExecutionForms/F4`、`TestOverCeilingRejectedInAllFiveExecutionForms/F5` | 6 | `/tmp/p2-t/T20.jsonl` |
+| T21 | `./tests` | `TestEachAdmissionRoleHasIndependentFixture` | 1 | `/tmp/p2-t/T21.jsonl` |
+| T22 | `./tests` | `TestFiveFormsPairedFixture`、`TestFiveFormsPairedFixture/form_id_in_events`、`TestFiveFormsPairedFixture/F1/RunA`、`TestFiveFormsPairedFixture/F1/RunB`、`TestFiveFormsPairedFixture/F2/RunA`、`TestFiveFormsPairedFixture/F2/RunB`、`TestFiveFormsPairedFixture/F3/RunA`、`TestFiveFormsPairedFixture/F3/RunB`、`TestFiveFormsPairedFixture/F4/RunA`、`TestFiveFormsPairedFixture/F4/RunB`、`TestFiveFormsPairedFixture/F5/RunA`、`TestFiveFormsPairedFixture/F5/RunB` | 12 | `/tmp/p2-t/T22.jsonl` |
+| T23 | `./tests` | `TestSideEffectIdentityPerForm` | 1 | `/tmp/p2-t/T23.jsonl` |
+| T24 | — | 补 T14 断言、用例名沿用，**不新增身份** | 0 | `/tmp/p2-t/T14.jsonl` |
+| T25 | `./internal/optimizer` | `TestSkipRecordIdentity`、`TestSkipRecordIdentity/independent_rejection_observation_matches_skip_record`、`TestSkipRecordIdentity/budget_identity`、`TestSkipRecordIdentity/all_rejected_no_measurement_message`、`TestSkipRecordIdentity/rejection_events_candidate_ids` | 5 | `/tmp/p2-t/T25.jsonl` |
+| T26 | `./internal/agent` | `TestG2BetweenIsTestedAndMarkTested`、`TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`、`TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs` | 3 | `/tmp/p2-t/T26.jsonl` |
+| T27 | `./internal/controlplane` | `TestAdmissionRoleIDPresentInEvents` | 1 | `/tmp/p2-t/T27.jsonl` |
+| T28 | — | 补 T1 断言、用例名沿用，**不新增身份** | 0 | `/tmp/p2-t/T1.jsonl` |
+| T29 | `./tests` | `TestFilteredCandidateVisibilityRecord`、`TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` | 2 | `/tmp/p2-t/T29.jsonl` |
+| T30 | `./tests` | `TestTruncatedCandidateVisibilityRecord`、`TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` | 2 | `/tmp/p2-t/T30.jsonl` |
+| T31 | `./internal/optimizer` | `TestRollbackKeepsBasePerCandidate` | 1 | `/tmp/p2-t/T31.jsonl` |
+| T32 | `./internal/agent` | `TestCandidateCountLowerBoundBackfill`、`TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` | 2 | `/tmp/p2-t/T32.jsonl` |
+| T33 | `./internal/agent` | `TestCandidateCountUpperBoundTruncation`、`TestCandidateCountUpperBoundTruncation/over_budget_truncated` | 2 | `/tmp/p2-t/T33.jsonl` |
+| T34 | `./internal/controlplane` | `TestEvolutionHTTPStatusMatrix`、`TestEvolutionHTTPStatusMatrix/missing_if_match_428`、`TestEvolutionHTTPStatusMatrix/stale_etag_412`、`TestEvolutionHTTPStatusMatrix/business_conflict_409`、`TestEvolutionHTTPStatusMatrix/raise_without_approve_403`、`TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200` | 6 | `/tmp/p2-t/T34.jsonl` |
+| T35 | `./internal/store` | `TestRegistryCASRowVersion`、`TestRegistryCASRowVersion/concurrent_write_412`、`TestRegistryCASRowVersion/etag_matches_row_version`、`TestRegistryCASRowVersion/do_updates_contract_and_version_columns`、`TestRegistryCASRowVersion/map_struct_roundtrip_precision` | 5 | `/tmp/p2-t/T35.jsonl` |
+| T36 | `./tests` | `TestJobSpecFourWrappers`、`TestJobSpecFourWrappers/agent_candidateJobSpec`、`TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter`、`TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun`、`TestJobSpecFourWrappers/controlplane_remoteJobSpec`、`TestJobSpecFourWrappers/json_roundtrip` | 6 | `/tmp/p2-t/T36.jsonl` |
+| T37 | `./internal/worker` | `TestOldWorkerClaimRejected`、`TestOldWorkerClaimRejected/below_min_worker_version`、`TestOldWorkerClaimRejected/missing_prerecheck_capability` | 3 | `/tmp/p2-t/T37.jsonl` |
+
+逐身份执行命令（不拼一个宽松正则；每个 `-run` 精确锁定 `^TestXxx[/sub]$`，缺文件 / 空输出 / 正则未命中 / 漏一个 / skip / 错测试 / 额外或重复身份一律失败）：
+
+```bash
+mkdir -p /tmp/p2-t
+: > /tmp/p2-t-all.jsonl
+: > /tmp/p2-t-status.tsv
+while IFS=$'\t' read -r T_ID PKG TEST_NAME; do
+  IMPORT_PATH=$(cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go list -f '{{.ImportPath}}' "$PKG")
+  LOG="/tmp/p2-t/${T_ID}.jsonl"
+  ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test "$IMPORT_PATH" -run "^${TEST_NAME}$" -count=1 -json > "$LOG" 2>&1 ); TEST_EXIT=$?
+  printf '%s\t%s\t%s\t%s\n' "$T_ID" "$IMPORT_PATH/$TEST_NAME" "$TEST_EXIT" "$LOG" >> /tmp/p2-t-status.tsv
+  cat "$LOG" >> /tmp/p2-t-all.jsonl
+done < /tmp/p2-t-expected.tsv
+python3 - <<'P2PY'
+from pathlib import Path
+from collections import Counter
+import json
+want = set()
+for line in Path('/tmp/p2-t-expected.tsv').read_text().splitlines():
+    t, pkg, test = line.split('\t')
+    want.add(t + '\t' + pkg + '\t' + test)
+run, passed, skipped, failed = [], [], [], []
+for raw in Path('/tmp/p2-t-all.jsonl').read_text().splitlines():
+    obj = json.loads(raw)
+    if 'Test' not in obj: continue
+    ident = obj.get('Package', '') + '/' + obj['Test']
+    if obj.get('Action') == 'run': run.append(ident)
+    elif obj.get('Action') == 'pass': passed.append(ident)
+    elif obj.get('Action') == 'skip': skipped.append(ident)
+    elif obj.get('Action') == 'fail': failed.append(ident)
+dup = [k for k, v in Counter(run).items() if v > 1]
+print('RUN=%d PASS=%d SKIP=%d FAIL=%d DUPLICATE=%d PROC_EXIT_NONZERO=%d' % (
+    len(run), len(passed), len(skipped), len(failed), len(dup),
+    sum(1 for l in Path('/tmp/p2-t-status.tsv').read_text().splitlines() if l.split('\t')[2] != '0')))
+P2PY
+```
+
+判定：`RUN` 覆盖 `/tmp/p2-t-expected.tsv` 展开的 90 个身份、无额外 `run` 身份、`PASS` 与期望集合一致、
+`SKIP=0`、`FAIL=0`、`DUPLICATE=0`、所有 `TEST_EXIT=0`，且每个 `-run` 日志含目标身份的 `Action="run"`；
+缺文件 / 空输出 / `ok` 冒充覆盖 / 正则未命中 / 错测试 / 额外身份任一命中 ⇒ ❌。
+
+前端与 P6 单独取证（不混入 90 个 Go 身份）：
+
+```bash
+( cd /Users/zmb/study/RSIPlateform/web && npm run build > /tmp/p2-web-build.log 2>&1 ); WEB_BUILD_EXIT=$?
+( cd /Users/zmb/study/RSIPlateform/web && npm run test:evolution-admission > /tmp/p2-t/T19.log 2>&1 ); FE_EXIT=$?
+DECLARED=$(grep -cE '^[[:space:]]*(test|it)\(' web/tests/evolutionAdmission.test.ts || true)
+ACTUAL=$(grep -cE '^\[SUMMARY\] RUN=' /tmp/p2-t/T19.log || true)
+printf 'WEB_BUILD_EXIT=%s FE_EXIT=%s DECLARED=%s ACTUAL=%s\n' "$WEB_BUILD_EXIT" "$FE_EXIT" "$DECLARED" "$ACTUAL"
+test "$DECLARED" = "$ACTUAL" || { echo 'FRONTEND_IDENTITY_MISMATCH'; exit 1; }
+( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./tests -count=1 -v > /tmp/p2-tests-full.log 2>&1 ); TESTS_FULL_EXIT=$?
+P6_SKIPS=$(grep -c '^--- SKIP:' /tmp/p2-tests-full.log || true)
+printf 'TESTS_FULL_EXIT=%s P6_SKIPS=%s\n' "$TESTS_FULL_EXIT" "$P6_SKIPS"
+printf '已跳过 %s 个，未计入本批 T1–T37 身份。\n' "$P6_SKIPS"
+grep -rnE 't\.Skipf?\(' tests/ | wc -l
+```
+
+原始输出中的 `DECLARED` / `ACTUAL` / `P6_SKIPS` / `已跳过 N 个` 必须贴验收时实跑值；
+`grep -rnE 't\.Skipf?\(' tests/ | wc -l` 是静态调用点数，现场复跑为 **38**，**不是运行时跳过用例数**。
+本批 P2 测试文件里的 `t.Skipf` / `t.Skip` 一律改 `t.Fatalf`；其他历史 P6 跳过单列，不计入本批。
+
+**判据 3 · 37 条正式 M 编号逐条被抓（§7.3 / §7.4 / §12.4 R4）**
+
+`MUT_BASE_SHA` 从开工前 `/tmp/p2-base-sha.txt` 读取；worktree 用 `--detach` 创建后**每条命令显式 `cd` 到该 worktree**；
+每条变异只删 / 改一处，先 `go build ./...` 通过，再带 `-count=1` 跑测试；编译失败记 `[build failed]`，**不算活性证据**。
+`/tmp/p2-m-expected.txt` 与 `/tmp/p2-m-duplicates.txt` 的生成命令及 37 行原始输出见 9.0.1。
+
+```bash
+BASE="$(cat /tmp/p2-base-sha.txt)"
+mkdir -p /tmp/p2-mut
+: > /tmp/p2-mut-status.tsv
+while IFS= read -r MUT; do
+  WT="/tmp/p2-mut-$MUT"
+  git worktree add --detach "$WT" "$BASE"
+  # 施工夹具：按 §7.3 该 M 行的「可编译落点」只改一处，并写 /tmp/p2-mut/$MUT.patch.txt 供复核。
+  ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > "/tmp/p2-mut/$MUT-build.log" 2>&1 ); BUILD_EXIT=$?
+  if [ "$BUILD_EXIT" -ne 0 ]; then printf '[build failed] %s\n' "$MUT"; continue; fi
+  ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/adapter/ ./internal/controlplane/ ./internal/agent/ ./internal/optimizer/ ./internal/worker/ ./tests -count=1 -v > "/tmp/p2-mut/$MUT.log" 2>&1 ); TEST_EXIT=$?
+  printf '%s\t%s\t%s\n' "$MUT" "$BUILD_EXIT" "$TEST_EXIT" >> /tmp/p2-mut-status.tsv
+  grep -nE '^--- FAIL:|^[[:space:]]+--- FAIL:' "/tmp/p2-mut/$MUT.log" > "/tmp/p2-mut/$MUT.fail.txt" || true
+done < /tmp/p2-m-expected.txt
+python3 - <<'P2PY'
+from pathlib import Path
+names = [x.strip() for x in Path('/tmp/p2-m-expected.txt').read_text().splitlines() if x.strip()]
+for n in names:
+    build = Path('/tmp/p2-mut/%s-build.log' % n)
+    fail = Path('/tmp/p2-mut/%s.fail.txt' % n)
+    ok = build.exists() and fail.exists() and fail.stat().st_size > 0
+    print('%s %s' % (n, 'RED' if ok else 'NO_EVIDENCE'))
+P2PY
+```
+
+37 条期望变红目标按 §7.3 原表逐行消费：**M-T → T31 `TestRollbackKeepsBasePerCandidate`、
+M-U → T32 `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates`、
+M-V → T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated`**；
+M-X–M-AJ 的 T29/T30/T4/T17/T22/T34/T35/T36/T37/T25 目标同样取自 §7.3 的指定 `--- FAIL` 断言。
+每条贴 `/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log` 的 `--- FAIL` 行与断言差异全文、
+以及 `/tmp/p2-mut/$MUT.patch.txt`；`NO_EVIDENCE`、缺 `--- FAIL`、额外变异、未显式 `cd` 或编译失败都记 ❌。
 
 **判据 4 · `corehygiene` 输出 `status=PASS`**
 
