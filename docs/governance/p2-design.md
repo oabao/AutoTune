@@ -3312,6 +3312,18 @@ test "$EVENTS_DIFF_EXIT" -eq 0 || { echo 'EVENTS_SOURCE_MISMATCH'; echo 'ACCEPTE
 每格 Run A 计数 > 0 / Run B 同一计数 == 0 由上面 JSONL 摘要机器判定，
 `diff` exit 0、值域精确匹配、摘要无缺格 / 无额外格 / 无重复、所有文件非空四条同时成立才允许写 ✅：
 
+**R11/R5：26 份的组成写清（防「26 文件 / 25 独立证据」的等量替换）** = **15 份三路证据（13 条 `gen_ev` + 2 份 N/A 说明）+ 10 份 Run A/B + 1 份 handler 表**，
+且 `p2-evidence-plan.tsv` 的 26 行的 `-run` 两两不同（`(pkg, -run)` 元组唯一）。
+
+**R11/R6：子测试 PASS 行有 4 空格缩进（`go1.22.5` 实测）** —— `-v` 下父测试 `--- PASS:` 顶格、子测试 `--- PASS:` 前有 4 个空格
+（`od -c` 实测 `\n` 后 4 个空格再 `- - -`），故旧的 `^--- PASS:` 对**所有子测试身份**恒失配（`EVIDENCE_NO_PASS` 恒触发）。实测：
+
+```text
+grep -cE '^--- PASS: TestAdmit/SCOPE_NOT_ALLOWED '            sub_v.log  → 0   # 旧式，恒失配
+grep -cE '^[[:space:]]*--- PASS: TestAdmit/SCOPE_NOT_ALLOWED ' sub_v.log  → 1   # 现式，命中
+grep -cE '^=== RUN   TestAdmit/SCOPE_NOT_ALLOWED$'             sub_v.log  → 1   # RUN 行无缩进，不要顺手改
+```
+
 **R10/A7：每份证据都必须有唯一生成命令（旧写法零生成命令 ⇒ `echo x` 就能过 `test -s` + `grep -qF`，25 份可整份复制）**。
 统一生成器把**命令与身份写进文件首行**，再断言「首行命令」「`=== RUN` 身份」「`--- PASS` 身份」三件套——
 复制别的形态的 log、或只 echo 一个测试名，都会在「首行命令 / 身份」这一关当场红：
@@ -3333,7 +3345,7 @@ gen_ev /tmp/p2-evidence-F2-complete_four_checks.log  ./internal/agent '^TestCand
 gen_ev /tmp/p2-evidence-F2-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F2$' TestOverCeilingRejectedInAllFiveExecutionForms/F2
 gen_ev /tmp/p2-evidence-F3-complete_four_checks.log  ./internal/worker '^TestExecutorDetectsTamperedContract$' TestExecutorDetectsTamperedContract
 gen_ev /tmp/p2-evidence-F3-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F3$' TestOverCeilingRejectedInAllFiveExecutionForms/F3
-gen_ev /tmp/p2-evidence-F4-complete_four_checks.log  ./tests '^TestFiveFormsPairedFixture$/^F4/RunB$' TestFiveFormsPairedFixture/F4/RunB
+gen_ev /tmp/p2-evidence-F4-complete_four_checks.log  ./tests '^TestFiveFormsPairedFixture$/^F4$' TestFiveFormsPairedFixture/F4
 gen_ev /tmp/p2-evidence-F4-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F4$' TestOverCeilingRejectedInAllFiveExecutionForms/F4
 gen_ev /tmp/p2-evidence-F5-real_branch_rejection.log ./internal/agent '^TestSourceBranchRejectedBeforeWorktree$' TestSourceBranchRejectedBeforeWorktree
 gen_ev /tmp/p2-evidence-F5-complete_four_checks.log  ./internal/agent '^TestSourcePatchRejectedBeforeWrite$' TestSourcePatchRejectedBeforeWrite
@@ -3361,13 +3373,13 @@ cat > /tmp/p2-evidence-plan.tsv <<'TSV'
 /tmp/p2-evidence-F2-high_level_defense.log	./tests	^TestOverCeilingRejectedInAllFiveExecutionForms$/^F2$	TestOverCeilingRejectedInAllFiveExecutionForms/F2
 /tmp/p2-evidence-F3-complete_four_checks.log	./internal/worker	^TestExecutorDetectsTamperedContract$	TestExecutorDetectsTamperedContract
 /tmp/p2-evidence-F3-high_level_defense.log	./tests	^TestOverCeilingRejectedInAllFiveExecutionForms$/^F3$	TestOverCeilingRejectedInAllFiveExecutionForms/F3
-/tmp/p2-evidence-F4-complete_four_checks.log	./tests	^TestFiveFormsPairedFixture$/^F4/RunB$	TestFiveFormsPairedFixture/F4/RunB
+/tmp/p2-evidence-F4-complete_four_checks.log	./tests	^TestFiveFormsPairedFixture$/^F4$	TestFiveFormsPairedFixture/F4
 /tmp/p2-evidence-F4-high_level_defense.log	./tests	^TestOverCeilingRejectedInAllFiveExecutionForms$/^F4$	TestOverCeilingRejectedInAllFiveExecutionForms/F4
 /tmp/p2-evidence-F5-real_branch_rejection.log	./internal/agent	^TestSourceBranchRejectedBeforeWorktree$	TestSourceBranchRejectedBeforeWorktree
 /tmp/p2-evidence-F5-complete_four_checks.log	./internal/agent	^TestSourcePatchRejectedBeforeWrite$	TestSourcePatchRejectedBeforeWrite
 /tmp/p2-evidence-F5-high_level_defense.log	./tests	^TestOverCeilingRejectedInAllFiveExecutionForms$/^F5$	TestOverCeilingRejectedInAllFiveExecutionForms/F5
-/tmp/p2-evidence-F3-real_branch_rejection.log	N/A	F3	N/A
-/tmp/p2-evidence-F4-real_branch_rejection.log	N/A	F4	N/A
+/tmp/p2-evidence-F3-real_branch_rejection.log	N/A	F3	N/A:F3
+/tmp/p2-evidence-F4-real_branch_rejection.log	N/A	F4	N/A:F4
 /tmp/p2-matrix-F1-RunA.log	./tests	^TestFiveFormsPairedFixture$/^F1/RunA$	TestFiveFormsPairedFixture/F1/RunA
 /tmp/p2-matrix-F1-RunB.log	./tests	^TestFiveFormsPairedFixture$/^F1/RunB$	TestFiveFormsPairedFixture/F1/RunB
 /tmp/p2-matrix-F2-RunA.log	./tests	^TestFiveFormsPairedFixture$/^F2/RunA$	TestFiveFormsPairedFixture/F2/RunA
@@ -3382,7 +3394,13 @@ cat > /tmp/p2-evidence-plan.tsv <<'TSV'
 TSV
 test "$(wc -l < /tmp/p2-evidence-plan.tsv | tr -d ' ')" = 26 || { echo 'EVIDENCE_PLAN_NOT_26'; echo 'ACCEPTED=false'; exit 1; }
 # 身份串必须**全表唯一**（旧的 10 份 Run 日志都只要求 TestFiveFormsPairedFixture ⇒ 可整份复制 10 份仍过）
+# R11/R5：实测身份串唯一数 **24**（架构师口径 `cut -f4 | sort -u | wc -l`；主理人按 `sed -n` 行号切片算得 25），**都不等于 26**：
+#   两条 `N/A` 相同、`TestFiveFormsPairedFixture/F4/RunB` 出现 2 次
+#   （p2-evidence-F4-complete_four_checks.log 与 p2-matrix-F4-RunB.log 用了同一条 -run）⇒ `EVIDENCE_IDENTITY_NOT_UNIQUE` 恒触发、判据 9 恒 ❌。
+#   现改为两条断言：① 身份串唯一 = 26（两条 N/A 各自写成 `N/A:F3` / `N/A:F4`）；
+#   ② `(pkg, -run 正则)` 元组唯一 = 26（F4② 改用 `^TestFiveFormsPairedFixture$/^F4$`，与 `matrix-F4-RunB.log` 的 `^…/^F4/RunB$` 区分）。
 test "$(cut -f4 /tmp/p2-evidence-plan.tsv | sort -u | wc -l | tr -d ' ')" = 26 || { echo 'EVIDENCE_IDENTITY_NOT_UNIQUE'; echo 'ACCEPTED=false'; exit 1; }
+test "$(cut -f2,3 /tmp/p2-evidence-plan.tsv | sort -u | wc -l | tr -d ' ')" = 26 || { echo 'EVIDENCE_CMD_NOT_UNIQUE'; echo 'ACCEPTED=false'; exit 1; }
 test -s /tmp/p2-matrix-events.jsonl || { echo 'MISSING_OR_EMPTY=p2-matrix-events.jsonl'; echo 'ACCEPTED=false'; exit 1; }
 grep -qF 'record_kind' /tmp/p2-matrix-events.jsonl || { echo 'EVIDENCE_IDENTITY_MISSING=p2-matrix-events.jsonl:record_kind'; echo 'ACCEPTED=false'; exit 1; }
 while IFS=$'\t' read -r f pkg re ident; do
@@ -3393,9 +3411,18 @@ while IFS=$'\t' read -r f pkg re ident; do
   fi
   grep -qxF "# CMD: go test $pkg -run $re -count=1 -v" "$f" || { echo "EVIDENCE_CMD_MISMATCH=$f"; echo 'ACCEPTED=false'; exit 1; }
   grep -qE "^=== RUN   ${ident}\$" "$f" || { echo "EVIDENCE_NO_RUN=$f"; echo 'ACCEPTED=false'; exit 1; }
-  grep -qE "^--- PASS: ${ident} " "$f" || { echo "EVIDENCE_NO_PASS=$f"; echo 'ACCEPTED=false'; exit 1; }
+  # R11/R6：子测试的 PASS 行前有 4 个空格（od 实测 `\n` 后 4 空格 + `--- PASS:`），旧的 `^--- PASS:` 对子测试恒失配。
+  #   `=== RUN` 行**没有**缩进，上一行保持 `^=== RUN   ` 不动（实测 `^=== RUN   TestFixture/F1$` 命中）。
+  grep -qE "^[[:space:]]*--- PASS: ${ident} " "$f" || { echo "EVIDENCE_NO_PASS=$f"; echo 'ACCEPTED=false'; exit 1; }
 done < /tmp/p2-evidence-plan.tsv
-echo 'EVIDENCE_FILES=PASS (26 份逐文件：首行命令 + === RUN 身份 + --- PASS 身份；身份串全表唯一)'
+echo 'EVIDENCE_FILES=PASS (26 份逐文件：首行命令 + === RUN 身份 + --- PASS 身份；身份串全表唯一 + (pkg,-run) 元组全表唯一)'
+```
+
+R11/R5 实测（直接对 `p2-evidence-plan.tsv` 量；`cut -f4` / `cut -f2,3` 口径）：
+
+```text
+改前 rows=26 ident_unique=24 tuple_unique=25   dup ident: ['TestFiveFormsPairedFixture/F4/RunB', 'N/A']   dup tuple: [('./tests', '^TestFiveFormsPairedFixture$/^F4/RunB$')]
+改后 rows=26 ident_unique=26 tuple_unique=26   dup ident: []   dup tuple: []
 ```
 
 **任一格未验证 ⇒ 不 ACCEPTED** 落成机器可判断言：任一文件缺失 / 为空、值域含 `F6` 或额外形态、
