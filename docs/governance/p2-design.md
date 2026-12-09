@@ -2573,16 +2573,22 @@ internal/worker/client.go:70:		if err := json.Unmarshal(data, out); err != nil {
 **F1 固定 L1**：`L1` 是值域下界，**没有合法的「低于 L1 天花板」夹具**；
 不得宣称 F1 自然产生超天花板候选，**不得用作用域拒绝（`SCOPE_NOT_ALLOWED`）代证天花板拒绝
 （`LEVEL_ABOVE_CEILING`）**。五形态分别报告三路证据
-「**真实支线拒绝 / 完整四查 / 高层事实防御测试**」，每格一份独立原始输出；
+「**本形态真实拥有的支线门禁证据 / 本形态真实拥有的完整四查 / 高层事实防御测试**」（B7：**只填本形态真实拥有的**，
+不得用别的形态的 T 填空；确实没有（F3/F4 的 G1、F4 的 G2 由发起侧继承）就写 `N/A` + 理由），每格一份独立原始输出；
 **F1② 完整四查按 §7.4 改为 `T13 + M-C1/M-C2`**，不再用 F2 的 `T10 + M-B` 错形态代证：
 
-| 形态 | 门禁数 | ① 真实支线拒绝 | ② 完整四查 | ③ 高层事实防御测试（隔离夹具） |
+| 形态 | 门禁数 | ① 本形态真实拥有的支线门禁证据 | ② 本形态真实拥有的完整四查（含产出冻结事实） | ③ 高层事实防御测试（隔离夹具） |
 |---|---|---|---|---|
-| F1 | ✓✓ | `T13 + M-C1/M-C2`（`/tmp/p2-evidence-F1-real_branch_rejection.log`） | **`T13 + M-C1/M-C2`**（`/tmp/p2-evidence-F1-complete_four_checks.log`；`T10 + M-B` 是 F2 证据，不得配给 F1） | T20 的 F1 形态 + `M-F`（`/tmp/p2-evidence-F1-high_level_defense.log`，标注「防御测试，不是生产观测」） |
-| F2 | ✓✓✓ | `T10 + M-A`（`/tmp/p2-evidence-F2-real_branch_rejection.log`） | `T12 + M-B`（`/tmp/p2-evidence-F2-complete_four_checks.log`） | T20 的 F2 形态 + `T1/T28 + M-O`（`/tmp/p2-evidence-F2-high_level_defense.log`） |
-| F3 | ✓✓✓ | `T14/T24 + M-D`（`/tmp/p2-evidence-F3-real_branch_rejection.log`） | `T15 + M-N`（`/tmp/p2-evidence-F3-complete_four_checks.log`）；G3 断言 `executor.go:181` 的 `e.resolve(spec.AdapterID)` adapter resolve 为 0，**不写 claim HTTP 为零** | T20 的 F3 形态 + `M-D`（`/tmp/p2-evidence-F3-high_level_defense.log`） |
-| F4 | ✓✓ | `T12 + M-B`（`/tmp/p2-evidence-F4-real_branch_rejection.log`） | T22 的 F4 Run B + `M-B`（`/tmp/p2-evidence-F4-complete_four_checks.log`） | T20 的 F4 形态 + `M-B`（`/tmp/p2-evidence-F4-high_level_defense.log`） |
-| F5 | **✓✓** | `T11 + G1` 拒绝（`/tmp/p2-evidence-F5-real_branch_rejection.log`） | `T16 + M-E` 汇合终校（`/tmp/p2-evidence-F5-complete_four_checks.log`） | T20 的 F5 形态 + `M-E`（`/tmp/p2-evidence-F5-high_level_defense.log`） |
+| F1 | ✓✓ | `G1-engine-pregen`：`T13 + M-C1/M-C2`（`/tmp/p2-evidence-F1-real_branch_rejection.log`） | `G2-engine-loop`：**`T13 + M-C1/M-C2`**（`/tmp/p2-evidence-F1-complete_four_checks.log`；`T10 + M-B` 是 **F2** 证据，不得配给 F1）。**注明**：F1 的 G1 与 G2 在同一 `(*Engine).Run` 内相邻两角色，**共用 T13 但断言点不同**——G1 断言「`Propose` 前拒绝」、G2 断言「预算前拒绝」 | T20 的 F1 形态 + `M-F`（`/tmp/p2-evidence-F1-high_level_defense.log`，标注「防御测试，不是生产观测」） |
+| F2 | ✓✓✓ | `G1-config-branch`：`T10 + M-A`（`/tmp/p2-evidence-F2-real_branch_rejection.log`） | `G2-candidate-loop`：`T12 + M-B`（`/tmp/p2-evidence-F2-complete_four_checks.log`） | T20 的 F2 形态 + `T1/T28 + M-O`（`/tmp/p2-evidence-F2-high_level_defense.log`） |
+| F3 | ✓✓✓ | **`N/A — G1 由发起侧继承`**（F3 从远端 worker 开始，上游 F1/F2 已过 G1/G2；本形态**没有**自己的支线门禁证据，不得用 G3 用例冒充） | `G3-worker-boundary`：`T15 + M-N`（`/tmp/p2-evidence-F3-complete_four_checks.log`）；G3 断言 `executor.go:181` 的 `e.resolve(spec.AdapterID)` adapter resolve 为 0，**不写 claim HTTP 为零**。**单列注明**：`T14/T24 + M-D` 属「③ 执行前复校（G3）」，**不是**支线门禁证据，不得反填到 ① | T20 的 F3 形态 + `M-D`（`/tmp/p2-evidence-F3-high_level_defense.log`）；`T14/T24 + M-D` 的执行前复校证据亦归此列口径 |
+| F4 | ✓✓ | **`N/A — G1/G2 由发起侧继承`**（进程内回退不重新走支线准入，§3.4.2「F4 / F2 的区分」） | `G2-candidate-loop`：`T22 的 F4 Run B + M-B`（`/tmp/p2-evidence-F4-complete_four_checks.log`，**不用 T12**——T12 是 F2 路径） | T20 的 F4 形态 + `M-B`（`/tmp/p2-evidence-F4-high_level_defense.log`） |
+| F5 | **✓✓** | `G1-source-branch`：`T11`（`/tmp/p2-evidence-F5-real_branch_rejection.log`） | `G3-source-final`：`T16 + M-E` 汇合终校（`/tmp/p2-evidence-F5-complete_four_checks.log`；两生成分支汇合后、`Build` 之前；**G2 并入终校、不重复计数**） | T20 的 F5 形态 + `M-E`（`/tmp/p2-evidence-F5-high_level_defense.log`） |
+
+> **`role_id` 一致性规则（B7 / R8）**：本表每格填的 `role_id` 必须能在 §3.4.1 找到，且该角色「覆盖形态」列包含本形态
+> （`G1-engine-pregen` / `G2-engine-loop` → F1；`G1-config-branch` / `G2-candidate-loop` → F2；`G3-worker-boundary` → F3；
+> `G2-candidate-loop` → F4；`G1-source-branch` / `G3-source-final` → F5）。**找不到或形态不符 ⇒ 该格记 `N/A` 并给理由，
+> 不得用别的形态的 T 填空**。③ 列是隔离夹具的防御测试，不填 `role_id`、只填 T/M 编号。
 
 - **F5 以 worktree 文件写入次数为零作证的判据是假话**：`internal/agent/agent.go:1459`
   `CreateSourceWorktree` 在 `:1549` `ApplyPatch` **之前**已建 worktree 并复制测试资产；
