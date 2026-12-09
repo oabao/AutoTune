@@ -27,11 +27,12 @@ type programDef struct {
 	AdapterID     string // 可选：解析该程序使用的 Adapter ID（空 = 按语言解析，内置 demo 的路径）
 	Minimize      []string
 	Workers       int
-	WarmupSeconds int                    // 预热时长（D04 §10.1，由程序声明；0 = 不预热）
-	ProgramType   string                 // service/cli/distributed（供资源链 + 组合）
-	SourceType    string                 // binary/docker/source
-	DomainAdapter string                 // 可选：领域 Adapter ID（如 "svc-domain-adapter"）
-	ContextConfig map[string]interface{} // 程序上下文默认配置（声明化）
+	WarmupSeconds int                       // 预热时长（D04 §10.1，由程序声明；0 = 不预热）
+	ProgramType   string                    // service/cli/distributed（供资源链 + 组合）
+	SourceType    string                    // binary/docker/source
+	DomainAdapter string                    // 可选：领域 Adapter ID（如 "svc-domain-adapter"）
+	Evolution     adapter.EvolutionContract // P2 演进契约声明（代码只作种子/缺失回填）
+	ContextConfig map[string]interface{}    // 程序上下文默认配置（声明化）
 	// BuildSpec 是内置程序声明的默认构建/测试/验证契约（nil = 无）。
 	//
 	// 为什么需要它：语言 Adapter 通过 adapter.ContractWorkDir(ctx) 定位「工程根」，
@@ -144,6 +145,25 @@ func NewRegistry(workDir, demoBin string) *Registry {
 	return NewRegistryWithAdapters(workDir, demoBin, adapter.NewRegistry())
 }
 
+// demoEvolutionContract 是 9 个语言 demo 的 P2 声明（L2 / T3 / S5 / V2 / A）。
+//
+// go-demo 在 builtinPrograms() 内使用内联字面量（M-AD 的锚点要求它能被单独
+// 置空 Scopes）；其余 demo 复用本函数。五项实际值与 §4 Q7 表一致。
+func demoEvolutionContract() adapter.EvolutionContract {
+	return adapter.EvolutionContract{
+		Version:            1,
+		Declared:           true,
+		MaxLevel:           adapter.LevelL2,
+		Scopes:             []string{"runtime", "env", "jvm", "build", "dynamic"},
+		AllowedChangeTypes: []string{"PARAMETER", "CONFIG", "SOURCE"},
+		VerificationByLevel: map[string]string{
+			"L1": "verification.l1.default",
+			"L2": "verification.l2.source",
+		},
+		ApprovalLevel: "create_program",
+	}
+}
+
 // builtinPrograms 是内置程序的声明式数据源（唯一事实源，非逻辑硬编码）。
 //
 // 新增程序 = 加 1 条数据 + 注册 1 个 Adapter + 1 份能力声明，无需改核心逻辑。
@@ -157,10 +177,10 @@ func NewRegistry(workDir, demoBin string) *Registry {
 //     把产品条目加回本函数会让守卫立刻变红。
 func builtinPrograms() []programDef {
 	return []programDef{
-		{ID: "go-demo", Name: "Go 示例程序（并行求和负载）", Language: "Go", AdapterID: "go-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 32, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"command": "$demoBin", "size": 1000000, "workers": 32}},
-		{ID: "py-demo", Name: "Python 示例程序（求和负载）", Language: "Python", AdapterID: "python-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 4, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 4}},
-		{ID: "cpp-demo", Name: "C++ 示例程序（求和负载）", Language: "C++", AdapterID: "cpp-adapter", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary"},
-		{ID: "java-demo", Name: "Java 示例程序（求和负载）", Language: "Java", AdapterID: "java-adapter", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary"},
+		{ID: "go-demo", Name: "Go 示例程序（并行求和负载）", Language: "Go", AdapterID: "go-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 32, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"command": "$demoBin", "size": 1000000, "workers": 32}, Evolution: adapter.EvolutionContract{Version: 1, Declared: true, MaxLevel: adapter.LevelL2, Scopes: []string{"runtime", "env", "jvm", "build", "dynamic"}, AllowedChangeTypes: []string{"PARAMETER", "CONFIG", "SOURCE"}, VerificationByLevel: map[string]string{"L1": "verification.l1.default", "L2": "verification.l2.source"}, ApprovalLevel: "create_program"}},
+		{ID: "py-demo", Name: "Python 示例程序（求和负载）", Language: "Python", AdapterID: "python-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 4, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 4}, Evolution: demoEvolutionContract()},
+		{ID: "cpp-demo", Name: "C++ 示例程序（求和负载）", Language: "C++", AdapterID: "cpp-adapter", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", Evolution: demoEvolutionContract()},
+		{ID: "java-demo", Name: "Java 示例程序（求和负载）", Language: "Java", AdapterID: "java-adapter", Minimize: []string{"cpu_seconds"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "binary", Evolution: demoEvolutionContract()},
 		// 新增语言（C#/JS/Rust/PHP）的示例程序：SourceType=source（源码进、平台构建后运行），
 		// AdapterID 必须与各适配器 Manifest 声明的 ID 完全一致，否则前端按 AdapterID
 		// 查「负载维度」会查不到（历史坑：<程序ID>-adapter 这种凭空拼出来的 ID 并不存在）。
@@ -172,8 +192,8 @@ func builtinPrograms() []programDef {
 		// （<SourceDir>/bin/rsi-publish）一致，否则「构建成功但 locateArtifacts 找不到产物」，
 		// 运行链路会回退到按需 publish 并撞工具链门禁。
 		// 跨包一致性由 csharpadapter/programs_contract_test.go 守住。
-		{ID: "csharp-demo", Name: "C# 示例程序（并行求和负载）", Language: "C#", AdapterID: "csharp-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 8, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 8, "iterations": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "bin/rsi-publish/csharp-demo", SourceDir: "examples/csharp-demo", BuildSystem: "dotnet", BuildCommand: "dotnet publish -c Release -o bin/rsi-publish", BuildTimeoutSeconds: 600}},
-		{ID: "js-demo", Name: "JavaScript 示例程序（并行求和负载）", Language: "JavaScript", AdapterID: "js-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 4, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"entry": "index.js", "mode_flag": "--mode", "size": 1000000, "workers": 4, "uv_threadpool_size": 4, "rounds": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "dist/index.js", SourceDir: "examples/js-demo", BuildSystem: "npm", BuildCommand: "npm run build --if-present", BuildTimeoutSeconds: 300}},
+		{ID: "csharp-demo", Name: "C# 示例程序（并行求和负载）", Language: "C#", AdapterID: "csharp-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 8, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 8, "iterations": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "bin/rsi-publish/csharp-demo", SourceDir: "examples/csharp-demo", BuildSystem: "dotnet", BuildCommand: "dotnet publish -c Release -o bin/rsi-publish", BuildTimeoutSeconds: 600}, Evolution: demoEvolutionContract()},
+		{ID: "js-demo", Name: "JavaScript 示例程序（并行求和负载）", Language: "JavaScript", AdapterID: "js-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 4, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"entry": "index.js", "mode_flag": "--mode", "size": 1000000, "workers": 4, "uv_threadpool_size": 4, "rounds": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "dist/index.js", SourceDir: "examples/js-demo", BuildSystem: "npm", BuildCommand: "npm run build --if-present", BuildTimeoutSeconds: 300}, Evolution: demoEvolutionContract()},
 		// js-serve-demo 是 serve 评测（平台在客户端环境独立发压）的**真机载体**（设计 F2 / B7）。
 		//
 		// # 为什么另立一个 program ID，而不是给 js-demo 配 Environments
@@ -222,6 +242,7 @@ func builtinPrograms() []programDef {
 			Minimize:      []string{"latency_p99_ms", "cpu_seconds"},
 			Workers:       4,
 			WarmupSeconds: 3, // 设计 F6：预热下限 3s（低于它容器 JIT/连接池还没进入稳态，前几个窗口会失真）
+			Evolution:     demoEvolutionContract(),
 			ProgramType:   "service",
 			SourceType:    "source",
 			ContextConfig: map[string]interface{}{
@@ -267,8 +288,8 @@ func builtinPrograms() []programDef {
 				},
 			},
 		},
-		{ID: "rust-demo", Name: "Rust 示例程序（并行求和负载）", Language: "Rust", AdapterID: "rust-adapter", Minimize: []string{"cpu_seconds", "binary_bytes"}, Workers: 8, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 8, "iterations": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "target/release/rust-demo", SourceDir: "examples/rust-demo", BuildSystem: "cargo", BuildCommand: "cargo build --release", BuildTimeoutSeconds: 600}},
-		{ID: "php-demo", Name: "PHP 示例程序（求和负载）", Language: "PHP", AdapterID: "php-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"entry": "index.php", "size": 1000000, "rounds": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "index.php", SourceDir: "examples/php-demo", BuildSystem: "composer", BuildCommand: "composer install --no-interaction --no-dev || true", BuildTimeoutSeconds: 300}},
+		{ID: "rust-demo", Name: "Rust 示例程序（并行求和负载）", Language: "Rust", AdapterID: "rust-adapter", Minimize: []string{"cpu_seconds", "binary_bytes"}, Workers: 8, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"size": 1000000, "workers": 8, "iterations": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "target/release/rust-demo", SourceDir: "examples/rust-demo", BuildSystem: "cargo", BuildCommand: "cargo build --release", BuildTimeoutSeconds: 600}, Evolution: demoEvolutionContract()},
+		{ID: "php-demo", Name: "PHP 示例程序（求和负载）", Language: "PHP", AdapterID: "php-adapter", Minimize: []string{"cpu_seconds", "memory_bytes"}, Workers: 1, WarmupSeconds: 1, ProgramType: "service", SourceType: "source", ContextConfig: map[string]interface{}{"entry": "index.php", "size": 1000000, "rounds": 5}, BuildSpec: &adapter.BuildSpec{ExecutablePath: "index.php", SourceDir: "examples/php-demo", BuildSystem: "composer", BuildCommand: "composer install --no-interaction --no-dev || true", BuildTimeoutSeconds: 300}, Evolution: demoEvolutionContract()},
 	}
 }
 
@@ -291,6 +312,7 @@ func programDefsFromDecls(decls []adapter.ProgramDecl) []programDef {
 			ProgramType:   d.ProgramType,
 			SourceType:    d.SourceType,
 			DomainAdapter: d.DomainAdapter,
+			Evolution:     d.Evolution,
 		})
 	}
 	return out
@@ -512,6 +534,21 @@ func (r *Registry) UpdateProgram(id string, def programDef) error {
 
 	r.InvalidateResolutions()
 	return nil
+}
+
+// GetEvolutionContract 返回程序演进契约的深拷贝；未知程序返回 false。
+//
+// 深拷贝是契约冻结的前提：调用方拿到副本后可安全注入 Runner/Engine，
+// 不会因后续 Registry 更新而改变已冻结的语义。
+func (r *Registry) GetEvolutionContract(id string) (adapter.EvolutionContract, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for i := range r.programs {
+		if r.programs[i].ID == id {
+			return adapter.CloneEvolutionContract(r.programs[i].Evolution), true
+		}
+	}
+	return adapter.EvolutionContract{}, false
 }
 
 // DeleteProgram 删除一个用户程序（内置程序返回 ErrBuiltinProgram）。

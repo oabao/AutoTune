@@ -39,4 +39,6 @@ type ProgramDecl struct {
 	ProgramType string
 	// SourceType 是 binary/docker/source。
 	SourceType string
+	// Evolution 是该程序的 P2 演进契约声明（代码只作种子/缺失回填，DB 为权威）。
+	Evolution EvolutionContract
 }
