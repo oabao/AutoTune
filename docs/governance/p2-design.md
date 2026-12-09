@@ -1394,6 +1394,9 @@ grep -nE '^\| [0-9]+ \|' /tmp/p2-s6-rows.txt | grep -cE 'R3 重新评审'
 
 ### 7.1 必跑
 
+> **R9/B2 shell 口径**：以下 `go test $PKGS` 依赖 shell 词分割（bash `argc=N` / zsh `argc=1` 不同），**必须在 bash 下执行**
+> （`#!/usr/bin/env bash` 或 `bash -c`）。package 清单来自 §9.0.1 生成器，该生成器已 `strip('`')` 去反引号并断言无残留。
+
 ```bash
 CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./...
 # B5（R6-B4 / R7-Q5）：包清单按 §9.0.1 生成的 tsv 动态去重，不硬编码；显式断言含 ./internal/store。
@@ -1519,7 +1522,7 @@ program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo", "js-s
 | T31 | `optimizer/rollback_test.go`（新） | `TestRollbackKeepsBasePerCandidate` | §6 #18 / M-T：删 `ResetConfiguration`（`engine.go:692`）⇒「上一候选不污染下一候选基座」断言 `--- FAIL`；回滚顺序行为保留，分类仍「不变」 |
 | T32 | `agent/candidate_count_test.go`（新） | `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` | §6 #19 / M-U：删下限补足分支 ⇒「模型给 0 个候选、低于下限应补足」断言 `--- FAIL` |
 | T33 | `agent/candidate_count_test.go`（新） | `TestCandidateCountUpperBoundTruncation/over_budget_truncated` | §6 #19 / M-V：删超量截断 ⇒「超量候选顶穿预算」断言 `--- FAIL` |
-| T34 | `controlplane/evolution_handler_test.go`（新） | `TestEvolutionHTTPStatusMatrix` + 子用例 `missing_if_match_428` / `stale_etag_412` / `business_conflict_409` / `raise_without_approve_403` / `candidate_admission_rejected_200` | **API 验收索引**（§5 HTTP 口径 / §9 判据 6/7）：428 / 412 / 409 / 403 各自独立构造，`PASS`→200、`REJECTED`→200、`INVALID`→400；M-AF 删 `If-Match` 前置检查 ⇒ `missing_if_match_428` 红。ETag 由**独立行版本列**生成，契约 `Version` 不参与 CAS。**夹具生成条款（R8/Q7，强制）**：`business_conflict_409` 子用例**必须**在 `t.Fatalf` 前写出 `/tmp/p2-b3-fixture.json`（schema：`{"program_id": string, "row_version": int, "conflict_kind": "BUSINESS_CONFLICT"}`）与 `/tmp/p2-b3-body.json`（真实冲突的契约 PUT body）；路径、schema、写出者写死在子用例内，**不得依赖「有人手工准备」**（否则 §9 判据 6 的 `test -s` 永远失败）。`raise_without_approve_403` 子用例**不导出** `.cookie`（in-process handler 原理上产不出真实 HTTP 会话），改为 §9 判据 6 内 `curl -c` 自建，见该节。 |
+| T34 | `controlplane/evolution_handler_test.go`（新） | `TestEvolutionHTTPStatusMatrix` + 子用例 `missing_if_match_428` / `stale_etag_412` / `business_conflict_409` / `raise_without_approve_403` / `candidate_admission_rejected_200` | **API 验收索引**（§5 HTTP 口径 / §9 判据 6/7）：428 / 412 / 409 / 403 各自独立构造，`PASS`→200、`REJECTED`→200、`INVALID`→400；M-AF 删 `If-Match` 前置检查 ⇒ `missing_if_match_428` 红。ETag 由**独立行版本列**生成，契约 `Version` 不参与 CAS。**夹具生成条款（R8/Q7，强制）**：`business_conflict_409` 子用例**必须**在 `t.Fatalf` 前写出 `/tmp/p2-b3-fixture.json`（schema：`{"program_id": string, "row_version": int, "conflict_kind": "BUSINESS_CONFLICT"}`）与 `/tmp/p2-b3-body.json`（真实冲突的契约 PUT body）；路径、schema、写出者写死在子用例内，**不得依赖「有人手工准备」**（否则 §9 判据 6 的 `test -s` 永远失败）。`raise_without_approve_403` 子用例**不导出任何会话**（in-process handler 原理上产不出真实 HTTP 会话），改为 §9 判据 6 内用**无 `ActionApprove` 权限的 Bearer token**（`$BASE/auth/login` 登录 viewer 账号）自建真实 403，见该节；**全仓无 cookie 会话（`SetCookie` 0 命中），一律走 `Authorization: Bearer`**。 |
 | T35 | `store/registry_cas_test.go`（新） | `TestRegistryCASRowVersion` + 子用例 `concurrent_write_412` / `etag_matches_row_version` / `do_updates_contract_and_version_columns` / `map_struct_roundtrip_precision` | **DB CAS 验收索引**（§5「数据库 CAS 写服务」/ §9 判据 6）：条件 `UPDATE … WHERE id=? AND version=?`、成功后才更新缓存、`RowsAffected==0 ⇒ ErrVersionConflict`；`DoUpdates` 补契约列与行版本列；map↔struct 往返精度。M-AG 改回无条件 upsert ⇒ 前两个子用例红 |
 | T36 | `tests/job_spec_wrappers_test.go`（新，验收层） | `TestJobSpecFourWrappers` + 子用例 `agent_candidateJobSpec` / `worker_NewJobSpecWithAdapter` / `RegistryJobSpecSource_BuildJobSpecForRun` / `controlplane_remoteJobSpec` | **4 包装入口 + JobSpec 字段集合身份索引**（§4 Q5 / §5 / §9 判据 8）：4 入口逐个贴 `FrozenContract` / `AdmissionFacts` / `PayloadBinding` 摘要赋值，按**字段名集合身份**断言、不按计数；基础构造 `worker.NewJobSpec`（`job.go:121`）。M-AH 只改 `remoteJobSpec` 一处漏填 `PayloadBinding` ⇒ 对应子用例红 |
 | T37 | `worker/claim_version_test.go`（新） | `TestOldWorkerClaimRejected/below_min_worker_version` + `TestOldWorkerClaimRejected/missing_prerecheck_capability` | **旧 worker 阻断验收索引**（§5 / §9 判据 8-B）：claim 时按带版本准入能力 + `min_worker_version` 拒绝，不留人工豁免、不归 §12.2.2 #11 人工确认；标准 `json` 解码运行时夹具。M-AI 删版本检查 ⇒ 两子用例红 |
@@ -1834,11 +1837,16 @@ rows = []
 for line in table_lines:
     cells = [c.strip() for c in line.strip().strip('|').split('|')]
     t, pkg, ident_cell, count = cells[0], cells[1], cells[2], int(cells[3])
+    # R9/B2：§9.1 表格 package 单元格写成 `./internal/store`（含反引号）；cells 只 strip 空白不够，
+    # 必须再 strip('`')，否则 tsv 的 package 列带 0x60 ⇒ §7.1 case 恒 STORE_PKG_MISSING / go list 报 malformed import path。
+    pkg = pkg.strip('`')
     tests = re.findall(r'`(Test[^`]*)`', ident_cell)
     for name in tests:
         rows.append((t, pkg, name))
     assert count == len(tests), (t, count, tests)
 want = [(pkg, name) for _, pkg, name in rows if pkg != '—']
+# R9/B2 断言：package 列绝不允许残留反引号（否则判据 2 的 91 身份 / 判据 3 的 M 全会因包名非法而失败）
+assert not any('`' in p for p, _ in want), 'PKG_HAS_BACKTICK'
 dups = [k for k, v in Counter(want).items() if v > 1]
 print('EXPECTED_T_ROWS=' + str(len(table_lines)))
 print('EXPECTED_GO_IDENTITIES=' + str(len(want)))
@@ -1880,6 +1888,31 @@ M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-AK M-B M-C1 M-C2 M-D M-E
 现行口径：**T 行 37 / Go 身份 91 / M 行 38（含 M-AK）/ M 重复 0**；`/tmp/p2-t-expected.tsv` 与
 `/tmp/p2-m-expected.txt` 由上述命令现场生成，判据 2 / 判据 3 直接消费，**不写死清单**。
 
+**shell 口径（R9/B2）**：`go test $PKGS` 依赖 shell 词分割，**bash 与 zsh 行为不同**（实测 `X='a b'; set -- $X` 在 bash `argc=2`、
+zsh `argc=1`）。故 §7.1 / §9.1 的 `go test $PKGS` 与 while-read 段**必须在 bash 下执行**（脚本首行 `#!/usr/bin/env bash` 或每段前标注「bash 执行」）。
+
+**R9/B2 反引号负样本（`case` 与 `go list` 必须红，现场实测）**：§9.1 表格 package 单元格写成 `` `./internal/store` ``（含 0x60），
+若生成器只 `strip()` 空白不剥反引号，则 tsv 的 package 列带反引号 ⇒ §7.1 的 `case " $PKGS "` 匹配不到 `./internal/store` ⇒ `STORE_PKG_MISSING`；
+`go list` 报 `malformed import path`。生成器已 `pkg = pkg.strip('`')` 剥除并加 `assert not any('`' in p …)`，负样本证明该剥除不是装饰：
+
+```bash
+printf 'T1\t`./internal/store`\tTestFoo\nT2\t./internal/adapter\tTestBar\n' > /tmp/p2-neg.tsv
+PKGS_BAD=$(cut -f2 /tmp/p2-neg.tsv | grep -v '^—$' | sort -u | paste -sd' ' -)
+printf 'PKGS_BAD=[%s]\n' "$PKGS_BAD"
+case " $PKGS_BAD " in *" ./internal/store "*) echo STORE_FOUND;; *) echo STORE_PKG_MISSING;; esac
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go list -f '{{.ImportPath}}' '`./internal/store`' > /tmp/p2-neg-golist.log 2>&1; echo "GOLIST_EXIT=$?"; cat /tmp/p2-neg-golist.log
+```
+
+原始输出（负样本红、正样本绿，2026-12-09 实测）：
+
+```text
+PKGS_BAD=[./internal/adapter `./internal/store`]
+STORE_PKG_MISSING
+GOLIST_EXIT=1
+malformed import path "`./internal/store`": trailing dot in path element
+```
+
+剥反引号后 `PKGS_OK=[./internal/adapter ./internal/store]` ⇒ `STORE_FOUND`、`go list` 返回 `rsi-platform/internal/store`（`GOLIST_OK_EXIT=0`）。
 
 ### 9.1 九条判据（逐条证据要求）
 
@@ -2444,13 +2477,22 @@ psql "$RSI_DB_DSN" -At -c 'SELECT version()' > /tmp/p2-dsn-version.txt 2>&1; DSN
 cat /tmp/p2-dsn-version.txt; printf 'DSN_EXIT=%s\n' "$DSN_EXIT"
 # 同一 DSN 启动服务（不带 RSI_DB_DSN 会用 DefaultDSN=dbname=rsi，跨库）
 ( RSI_DB_DSN="$RSI_DB_DSN" CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go run ./cmd/rsi-web > /tmp/p2-rsi-web.log 2>&1 & echo $! > /tmp/p2-rsi-web.pid )
-for i in 1 2 3 4 5; do curl -sS -f http://127.0.0.1:8088/api/v1/programs > /dev/null && break; sleep 1; done
+# 就绪探测：不带 -f（正确实现下 /programs 需鉴权，401 也代表服务已起）；能拿到 HTTP 响应即 break
+for i in 1 2 3 4 5; do curl -sS -o /dev/null http://127.0.0.1:8088/api/v1/programs && break; sleep 1; done
 BASE=http://127.0.0.1:8088/api/v1
+# R9/B3：真实登录端点 /api/v1/auth/login（main.go:562 public:=r.Group("/api/v1") + :683 public.POST("/auth/login")），
+# 返回 JSON token（auth.go:37-41 LoginResponse{Token,ExpiresAt,User}）；全仓 SetCookie 0 命中 ⇒ 无 cookie 会话。
+# 取 token 必须在第一条需鉴权的 curl 之前；之后所有业务 curl 带 "${AUTH[@]}"。
+TOKEN=$(curl -sS -X POST -H 'Content-Type: application/json' \
+  --data-binary '{"username":"admin","password":"admin123"}' \
+  "$BASE/auth/login" | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+test -n "$TOKEN" || { echo 'LOGIN_FAILED'; exit 1; }
+AUTH=(-H "Authorization: Bearer $TOKEN")
 normalize_etag() { tr -d '\r' | awk 'tolower($1)=="etag:"{gsub(/^W\//,"",$2); gsub(/"/,"",$2); print $2}'; }
-curl -sS -f "$BASE/programs" > /tmp/p2-programs.json; PROGRAMS_EXIT=$?
+curl -sS -f "${AUTH[@]}" "$BASE/programs" > /tmp/p2-programs.json; PROGRAMS_EXIT=$?
 ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); xs=d if isinstance(d,list) else next((d[k] for k in ("data","items","programs") if isinstance(d.get(k),list)),[]); print(next(str(x.get("id") or x.get("program_id") or x.get("programId")) for x in xs if str(x.get("id") or x.get("program_id") or x.get("programId"))=="go-demo"))' < /tmp/p2-programs.json)
 : "${ID:?NO_REAL_PROGRAM_ID}"; printf 'PROGRAMS_EXIT=%s ID=%s\n' "$PROGRAMS_EXIT" "$ID"
-curl -sS -f -D /tmp/p2-get-v0.headers -o /tmp/p2-contract-v0.json "$BASE/programs/$ID/evolution-contract"; GET_V0_EXIT=$?
+curl -sS -f "${AUTH[@]}" -D /tmp/p2-get-v0.headers -o /tmp/p2-contract-v0.json "$BASE/programs/$ID/evolution-contract"; GET_V0_EXIT=$?
 ETAG_V0=$(normalize_etag < /tmp/p2-get-v0.headers)
 : "${ETAG_V0:?NO_ETAG_V0}"; printf 'GET_V0_EXIT=%s ETAG_V0=%s\n' "$GET_V0_EXIT" "$ETAG_V0"
 # Q6：同一 DSN 直查行版本（跨库读回会得到与本次 HTTP 无关的值）
@@ -2459,7 +2501,7 @@ ROW_VERSION_V0=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry
 test "$ETAG_V0" = "$ROW_VERSION_V0" || { echo 'ETAG_V0_ROW_VERSION_MISMATCH'; exit 1; }
 # R9-B4：行版本一致性只认上面的 psql 直查；不再消费 go test ./internal/store（ResetDB 会 TRUNCATE 掉本行）。
 python3 -c 'import json; d=json.load(open("/tmp/p2-contract-v0.json")); c=d.get("contract",d); c["max_level"]="L1"; print(json.dumps(c))' > /tmp/p2-contract-tighten.json
-curl -sS -D /tmp/p2-update-v1.headers -o /tmp/p2-update-v1.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V0" --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract" > /tmp/p2-update-v1.code; UPDATE_EXIT=$?
+curl -sS "${AUTH[@]}" -D /tmp/p2-update-v1.headers -o /tmp/p2-update-v1.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V0" --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract" > /tmp/p2-update-v1.code; UPDATE_EXIT=$?
 ETAG_V1=$(normalize_etag < /tmp/p2-update-v1.headers)
 : "${ETAG_V1:?NO_ETAG_V1}"
 test "$UPDATE_EXIT" -eq 0 -a "$(cat /tmp/p2-update-v1.code)" = 200 -a "$ETAG_V1" != "$ETAG_V0" || { echo 'STALE_ETAG_SETUP_FAILED'; exit 1; }
@@ -2478,27 +2520,26 @@ B1 / B2 / B3 / B4 各自独立构造；每条保存 `curl` 退出码、`-w '%{ht
 
 ```bash
 req() { name="$1"; shift; curl -sS -D "/tmp/p2-$name.headers" -o "/tmp/p2-$name.json" -w '%{http_code}\n' "$@" > "/tmp/p2-$name.code"; CURL_EXIT=$?; printf '%s CURL_EXIT=%s HTTP=%s\n' "$name" "$CURL_EXIT" "$(cat "/tmp/p2-$name.code")"; }
-req b1 -X PUT -H 'Content-Type: application/json' --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract"
-req b2 -X PUT -H 'Content-Type: application/json' -H "If-Match: $STALE_ETAG" --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract"
+req b1 "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract"
+req b2 "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $STALE_ETAG" --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract"
 # B3 夹具由 T34 的 business_conflict_409 子用例导出真实冲突状态、program_id 与 PUT body；缺文件即硬失败。
 test -s /tmp/p2-b3-fixture.json -a -s /tmp/p2-b3-body.json || { echo 'B3_FIXTURE_MISSING'; exit 1; }
 B3_ID=$(python3 -c 'import json; print(json.load(open("/tmp/p2-b3-fixture.json"))["program_id"])')
-B3_ETAG=$(curl -sS -f -D - -o /dev/null "$BASE/programs/$B3_ID/evolution-contract" | normalize_etag)
+B3_ETAG=$(curl -sS -f "${AUTH[@]}" -D - -o /dev/null "$BASE/programs/$B3_ID/evolution-contract" | normalize_etag)
 : "${B3_ID:?NO_B3_ID}" "${B3_ETAG:?NO_B3_ETAG}"
-req b3 -X PUT -H 'Content-Type: application/json' -H "If-Match: $B3_ETAG" --data-binary @/tmp/p2-b3-body.json "$BASE/programs/$B3_ID/evolution-contract"
-# B4a：无 ActionApprove 会话——R8/Q7 改为本判据内 curl 自建（in-process handler 单测产不出真实 HTTP 会话，
-# 原先「由 T34 导出 .cookie」是不可实现的悬空条款）。用只读账号登录拿真实 Set-Cookie，真实放宽 L1→L2；
-# 不用收紧请求或 stale ETag 代证。若仓库无只读账号，则用 admin 登录后走「去掉 approve 权限装配」的
-# 第二种服务实例并在正文注明理由，不许跳过、不许伪造 cookie 文件。
-rm -f /tmp/p2-b4-no-approve.cookie
-curl -sS -c /tmp/p2-b4-no-approve.cookie -X POST -H 'Content-Type: application/json' \
-  --data-binary '{"username":"viewer","password":"viewer123"}' "$BASE/api/v1/login" -o /tmp/p2-b4-login.json
-test -s /tmp/p2-b4-no-approve.cookie || { echo 'B4_SESSION_MISSING'; exit 1; }
-grep -qE 'approve' /tmp/p2-b4-login.json && { echo 'B4_HAS_APPROVE_UNEXPECTED'; exit 1; } || true
+req b3 "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $B3_ETAG" --data-binary @/tmp/p2-b3-body.json "$BASE/programs/$B3_ID/evolution-contract"
+# B4a（R9/B3）：无 ActionApprove 身份 —— 全仓无 cookie 会话（SetCookie 0 命中），**不用 cookie**。
+# 用不带 approve 权限的账号登录取 Bearer token；若仓库无此账号，则起第二个服务实例、装配 viewer 角色（不含 ActionApprove），
+# 并在正文写明装配差异；不许留永远失败的 cookie 条款、不许伪造 cookie 文件。
+TOKEN_NOAPPROVE=$(curl -sS -X POST -H 'Content-Type: application/json' \
+  --data-binary '{"username":"viewer","password":"viewer123"}' \
+  "$BASE/auth/login" | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+test -n "$TOKEN_NOAPPROVE" || { echo 'B4A_LOGIN_FAILED'; exit 1; }
+AUTH_NOAPPROVE=(-H "Authorization: Bearer $TOKEN_NOAPPROVE")
 printf '{"max_level":"L2"}\n' > /tmp/p2-b4-raise.json
 printf '{"max_level":"L1"}\n' > /tmp/p2-b4-tighten.json
-req b4a -b /tmp/p2-b4-no-approve.cookie -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-raise.json "$BASE/programs/$ID/evolution-contract"
-req b4b -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-tighten.json "$BASE/programs/$ID/evolution-contract"
+req b4a "${AUTH_NOAPPROVE[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-raise.json "$BASE/programs/$ID/evolution-contract"
+req b4b "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V1" --data-binary @/tmp/p2-b4-tighten.json "$BASE/programs/$ID/evolution-contract"
 for f in b1 b2 b3 b4a b4b; do echo "--- $f ---"; cat "/tmp/p2-$f.code"; cat "/tmp/p2-$f.headers"; cat "/tmp/p2-$f.json"; done
 python3 - <<'P2PY'
 from pathlib import Path
@@ -2535,7 +2576,7 @@ V_BEFORE=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE
 B4A_CODE=$(cat /tmp/p2-b4a.code); B4B_CODE=$(cat /tmp/p2-b4b.code)
 V_AFTER_403=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
 # 放宽被拒后契约投影仍为旧值（内存未先变）
-CUR_MAX=$(curl -sS -f "$BASE/programs/$ID/evolution-contract" | python3 -c 'import json,sys;d=json.load(sys.stdin);c=d.get("contract",d);print(c.get("max_level",""))')
+CUR_MAX=$(curl -sS -f "${AUTH[@]}" "$BASE/programs/$ID/evolution-contract" | python3 -c 'import json,sys;d=json.load(sys.stdin);c=d.get("contract",d);print(c.get("max_level",""))')
 {
   printf 'db_unchanged=%s\n'        "$( [ "$B4A_CODE" = 403 ] && [ "$V_AFTER_403" = "$V_BEFORE" ] && echo PASS || echo FAIL )"
   printf 'memory_not_published=%s\n' "$( [ "$B4A_CODE" = 403 ] && [ "$CUR_MAX" != L2 ] && echo PASS || echo FAIL )"
