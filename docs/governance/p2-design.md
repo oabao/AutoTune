@@ -2577,7 +2577,9 @@ MUT_SHA="$(git rev-parse HEAD)"
 PKGS=$(cut -f2 /tmp/p2-t-expected.tsv | grep -v '^—$' | sort -u | paste -sd' ' -)
 printf 'MUT_SHA=%s\nPKGS=%s\n' "$MUT_SHA" "$PKGS"
 case " $PKGS " in *" ./internal/store "*) ;; *) echo 'STORE_PKG_MISSING'; exit 1;; esac
-mkdir -p /tmp/p2-mut
+# R13/R4：**先清目录**。旧写法只有 `mkdir -p`，上一轮的 `$MUT.log` / `$MUT.fail.txt` / `.patch.txt` 会留到本轮
+#   ⇒ 一条本轮编译失败的变异，会被上一轮的 fail.txt 顶成 RED、凑出 39/39（正文 :1753 自己写着「不得把 [build failed] 算作活性证据」）。
+rm -rf /tmp/p2-mut && mkdir -p /tmp/p2-mut
 : > /tmp/p2-mut-status.tsv
 while IFS= read -r MUT; do
   WT="/tmp/p2-mut-$MUT"
@@ -2595,25 +2597,45 @@ while IFS= read -r MUT; do
   # 前置断言：worktree **必须先变脏**，再谈 patch —— 否则「patch 非空」只可能来自上一轮残留
   DIRTY=$(git -C "$WT" status --porcelain | wc -l | tr -d ' ')
   test "$DIRTY" -ge 1 || { echo "MUT_NOT_APPLIED $MUT"; exit 1; }
-  ( cd "$WT" && git diff > "/tmp/p2-mut/$MUT.patch.txt" ); PATCH_EXIT=$?
+  # R13/R4：每条证据**首行绑 SHA**（判定端比对 `MUT_SHA == git rev-parse HEAD`，防止拿上一轮 / 别的提交的证据顶上）
+  ( cd "$WT" && { printf '# MUT=%s SHA=%s\n' "$MUT" "$MUT_SHA"; git diff; } > "/tmp/p2-mut/$MUT.patch.txt" ); PATCH_EXIT=$?
   test $PATCH_EXIT -eq 0 && test -s "/tmp/p2-mut/$MUT.patch.txt" || { echo "NO_PATCH $MUT"; exit 1; }
   test "$(git -C "$WT" diff --stat | wc -l | tr -d ' ')" -ge 1 || { echo "EMPTY_DIFF $MUT"; exit 1; }
   # 一处一变异：改动文件数必须 <= 2（跨文件同一语义单元最多 2，如 M-N 的 job.go + executor.go）
   FILES_CHANGED=$(git -C "$WT" diff --name-only | wc -l | tr -d ' ')
   test "$FILES_CHANGED" -le 2 || { echo "TOO_MANY_FILES $MUT=$FILES_CHANGED"; exit 1; }
   ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > "/tmp/p2-mut/$MUT-build.log" 2>&1 ); BUILD_EXIT=$?
-  if [ "$BUILD_EXIT" -ne 0 ]; then printf '[build failed] %s\n' "$MUT"; git worktree remove --force "$WT" 2>/dev/null; continue; fi
-  ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test $PKGS -count=1 -v > "/tmp/p2-mut/$MUT.log" 2>&1 ); TEST_EXIT=$?
+  # R13/R4：编译失败分支**先删本轮的 log/fail/patch 三件证据**，再记 status.tsv，然后 continue
+  #   （不许留下「本轮 build failed、却有一份上一轮 fail.txt」这种可被判定端顶成 RED 的残留）
+  if [ "$BUILD_EXIT" -ne 0 ]; then
+    rm -f "/tmp/p2-mut/$MUT.log" "/tmp/p2-mut/$MUT.fail.txt" "/tmp/p2-mut/$MUT.patch.txt"
+    printf '[build failed] %s\n' "$MUT"
+    printf '%s\t%s\t%s\n' "$MUT" "$BUILD_EXIT" "-1" >> /tmp/p2-mut-status.tsv
+    git worktree remove --force "$WT" 2>/dev/null; continue
+  fi
+  ( cd "$WT" && { printf '# MUT=%s SHA=%s\n' "$MUT" "$MUT_SHA"; \
+      CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test $PKGS -count=1 -v 2>&1; } > "/tmp/p2-mut/$MUT.log" ); TEST_EXIT=$?
   printf '%s\t%s\t%s\n' "$MUT" "$BUILD_EXIT" "$TEST_EXIT" >> /tmp/p2-mut-status.tsv
-  grep -nE '^--- FAIL:|^[[:space:]]+--- FAIL:' "/tmp/p2-mut/$MUT.log" > "/tmp/p2-mut/$MUT.fail.txt" || true
+  { printf '# MUT=%s SHA=%s\n' "$MUT" "$MUT_SHA"
+    grep -nE '^--- FAIL:|^[[:space:]]+--- FAIL:' "/tmp/p2-mut/$MUT.log"; } > "/tmp/p2-mut/$MUT.fail.txt" || true
   git worktree remove --force "$WT" 2>/dev/null   # B5：每个变异收尾统一 remove（add/remove 计数持平、不残留）
 done < /tmp/p2-m-expected.txt
 git worktree prune
 python3 - <<'P2PY'
 from pathlib import Path
 from collections import defaultdict
-import re
+import re, subprocess
 names = [x.strip() for x in Path('/tmp/p2-m-expected.txt').read_text().splitlines() if x.strip()]
+# R13/R4：判定端**必须消费 status.tsv**（旧写法只写不读 —— 只查 exists() 与 size>0 ⇒ 编译失败的变异
+#   会被上一轮残留的 fail.txt 顶成 RED、凑出 39/39）。四条断言缺一不可：行数 / 集合身份 / build 全 0 / test 全非 0。
+MUT_SHA = subprocess.check_output(['git', 'rev-parse', 'HEAD'],
+                                  cwd='/Users/zmb/study/RSIPlateform', text=True).strip()
+rows_st = [l.split('\t') for l in Path('/tmp/p2-mut-status.tsv').read_text().splitlines() if l.strip()]
+assert len(rows_st) == 39, 'STATUS_ROWS %d != 39' % len(rows_st)
+assert {r[0] for r in rows_st} == set(names), 'STATUS_MUT_SET_MISMATCH %s' % sorted({r[0] for r in rows_st} ^ set(names))
+assert all(r[1] == '0' for r in rows_st), 'BUILD_FAILED %s' % [r[0] for r in rows_st if r[1] != '0']
+assert all(r[2] != '0' for r in rows_st), 'TEST_SHOULD_FAIL %s' % [r[0] for r in rows_st if r[2] == '0']
+print('STATUS_OK rows=%d build_all_0=True test_all_nonzero=True MUT_SHA=%s' % (len(rows_st), MUT_SHA[:12]))
 # R10/A5：指定用例表**由 §7.3 现场生成**（生成命令见 §9.0.1），不再手写。
 # 列：MUT \t pkg \t TestXxx[/sub] \t exact(1=§7.3 行内点名 / 0=该 T 的身份闭包) \t 断言关键字(; 分隔，可空)
 exact = defaultdict(set); loose = defaultdict(set); keywords = defaultdict(set)
@@ -2637,6 +2659,11 @@ for n in names:
     if not (build.exists() and patch.exists() and patch.stat().st_size > 0
             and fail.exists() and fail.stat().st_size > 0):
         bad.append('%s:NO_EVIDENCE' % n); continue
+    # R13/R4：patch / log / fail 三件证据的**首行必须绑本轮 MUT_SHA**（防拿别的提交、或上一轮的证据顶上）
+    sha_bad = [f.name for f in (patch, log, fail)
+               if ('MUT=%s SHA=%s' % (n, MUT_SHA)) not in ((f.read_text().splitlines() or [''])[0])]
+    if sha_bad:
+        bad.append('%s:EVIDENCE_SHA_MISMATCH(%s)' % (n, sha_bad)); continue
     produced = {mm.group(1) for mm in re.finditer(r'--- FAIL: (\S+)', fail.read_text())}
     # 只留「最深失败身份」：Go 会把父测试一并标 FAIL，父只是子失败的回声，不算新的失败目标
     leaf = {i for i in produced if not any(j != i and j.startswith(i + '/') for j in produced)}
@@ -2698,6 +2725,9 @@ M-V → T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated`**；
 M-X–M-AL 的 T29/T30/T4/T17/T22/T34/T35/T36/T37/T25 目标同样取自 §7.3 的指定 `--- FAIL` 断言（`M-AK` 的目标是 T2 `scope_checked`，`M-AL` 的目标是 T2 `branch_stage_undeclared_not_incomplete`）。
 每条贴 `/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log` 的 `--- FAIL` 行与断言差异全文、
 以及 `/tmp/p2-mut/$MUT.patch.txt`；`NO_EVIDENCE`、缺 `--- FAIL`、额外变异、未显式 `cd` 或编译失败都记 ❌。
+**R13/R4 追加三条硬条件**：① 判定端必须先过 `status.tsv` 的四条断言（`STATUS_ROWS` / `STATUS_MUT_SET_MISMATCH` /
+`BUILD_FAILED` / `TEST_SHOULD_FAIL`）—— `status.tsv` 是**判定输入**，不是日志；② 三件证据首行必须是 `# MUT=<M> SHA=<MUT_SHA>`
+且 `MUT_SHA == git rev-parse HEAD`（`EVIDENCE_SHA_MISMATCH`）；③ `/tmp/p2-mut` 每轮 `rm -rf` 重来（`STALE_EVIDENCE` 无从产生）。
 
 **R11/R4：`$MUT.patch.txt` 由循环体当场产出（不是「承诺」）** —— 每条变异落盘后立刻
 `( cd "$WT" && git diff > "/tmp/p2-mut/$MUT.patch.txt" )`，并用 `test -s` 断言非空（`NO_PATCH <MUT>` 硬失败）；
@@ -2731,6 +2761,31 @@ EXIT=1
 TOO_MANY_FILES X-3FILE=3
 EXIT=1
 ```
+
+**R13/R4 负样本：本轮 build failed + 上一轮残留 fail.txt ⇒ 必须 ❌（`BUILD_FAILED`）**（合成夹具 `/tmp/p2-r13/mutneg` 实跑，2026-12-09）：
+
+```text
+# ① 目录里先摆上一轮的三件证据（看起来是一份完整的 RED 证据）
+ROUND1_LS:
+M-A.fail.txt  M-A.log  M-A.patch.txt
+# ② 本轮 build 失败 ⇒ 走 R13/R4 的失败分支：**先删三件证据**，再记 status.tsv，再 continue
+[build failed] M-A
+ROUND2_LS:
+status.tsv
+STATUS_ROW:
+M-A	1	-1
+# ③ 判定端消费 status.tsv（39 行）⇒ 在 build 列就红，不再拿 fail.txt 说话
+STATUS_ROWS=39
+VERDICT=❌ BUILD_FAILED ['M-A']
+# 对照：R12 行为（失败分支不删旧证据 + 判定端只查 exists()+size>0）会把这条算成 RED 证据
+OLD_JUDGE_GREEN=True （R12 只查 exists+size>0 ⇒ 本轮 build failed 也被算作 RED 证据）
+# ④ SHA 绑定负样本：失败证据首行是别的提交的 SHA ⇒ EVIDENCE_SHA_MISMATCH
+SHA_BINDING_OK=False first_line='# MUT=M-A SHA=deadbeef' expect_SHA=aa74ac7acc11
+```
+
+即：`status.tsv` 从「只写不读」变成**判定输入**（39 行 / build 全 0 / test 全非 0 / 集合身份相等四条断言），
+`[build failed]` 再也无法被上一轮的 `fail.txt` 顶成活性证据；三件证据首行的 `# MUT=<M> SHA=<MUT_SHA>` 同时挡住
+「拿别的提交或上一轮证据顶上」（`EVIDENCE_SHA_MISMATCH`）。
 
 **判据 4 · `corehygiene` 输出 `status=PASS`（保存进程退出码，禁止 `tee` 吞码）**
 
