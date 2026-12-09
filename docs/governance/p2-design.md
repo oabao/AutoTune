@@ -3753,7 +3753,10 @@ GUARD_OK True
 
 > 本块为 **R10 STEP6 提交前**在同一工作树上实跑；提交后同一命令再跑一次，除 `git log`/`diff --stat`/`git status` 三行随新 commit 变化外，`CHANGED`/`OUT_OF_SCOPE`/`S12_DIFF_LINES`/`S11_*`/`BODY_BARE_M`/`S92_ROWS`/`GUARD_OK` 完全一致（结项报告贴提交后那次的原样输出）。
 
-**R11 现行输出（`GUARD_BASE=67c64fb`，STEP6 提交前在同一工作树上实跑；提交后同一命令再跑一次，除 `git log` / `diff --stat` / `git status` 三段输出随新 commit 变化外，其余各行（`CHANGED` / `OUT_OF_SCOPE` / `S12_DIFF_LINES` / `S11_*` / `BODY_BARE_M` / `S92_ROWS` / `GUARD_OK`）完全一致）**：
+**R11 现行输出（`GUARD_BASE=67c64fb`；本块在**插入本块之前**的同一工作树上实跑 ⇒ 其中 `wc -l` / `git log` / `diff --stat` / `git status` 四段是「插入前」的时点值，插入本块后 `wc -l` 必然变大，**这四段一律以结项报告的提交后重跑为准**）**：
+
+> 提交后重跑同一命令的实测差异只有这四段：`wc -l` 增大、`git log` 多出本轮提交、`diff --stat` / `git status` 随 HEAD 变化；
+> `CHANGED` / `OUT_OF_SCOPE` / `S12_DIFF_LINES` / `S11_*` / `BODY_BARE_M` / `S92_ROWS` / `GUARD_OK` **逐行不变**（已实测）。
 
 ```text
 GUARD_BASE=67c64fb
