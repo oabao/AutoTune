@@ -1289,7 +1289,7 @@ ChangeKind exit=1
 - **15 去重 memo**：钉死 G2 在 `IsTested` 之后 / `MarkTested` 之前 / `beginAttempt` 之前。**完整实现绿**：T26 `TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`；**单点变异红**：M-R 把 G2 移到 `MarkTested` 之后（只挪这一处，变异体 `go build ./...` 通过）⇒ 该子用例「同一候选第二次仍应被重新评估」断言 `--- FAIL`。
 - **16 skip 记录 + 恒等式**：被拒候选写 `SkipRecord{CandidateID, Stage: SkipStageAdmission, Cause, Reason}`（新增 `SkipStageAdmission` 常量，挂在 `skip_report.go:30` 的 `SkipStage` 枚举上）。恒等式测试（夹具保证无去重短额）：`实测执行数 + 被拒数 + skip 数 == MaxExperiments`；等价写成 `实测执行数 + SkipsTotal == MaxExperiments`，其中 `SkipsTotal = 被拒数 + Apply/Precheck/Measure 跳过数`，硬不变量 `Σ SkipCounts == SkipsTotal`；残差 = 从未生成候选，由事件流解释（沿用 `engine.go:74` 注释口径）。**「被拒数」必须来自 R2 定义的独立观测**：夹具从门禁调用返回值 / §3.5 拒绝事件的 `candidate_id` 集合独立取得，并与 `SkipStageAdmission` 的 `SkipRecord` **逐项比对**；**禁止**用 `MaxExperiments − 执行数 − 其他 skip` 反解（codex 实施裁定 4）。**完整实现绿**：T25 `TestSkipRecordIdentity` 四个子用例；**单点变异红**：M-Q 删 `SkipRecord` 写入（只删这一处，变异体可编译）⇒ `independent_rejection_observation_matches_skip_record` / `budget_identity` / `all_rejected_no_measurement_message` 三条断言 `--- FAIL`；M-AJ 删拒绝事件 emit（只删这一处，变异体可编译）⇒ `rejection_events_candidate_ids` `--- FAIL`。删除 `SkipRecord` 写入必须直接破坏独立观测对账，不许靠恒等式其他项抵消。
 - **17 预算**：G2 在 `beginAttempt` 之前，被拒候选不预占预算。**完整实现绿**：T26 `TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs`；**单点变异红**：M-S 把 G2 挪到 `attemptID := gate.beginAttempt(key)`（`agent.go:585`）之后（只挪这一处，变异体 `go build ./...` 通过）⇒ 该子用例「预算 N、前 N 个候选全被拒、第 N+1 个合法候选仍能测」断言 `--- FAIL`。
-- **18 dirty rollback**：`engine.go:692` `ResetConfiguration` 必须在 `cm.Add`（`:699`）之前，保证每个候选基座一致。**完整实现绿**：T31 `TestRollbackKeepsBasePerCandidate`；**单点变异红**：M-T 删 `ResetConfiguration`（只删这一处，变异体 `go build ./...` 通过）⇒ 该用例「上一候选不污染下一候选基座」断言 `--- FAIL`。M-T 不再配未编号行为用例。
+- **18 dirty rollback**：`engine.go:692` `ResetConfiguration` 必须在 `cm.Add`（`:699`）之前，保证每个候选基座一致。**完整实现绿**：T31 `TestRollbackKeepsBasePerCandidate`；**单点变异红**：M-T 删 `ResetConfiguration`（只删这一处，变异体 `go build ./...` 通过）⇒ 该用例「上一候选不污染下一候选基座」断言 `--- FAIL`。M-T 已配 T31 正式编号用例。
 - **19 `enforceCandidateCount`**：`agent.go:1286-1312` 的截断（超量）/ 下限补足、`nonEmptyConfigs`（`:1350-1358`）空 config 过滤行为均保留；**超量截断新增可查询结构化记录（身份 / 阶段 / 数量），不冒充门禁拒绝事件**（裁定 2）。**完整实现绿 / 单点变异红**：T30 `TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` + M-AA（删记录写入、不删截断本身，变异体可编译）；既有行为活性由 T32 `TestCandidateCountLowerBoundBackfill` + M-U、T33 `TestCandidateCountUpperBoundTruncation` + M-V 钉住（§7.2.2 / §7.3）。
 
 > **不新增生产不可达判定**：以上 5 行全部是既有可达路径上的行为，补列是「钉活性」而非补功能。
@@ -1297,7 +1297,7 @@ ChangeKind exit=1
 
 ### §6 汇总（现场复跑，不沿用旧数）
 
-**第一段 · 分类重新评审、重新计数（codex 裁定 2）**：R2 已把 §5 统一为「静默过滤不是门禁拒绝、不冒充结构化事件；被过滤 / 截断的候选身份 / 阶段 / 数量进入可查询的结构化记录」。因此 §6 中「未新增结构化拒绝…记为『不变』」的旧口径必须重判：**#5 / #19 由「不变」改判「变强」**（保留过滤 / 截断行为 + 新增结构化可见性，删掉可见性记录即 T29 / T30 红）。**不许为维持旧统计删掉可见性要求**。R3 现场重跑的现行汇总为 **19 行 / 12 强 / 7 不变 / 0 变松**；旧账 `19 行 / 10 强 / 9 不变 / 0 松` 一律作废。
+**第一段 · 分类重新评审、重新计数（codex 裁定 2）**：R2 已把 §5 统一为「静默过滤不是门禁拒绝、不冒充结构化事件；被过滤 / 截断的候选身份 / 阶段 / 数量进入可查询的结构化记录」。因此 §6 中「未新增结构化拒绝…记为『不变』」的旧口径必须重判：**#5 / #19 由「不变」改判「变强」**（保留过滤 / 截断行为 + 新增结构化可见性，删掉可见性记录即 T29 / T30 红）。**不许为维持旧统计删掉可见性要求**。R3 现场重跑的现行汇总为 **19 行 / 12 强 / 7 不变 / 0 变松**；v3 旧汇总（10 强 / 9 不变）一律作废。
 
 完整复跑命令原文（含 `-c` / `-E` / `-n` 等 flag，判定列用 `awk -F'|'` 取第 5 列后 `grep -c`；POSIX ERE 不认 `\s`/`\b`）：
 
@@ -1516,7 +1516,7 @@ program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo", "js-s
 - **每个变异都有可编译落点与指定失败断言**：原 M-A ~ M-W 的「变异」列即单点可删 / 可改的生产落点
   （保留函数签名与调用参数，`go build ./...` 返回 0），「期望变红」列即指定失败断言（T 编号 / 子用例 +
   `--- FAIL`）；R3 新增 M-X 起在行内同时写明 **可编译落点** 与 **指定失败断言**，M-T/M-U/M-V 已由
-  T31/T32/T33 正式编号取代未编号行为用例。编译不通过的变异体一律不计入活性证据，**不许用「跑绿」代替「删掉就红」**。
+  T31/T32/T33 已配正式编号用例。编译不通过的变异体一律不计入活性证据，**不许用「跑绿」代替「删掉就红」**。
 - 变异必须在 `git worktree --detach` 里跑（`git worktree add /tmp/mut --detach <commit>`），
   **不在共享工作区原地 `cp`**（AGENTS.md 规则 4）；所有 `go test` 带 **`-count=1`**（P7b 实测 `ok (cached)` 是假绿）。
 - **一处一变异**：v2 合并的两调用点变异已拆为 M-C1 / M-C2，下限补足 / 超量截断拆为 M-U / M-V，
@@ -1958,45 +1958,74 @@ P2 只做「**按契约准入**」的最小保证，**不宣称 L2/L5 层级映�
 
 ## §11 与四条硬约束的逐条对账
 
-> **v3 定稿口径**：删去 v2 的「原文 + 逐行否决」表，四行全部重做成「**能红的用例 + 变异**」对账。
-> 每行点名的 T 编号 / M 编号必须在 §7 真实存在（逐名核对命令见 11.1）；
-> 结论只写「**删掉这一处守卫 ⇒ 这一条用例红**」的单点活性，
-> **不许用「穷举多少例」推出守卫被钉住**，也不留无用例、无变异却记变强的结论。
-> 标题与头部状态行（`:1-22`）、§12.2 P1-1 与 §14.3 第 15 条的历史错账正文标注，
-> 已由**第 6 环**在 §12.2 P1-1 / §14.3 #15 就地标注（历史原文与数字原样保留）；本环按新数重写本节。
+> **R3 定稿口径**：四行全部重做成「**能红的用例编号 + 单点变异编号**」对账。
+> **不凭名字存在认定覆盖**：每行以「完整实现绿 + 单点删掉这一处 ⇒ 指定 T / 子用例 `--- FAIL`」成对判定；
+> 只列 T / M 名字、或只写「跑绿」，都不算覆盖。每行点名的 T / M 编号必须在 §7 真实存在（核对命令见 11.1），
+> 不许用「穷举多少例」推出守卫被钉住，也不留无用例、无变异却记变强的结论。
+> §12.2 P1-1 与 §14.3 #15 的历史错账正文及「v3 订正（2026-12-09）」标注按第 6 环结果原样保留。
 
 ### 11.1 名字与数字核对（写表之前现场复跑）
 
 ```bash
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | sed -E 's/^\| (T[0-9]+).*/\1/' | sort -u | wc -l
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u | wc -l
-awk '/^## §11 /{on=1} /^## §12 /{on=0} on{print}' docs/governance/p2-design.md | grep -oE 'T[0-9]+|M-[A-Z][0-9]*' | sort -u > /tmp/p2-s11-names.txt
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | sed -E 's/^\| (T[0-9]+).*/\1/' | sort -u > /tmp/p2-s7-t.txt
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u > /tmp/p2-s7-m.txt
+cat /tmp/p2-s7-t.txt /tmp/p2-s7-m.txt | sort -u > /tmp/p2-s7-names.txt
+awk '/^## §11 /{on=1} /^## §12 /{on=0} on{print}' docs/governance/p2-design.md | grep -oE 'T[0-9]+|M-[A-Z]+[0-9]*' | sort -u > /tmp/p2-s11-names.txt
+comm -23 /tmp/p2-s11-names.txt /tmp/p2-s7-names.txt
 awk '/^## §6 /{on=1;next} /^## §7 /{on=0} on && /^\| [0-9]+ \|/{n++; if($0~/变强/)s++; else if($0~/不变/)e++} END{print n,s,e}' docs/governance/p2-design.md
 awk '/^## §6 /{on=1;next} /^## §7 /{on=0} on && /^\| [0-9]+ \|/{n++; if($0~/变松/)l++} END{print l+0}' docs/governance/p2-design.md
 awk '/^#### 3\.4\.1 /,/^#### 3\.4\.2 /' docs/governance/p2-design.md | grep -c '^| `G[123]-'
-grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go
+sed -n '158,281p' internal/controlplane/programs.go | grep -cE 'ID:[[:space:]]*"[^"]*-demo"'
+sed -n '/^func Instances/,/^}/p' internal/adapter/bootstrap/bootstrap.go | grep -c "New("
+grep -nE '^func \(r \*Runner\) Run\(' internal/agent/agent.go
+grep -nE '^func \(r \*Runner\) run\(' internal/agent/agent.go; echo "lowercase run exit=$?"
+git grep -n ChangeKind -- internal/worker/job.go; echo "ChangeKind exit=$?"
 ```
 
-实跑值：§7 的 T 编号 **28** 个、M 编号 **24** 个；§6 汇总 `19 10 9`
-即 **19 行 / 10 强 / 9 不变 / 0 松**（第四行命令输出 `0`）；角色 ID 清单 **7** 行
-（`每角色恰好一次` 是恒定断言，**总数不恒定**）；内置 demo 字面量 **8**
-（+ 2 个领域产品 = **10** 个内置，T4 钉死全 `Declared=true`）。
-`/tmp/p2-s11-names.txt` 里每个名字都要在 §7 命中，命中数贴进结项报告。
+原始输出：
+
+```text
+37
+37
+（comm -23 无输出）
+19 12 7
+0
+7
+9
+10
+286:func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Report, error) {
+lowercase run exit=1
+ChangeKind exit=1
+```
+
+实跑值：§7 的 T 编号 **37** 个、M 编号 **37** 个（T1–T28 全部覆盖 + T29–T37 正式编号；**T 编号 ≠ Go 测试身份 ≠ 子用例 ≠ 前端用例**，裁定 3）；
+§6 汇总 `19 12 7` 即 **19 行 / 12 强 / 7 不变 / 0 松**（变松行数命令输出 `0`）；角色 ID 清单 **7** 行
+（`每角色恰好一次` 是恒定断言，**总数不恒定**）；**9 个 demo 字面量 + 2 个领域程序 = 11 个程序 ID `unique 11`**，
+而 `Instances()` 的 `New(` = **10 个 Adapter 实例**，两者不同源、不机械替换；`(*Runner).Run` 在 `agent.go:286`，
+小写 `run` 零命中，`ChangeKind` 零命中 exit 1。`/tmp/p2-s11-names.txt` 对 `/tmp/p2-s7-names.txt` 的
+`comm -23` 必须无输出，命中数贴进结项报告。
 
 ### 11.2 四行对账
 
 | 硬约束 | 能红的用例（§7 T 编号） | 变异（§7 M 编号） | 单点活性：删这一处 ⇒ 这一条红 | 结项机器条件 |
 |---|---|---|---|---|
-| **① 不许「写好但不跑」** | T10 / T11 / T12 / T13 / T14 / T16 / T17 / T21 / T22 / T23 / T27 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-W | M-A 删 `G1-config-branch` ⇒ T10 红；M-C1 ⇒ T13 `TestRulePathRejectedBeforeCandidateCreated` 红；M-C2 ⇒ T13 `TestRulePathRejectedBeforeBudget` 红；M-B ⇒ T12 红；M-D ⇒ T14 红；M-E ⇒ T16 红；M-W 删角色 ID 实参 ⇒ T27 红 | T21 **每角色独立夹具**：正常上游放行后在该边界构造违规，「完整实现绿 + 单点变异红」逐角色成对输出；T17 按「文件 + 接收者限定函数 + 角色 ID」集合核对、**每角色恰好一次**，`admit(roleID, req)` 实参必须进真实调用并随 `{stage, candidate_id, verdict, code, reason, role_id}` 事件落库，不得是注释或闲置常量。Q7 已从活路径删掉死流水线第⑦步（§5），故**不设「加第⑦步」变异**（§6 #11：该锚点空转，设了必假绿）；`ValidateCandidateConstraints` 原实现一行不改。另按 §9 判据 8-B 单独给旧 worker 阻断（`min_worker_version`）的结果行，不并入「其他」 |
-| **② 不许只覆盖一种形态** | T20 / T21 / T22 / T23（逐形态另见 T10 / T12 / T13 / T14 / T16） | M-A / M-B / M-C1 / M-C2 / M-D / M-E | 逐形态各一处：F1 ⇒ M-C1/M-C2（T13）；F2 ⇒ M-A（T10）/ M-B（T12）；F3 ⇒ M-D（T14）；F4 ⇒ M-B（T12、T22 的 F4 Run B）；F5 ⇒ M-E（T16）。各自破对应形态 Run B 的副作用计数，不是「删任一门禁都红」（G1 拒绝会让 G2/G3 到不了，Q5） | `form_id` 按**集合身份**断言（命令见 §9 判据 9 第 4 个代码块：`printf` 值域与 `diff -u` 比对，exit 0 才算，值域精确匹配、不按计数）；5 形态 × Run A/B 共 **10** 份独立原始输出（同块 `ls /tmp/p2-matrix-F*-Run*.log` 计数 → 10），Run A 副作用 > 0、Run B 同一副作用 == 0、事件带 `stage`/`code`/`form_id`。**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选，**不得用 `SCOPE_NOT_ALLOWED` 代证 `LEVEL_ABOVE_CEILING`**；F5 门禁数 **✓✓**、不许 ✓✓✓。**「任一格未验证 ⇒ 不 ACCEPTED」**由文件存在性 + `diff` 退出码机器判定，**不许留 R8 的人工逃生口** |
-| **③ 不许「未声明 ⇒ 不限制」** | T2 / T3 / T4 / T19 / T28 | M-H / M-I | M-H 把未声明改回「不限」⇒ T2 `TestUndeclaredFallsBackToL1Conservative` 红；M-I 契约残缺改放行 ⇒ T3 红；T4 钉住 10 个内置全 `Declared=true`；T28 补 reason 带自己触发数量（`L2`/`L1`）的断言 | `ConservativeDefaultContract()` 的 `Declared=false` 一路回传、UI 显示「未声明（按 L1 保守）」**不许显示成 L1**；`Declared=false` 只跳过 §3.2 ⑦/⑧，④⑤⑥ 照常执行（§3.3.2 #2）；`UNVERIFIED` 只描述能力可实现性，**不得当 PASS**（§3.3.3）。Chrome 三态各贴 `innerText` dump，合并硬断言必含 `REJECTED`/`LEVEL_ABOVE_CEILING`/`L2`/`L1`、必不含 `PASS`；③「未声明态」生产构造不出 ⇒ 明确标注「**路由拦截构造，不冒充真实后端**」。T19 保证「未校验 / 未声明」不渲染成通过 |
-| **④ 不许判据变松** | T1 / T2 / T3 / T5 / T6 / T7 / T8 / T9 / T10 / T12 / T13 / T14 / T15 / T16 / T18 / T20 / T22 / T25 / T26 / T27 / T28 | M-F / M-G / M-H / M-I / M-J / M-K / M-L / M-M / M-N / M-O / M-P / M-Q / M-R / M-S / M-W / M-A / M-B / M-C1 / M-C2 / M-D / M-E | 逐对钉住：M-F→T1 `LEVEL_ABOVE_CEILING` 全行、M-G→T5、M-H→T2、M-I→T3、M-J→T6、M-K→T7 第二段、M-L→T8、M-M→T9、M-N→T15、M-O→T1/T28、M-P→T18、M-Q→T25、M-R/M-S→T26、M-W→T27、M-A→T10、M-B→T12/T20/T22、M-C1/M-C2→T13、M-D→T14、M-E→T16。M-T/M-U/M-V 在 §7.3 配的是 §6 #18/#19 的**未编号行为用例**，本行不冒充已配 T 编号，结项仍须贴各自 `--- FAIL` 原始输出 | 汇总按 §6 第三段实测 **19 行 / 10 强 / 9 不变 / 0 松**；完整复跑命令原文照抄 §6 `:945`、即 11.1 第 4 行 → `19 10 9`，变松行数由 11.1 第 5 行输出 `0`。**v2 的 `11 强 / 3 不变` 与 `9 强 / 5 不变` 两版旧账一律作废**；§6 第 10/11 行是如实口径修正、第 12–14 行原样保留转 P3、第 15–19 行是把既有防线补进账，**任何一行被标「变松」即硬约束④不满足，须停下修、不得带病收口**（§6 第四段） |
+| **① 不许「写好但不跑」** | T10 / T11 / T12 / T13 / T14 / T16 / T17 / T21 / T22 / T23 / T25 / T27 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-W / M-AE / M-AH / M-AI / M-AJ | M-A 删 `G1-config-branch` ⇒ T10 红；M-C1 ⇒ T13 `TestRulePathRejectedBeforeCandidateCreated` 红；M-C2 ⇒ T13 `TestRulePathRejectedBeforeBudget` 红；M-B ⇒ T12 红；M-D ⇒ T14 红；M-E ⇒ T16 红；M-W ⇒ T27 / T17 `role_identities` 红；M-AE ⇒ T17 `event_schema_seven_fields` / T22 红；M-AH ⇒ T36 `controlplane_remoteJobSpec` 红；M-AI ⇒ T37 红；M-AJ ⇒ T25 `rejection_events_candidate_ids` 红 | T21 **每角色独立夹具**：正常上游放行后在该边界构造违规，「完整实现绿 + 单点变异红」逐角色成对输出；T17 按「文件 + 接收者限定函数 + 角色 ID」集合核对、**每角色恰好一次**，`admit(roleID, req)` 实参必须进真实调用并随 §3.5 的 **7 字段** `{stage, candidate_id, role_id, form_id, verdict, code, reason}` 事件落库，不得是注释或闲置常量。T36 逐个验收 4 包装入口，T37 与 §9 判据 8-B 单独给旧 worker 阻断（`min_worker_version`）结果行、不并入「其他」。Q7 已从活路径删掉死流水线第⑦步，故**不设「加第⑦步」变异**（§6 #11：空转锚点）；`ValidateCandidateConstraints` 原实现一行不改 |
+| **② 不许只覆盖一种形态** | T13 / T20 / T21 / T22 / T23 / T29 / T30（逐形态另见 T10 / T12 / T14 / T16） | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-Z / M-AA | 逐形态各一处：F1 ⇒ **T13 + M-C1/M-C2**（真实支线拒绝与完整四查）、T20 的 F1 形态 + M-F（防御测试）；F2 ⇒ M-A（T10）/ M-B（T12）；F3 ⇒ M-D（T14）；F4 ⇒ M-B（T12、T22 的 F4 Run B）；F5 ⇒ M-E（T16）；过滤 / 截断可见性 ⇒ M-Z（T29）/ M-AA（T30）。各自破对应形态 Run B 的副作用计数，不是「删任一门禁都红」（G1 拒绝会让 G2/G3 到不了，Q5） | `form_id` 按**集合身份**断言（命令见 §9 判据 9 第 4 个代码块：`printf` 值域与 `diff -u` 比对，exit 0 才算，值域精确匹配、不按计数）；5 形态 × Run A/B 共 **10** 份独立原始输出，Run A 副作用 > 0、Run B 同一副作用 == 0、事件带 `stage` / `code` / `form_id`。**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选，**不得用 `SCOPE_NOT_ALLOWED` 代证 `LEVEL_ABOVE_CEILING`**；F1 完整四查证据按 §7.4 用 `T13 + M-C1/M-C2`，不用 F2 的零模型调用 / agent 配置支线变异；F5 门禁数 **✓✓**、不许 ✓✓✓。**「任一格未验证 ⇒ 不 ACCEPTED」**由文件存在性 + `diff` 退出码机器判定，**不许留 R8 的人工逃生口** |
+| **③ 不许「未声明 ⇒ 不限制」** | T2 / T3 / T4 / T19 / T28 | M-H / M-I / M-AB / M-AC / M-AD / M-O | M-H 把未声明改回「不限」⇒ T2 `TestUndeclaredFallsBackToL1Conservative` 红；M-I 契约残缺改放行 ⇒ T3 红；M-AB ⇒ T4 `id_set_identity` 的 `unique == 11` 红；M-AC ⇒ T4 `five_field_legality` 红；M-AD ⇒ T4 `legal_facts_pass` 的 `PASS` 红；M-O ⇒ T1 / T28 的 reason 带触发数量断言红 | **T4 三合一**：§4 Q7 表 11 个 ID 精确齐备、`unique == 11`（漏 / 多 / 重复都红）、逐程序五项声明全合法、每组声明下合法 `AdmissionFacts` 断言 `PASS`；真实 Registry + `bootstrap.Programs()` 夹具放 `tests/` 验收层，**不得**在 Core 的 `controlplane/*_test.go` 新增 bootstrap 依赖。`ConservativeDefaultContract()` 的 `Declared=false` 一路回传、UI 显示「未声明（按 L1 保守）」**不许显示成 L1**；`Declared=false` 只跳过 §3.2 ⑦/⑧，④⑤⑥ 照常执行（§3.3.2 #2）；能力可实现性 `UNVERIFIED` 只描述未知，**不得当准入失败或已验证 / PASS**（§3.3.3）。Chrome 三态各贴 `innerText` dump，合并硬断言必含 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1`、必不含 `PASS`；③「未声明态」生产构造不出 ⇒ 明确标注「**路由拦截构造，不冒充真实后端**」。T19 保证「未校验 / 未声明」不渲染成通过 |
+| **④ 不许判据变松** | T1 / T2 / T3 / T4 / T5 / T6 / T7 / T8 / T9 / T10 / T11 / T12 / T13 / T14 / T15 / T16 / T17 / T18 / T19 / T20 / T21 / T22 / T23 / T24 / T25 / T26 / T27 / T28 / T29 / T30 / T31 / T32 / T33 / T34 / T35 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-G / M-H / M-I / M-J / M-K / M-L / M-M / M-N / M-O / M-P / M-Q / M-R / M-S / M-T / M-U / M-V / M-W / M-X / M-Y / M-Z / M-AA / M-AB / M-AC / M-AD / M-AE / M-AF / M-AG / M-AH / M-AI / M-AJ | 逐对钉住（完整表见 §7.3）：M-F→T1、M-G→T5、M-H→T2、M-I→T3、M-J→T6、M-K→T7 第二段、M-L→T8、M-M→T9、M-N→T15、M-O→T1/T28、M-P→T18、M-Q→T25、M-R/M-S→T26、M-W→T27、M-A→T10、M-B→T12/T20/T22、M-C1/M-C2→T13、M-D→T14、M-E→T16、M-X→T1/T2、M-Y→T1/T18、M-Z→T29、M-AA→T30、**M-T→T31、M-U→T32、M-V→T33**（已配正式编号子用例）、M-AB/M-AC/M-AD→T4、M-AE→T17/T22、M-AF→T34、M-AG→T35、M-AH→T36、M-AI→T37、M-AJ→T25。每个变异都有可编译落点与指定 `--- FAIL` 断言 | 汇总按「**§6 汇总 第一段**」（按标题定位，不再写漂移的旧坐标）现场重跑：`19 12 7`、`grep -c` 输出 `12` / `7` / `0` / `2`，即 **19 行 / 12 强 / 7 不变 / 0 松**；变松行数由 11.1 第 9 行命令输出 `0`。**v2 的 `11 强 / 3 不变`、`9 强 / 5 不变` 与 v3 旧账 `10 强 / 9 不变` 一律作废**；§6 #5 / #19 按裁定 2 重判为变强（补结构化可见性，不删行为），第 10/11 行是如实口径修正、第 12–14 行原样保留转 P3、第 15–19 行是把既有防线补进账并钉活性。**任何一行被标「变松」即硬约束④不满足，须停下修、不得带病收口** |
 
-### 11.3 与第 6 环的边界
+**「0 变松」人工语义结论（单列，不与机器条件混写）**：逐行比较 P2 前后「拦截 / 拒绝的触发条件是否被放宽」是**人工语义判定**（§6 汇总第五段、§12.2.2 #14），**不得**写入「自动化测试通过」结论，也不由 11.1 的计数命令代替。**人工项由 R5 在 17 项清单里给结果栏**（§12.2.2 #14）；R3 只在 §6 / §11 指明归属、不填结果、不改 §12.2。
 
-本环只按上面新数写 §11：**不修改** §12.2 P1-1 的历史错账正文标注，
-§14.3 第 15 条「9 强 / 5 不变」等历史原文**原样保留**，已由第 6 环就地加「v3 订正（2026-12-09）」标注。
-本环同样不改标题、头部状态行、§3 / §5 / §6 / §7、§12 / §13 / §14 的任何一段。
+### 11.3 R3 当前状态与归属
+
+**R0 ✅ 计划定位 / R1 ✅ 权威语义与声明 / R2 ✅ 接线与可观测性 / R3 进行中（判据、用例与变异双向对账）**；
+后续为 R4 机械取证、R5 全文收口、R6 架构师第 4 轮、R7 QA 第 4 轮。R3 的改动范围是 §6 / §7 / §11；
+§9 判据 9 的 F1② 错形态代证由 R4 按 §7.4 的 F1 三路证据索引更正，§9 / §8 消费 §7.2 / §7.2.1 / §7.2.2 的
+最终 T1–T37 清单（裁定 3）。17 项人工确认清单的当前处置与结果栏由 **R5** 在 §12.2.2 给，R3 只在此指明归属；
+§12.2 P1-1、§14.3 #15 的历史错账正文与第 6 环「v3 订正（2026-12-09）」标注继续原样保留。
+PR **#246 仍 OPEN、不合并、不标 ACCEPTED、不进 TDD**；本节不构成施工准入通过。
 
 ---
 
