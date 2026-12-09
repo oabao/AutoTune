@@ -2386,6 +2386,9 @@ internal/worker/client.go:70:		if err := json.Unmarshal(data, out); err != nil {
 **完整解析证据记录，先验证值域，再对预期证据身份及重数比对**：
 `/tmp/p2-matrix-events.jsonl` 每行是 JSON；`record_kind="event"` 是允许合法多次出现的原始事件，
 `record_kind="summary"` 是每格验收摘要。**禁止先裁掉 `F6` 再去重**；任何 `form_id` 不在 `F1–F5` 值域都直接失败。
+**「重数」由「每个预期摘要身份恰好一次」承担**：`any(c[x] != 1 for x in want)` 同时抓缺格与重复，
+`any(x not in want for x in ids)` 只抓额外 id；身份条件精简成**两条 `or`**，
+不保留与前者冗余的额外重复计数条件，也不把三段条件误读为各自承重。
 预期摘要身份 = 5 形态 × 3 路证据 + 5 形态 × Run A/B，现场点数命令与原始输出：
 
 ```bash
@@ -2411,7 +2414,8 @@ def verify(path):
     summaries = [r for r in recs if r.get('record_kind') == 'summary']
     ids = [r['evidence_id'] for r in summaries]
     c = Counter(ids)
-    if any(c[x] != 1 for x in want) or any(x not in want for x in ids) or any(v > 1 for v in c.values()):
+    # 每个预期摘要身份恰好一次（覆盖缺格与重复） + 无额外 id；不另设独立重复计数。
+    if any(c[x] != 1 for x in want) or any(x not in want for x in ids):
         return False, 'SUMMARY_IDENTITY_FAIL'
     for f in forms:
         a = next(r for r in summaries if r['evidence_id'] == f'{f}/RunA')
@@ -2450,11 +2454,10 @@ assert all(r.get('form_id') in forms for r in recs), 'FORM_ID_DOMAIN_FAIL'
 Path('/tmp/p2-form-id-domain-actual.txt').write_text('\n'.join(sorted({r['form_id'] for r in recs}))+'\n')
 summaries = [r for r in recs if r.get('record_kind') == 'summary']
 counts = Counter(r['evidence_id'] for r in summaries)
-missing = [x for x in want if counts[x] != 1]
+missing = [x for x in want if counts[x] != 1]  # 恰好一次：同时覆盖缺格与重复
 extra = [x for x in counts if x not in want]
-duplicate = [x for x, n in counts.items() if n > 1]
-print('SUMMARY_MISSING=%d SUMMARY_EXTRA=%d SUMMARY_DUPLICATE=%d' % (len(missing), len(extra), len(duplicate)))
-assert not missing and not extra and not duplicate, 'SUMMARY_IDENTITY_FAIL'
+print('SUMMARY_MISSING=%d SUMMARY_EXTRA=%d' % (len(missing), len(extra)))
+assert not missing and not extra, 'SUMMARY_IDENTITY_FAIL'
 for f in forms:
     a = next(r for r in summaries if r['evidence_id'] == f'{f}/RunA')
     b = next(r for r in summaries if r['evidence_id'] == f'{f}/RunB')
@@ -2499,7 +2502,7 @@ echo 'EVIDENCE_FILES=PASS'
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / 行版本读回 | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`/tmp/p2-rowversion-*.log` |
 | 7 | 放宽无 approve ⇒ 403 / 收紧 ⇒ 200（纳入 CAS 语义，DB/内存/自动重试断言、行版本读回） | ❌ 未取证 | B4a / B4b 原始输出、`/tmp/p2-judge7-rowversion.log`、403 前后行版本读回值 |
 | 8 | JobSpec 字段集合身份 + 三组新结构 + JSON 往返 + 4 包装入口 + 同 Kind 改载荷；**8-B 旧 worker 阻断单列** | ❌ 未取证 | `/tmp/p2-jobspec-*.txt`、三个 `diff -u` 退出码、4 入口赋值原文、`/tmp/p2-jobspec-wrappers.log`、`/tmp/p2-judge8b-claim.log`、T37 两个子用例输出 |
-| 9 | 五形态 `form_id` 值域 / 25 个验收摘要身份及重数 / Run A/B 副作用机器判定 / 三路证据 + F1 正确证据 / 任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | `/tmp/p2-matrix-events.jsonl`、`FORM_DIFF_EXIT`、摘要缺/额外/重复计数、15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-F*-Run*.log` |
+| 9 | 五形态 `form_id` 值域 / 25 个验收摘要身份及重数 / Run A/B 副作用机器判定 / 三路证据 + F1 正确证据 / 任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | `/tmp/p2-matrix-events.jsonl`、`FORM_DIFF_EXIT`、摘要恰好一次 / 额外 id 计数、15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-F*-Run*.log` |
 
 **判定规则**：9 条各自独立给 ✅/❌ + 原始输出；**任一条 ❌ 或缺原始输出 ⇒ 整批不 ACCEPTED**。
 **不许写「九个格子都绿」之类的汇总结论替代逐条输出**；P2 未施工期间一律保持 ❌ 未取证。
@@ -2566,6 +2569,63 @@ BAD_EXTRA_OR_DUPLICATE_IDENTITY: FAIL 额外或重复身份
 SUMMARY good=PASS bad_all_FAIL= True
 ```
 
+**判据 9 守卫活性对照（R4 收口，只消费结论不改矩阵验收口径）**
+
+主理人对 §9.1 原自检脚本做完整对照变异，确认原样结论 `EXPECTED_SUMMARY_IDS=25 / GOOD=PASS / BAD_F6=FAIL / BAD_EXTRA=FAIL / BAD_DUPLICATE=FAIL` 成立；
+承重关系是：值域检查与额外 id 检查各自单独承重，`c1`（每个预期身份恰好一次）与 `c3`（额外重复计数）互为冗余备份，
+**单独删 `c3` 不红，同时删 `c1+c3` 才放行重复摘要**。因此按唯一结论删掉 `c3`：
+`c3` 与 `c1` 冗余、单独删不红，故不保留；「重数」由 `c1` 的「恰好一次」承担，
+不把已删条件描述成独立检查。现场对照变异命令与原始输出表：
+
+```bash
+python3 - <<'P2PY'
+from pathlib import Path
+import json
+from collections import Counter
+forms = ['F1','F2','F3','F4','F5']
+paths = ['real_branch_rejection','complete_four_checks','high_level_defense']
+want = [f'{f}/{p}' for f in forms for p in paths] + [f'{f}/Run{r}' for f in forms for r in ['A','B']]
+def verify(path, *, keep_domain=True, keep_c1=True, keep_c2=True, keep_c3=True):
+    recs = [json.loads(x) for x in Path(path).read_text().splitlines()]
+    if keep_domain and any(r.get('form_id') not in forms for r in recs): return False
+    ids = [r['evidence_id'] for r in recs if r.get('record_kind') == 'summary']
+    c = Counter(ids)
+    conds = []
+    if keep_c1: conds.append(any(c[x] != 1 for x in want))
+    if keep_c2: conds.append(any(x not in want for x in ids))
+    if keep_c3: conds.append(any(v > 1 for v in c.values()))
+    return not any(conds)
+cases = {'删值域': dict(keep_domain=False), '删 c2': dict(keep_c2=False), '删 c1': dict(keep_c1=False),
+         '删 c3': dict(keep_c3=False), '同时删 c1+c3': dict(keep_c1=False, keep_c3=False)}
+print('| 变异 | BAD_F6 | BAD_EXTRA | BAD_DUPLICATE |')
+print('|---|---|---|---|')
+for label, kw in cases.items():
+    vals = [('PASS（漏）' if verify('/tmp/p2-matrix-%s.jsonl' % n, **kw) else 'FAIL') for n in ['bad_f6','bad_extra','bad_duplicate']]
+    print('| %s | %s |' % (label, ' | '.join(vals)))
+P2PY
+```
+
+原始输出表（含「同时删 `c1+c3` ⇒ `BAD_DUPLICATE` 放行」）：
+
+```text
+| 变异 | BAD_F6 | BAD_EXTRA | BAD_DUPLICATE |
+|---|---|---|---|
+| 删值域 | PASS（漏） | FAIL | FAIL |
+| 删 c2 | FAIL | PASS（漏） | FAIL |
+| 删 c1 | FAIL | FAIL | FAIL |
+| 删 c3 | FAIL | FAIL | FAIL |
+| 同时删 c1+c3 | FAIL | FAIL | PASS（漏） |
+```
+
+精简后 `if` 只有两条 `or`（值域先验之外的 `c1` 恰好一次 + `c2` 无额外 id）；三处各自单独删都红，
+现场单点变异原始输出：
+
+```text
+删值域 -> BAD_F6=PASS（漏） BAD_EXTRA=FAIL BAD_DUPLICATE=FAIL
+删 c2 -> BAD_F6=FAIL BAD_EXTRA=PASS（漏） BAD_DUPLICATE=FAIL
+删 c1 -> BAD_F6=FAIL BAD_EXTRA=FAIL BAD_DUPLICATE=PASS（漏）
+```
+
 收口守卫按章节标题切片比较 `8cbf104..<HEAD>`；只允许 `## §9 验收判据` 与
 `## §11 与四条硬约束的逐条对账` CHANGED，其余 `##` 顶层节与 PREAMBLE 全部 IDENTICAL。
 名字集合 `comm -23` 必须无输出，§11 正文不得出现裸 `M-C`，§9.2 表格行必须恰好 9 条 `❌ 未取证`，
@@ -2609,6 +2669,7 @@ comm -23 /tmp/p2-s11-names.txt /tmp/p2-s7-names.txt
 awk '/^## §11 /{on=1} /^## §12 /{on=0} on{print}' docs/governance/p2-design.md | grep -nE 'M-C([^0-9A-Z]|$)' || true
 awk '/^### 9\.2 /,/^## §10 /' docs/governance/p2-design.md | grep -cE '^\| [0-9]+ \|.*❌ 未取证'
 awk '/^## §9 /{on=1} /^### 9\.3 /{on=0} on' docs/governance/p2-design.md | grep -nE 'T1–T28|M-A ~ M-W|24 条变异|19 10 9|8 \+ 2 = 10|未编号行为用例|第 6 环|架构师第 3 轮|由第 6 环收口' || true
+grep -n 'or any(v > 1 for v in c.values())' docs/governance/p2-design.md || true
 ```
 
 本环不 push、不改 `docs/development/global-development-plan.md`、不合并 #246、不标 ACCEPTED、不进 TDD；
