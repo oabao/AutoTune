@@ -1025,6 +1025,21 @@ git grep -nE 'admit\(' -- 'internal/**/*.go' ':!*_test.go'                      
   按 §3.4.4 **每角色独立夹具**，正常上游放行后在该边界构造违规；生产无法形成的状态归
   防御测试，并在隔离 worktree 固定解除上游遮挡。
 
+**静默过滤统一（codex 第 4 轮实施裁定 2）**：`nonEmptyConfigs`（`agent.go:1350-1358`）与
+`enforceCandidateCount` 超量截断（`:1286-1312`）**保留过滤 / 截断行为**（不许为维持旧统计删掉它们），
+但必须写死一条口径：**静默过滤 / 截断不是门禁拒绝，不冒充结构化事件**——结构化拒绝事件**只由三处门禁
+（G1/G2/G3）拒绝产生**，且带 §3.5 定义的 `role_id` / `form_id`；被过滤 / 截断的候选只能进各自的可查询记录
+（不占用拒绝事件 schema）。**本节不再写「`nonEmptyConfigs` 必堵 / `enforceCandidateCount` 升级为结构化事件」**
+把冲突钉死；§6 判据表对应的分类行（如 #5 / #19）**由 R3 重新评审、重新计数**，R2 只在此消除 §5↔§6 的逻辑矛盾，
+**不改 §6 分类行**。
+
+**独立拒绝观测对账（codex 第 4 轮实施裁定 4）**：夹具必须**独立观测实际门禁拒绝的候选身份**
+（来自门禁调用返回值 / §3.5 拒绝事件的 `candidate_id` 集合），再与 `SkipStageAdmission` 的 `SkipRecord`
+记录**逐项比对**。**禁止**用 `MaxExperiments − 执行数 − 其他 skip` 反算「被拒数」——那是恒等式反解、
+会掩盖 SkipRecord 写入缺失。`SkipRecord` 恒等式（§6 #16：`实测执行数 + 被拒数 + skip 数 == MaxExperiments`）
+仍成立，但「被拒数」必须是**独立可观测的量**；**删 `SkipRecord` 写入必须直接破坏该对账**（对账红、恒等式红），
+不能靠其他项抵消。
+
 ### 冻结契约注入链与执行载荷绑定（Q1）
 
 **任务创建时**从 `model.ProgramRegistry`（表 `program_registry`）取带 `Version`/`Hash` 的
@@ -1155,7 +1170,7 @@ git grep -n "type ProgramRegistry struct" -- internal/model/             # → p
 | `internal/adapter/evolution.go`（新） | 全部纯类型 + `AdmitCandidate` + `ConservativeDefaultContract` + canonical JSON / `Fingerprint()` + 深拷贝 | §3.2 |
 | `internal/adapter/evolution_test.go`（新） | 表驱动 + 确定性（乱序输入）+ 变异锚点 | §3.2.3 |
 | `internal/adapter/program_decl.go` | 加 `Evolution EvolutionContract` | §3.1 |
-| `internal/agent/agent.go` | 按上表角色 ID 挂 `G1-config-branch` / `G1-source-branch` / `G2-candidate-loop` / `G3-source-final`；`nonEmptyConfigs` / `enforceCandidateCount` 改结构化事件；`runCandidate`（F4）不设门禁 | Q7 |
+| `internal/agent/agent.go` | 按上表角色 ID 挂 `G1-config-branch` / `G1-source-branch` / `G2-candidate-loop` / `G3-source-final`；`nonEmptyConfigs` / `enforceCandidateCount` **保留过滤 / 截断行为**（不删；**静默过滤不是门禁拒绝、不冒充结构化事件**，结构化拒绝事件只由三处门禁产生）；`runCandidate`（F4）不设门禁 | Q7 / 裁定 2 |
 | `internal/optimizer/engine.go` | 挂 `G1-engine-pregen`（生成前）与 `G2-engine-loop`（`cm.Add :699` 之前） | Q7 |
 | `internal/worker/executor.go` | 挂 `G3-worker-boundary`：在 `e.resolve :181` 之前完整复校 + 核对事实与实际载荷绑定 | Q7 |
 | `internal/controlplane/candidate_prefilter.go` | **不改**：`ValidateCandidateConstraints` 原实现保留，仅从 P2 改动清单与活路径验收移除 | Q7 |
