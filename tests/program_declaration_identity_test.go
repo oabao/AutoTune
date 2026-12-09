@@ -1,12 +1,23 @@
 package e2e
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"sort"
+	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/bootstrap"
+	"rsi-platform/internal/auth"
 	"rsi-platform/internal/controlplane"
+	"rsi-platform/internal/model"
+	"rsi-platform/internal/rbac"
+	"rsi-platform/internal/store"
 )
 
 // expectedProgramIDs 是 §4 Q7 表的 11 个内置程序 ID（9 demo + 2 领域）。
@@ -118,5 +129,102 @@ func TestGetEvolutionContractReturnsCopy(t *testing.T) {
 	}
 	if second.VerificationByLevel["L2"] == "MUTATED" {
 		t.Fatal("GetEvolutionContract 返回了共享 map，契约可被调用方改坏")
+	}
+}
+
+func TestRaisingCeilingRequiresApprove(t *testing.T) {
+	db, err := store.Open(store.TestDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	// Keep this test's registry on one connection, isolated from package-wide resets.
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	if err := tx.Exec("SET LOCAL search_path TO pg_temp").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Migrator().CreateTable(&model.ProgramRegistry{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := store.NewRepository(tx)
+	const id = "approval-program"
+	if err := repo.CreateRegistryProgram(model.NewProgramRegistry(id, id)); err != nil {
+		t.Fatal(err)
+	}
+	reg := controlplane.NewRegistry("", "")
+	signer, err := auth.NewSigner(make([]byte, 32), auth.DefaultTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	controlplane.NewProgramHandler(reg, repo).RegisterEvolutionRoutes(router.Group("/api/v1", controlplane.RequireAuth(signer)))
+	put := func(role, tag, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		token, _, err := signer.Issue("approval-test", role, "org")
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/programs/"+id+"/evolution-contract", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("If-Match", tag)
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		return res
+	}
+	contract, _ := reg.GetEvolutionContract("go-demo")
+	contract.MaxLevel = adapter.LevelL1
+	contract.Scopes = []string{"runtime"}
+	contract.AllowedChangeTypes = []string{"PARAMETER"}
+	contract.ForbiddenTargets = []adapter.ForbiddenTarget{{Kind: adapter.TargetPath, Value: "protected"}}
+	body, err := json.Marshal(contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := put(rbac.RoleDeveloper, "0", string(body))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first declaration: %d %s", first.Code, first.Body)
+	}
+	before, err := repo.GetRegistryProgram(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, ok := reg.GetEvolutionContract(id)
+	if !ok || before.EvolutionVersion != 1 || cached.MaxLevel != adapter.LevelL1 {
+		t.Fatalf("first declaration not published: DB=%+v cache=%+v", before, cached)
+	}
+	tag := first.Header().Get("ETag")
+	const raise = `{"max_level":"L2"}`
+	for _, patch := range []string{raise, `{"scopes":["runtime","build"]}`, `{"allowed_change_types":["PARAMETER","CONFIG"]}`, `{"forbidden_targets":[]}`} {
+		denied := put(rbac.RoleDeveloper, tag, patch)
+		if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), "APPROVAL_REQUIRED") {
+			t.Fatalf("expected 403 APPROVAL_REQUIRED for %s, got %d %s", patch, denied.Code, denied.Body)
+		}
+		after, err := repo.GetRegistryProgram(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current, _ := reg.GetEvolutionContract(id)
+		if before.EvolutionVersion != after.EvolutionVersion || !reflect.DeepEqual(before.EvolutionContract, after.EvolutionContract) || !reflect.DeepEqual(current, cached) {
+			t.Fatalf("unapproved %s changed row or cache", patch)
+		}
+	}
+	approved := put(rbac.RoleOrgAdmin, tag, raise)
+	after, err := repo.GetRegistryProgram(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, _ := reg.GetEvolutionContract(id)
+	if approved.Code != http.StatusOK || after.EvolutionVersion != before.EvolutionVersion+1 ||
+		after.EvolutionContract["max_level"] != "L2" || current.MaxLevel != adapter.LevelL2 {
+		t.Fatalf("approved raise: HTTP %d %s, DB=%+v, cache=%+v", approved.Code, approved.Body, after, current)
 	}
 }

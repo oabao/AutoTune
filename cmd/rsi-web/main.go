@@ -885,6 +885,7 @@ func main() {
 	//   PUT    /programs/:id  全量更新
 	//   DELETE /programs/:id  删除（内置程序不可删）
 	programHandler := controlplane.NewProgramHandler(reg, repo)
+	programHandler.RegisterEvolutionRoutes(api)
 	api.POST("/programs", controlplane.RequirePermission(rbac.ActionCreateProgram), programHandler.Create)
 	api.GET("/programs/:id", programHandler.Get)
 	api.PUT("/programs/:id", controlplane.RequirePermission(rbac.ActionCreateProgram), programHandler.Update)

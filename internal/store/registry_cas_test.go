@@ -1,18 +1,29 @@
-package store
+package store_test
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/auth"
+	"rsi-platform/internal/controlplane"
 	"rsi-platform/internal/model"
+	"rsi-platform/internal/rbac"
+	"rsi-platform/internal/store"
 )
 
 func TestRegistryCASRowVersion(t *testing.T) {
-	repo := newTestRepo(t)
+	repo := store.NewTestRepository(t)
 	t.Run("do_updates_contract_and_version_columns", func(t *testing.T) {
 		row := model.NewProgramRegistry("cas-columns", "before")
 		row.CreatedAt = time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
@@ -123,7 +134,7 @@ func TestRegistryCASRowVersion(t *testing.T) {
 		if a.err != nil {
 			a, b = b, a
 		}
-		if a.err != nil || !errors.Is(b.err, ErrVersionConflict) || b.row.EvolutionVersion != 0 {
+		if a.err != nil || !errors.Is(b.err, store.ErrVersionConflict) || b.row.EvolutionVersion != 0 {
 			t.Fatalf("expected one commit and one stale writer: %+v, %+v", a, b)
 		}
 		got, err := repo.GetRegistryProgram(row.ID)
@@ -134,11 +145,72 @@ func TestRegistryCASRowVersion(t *testing.T) {
 		if err := repo.DeleteRegistryProgram(row.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.SaveRegistryProgram(&a.row); !errors.Is(err, ErrVersionConflict) {
+		if err := repo.SaveRegistryProgram(&a.row); !errors.Is(err, store.ErrVersionConflict) {
 			t.Fatalf("write after deletion returned %v", err)
 		}
-		if _, err := repo.GetRegistryProgram(row.ID); !errors.Is(err, ErrNotFound) {
+		if _, err := repo.GetRegistryProgram(row.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("deleted row after stale save: %v", err)
+		}
+	})
+
+	t.Run("etag_matches_row_version", func(t *testing.T) {
+		reg := controlplane.NewRegistry("", "")
+		if err := controlplane.SyncPrograms(reg, repo); err != nil {
+			t.Fatal(err)
+		}
+		const id = "go-demo"
+		stale, err := repo.GetRegistryProgram(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := auth.NewSigner(make([]byte, 32), auth.DefaultTTL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, _, err := signer.Issue("test", rbac.RoleDeveloper, "org")
+		if err != nil {
+			t.Fatal(err)
+		}
+		router := gin.New()
+		controlplane.NewProgramHandler(reg, repo).RegisterEvolutionRoutes(router.Group("/api/v1", controlplane.RequireAuth(signer)))
+		request := func(method, tag, body string) string {
+			t.Helper()
+			req := httptest.NewRequest(method, "/api/v1/programs/"+id+"/evolution-contract", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("If-Match", tag)
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			row, err := repo.GetRegistryProgram(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := adapter.EvolutionContractFromMap(row.EvolutionContract)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var view struct {
+				Contract adapter.EvolutionContract
+				Version  *int64 `json:"evolution_version"`
+			}
+			etag := res.Header().Get("ETag")
+			if err := json.Unmarshal(res.Body.Bytes(), &view); err != nil || res.Code != http.StatusOK ||
+				view.Version == nil || *view.Version != row.EvolutionVersion || etag != fmt.Sprintf(`"%d"`, row.EvolutionVersion) ||
+				!reflect.DeepEqual(view.Contract, want) {
+				t.Fatalf("%s ETag=%q, DB row=%d contract=%+v; HTTP %d %s", method, etag, row.EvolutionVersion, want, res.Code, res.Body)
+			}
+			return etag
+		}
+		tag := request("GET", "", "")
+		next := request("PUT", tag, `{"max_level":"L1"}`)
+		if tag == next {
+			t.Fatalf("successful write kept ETag %s", tag)
+		}
+		if err := repo.SaveRegistryProgram(stale); !errors.Is(err, store.ErrVersionConflict) {
+			t.Fatalf("stale writer at ETag %s: want version conflict, got %v", tag, err)
+		}
+		if got := request("GET", "", ""); got != next {
+			t.Fatalf("failed write changed ETag: %s -> %s", next, got)
 		}
 	})
 }

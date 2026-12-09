@@ -1,17 +1,14 @@
 package controlplane
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"reflect"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +17,6 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/model"
-	"rsi-platform/internal/rbac"
 	"rsi-platform/internal/store"
 )
 
@@ -392,7 +388,6 @@ func (h *ProgramHandler) normalizeLoadMatrix(m *benchmark.LoadMatrix, def progra
 
 var (
 	errIfMatchRequired  = errors.New("需要 If-Match")
-	errApprovalRequired = errors.New("APPROVAL_REQUIRED")
 	errCreatePermission = errors.New("权限不足")
 	errContractNeedsDB  = errors.New("契约写入需要数据库")
 )
@@ -402,12 +397,11 @@ var (
 func (h *ProgramHandler) updateProgram(id, ifMatch string, contractWrite bool, edit func(programDef, *adapter.BuildSpec) (programDef, *adapter.BuildSpec, error)) (Program, error) {
 	h.reg.writeMu.Lock()
 	defer h.reg.writeMu.Unlock()
-	if contractWrite && ifMatch == "" {
-		return Program{}, errIfMatchRequired
+	if err := requireProgramWriteTag(ifMatch, contractWrite); err != nil {
+		return Program{}, err
 	}
 	apply := func(def programDef, spec *adapter.BuildSpec) (programDef, *adapter.BuildSpec, error) {
-		version := strconv.FormatInt(def.EvolutionVersion, 10)
-		if ifMatch != "" && ifMatch != version && ifMatch != strconv.Quote(version) {
+		if !matchesProgramVersion(ifMatch, def.EvolutionVersion) {
 			return def, nil, store.ErrVersionConflict
 		}
 		return edit(def, spec)
@@ -463,57 +457,6 @@ func (h *ProgramHandler) updateProgram(id, ifMatch string, contractWrite bool, e
 	return h.reg.publishProgram(next, spec), nil
 }
 
-// Contract updates accept partial objects. Row versions belong to the database,
-// and the contract's version and hash are derived from the accepted content.
-func mergeEvolutionContract(current adapter.EvolutionContract, patch json.RawMessage, role string) (adapter.EvolutionContract, error) {
-	if !rbac.HasPermission(role, rbac.ActionCreateProgram) {
-		return current, errCreatePermission
-	}
-	var fields map[string]interface{}
-	dec := json.NewDecoder(bytes.NewReader(patch))
-	dec.UseNumber()
-	if err := dec.Decode(&fields); err != nil || fields == nil {
-		return current, newValidationError("evolution_contract 必须是 JSON 对象")
-	}
-	body, err := adapter.EvolutionContractToMap(current)
-	if err != nil {
-		return current, err
-	}
-	body["declared"] = true
-	for k, v := range fields {
-		if _, ok := body[k]; !ok {
-			return current, newValidationError("未知契约字段: " + k)
-		}
-		if k != "version" && k != "hash" {
-			body[k] = v
-		}
-	}
-	next, err := adapter.EvolutionContractFromMap(body)
-	if err != nil {
-		return current, newValidationError(err.Error())
-	}
-	if !next.Declared {
-		return current, newValidationError("写入的演进契约必须显式声明")
-	}
-	if level, ok := adapter.ParseEvolutionLevel(string(next.MaxLevel)); ok {
-		next.MaxLevel = level
-	}
-	if err := adapter.ValidateDeclaration(next); err != nil {
-		return current, newValidationError(err.Error())
-	}
-	if adapter.WidensEvolutionContract(current, next) && !rbac.HasPermission(role, rbac.ActionApprove) {
-		return current, errApprovalRequired
-	}
-	if adapter.ContractHash(next) != adapter.ContractHash(current) {
-		if current.Version == math.MaxInt {
-			return current, newValidationError("演进契约版本已达上限")
-		}
-		next.Version++
-		next.Hash = adapter.ContractHash(next)
-	}
-	return next, nil
-}
-
 // validateEnvironments 校验三类环境配置。
 func validateEnvironments(envs *adapter.ProgramEnvironments) error {
 	if envs == nil {
@@ -562,15 +505,14 @@ func writeProgramError(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 	case errors.Is(err, ErrBuiltinProgram), errors.Is(err, errCreatePermission), errors.Is(err, errApprovalRequired):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
-	case errors.Is(err, errIfMatchRequired):
-		c.JSON(http.StatusPreconditionRequired, gin.H{"error": err.Error()})
-	case errors.Is(err, store.ErrVersionConflict):
-		c.JSON(http.StatusPreconditionFailed, gin.H{"error": err.Error()})
 	case errors.Is(err, errContractNeedsDB):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
 	case errors.Is(err, ErrProgramExists):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 	default:
+		if writeEvolutionError(c, err) {
+			return
+		}
 		var ve *validationError
 		if errors.As(err, &ve) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": ve.Error()})

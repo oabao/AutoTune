@@ -9,6 +9,9 @@ import (
 	"rsi-platform/internal/model"
 )
 
+// NewTestRepository shares the package fixture with external HTTP/CAS tests.
+var NewTestRepository = newTestRepo
+
 func newTestRepo(t *testing.T) *Repository {
 	t.Helper()
 	db, err := Open(TestDSN)
