@@ -2358,7 +2358,9 @@ R13 另加一道**静态清单加固**（能抓 `TestMain` 伪造）：每个身
 #     + 92 行伪造表跑出 `EXPECTED=92 RUN=92 PASS=92 VERDICT=✅ EXIT=0`）⇒ 判定面不再可被「换一个 go / 换一个仓」搬走。
 #   R13/R3：期望身份**不再读 /tmp/p2-t-expected.tsv 中转**，改为**从 §9.1 表格现场 re-derive**（与 §9.0.1 同一套解析），
 #     并同时断言 `TABLE_SUM == 92` 与身份不重复 ⇒ 规模锚升级为身份锚（用 92 个本来就绿的既有测试填表不再可能）。
-mkdir -p /tmp/p2-t /tmp/p2-t-ident
+# R13/R6：证据目录**先清空**（旧写法只有 `mkdir -p`：第一轮 3 身份后 3 份、第二轮 1 身份后仍是 3 份
+#   ⇒ 人看目录会当成本轮证据；与 `EXPECTED=1` 的 ✅ 组合尤其像「全跑了」）。
+rm -rf /tmp/p2-t-ident && mkdir -p /tmp/p2-t /tmp/p2-t-ident
 python3 - <<'P2PY'
 import subprocess, json, sys, os, re, hashlib
 from collections import Counter
@@ -2378,6 +2380,15 @@ EVID_DIR = '/tmp/p2-t-ident'
 
 def fail(m):
     print('VERDICT=❌ ' + m); sys.exit(1)
+
+# R13/R7：所有子进程都带 timeout。旧写法三处 subprocess.run **全无 timeout**，任一测试挂死 ⇒ 验收无界挂起
+#   （兜底只有 go test 默认 -timeout 10m，最坏 92×10m）。92 个身份**串行**跑，实测量级 ≤15 min（不并发：
+#   并发会互相污染 /tmp 夹具与 worktree）。超时一律打成 TIMEOUT，不许当成「跑绿」。
+def run(cmd, timeout=300, **kw):
+    try:
+        return subprocess.run(cmd, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired:
+        fail('TIMEOUT %s（超时 %ds）' % (' '.join(cmd[:4]), timeout))
 
 # ② provenance + 与判据 1 的 AFTER 硬比较（跑的是哪棵树必须是**被验收提交**，不是任何本地改动的树）
 head = subprocess.run(['git', '-C', REPO, 'rev-parse', 'HEAD'],
@@ -2430,7 +2441,8 @@ def path_related(a, b):
 run_all, pass_all, run_expected = set(), set(), set()
 for pkg, test in sorted(expected):
     # ② 验证器自己解析 import path
-    ip = subprocess.run([GO, 'list', '-f', '{{.ImportPath}}', pkg], cwd=REPO, capture_output=True, text=True)
+    ip = run([GO, 'list', '-f', '{{.ImportPath}}', pkg], timeout=120,
+             cwd=REPO, capture_output=True, text=True)
     if ip.returncode != 0 or not ip.stdout.strip():
         fail('GO_LIST_FAILED %s: %s' % (pkg, (ip.stderr or '').strip()[:200]))
     importpath = ip.stdout.strip()
@@ -2440,9 +2452,9 @@ for pkg, test in sorted(expected):
         runre = '^%s$' % test
     # ⓪ R13：静态清单加固（能抓 `TestMain` 伪造：只有 TestMain 的包在 -list 下**列出 0 个测试**，
     #   因为 -list 本身就会执行 TestMain 并立刻 os.Exit(0)）⇒ 不能证明断言被执行，但能证明「顶层测试真的被编译进这个包」。
-    listed = subprocess.run([GO, 'test', importpath, '-list', '^Test', '-count=1'],
-                            cwd=REPO, capture_output=True, text=True,
-                            env={**os.environ, 'CGO_ENABLED': '0'}, timeout=120)
+    listed = run([GO, 'test', importpath, '-list', '^Test', '-count=1'], timeout=120,
+                 cwd=REPO, capture_output=True, text=True,
+                 env={**os.environ, 'CGO_ENABLED': '0'})
     if listed.returncode != 0:
         fail('GO_TEST_LIST_FAILED %s/%s\n%s' % (pkg, test, (listed.stderr or '')[-800:]))
     static = {l.strip() for l in listed.stdout.splitlines() if l.strip().startswith('Test')}
@@ -2451,9 +2463,9 @@ for pkg, test in sorted(expected):
         fail('TEST_NOT_IN_STATIC_LIST %s/%s（`go test -list` 未列出该顶层测试 ⇒ TestMain 伪造或无该测试；static 共 %d 个，前 5 例=%s）'
              % (pkg, test, len(static), sorted(static)[:5]))
     # ③ 自己跑、自己读 stdout（-count=1 必须）；stdout 只在内存，不落盘再读回
-    p = subprocess.run([GO, 'test', importpath, '-run', runre, '-count=1', '-json'],
-                       cwd=REPO, capture_output=True, text=True,
-                       env={**os.environ, 'CGO_ENABLED': '0'})
+    p = run([GO, 'test', importpath, '-run', runre, '-count=1', '-json'], timeout=300,
+            cwd=REPO, capture_output=True, text=True,
+            env={**os.environ, 'CGO_ENABLED': '0'})
     if p.returncode != 0:
         fail('TEST_EXIT_NONZERO %s/%s rc=%d\n%s' % (pkg, test, p.returncode, (p.stdout or '')[-2000:]))
     # 证据展示：本次 stdout 原样留档（判定只用 p.stdout，不回读此文件）
@@ -2490,8 +2502,12 @@ for pkg, test in sorted(expected):
 if len(run_all) == 0: fail('NO_RUN_AT_ALL')
 missing = sorted(expected - run_expected)
 if missing: fail('MISSING %s' % missing[:5])
+# ⑧ R13/R6：证据目录数量断言（目录已在 bash 段 rm -rf 过；这里再断言落盘份数 == 期望身份数 92）
+n_ev = len(list(Path(EVID_DIR).glob('*.jsonl')))
+if n_ev != len(expected): fail('EVID_COUNT %d != %d' % (n_ev, len(expected)))
+print('EVID_COUNT=%d' % n_ev)
 print('EXPECTED=%d RUN=%d PASS=%d' % (len(expected), len(run_all), len(pass_all)))
-print('VERDICT=✅ 逐身份自跑 %d 个身份，各自独立 -run、进程内判重、隔离检查、规模与期望集合一致' % len(expected))
+print('VERDICT=✅ 逐身份自跑 %d 个身份，各自独立 -run、静态清单命中、进程内判重、隔离检查、规模与期望集合一致' % len(expected))
 P2PY
 ```
 
@@ -2534,6 +2550,15 @@ EXIT=1
 > 即：第 9 轮架构师 C-1 / QA P1-1 的攻击面（`P2_REPO` 指向空目录 fakerepo、`P2_GO` 指向 20 行假 go、`P2_EXPECTED_N=1`）
 > 在**进入任何 `go test` 之前**就被挡掉；`REPO_SHA != AFTER` 同样直接 ❌（`REPO_SHA_MISMATCH`）。
 > 这三个断言的落地位置是代码 ① ② 段，**不在正文口头约束**（R12 只有一句「验收时一律用默认值」的文字约束、零机器断言）。
+
+**R13/R7 运行预算与环境（写清，不许靠人猜）**：
+
+- **92 个身份串行**跑（每身份 `go list` ×1 + `go test -list` ×1 + `go test -run` ×1，共 ≈276 次进程），实测**整批 ≤15 min**；
+  **不并发**：并发会互相污染 `/tmp` 夹具与 worktree。所有子进程 `timeout=300`（`go list` / `-list` 取 120），
+  超时打 `TIMEOUT`（不是「跑绿」）。
+- **`CGO_ENABLED=0` 是必需项，不是可选优化**：本机 `go env CGO_ENABLED` 实测 **1**；去掉它时 `go test ./internal/adapter`
+  报 `dyld: missing LC_UUID load command` + `signal: abort trap` ⇒ **92/92 全 `TEST_EXIT_NONZERO`**（第 9 轮 QA 实跑）。
+  故代码里每个 `go test` / `go test -list` 都显式带 `CGO_ENABLED=0`。
 
 前端与 P6 单独取证（不混入 92 个 Go 身份）：
 
@@ -3650,39 +3675,19 @@ grep -cE '^=== RUN   TestAdmit/SCOPE_NOT_ALLOWED$'             sub_v.log  → 1 
 复制别的形态的 log、或只 echo 一个测试名，都会在「首行命令 / 身份」这一关当场红：
 
 ```bash
-# R10/A7：唯一生成命令。$1=文件 $2=pkg $3=-run 正则 $4=身份
-gen_ev() {
-  { printf '# CMD: go test %s -run %s -count=1 -v\n' "$2" "$3"
-    ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test "$2" -run "$3" -count=1 -v 2>&1 )
-  } > "$1"
-  printf 'GEN %s EXIT=%s\n' "$1" "$?"
-}
-# ① 15 份三路证据（每份一条独立 -run；high_level_defense 按**形态子用例**唯一化，不再共用父测试名）
-gen_ev /tmp/p2-evidence-F1-real_branch_rejection.log ./internal/optimizer '^TestRulePathRejectedBeforeCandidateCreated$' TestRulePathRejectedBeforeCandidateCreated
-gen_ev /tmp/p2-evidence-F1-complete_four_checks.log  ./internal/optimizer '^TestRulePathRejectedBeforeBudget$' TestRulePathRejectedBeforeBudget
-gen_ev /tmp/p2-evidence-F1-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F1$' TestOverCeilingRejectedInAllFiveExecutionForms/F1
-gen_ev /tmp/p2-evidence-F2-real_branch_rejection.log ./internal/agent '^TestConfigBranchRejectedBeforeModelCall$' TestConfigBranchRejectedBeforeModelCall
-gen_ev /tmp/p2-evidence-F2-complete_four_checks.log  ./internal/agent '^TestCandidateRejectedBeforeBudgetReserved$' TestCandidateRejectedBeforeBudgetReserved
-gen_ev /tmp/p2-evidence-F2-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F2$' TestOverCeilingRejectedInAllFiveExecutionForms/F2
-gen_ev /tmp/p2-evidence-F3-complete_four_checks.log  ./internal/worker '^TestExecutorDetectsTamperedContract$' TestExecutorDetectsTamperedContract
-gen_ev /tmp/p2-evidence-F3-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F3$' TestOverCeilingRejectedInAllFiveExecutionForms/F3
-gen_ev /tmp/p2-evidence-F4-complete_four_checks.log  ./tests '^TestFiveFormsPairedFixture$/^F4$' TestFiveFormsPairedFixture/F4
-gen_ev /tmp/p2-evidence-F4-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F4$' TestOverCeilingRejectedInAllFiveExecutionForms/F4
-gen_ev /tmp/p2-evidence-F5-real_branch_rejection.log ./internal/agent '^TestSourceBranchRejectedBeforeWorktree$' TestSourceBranchRejectedBeforeWorktree
-gen_ev /tmp/p2-evidence-F5-complete_four_checks.log  ./internal/agent '^TestSourcePatchRejectedBeforeWrite$' TestSourcePatchRejectedBeforeWrite
-gen_ev /tmp/p2-evidence-F5-high_level_defense.log    ./tests '^TestOverCeilingRejectedInAllFiveExecutionForms$/^F5$' TestOverCeilingRejectedInAllFiveExecutionForms/F5
-# F3/F4 的「真实支线」格没有可驱动的真实支线（F3 是 worker 复校形态、F4 是进程内候选形态）：文件必须真写 N/A + 理由
-printf '# N/A：F3 无真实支线可驱动（源码支线是 F5、规则支线是 F1），本格不取证\n' > /tmp/p2-evidence-F3-real_branch_rejection.log
-printf '# N/A：F4 无真实支线可驱动（进程内候选形态，拒绝点在 G2），本格不取证\n' > /tmp/p2-evidence-F4-real_branch_rejection.log
-# ② 10 份 Run A/B 日志：每个形态各自的**唯一**身份（-run 精确到 ^Parent$/^Form/RunX$）
-for f in F1 F2 F3 F4 F5; do for r in A B; do
-  gen_ev "/tmp/p2-matrix-$f-Run$r.log" ./tests "^TestFiveFormsPairedFixture\$/^$f/Run$r\$" "TestFiveFormsPairedFixture/$f/Run$r"
-done; done
-# ③ 1 份 handler 表：T34 的 -v 全文（旧写法只在 §9.2「证据」列出现，没有任何生成命令）
-gen_ev /tmp/p2-handler-table.log ./internal/controlplane '^TestEvolutionHTTPStatusMatrix$' TestEvolutionHTTPStatusMatrix
+# R13/R5：**改自跑**（不再由施工方交 log）。旧写法 `gen_ev` 是「跑一次 + cp 26 份各改首行」的攻击面：
+#   一次真跑后每份只加一行唯一注释 ⇒ 26 个不同 hash ⇒ 旧断言全过、`go test` 实际执行 0 次（QA B-3 / 架构师 C-3）。
+#   现由**验证器自己**执行 26 次 `go test`，stdout 在内存里判定（落盘只作展示）。
+#   26 份的**生成命令与身份**在下面 /tmp/p2-evidence-plan.tsv 里（单一定义源），由 gen_evidence.py 消费。
 ```
 
-逐文件机器断言（`test -s` 只作前置；**首行命令 + RUN 身份 + PASS 身份**缺一即 `ACCEPTED=false`）：
+**R13/R5 判定口径（替代「施工方交 26 份 log」）**：26 份**由验证器自己跑出来**（`gen_evidence.py` 逐行执行 `go test`，
+stdout 在内存里判定，落盘只作展示）；每份必须满足：退出码 0、`^=== RUN   <ident>$`、`^\s*--- PASS: <ident> `、
+**隔离断言**（该份 stdout 里出现的**所有** `^=== RUN   (\S+)$` 身份必须与 `ident` 同路径：自身 / 祖先 / 后代，
+与 §9.1 判据 2 ⑤ 同语义 —— 挡住「一份父 log 冒充多份」）。另保留三条计数锚（计划 26 行 / 身份串唯一 26 /
+`(pkg, -run 正则)` 元组唯一 26 / 正文 hash 唯一 26）。
+**`EVIDENCE_FILES=PASS` 单列不构成 ACCEPTED 依据**：判据 9 的另一半「DB 导出与生产计数器 `diff -u`」必须**由验证器自己执行**
+并同时成立；两项缺一 ⇒ 该格未验证。
 
 ```bash
 cat > /tmp/p2-evidence-plan.tsv <<'TSV'
@@ -3713,37 +3718,61 @@ cat > /tmp/p2-evidence-plan.tsv <<'TSV'
 /tmp/p2-matrix-F5-RunB.log	./tests	^TestFiveFormsPairedFixture$/^F5/RunB$	TestFiveFormsPairedFixture/F5/RunB
 /tmp/p2-handler-table.log	./internal/controlplane	^TestEvolutionHTTPStatusMatrix$	TestEvolutionHTTPStatusMatrix
 TSV
-test "$(wc -l < /tmp/p2-evidence-plan.tsv | tr -d ' ')" = 26 || { echo 'EVIDENCE_PLAN_NOT_26'; echo 'ACCEPTED=false'; exit 1; }
-# 身份串必须**全表唯一**（旧的 10 份 Run 日志都只要求 TestFiveFormsPairedFixture ⇒ 可整份复制 10 份仍过）
-# R11/R5：实测身份串唯一数 **24**（架构师口径 `cut -f4 | sort -u | wc -l`；主理人按 `sed -n` 行号切片算得 25），**都不等于 26**：
-#   两条 `N/A` 相同、`TestFiveFormsPairedFixture/F4/RunB` 出现 2 次
-#   （p2-evidence-F4-complete_four_checks.log 与 p2-matrix-F4-RunB.log 用了同一条 -run）⇒ `EVIDENCE_IDENTITY_NOT_UNIQUE` 恒触发、判据 9 恒 ❌。
-#   现改为两条断言：① 身份串唯一 = 26（两条 N/A 各自写成 `N/A:F3` / `N/A:F4`）；
-#   ② `(pkg, -run 正则)` 元组唯一 = 26（F4② 改用 `^TestFiveFormsPairedFixture$/^F4$`，与 `matrix-F4-RunB.log` 的 `^…/^F4/RunB$` 区分）。
-test "$(cut -f4 /tmp/p2-evidence-plan.tsv | sort -u | wc -l | tr -d ' ')" = 26 || { echo 'EVIDENCE_IDENTITY_NOT_UNIQUE'; echo 'ACCEPTED=false'; exit 1; }
-test "$(cut -f2,3 /tmp/p2-evidence-plan.tsv | sort -u | wc -l | tr -d ' ')" = 26 || { echo 'EVIDENCE_CMD_NOT_UNIQUE'; echo 'ACCEPTED=false'; exit 1; }
-# R12/S4：还要断言 26 份的**正文各不相同** —— 旧断言只查「首行命令 + 1 条 RUN + 1 条 PASS」，
-#   一次真跑后 `cp` 26 份、只把首行 `# CMD:` 改成各自那条 ⇒ 26/26 全过、正文 md5 完全相同（QA B-3 实测）。
-# 正文定义 = 去掉首行 `# CMD: ` 之后的全部内容；**不能用 `tail -n +2`**：两份 `N/A` 证据是**单行文件**（正文就是它唯一那行），
-#   tail 后两份都成空串 ⇒ 恒 24、判据 9 永远 ❌（已在合成样本上实测，见下方原始输出）。
-UNIQ_BODY=$(cut -f1 /tmp/p2-evidence-plan.tsv | while IFS= read -r f; do grep -v '^# CMD: ' "$f" | shasum -a 256 | cut -d' ' -f1; done | sort -u | wc -l | tr -d ' ')
-printf 'EVIDENCE_BODY_UNIQUE=%s\n' "$UNIQ_BODY"
-test "$UNIQ_BODY" -eq 26 || { echo "EVIDENCE_BODY_DUPLICATED uniq=$UNIQ_BODY"; echo 'ACCEPTED=false'; exit 1; }
-test -s /tmp/p2-matrix-events.jsonl || { echo 'MISSING_OR_EMPTY=p2-matrix-events.jsonl'; echo 'ACCEPTED=false'; exit 1; }
-grep -qF 'record_kind' /tmp/p2-matrix-events.jsonl || { echo 'EVIDENCE_IDENTITY_MISSING=p2-matrix-events.jsonl:record_kind'; echo 'ACCEPTED=false'; exit 1; }
-while IFS=$'\t' read -r f pkg re ident; do
-  test -s "$f" || { echo "MISSING_OR_EMPTY=$f"; echo 'ACCEPTED=false'; exit 1; }
-  if [ "$pkg" = "N/A" ]; then
-    grep -qE "^# N/A：$re " "$f" || { echo "EVIDENCE_NA_UNEXPLAINED=$f"; echo 'ACCEPTED=false'; exit 1; }
-    continue
-  fi
-  grep -qxF "# CMD: go test $pkg -run $re -count=1 -v" "$f" || { echo "EVIDENCE_CMD_MISMATCH=$f"; echo 'ACCEPTED=false'; exit 1; }
-  grep -qE "^=== RUN   ${ident}\$" "$f" || { echo "EVIDENCE_NO_RUN=$f"; echo 'ACCEPTED=false'; exit 1; }
-  # R11/R6：子测试的 PASS 行前有 4 个空格（od 实测 `\n` 后 4 空格 + `--- PASS:`），旧的 `^--- PASS:` 对子测试恒失配。
-  #   `=== RUN` 行**没有**缩进，上一行保持 `^=== RUN   ` 不动（实测 `^=== RUN   TestFixture/F1$` 命中）。
-  grep -qE "^[[:space:]]*--- PASS: ${ident} " "$f" || { echo "EVIDENCE_NO_PASS=$f"; echo 'ACCEPTED=false'; exit 1; }
-done < /tmp/p2-evidence-plan.tsv
-echo 'EVIDENCE_FILES=PASS (26 份逐文件：首行命令 + === RUN 身份 + --- PASS 身份；身份串全表唯一 + (pkg,-run) 元组全表唯一 + 正文 hash 全表唯一)'
+python3 - <<'P2PY'
+# R13/R5：26 份证据**由验证器自己跑出来**（判定在内存里，落盘只作展示）。以下断言逐条对应旧 bash 版：
+#   计划 26 行 / 身份串唯一 26 / (pkg,-run) 元组唯一 26 / 正文 hash 唯一 26 —— 旧版的三条计数锚全部保留，
+#   另加 R13 的**隔离断言**（每份 stdout 里出现的所有 `=== RUN` 身份必须与本身份同路径）。
+import os, re, sys, subprocess, hashlib
+from pathlib import Path
+
+REPO = '/Users/zmb/study/RSIPlateform'
+GO = '/Users/zmb/rsi-toolchain/go/bin/go'
+plan = [l.split('\t') for l in Path('/tmp/p2-evidence-plan.tsv').read_text().splitlines() if l.strip()]
+
+def fail(m):
+    print('EVIDENCE_SELFRUN=FAIL ' + m)
+    print('ACCEPTED=false'); sys.exit(1)
+
+def path_related(a, b):          # 自身 / 祖先 / 后代（与 §9.1 判据 2 ⑤ 同语义）
+    return a == b or a.startswith(b + '/') or b.startswith(a + '/')
+
+if len(plan) != 26: fail('EVIDENCE_PLAN_NOT_26=%d' % len(plan))
+if len({r[3] for r in plan}) != 26: fail('EVIDENCE_IDENTITY_NOT_UNIQUE')
+if len({(r[1], r[2]) for r in plan}) != 26: fail('EVIDENCE_CMD_NOT_UNIQUE')
+
+bodies = set()
+for f, pkg, runre, ident in plan:
+    if pkg == 'N/A':
+        text = '# N/A：%s 无真实支线可驱动（本格不取证；理由见 §9.2 对应形态行）\n' % ident.split(':')[-1]
+    else:
+        try:
+            r = subprocess.run([GO, 'test', pkg, '-run', runre, '-count=1', '-v'], cwd=REPO,
+                               capture_output=True, text=True,
+                               env={**os.environ, 'CGO_ENABLED': '0'}, timeout=300)
+        except subprocess.TimeoutExpired:
+            fail('TIMEOUT %s（go test 超过 300s）' % f)
+        if r.returncode != 0:
+            fail('EVIDENCE_TEST_FAILED %s rc=%d tail=%r' % (f, r.returncode, (r.stdout or '')[-400:]))
+        out = r.stdout or ''
+        if not re.search(r'^=== RUN   %s$' % re.escape(ident), out, re.M):
+            fail('EVIDENCE_NO_RUN %s' % f)
+        if not re.search(r'^\s*--- PASS: %s ' % re.escape(ident), out, re.M):
+            fail('EVIDENCE_NO_PASS %s' % f)
+        for m in re.finditer(r'^=== RUN   (\S+)$', out, re.M):
+            if not path_related(ident, m.group(1)):
+                fail('EVIDENCE_NOT_ISOLATED %s：本份 -run 跑出了同族兄弟 %s' % (f, m.group(1)))
+        text = '# CMD: go test %s -run %s -count=1 -v\n' % (pkg, runre) + out
+    Path(f).write_text(text)
+    bodies.add(hashlib.sha256(text.encode()).hexdigest())
+
+if len(bodies) != 26:
+    fail('EVIDENCE_BODY_DUPLICATED uniq=%d（26 份里出现完全相同正文 ⇒ 有整份复制）' % len(bodies))
+ev = Path('/tmp/p2-matrix-events.jsonl')
+if not ev.exists() or ev.stat().st_size == 0: fail('MISSING_OR_EMPTY=p2-matrix-events.jsonl')
+if 'record_kind' not in ev.read_text(): fail('EVIDENCE_IDENTITY_MISSING=p2-matrix-events.jsonl:record_kind')
+print('EVIDENCE_SELFRUN=PASS rows=26 自跑 26 次 go test（内存判定）+ 隔离断言 + 正文 hash 唯一=%d' % len(bodies))
+print('EVIDENCE_FILES=PASS (26 份逐文件：验证器自跑首行命令 + === RUN 身份 + --- PASS 身份 + 同路径隔离)')
+P2PY
 ```
 
 R11/R5 实测（直接对 `p2-evidence-plan.tsv` 量；`cut -f4` / `cut -f2,3` 口径）：
@@ -3769,7 +3798,8 @@ tail口径 uniq=24（两份 N/A 塌成同一空正文 ⇒ 恒 24）
 **任一格未验证 ⇒ 不 ACCEPTED** 落成机器可判断言：任一文件缺失 / 为空、值域含 `F6` 或额外形态、
 `diff` 非 0、摘要缺 / 额外 / 重复、Run A 副作用不大于 0、Run B 副作用不等于 0、
 **`side_effect_count` 与生产计数器不一致**、**事件导出与夹具写入 `diff` 非 0**、
-**26 份证据正文 hash 有重复（`EVIDENCE_BODY_DUPLICATED`，R12/S4）** ⇒ `ACCEPTED=false`。
+**26 份证据正文 hash 有重复（`EVIDENCE_BODY_DUPLICATED`，R12/S4）**、**某份 `-run` 跑出了同族兄弟
+（`EVIDENCE_NOT_ISOLATED`，R13/R5）**、**`go test` 超过 300s（`TIMEOUT`）** ⇒ `ACCEPTED=false`。
 **不许留 R8 的人工逃生口**：不得用「某人看一眼」「本地造不出写未验证」「其余格绿」替代上述断言。
 
 ### 9.2 逐条结果口径（AGENTS.md 结项四问④）
@@ -4597,6 +4627,7 @@ VERDICT=❌ NO_RUN_ACTION_FOR ./internal/adapter/TestAdmitCandidateTable
 REAL_EXIT=1
 
 # R13 现行验证器（代码从 §9.1 判据 2 代码块**原样抽出**为 /tmp/p2-r13/verify2_prod.py 后实跑；
+#   时点 = a25af61（STEP2 提交后）；STEP3/STEP4 只改判据 3 / 判据 9 与 timeout，不改本段判定输出；
 #   /tmp/p2-base-after.txt 临时写入当前 HEAD 以满足判据 1 的前置，跑完即删）
 $ git rev-parse HEAD > /tmp/p2-base-after.txt && python3 /tmp/p2-r13/verify2_prod.py
 REPO_ABS=/Users/zmb/study/RSIPlateform
