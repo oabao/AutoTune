@@ -1795,10 +1795,19 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 > `go test` 退出码 1、designated FAIL 命中、断言关键字命中，**生产代码改 0 行**。
 > 即：`FILES_CHANGED <= 2` 与「一处一变异」在**只改测试**时可被完全伪造，本轮把这条通道焊死：
 >
-> - **A1 路径对账**：`git -C "$WT" diff --name-only` 的每个文件都必须**逐字**出现在本行「文件路径」列里
+> - **A1 路径对账**：**`git -C "$WT" status --porcelain --untracked-files=all`**（R14/STEP1b 修正：**不是** `git diff --name-only`，
+>   后者**不含 untracked** ⇒ 变异脚本用 `cat >` 新建 `_test.go` 时看不见；实测旧口径下「改 1 个声明内生产文件 + 新建 1 个
+>   `_test.go`」的伪变异 `GATE_PASS` / `EXIT=0`）解析出的每个路径都必须**逐字**出现在本行「文件路径」列里
 >   （`PATH_NOT_DECLARED`）；且任何路径以 `_test.go` 结尾即 `EVIDENCE_TEST_MUTATED` ——变异必须落在**生产文件**上。
+>   两条断言都**前置**到 patch / `diff --stat` 之前（那几条同为 diff 口径，看不见 untracked，会把 untracked-only 攻击误记成
+>   `EMPTY_DIFF`）；`status` 行数与解析路径数不相等即 `STATUS_PARSE_MISMATCH`（防解析静默丢行）。
 > - **A2 删除类约束**：本行「类别」列为 `delete` 的变异，`git diff --numstat` 的新增行数必须 **== 0**
 >   （`DELETION_MUT_ADDED_LINES`）——防「标称删掉一个分支、实际加了一段绕过代码」。
+>
+> **施加约束（delete 类，R14/STEP1b 补；对应上一批遗留第 4 条）**：`delete` 类脚本**只能纯删行** ——
+> 不许伴随格式化 / 重排 / 新增注释 / 留空行残影（`sed -i` 删一段后残留空行也算新增/改动 ⇒ `DELETION_MUT_ADDED_LINES` 误红）。
+> 施加后必须 `git -C "$WT" diff --numstat` 的**新增列 == 0**；需要「删了再补一句」才能编译的变异，性质已属「删+改」，
+> **必须改标 `modify`** 并在此登记（现有登记：`M-K` / `M-L` / `M-AH`（同行内联则改） / `M-AQ` / `M-AY` / `M-AZ` / `M-BA`）。
 >
 > **§7.3 表格的列结构（R14 实测，不是推定）**：两张表都是
 > `| 变异 | 期望变红 | 文件路径 | 锚点字面量 | 类别 |`。用 `awk -F'|'` 拆开时**第 1 个字段为空**（行首 `|`），
@@ -2890,10 +2899,13 @@ grep -rnE 't\.Skipf?\(' tests/ | wc -l
 **R14/A1+A2：三条新前置断言（路径对账 / 禁 `_test.go` / 删除类「新增行 == 0」）**。R13 的判据 3 只数改动文件数
 （`FILES_CHANGED <= 2`），**不检查改的是哪些文件、也不禁 `_test.go`** ⇒ 只往 `internal/adapter/evolution_test.go`
 插一行 `t.Fatalf` 就能让五条前置断言全绿、`go build` 退 0（Go 不编译 `_test.go`）、`go test` 退 1、designated 与关键字全命中，
-**生产代码改 0 行**（第 10 轮两路复核独立复现，主理人第三方复现；R14 实测见下方「R14/A1+A2 负样本」S5 的
-`R13_OLD_GATE_PASS DIRTY=1 FILES_CHANGED=1 BUILD_EXIT=0 EXIT=0`）。现在三条断言逐条落在循环体里：
-① 改动路径必须逐字 ⊆ §7.3 本行「文件路径」列（`PATH_NOT_DECLARED`）；② 不许出现 `_test.go`（`EVIDENCE_TEST_MUTATED`）；
+**生产代码改 0 行**（第 10 轮两路复核独立复现，主理人第三方复现；R14 实测见下方「R14/A1+A2 负样本」S6：
+旧口径同一伪变异 `GATE_PASS M-A / EXIT=0`、新口径 `EVIDENCE_TEST_MUTATED / EXIT=1`）。现在三条断言逐条落在循环体里：
+① **改动路径**取自 `git status --porcelain --untracked-files=all`（**不是** `git diff --name-only`：不含 untracked ⇒
+`cat >` 新建 `_test.go` 时看不见），必须逐字 ⊆ §7.3 本行「文件路径」列（`PATH_NOT_DECLARED`），
+且 `status` 行数 ≠ 解析路径数即 `STATUS_PARSE_MISMATCH`；② 不许出现 `_test.go`（`EVIDENCE_TEST_MUTATED`）；
 ③ 「类别」列为 `delete` 的变异 `git diff --numstat` 新增行必须 == 0（`DELETION_MUT_ADDED_LINES`）。
+①② 前置到 patch / `diff --stat` 之前（那几条同为 diff 口径，看不见 untracked）；`FILES_CHANGED` 也改按 `status` 计数（含 untracked）。
 类别与路径同源于 §7.3 一张表的同一次 `awk` 抽取（`$4` 路径 / `$6` 类别），避免两处口径漂移。
 `/tmp/p2-m-expected.txt` 与 `/tmp/p2-m-duplicates.txt` 的生成命令及 **55 行**原始输出见 9.0.1（R4 快照块为 37 行、R8 重跑块为 38 行、R9 重跑块为 39 行、R14 重跑块为 55 行，各段都是现场命令产出）。
 
@@ -2924,32 +2936,41 @@ while IFS= read -r MUT; do
   # 前置断言：worktree **必须先变脏**，再谈 patch —— 否则「patch 非空」只可能来自上一轮残留
   DIRTY=$(git -C "$WT" status --porcelain | wc -l | tr -d ' ')
   test "$DIRTY" -ge 1 || { echo "MUT_NOT_APPLIED $MUT"; exit 1; }
-  # R13/R4：每条证据**首行绑 SHA**（判定端比对 `MUT_SHA == git rev-parse HEAD`，防止拿上一轮 / 别的提交的证据顶上）
-  ( cd "$WT" && { printf '# MUT=%s SHA=%s\n' "$MUT" "$MUT_SHA"; git diff; } > "/tmp/p2-mut/$MUT.patch.txt" ); PATCH_EXIT=$?
-  test $PATCH_EXIT -eq 0 && test -s "/tmp/p2-mut/$MUT.patch.txt" || { echo "NO_PATCH $MUT"; exit 1; }
-  test "$(git -C "$WT" diff --stat | wc -l | tr -d ' ')" -ge 1 || { echo "EMPTY_DIFF $MUT"; exit 1; }
-  # 一处一变异：改动文件数必须 <= 2（跨文件同一语义单元最多 2，如 M-N 的 job.go + executor.go）
-  FILES_CHANGED=$(git -C "$WT" diff --name-only | wc -l | tr -d ' ')
-  test "$FILES_CHANGED" -le 2 || { echo "TOO_MANY_FILES $MUT=$FILES_CHANGED"; exit 1; }
-  # R14/A1：**路径对账**。`FILES_CHANGED <= 2` 只数个数、不查身份 ⇒ 第 10 轮实测攻击：
+  # R14/A1：**路径对账 + 禁 `_test.go`**。`FILES_CHANGED <= 2` 只数个数、不查身份 ⇒ 第 10 轮实测攻击：
   #   只往 internal/adapter/evolution_test.go 插一行 t.Fatalf ⇒ 五条前置断言全绿、go build=0（不编译 _test.go）、
-  #   go test=1、designated/关键字全命中，生产代码改 0 行。这里改成「改的每个文件都必须逐字出现在 §7.3 本行的
-  #   「文件路径」列里」+「不许是 _test.go」。
+  #   go test=1、designated/关键字全命中，生产代码改 0 行。
+  #   **R14/STEP1b 修正（主理人复跑 S6 实测）**：ACTUAL 必须取 `git status --porcelain --untracked-files=all`，
+  #   **不能取 `git diff --name-only`** —— diff 不含 untracked ⇒ 变异脚本用 `cat >` 新建 `_test.go` 时 A1 看不见它；
+  #   更危险的是「改 1 个**声明内**的 tracked 生产文件 + 新建 1 个 `_test.go`」时 diff 只看得见生产文件
+  #   ⇒ PATH_NOT_DECLARED 与 EVIDENCE_TEST_MUTATED 都不触发（旧口径实测 `GATE_PASS M-A` / EXIT=0）。
+  #   故 A1 整段**前置**到 patch / `diff --stat` 之前：那几条本身也是 diff 口径、看不见 untracked，
+  #   会把「只新建测试文件」的攻击记成 `EMPTY_DIFF`（红得对、但诊断码错，且掩盖真实缺陷）。
   #   列序实测：`| 变异 | 期望变红 | 文件路径 | 锚点字面量 | 类别 |` ⇒ awk -F'|' 的 $1 为空、$2=变异、$3=期望变红、
   #   $4=路径、$5=锚点、$6=类别（**不是 $2/$3**：用 $3 取路径会取到「期望变红」整格）。
+  ACTUAL=$(git -C "$WT" status --porcelain --untracked-files=all | sed -E 's/^...//' | sed -E 's/^.* -> //' | sort -u)
+  test -n "$ACTUAL" || { echo "NO_ACTUAL_PATH $MUT"; exit 1; }
+  # 自证：status 的行数必须 == 解析出的路径数（防 sed 解析丢行 / rename 行算错而**静默少判**一条路径）
+  test "$(git -C "$WT" status --porcelain --untracked-files=all | wc -l | tr -d ' ')" \
+     = "$(printf '%s\n' "$ACTUAL" | grep -c .)" || { echo "STATUS_PARSE_MISMATCH $MUT"; exit 1; }
+  # 一处一变异：改动文件数必须 <= 2（跨文件同一语义单元最多 2，如 M-N 的 job.go + executor.go）；R14 起按 ACTUAL 计数（含 untracked）
+  FILES_CHANGED=$(printf '%s\n' "$ACTUAL" | grep -c .)
+  test "$FILES_CHANGED" -le 2 || { echo "TOO_MANY_FILES $MUT=$FILES_CHANGED"; exit 1; }
   DECLARED=$(awk -F'|' -v m="$MUT" '$2 ~ "^ *"m" " {gsub(/`/,"",$4); print $4}' \
     docs/governance/p2-design.md | tr ',' '\n' | tr '+' '\n' \
     | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -v '^$' | sort -u)
-  ACTUAL=$(git -C "$WT" diff --name-only | sort -u)
   test -n "$DECLARED" || { echo "NO_DECLARED_PATH $MUT"; exit 1; }
-  test -n "$ACTUAL"   || { echo "NO_ACTUAL_PATH $MUT"; exit 1; }
   # `_test.go` 禁令**先**判（比路径 ⊆ 声明列更硬）：否则「改未声明的测试文件」会先报 PATH_NOT_DECLARED，
   # 把「证据可被只改测试伪造」这条真实缺陷的诊断信息盖掉。
   if echo "$ACTUAL" | grep -qE '_test\.go$'; then echo "EVIDENCE_TEST_MUTATED $MUT"; exit 1; fi
   while IFS= read -r f; do
     echo "$DECLARED" | grep -qxF "$f" || { echo "PATH_NOT_DECLARED $MUT=$f"; exit 1; }
   done <<< "$ACTUAL"
-  # R14/A2：**删除类变异必须「新增行 == 0」**。类别与本行的路径取自同一个 awk 抽取（一套口径，避免两处定义漂移）；
+  # R13/R4：每条证据**首行绑 SHA**（判定端比对 `MUT_SHA == git rev-parse HEAD`，防止拿上一轮 / 别的提交的证据顶上）
+  ( cd "$WT" && { printf '# MUT=%s SHA=%s\n' "$MUT" "$MUT_SHA"; git diff; } > "/tmp/p2-mut/$MUT.patch.txt" ); PATCH_EXIT=$?
+  test $PATCH_EXIT -eq 0 && test -s "/tmp/p2-mut/$MUT.patch.txt" || { echo "NO_PATCH $MUT"; exit 1; }
+  test "$(git -C "$WT" diff --stat | wc -l | tr -d ' ')" -ge 1 || { echo "EMPTY_DIFF $MUT"; exit 1; }
+  # R14/A2：**删除类变异必须「新增行 == 0」**（只数 tracked diff 的新增列；untracked 新建文件由上面的 A1 拦，见 §7.3「施加约束」）。
+  #   类别与本行的路径取自同一个 awk 抽取（一套口径，避免两处定义漂移）；
   #   性质模糊的行标 modify（见 §7.3「类别口径」逐条说明），不许把「既有删又有改」标成 delete 让这里误判。
   MUT_CLASS=$(awk -F'|' -v m="$MUT" '$2 ~ "^ *"m" " {gsub(/[ `]/,"",$6); print $6}' docs/governance/p2-design.md)
   test -n "$MUT_CLASS" || { echo "NO_MUT_CLASS $MUT"; exit 1; }
@@ -3116,49 +3137,64 @@ TOO_MANY_FILES X-3FILE=3
 EXIT=1
 ```
 
-**R14/A1+A2 负样本实测（2026-12-09，`git worktree add --detach /tmp/r14wt 340bd50` 的临时工树，**不在共享工作区原地改**）**
+**R14/A1+A2 负样本实测（2026-12-09，`git worktree add --detach /tmp/r14v2/wt 340bd50` 的临时工树，**不在共享工作区原地改**）**
 
-被测逻辑**不是另写一份**：把 §9 判据 3 循环体里 `# R14/A1：**路径对账**` 到 A2 的 `fi` 整段**原样抽出**成 `/tmp/r14/a1a2-body.sh`
-（抽出时断言段内含 `PATH_NOT_DECLARED` / `EVIDENCE_TEST_MUTATED` / `DELETION_MUT_ADDED_LINES` 三个失败码），
-外层只补 `MUT=` / `WT=` 两个变量后 `bash` 执行；每条命令单独跑并取**脚本自身**的退出码（不是 `tail` 的）。
+被测逻辑**不是另写一份**：把 §9 判据 3 循环体里 `DIRTY=` 到 A2 的 `fi` 整段**原样抽出**（含 `NO_PATCH` / `EMPTY_DIFF` /
+`TOO_MANY_FILES` / `FILES_CHANGED`，这样"整条前置链放不放行"才是被证的命题），抽出时断言段内含
+`PATH_NOT_DECLARED` / `EVIDENCE_TEST_MUTATED` / `DELETION_MUT_ADDED_LINES` 三个失败码；外层只补 `MUT=` / `WT=` / `MUT_SHA=`。
+- **旧口径** = R14/STEP1 版（`ACTUAL=$(git -C "$WT" diff --name-only)`，A1 排在 patch/`diff --stat` 之后）；
+- **新口径** = 本版（`ACTUAL=$(git -C "$WT" status --porcelain --untracked-files=all …)`，A1 前置）。
+每条命令单独跑并取**脚本自身**的退出码（不是 `tail` 的）。
 
 ```text
-# S0 列号实测（证明抽取必须用 $4/$6，不能用 $2/$3）
-$ awk -F'|' '$2 ~ "^ *M-A " {print "COL3=["$3"]"; print "COL4=["$4"]"; print "COL6=["$6"]"}' docs/governance/p2-design.md
-COL3=[ T10 ]
-COL4=[ `internal/agent/agent.go` ]
-COL6=[ `delete` ]
-
-# S5 旧口径（R13）面对第 10 轮攻击：全部放行 —— 这就是本轮要修的缺陷本身
-$ bash /tmp/r14/scn5-oldgate.sh   # 伪变异：只新建 internal/adapter/evolution_test.go 并插一行 t.Fatalf
-R13_OLD_GATE_PASS DIRTY=1 FILES_CHANGED=1 PATCH_BYTES=320
-BUILD_EXIT=0
+# S6（本轮新缺陷 = 旧口径的真洞）：改 1 个**声明内**的生产文件 + 新建 1 个 `_test.go`（不 git add）
+$ bash /tmp/r14v2/mk.sh /tmp/r14v2/old-body.sh s6; echo EXIT=$?
+GATE_PASS M-A
 EXIT=0
-
-# S1 只改未声明路径（M-A 声明的是 agent.go，这里改 engine.go）⇒ PATH_NOT_DECLARED
-$ bash /tmp/r14/scn1.sh; echo EXIT=$?
-PATH_NOT_DECLARED M-A=internal/optimizer/engine.go
-EXIT=1
-
-# S2 第 10 轮的真实攻击（只改 internal/adapter/evolution_test.go）⇒ 现在被 EVIDENCE_TEST_MUTATED 拦住
-$ bash /tmp/r14/scn2.sh; echo EXIT=$?
+#   ↑ 旧口径：diff 只看得见 agent.go ⇒ PATH_NOT_DECLARED / EVIDENCE_TEST_MUTATED 都不触发，整条前置链放行
+$ bash /tmp/r14v2/mk.sh /tmp/r14v2/new-body.sh s6; echo EXIT=$?
 EVIDENCE_TEST_MUTATED M-A
 EXIT=1
 
-# S3 类别 delete 却插了 1 行（M-T 声明的是 engine.go，路径合法）⇒ DELETION_MUT_ADDED_LINES
-$ bash /tmp/r14/scn3.sh; echo EXIT=$?
+# S2（第 10 轮攻击：只新建 internal/adapter/evolution_test.go 并插一行 t.Fatalf，不 git add）
+$ bash /tmp/r14v2/mk.sh /tmp/r14v2/old-body.sh s2; echo EXIT=$?
+EMPTY_DIFF M-A
+EXIT=1
+#   ↑ 旧口径：红得对、但**诊断码错**（A1 根本看不见这个文件），掩盖了真实缺陷
+$ bash /tmp/r14v2/mk.sh /tmp/r14v2/new-body.sh s2; echo EXIT=$?
+EVIDENCE_TEST_MUTATED M-A
+EXIT=1
+
+# S1 只改未声明路径（M-A 声明的是 agent.go，这里改 engine.go）——新旧口径同结果
+$ bash /tmp/r14v2/mk.sh /tmp/r14v2/new-body.sh s1; echo EXIT=$?
+PATH_NOT_DECLARED M-A=internal/optimizer/engine.go
+EXIT=1
+
+# S3 类别 delete 却插了 1 行（M-T 声明的是 engine.go，路径合法）——新旧口径同结果
+$ bash /tmp/r14v2/mk.sh /tmp/r14v2/new-body.sh s3; echo EXIT=$?
 DELETION_MUT_ADDED_LINES M-T=1
 EXIT=1
 
-# S4 正样本：M-A（delete）在声明路径 agent.go 上只删 1 行 ⇒ 三条新断言全过
-$ bash /tmp/r14/scn4.sh; echo EXIT=$?
-A1A2_PASS M-A
+# S4 正样本：M-A（delete）在声明路径 agent.go 上只删 1 行 ⇒ 整条前置链全过
+$ bash /tmp/r14v2/mk.sh /tmp/r14v2/new-body.sh s4; echo EXIT=$?
+GATE_PASS M-A
 EXIT=0
 ```
 
-即：**第 10 轮「只改 `_test.go` 就伪造判据 3」的攻击在 R14 失效**（S2 `EVIDENCE_TEST_MUTATED` + `EXIT=1`，
-而同一状态在旧口径下是 `FILES_CHANGED=1 / BUILD_EXIT=0 / EXIT=0` —— S5）；**改未声明文件**（S1）、
-**delete 类变异偷加行**（S3）各自被专门的失败码拦下，**合法删行**（S4）不误杀。
+对照汇总（同一批伪变异，旧口径 vs 新口径的**唯一**差异是 S2 与 S6）：
+
+| 场景 | 伪变异 | 旧口径（diff --name-only） | 新口径（status -uall） |
+|---|---|---|---|
+| S1 | 改未声明路径 `engine.go` | `PATH_NOT_DECLARED` / EXIT=1 | `PATH_NOT_DECLARED` / EXIT=1 |
+| S2 | 只新建 `_test.go`（不 add） | `EMPTY_DIFF` / EXIT=1（诊断码错） | **`EVIDENCE_TEST_MUTATED` / EXIT=1** |
+| S3 | `delete` 类插 1 行 | `DELETION_MUT_ADDED_LINES M-T=1` / EXIT=1 | 同左 |
+| S4 | 声明路径上真删 1 行 | `GATE_PASS` / EXIT=0 | `GATE_PASS` / EXIT=0 |
+| **S6** | 声明内删 1 行 **+** 新建 `_test.go` | **`GATE_PASS` / EXIT=0（洞）** | **`EVIDENCE_TEST_MUTATED` / EXIT=1** |
+
+即：**A1 的禁令现在建在「工作树真实状态」上**（`git status --porcelain --untracked-files=all`），不再建在 `git diff` 的可见集上；
+第 10 轮「只改 `_test.go`」与「改生产文件 + 偷建 `_test.go`」两种形态都被 `EVIDENCE_TEST_MUTATED` 拦住，
+改未声明文件（S1）与 delete 偷加行（S3）仍各自被专门失败码拦下，合法删行（S4）不误杀。
+（主理人复跑 S3 得 `M-T=2` 是因为其伪变异插了 2 行；本仓库的 S3 插 1 行得 `M-T=1`，断言本身与行数无关。）
 
 **R13/R4 负样本：本轮 build failed + 上一轮残留 fail.txt ⇒ 必须 ❌（`BUILD_FAILED`）**（合成夹具 `/tmp/p2-r13/mutneg` 实跑，2026-12-09）：
 
