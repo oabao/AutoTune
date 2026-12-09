@@ -1095,21 +1095,331 @@ cd web && npm run build && npm run test:evolution-admission
 
 ## §9 验收判据
 
-1. `go build ./...` exit 0；`gofmt -l` 无输出；`go vet` 无新增。
-2. T1–T20 全部实跑通过，每条 `=== RUN` 计数贴出。
-3. 变异 M-A ~ M-P **全部被抓**（每条贴「变异后哪条用例红」的原始输出）。
-4. `corehygiene` 仍 `status=PASS`。
-5. **真实 Chrome 有头**三张图：① 六项声明 + 天花板；② 超天花板拒绝原因；③ 未声明程序的「未声明（按 L1 保守）」。
-6. `GET /programs/:id` 含 `evolution_contract`；`POST .../candidate-admission` 四种输入各返回正确 verdict 与含数字的 reason。
-7. 放宽无 `approve` ⇒ 403；收紧 ⇒ 200。
-8. `JobSpec` 17 字段；三个生产者都填了契约与指纹（逐个断言）。
-9. **五形态矩阵逐格取证**（v2 新增硬验收）：
-   - F1 规则路径（不配模型）提交超天花板候选 ⇒ 拒绝 + 零实验；
-   - F2 LLM 路径 ⇒ 拒绝 + 零模型调用（该支线）；
-   - F3 远端 worker ⇒ 拒绝 + adapter 未解析；
-   - F4 进程内回退 ⇒ 由 G2 拒绝 + 零预算；
-   - F5 源码支线 ⇒ 拒绝 + 零 worktree 文件写入。
-   **每格独立原始输出；缺一格即未完成。**
+> **v3 定稿口径**：本节按已定稿的 §3.2/§3.3/§3.4、§5、§6、§7 与 §12.3 Q1–Q7、
+> §14.3 第 10/12 条整体重写，不复制 v2 任何一段。标题与头部状态行（`:1-22`）仍由第 6 环收口；
+> 本节只定义结项时必须逐条交付的证据形态，**不宣称 v3 已完成 / 已 ACCEPTED**。
+> **P2 当前未施工 ⇒ 结果栏只能由实测原始输出填入，不许预填 ✅**；任一判据缺原始输出 ⇒ 该条记 ❌ ⇒ 整批不 ACCEPTED。
+> 结果栏只接受 ✅/❌ + 原始输出；用四个字的结论代替原始输出 ⇒ 该条记 ❌。
+
+### 9.0 数字口径与复跑命令（写数之前现场重跑，不按记忆）
+
+```bash
+grep -nE "^## §9|^## §11" docs/governance/p2-design.md
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{n++} END{print n}' docs/governance/p2-design.md
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | grep -oE 'Test[A-Z][A-Za-z0-9_]*' | sort -u | wc -l
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{n++} END{print n}' docs/governance/p2-design.md
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u | wc -l
+awk '/^## §9 /{on=1} /^## §10 /{on=0} on && /^\| T[0-9]+ \|/{split($0,a,"|"); gsub(/[[:space:]]/,"",a[3]); s+=a[3]} END{print s}' docs/governance/p2-design.md
+awk '/^## §6 /{on=1;next} /^## §7 /{on=0} on && /^\| [0-9]+ \|/{n++; if($0~/变强/)s++; else if($0~/不变/)e++} END{print n,s,e}' docs/governance/p2-design.md
+awk '/^type JobSpec struct \{/,/^\}/' internal/worker/job.go | grep -cE '^[[:space:]]+[A-Z][A-Za-z]+[[:space:]]'
+git grep -n "func NewJobSpec" -- internal/worker/job.go
+git grep -nE 'func \(r \*Runner\) candidateJobSpec|func \(s \*RegistryJobSpecSource\) BuildJobSpecForRun|func remoteJobSpec|func NewJobSpecWithAdapter' -- 'internal/**/*.go' ':!*_test.go' | wc -l
+grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go
+awk '/^#### 3\.4\.1 /,/^#### 3\.4\.2 /' docs/governance/p2-design.md | grep -c '^| `G[123]-'
+git grep -n "type ProgramRegistry struct" -- internal/model/
+git grep -n "func .*SaveRegistryProgram" -- internal/store/repository.go
+sed -n '460,460p;783,783p' internal/store/repository.go
+sed -n '177,177p;184,184p;663,663p' internal/controlplane/program_handler.go
+sed -n '181,181p' internal/worker/executor.go
+sed -n '225,225p' internal/worker/worker.go
+sed -n '1459,1459p;1506,1506p;1549,1549p;1556,1556p;1573,1573p;1852,1852p' internal/agent/agent.go
+grep -n 'addr := ":8088"' cmd/rsi-web/main.go
+grep -n 'api := r.Group("/api/v1")' internal/controlplane/router.go
+sed -n '804,809p' docs/governance/p2-design.md
+sed -n '204,204p' internal/governance/corehygiene/cmd/corehygiene/main.go
+```
+
+现场实跑值：§7 的 T 行 **28**、唯一顶层 Go 用例名 **28**、变异行 **24**、唯一变异名 **24**、
+下面 9-2 期望数合计 **28**、§6 全表 `19 10 9`（**19 行 / 10 强 / 9 不变 / 0 松**）、
+`JobSpec` 原字段 **15**、`worker.NewJobSpec` 在 `job.go:121`、包装入口 **4**、
+内置 demo 字面量 **8**（+ 2 个领域产品 = **10** 个内置，§3.3.2 #4）、
+角色 ID 清单 **7**（当前边界实测行数，恒定断言是「每角色恰好一次」，不是总数恒定）、
+默认监听 `:8088`（`cmd/rsi-web/main.go:1468`）、API 前缀 `/api/v1`（`internal/controlplane/router.go:15`）、
+`status=` 输出落 `corehygiene/main.go:204`。**本节不新增任何未复跑的数字。**
+
+### 9.1 九条判据（逐条证据要求）
+
+**判据 1 · 构建与静态检查（base 明确）**
+
+```bash
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... 2>&1 | tee /tmp/p2-build.log; echo "EXIT=$?"
+gofmt -l $(git ls-files '*.go') | tee /tmp/p2-gofmt.log | wc -l
+BASE=$(git rev-parse HEAD); echo "$BASE" > /tmp/p2-vet-base-sha.txt
+git worktree add /tmp/p2-vet-base --detach "$BASE"
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet ./... 2>&1 | tee /tmp/p2-vet-after.log
+(cd /tmp/p2-vet-base && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go vet ./... 2>&1) | tee /tmp/p2-vet-before.log
+diff -u /tmp/p2-vet-before.log /tmp/p2-vet-after.log
+```
+
+`EXIT=0`、`gofmt -l | wc -l` → **0**、`diff -u` 无输出三者同时成立才算覆盖；
+`go vet` 的 base 是 `/tmp/p2-vet-base-sha.txt` 里落盘的开工 HEAD，不是「某次看起来干净的输出」。
+三条原始输出各贴一份。
+
+**判据 2 · T1–T28 实跑，`=== RUN` 实测数与期望数相等（§7.1 / §14.3 第 10 条）**
+
+```bash
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/adapter/ ./internal/controlplane/ ./internal/agent/ ./internal/optimizer/ ./internal/worker/ ./tests -count=1 -v 2>&1 | tee /tmp/p2-t-all.log
+grep -hE '^=== RUN[[:space:]]+Test[A-Z][A-Za-z0-9_]*$' /tmp/p2-t-all.log | sed -E 's/^=== RUN[[:space:]]+//' | sort -u | wc -l
+cd web && npm run build && npm run test:evolution-admission
+```
+
+逐条贴 `=== RUN` 计数**与期望数**，两者相等才算覆盖；`ok` 只说明「匹配到的都过了」，
+**不许拿全量 `ok` 冒充全绿**。期望数按下表点数（合计 **28**，命令见 9.0 第 6 行）：
+
+| T | 期望顶层 `=== RUN` 数 | 用例名 / 说明 | 原始输出 |
+|---|---|---|---|
+| T1 | 1 | `TestAdmitCandidateTable`（表驱动 ≥18 行，§7.2；T28 在此补断言） | `/tmp/p2-t/T1.log` |
+| T2 | 1 | `TestUndeclaredFallsBackToL1Conservative` | `/tmp/p2-t/T2.log` |
+| T3 | 1 | `TestDeclaredButIncompleteIsInvalid`（5 个残缺维度各一行） | `/tmp/p2-t/T3.log` |
+| T4 | 1 | `TestEveryRegisteredProgramDeclaresContract`（真实 Registry，含 `bootstrap.Programs()`） | `/tmp/p2-t/T4.log` |
+| T5 | 1 | `TestGetEvolutionContractReturnsCopy` | `/tmp/p2-t/T5.log` |
+| T6 | 1 | `TestRaisingCeilingRequiresApprove` | `/tmp/p2-t/T6.log` |
+| T7 | 2 | `TestRegistryContractRoundTrip` + `TestSaveRegistryProgramUpdatesContract` | `/tmp/p2-t/T7.log` |
+| T8 | 1 | `TestGenericProgramUpdateKeepsContract` | `/tmp/p2-t/T8.log` |
+| T9 | 1 | `TestSyncProgramsBackfillsOnlyWhenMissing` | `/tmp/p2-t/T9.log` |
+| T10 | 1 | `TestConfigBranchRejectedBeforeModelCall` | `/tmp/p2-t/T10.log` |
+| T11 | 1 | `TestSourceBranchRejectedBeforeWorktree`（须造出 `len(evals)>0`） | `/tmp/p2-t/T11.log` |
+| T12 | 1 | `TestCandidateRejectedBeforeBudgetReserved` | `/tmp/p2-t/T12.log` |
+| T13 | 2 | `TestRulePathRejectedBeforeCandidateCreated` + `TestRulePathRejectedBeforeBudget` | `/tmp/p2-t/T13.log` |
+| T14 | 1 | `TestExecutorRejectsBeforeResolvingAdapter`（T24 在此补断言） | `/tmp/p2-t/T14.log` |
+| T15 | 2 | `TestExecutorDetectsTamperedContract` + `TestExecutorDerivesKindFromPayload` | `/tmp/p2-t/T15.log` |
+| T16 | 1 | `TestSourcePatchRejectedBeforeWrite` | `/tmp/p2-t/T16.log` |
+| T17 | 1 | `TestAdmissionRoleIDIdentitiesAreComplete` | `/tmp/p2-t/T17.log` |
+| T18 | 1 | `TestAdmissionIsDeterministicUnderShuffle` | `/tmp/p2-t/T18.log` |
+| T19 | 0 | `web/tests/evolutionAdmission.test.ts`（前端，期望数取 `[SUMMARY] RUN=` 与该 TS 文件声明数相等，不预填） | `/tmp/p2-t/T19.log` |
+| T20 | 1 | `TestOverCeilingRejectedInAllFiveExecutionForms` | `/tmp/p2-t/T20.log` |
+| T21 | 1 | `TestEachAdmissionRoleHasIndependentFixture` | `/tmp/p2-t/T21.log` |
+| T22 | 1 | `TestFiveFormsPairedFixture` | `/tmp/p2-t/T22.log` |
+| T23 | 1 | `TestSideEffectIdentityPerForm` | `/tmp/p2-t/T23.log` |
+| T24 | 0 | 补 T14 断言、用例名沿用，**不新增顶层 RUN**；证据落在 `/tmp/p2-t/T14.log` | `/tmp/p2-t/T14.log` |
+| T25 | 1 | `TestSkipRecordIdentity` | `/tmp/p2-t/T25.log` |
+| T26 | 1 | `TestG2BetweenIsTestedAndMarkTested` | `/tmp/p2-t/T26.log` |
+| T27 | 1 | `TestAdmissionRoleIDPresentInEvents` | `/tmp/p2-t/T27.log` |
+| T28 | 0 | 补 T1 断言、用例名沿用，**不新增顶层 RUN**；证据落在 `/tmp/p2-t/T1.log` | `/tmp/p2-t/T1.log` |
+
+- **`t.Skipf` 一律改 `t.Fatalf`**：证据缺失（夹具没造出、事件没落库、命令没跑到）⇒ 红，不许静默绿；
+  跳过只允许出现在明确登记的人工确认项，不出现在自动化判据里。核对命令：
+  ```bash
+  git grep -nE 't\.Skipf?\(' -- '*_test.go' | grep -E 'evolution|admission|liveness|matrix|skip_record|source_gate|executor_evolution' | wc -l
+  ```
+  期望 **0**（命中即返工）。
+- **`./tests` 全量含 `t.Skipf` 的 P6 用例单列**：静态调用点
+  `grep -rnE 't\.Skipf?\(' tests/ | wc -l` → **38** 处（这是调用点数，**不是**运行时跳过用例数）；
+  运行时数 N 由下面命令数出，报告里必须单列「**已跳过 N 个，未计入**」，
+  本批 T1–T28 的期望数只统计本批用例，不许拿全量 `ok` 混入：
+  ```bash
+  CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./tests -count=1 -v 2>&1 | tee /tmp/p2-tests-full.log
+  grep -c '^--- SKIP:' /tmp/p2-tests-full.log
+  ```
+
+**判据 3 · 变异 M-A ~ M-W 共 24 条逐条被抓（§7.3 / §7.4 / §14.3 第 10 条）**
+
+```bash
+git worktree add /tmp/p2-mut --detach $(git rev-parse HEAD)
+MUT=<本次变异名，如 M-C1>          # 24 条逐条替换，日志名随变异名走
+# 每个变异体在 /tmp/p2-mut 内改完，先编译，再跑；编译失败记 [build failed]，不算活性证据
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... 2>&1 | tee /tmp/p2-mut/$MUT-build.log
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/adapter/ ./internal/controlplane/ ./internal/agent/ ./internal/optimizer/ ./internal/worker/ ./tests -count=1 -v 2>&1 | tee /tmp/p2-mut/$MUT.log
+```
+
+统一 **`git worktree --detach` + `-count=1`**，不在共享工作区原地 `cp`（AGENTS.md 规则 4）；
+一条变异只删一处（M-C1/M-C2、M-U/M-V 已拆）。每条贴「变异后哪条用例红」的原始输出
+（`--- FAIL:` 行 + 断言差异全文），不是「被抓」四个字：
+
+| 变异 | 期望变红（原始输出文件） | 变异 | 期望变红（原始输出文件） |
+|---|---|---|---|
+| M-A | T10（`/tmp/p2-mut/M-A.log`） | M-B | T12 与 T20/T22 的 Run B 副作用计数（`/tmp/p2-mut/M-B.log`） |
+| M-C1 | T13 `TestRulePathRejectedBeforeCandidateCreated`（`/tmp/p2-mut/M-C1.log`） | M-C2 | T13 `TestRulePathRejectedBeforeBudget`（`/tmp/p2-mut/M-C2.log`） |
+| M-D | T14（`/tmp/p2-mut/M-D.log`） | M-E | T16「Build/RunTests/评价次数为零」（`/tmp/p2-mut/M-E.log`） |
+| M-F | T1 中 `LEVEL_ABOVE_CEILING` 全行（`/tmp/p2-mut/M-F.log`） | M-G | T5（`/tmp/p2-mut/M-G.log`） |
+| M-H | T2（`/tmp/p2-mut/M-H.log`） | M-I | T3（`/tmp/p2-mut/M-I.log`） |
+| M-J | T6（`/tmp/p2-mut/M-J.log`） | M-K | T7 第二段 `TestSaveRegistryProgramUpdatesContract`（`/tmp/p2-mut/M-K.log`） |
+| M-L | T8（`/tmp/p2-mut/M-L.log`） | M-M | T9（`/tmp/p2-mut/M-M.log`） |
+| M-N | T15 载荷绑定不一致（`/tmp/p2-mut/M-N.log`） | M-O | T1/T28「reason 含触发数量」（`/tmp/p2-mut/M-O.log`） |
+| M-P | T18（`/tmp/p2-mut/M-P.log`） | M-Q | T25 恒等式（`/tmp/p2-mut/M-Q.log`） |
+| M-R | T26 memo 污染（`/tmp/p2-mut/M-R.log`） | M-S | T26 预算白耗（`/tmp/p2-mut/M-S.log`） |
+| M-T | §6 #18 回滚 / 基座一致性用例（`/tmp/p2-mut/M-T.log`） | M-U | §6 #19「模型给 0 个候选、低于下限应补足」用例（`/tmp/p2-mut/M-U.log`） |
+| M-V | §6 #19「超量候选顶穿预算」用例（`/tmp/p2-mut/M-V.log`） | M-W | T27 事件缺 `role_id`（`/tmp/p2-mut/M-W.log`） |
+
+> M-T/M-U/M-V 在 §7.3 配的是 §6 #18/#19 的**未编号行为用例**（§7 本环不改）；
+> 结项仍须贴各自 `--- FAIL` 原始输出，不许以「有变异名」代替用例名；该缺口列第 6 环收口清单。
+
+**判据 4 · `corehygiene` 输出 `status=PASS`**
+
+```bash
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go run ./internal/governance/corehygiene/cmd/corehygiene 2>&1 | tee /tmp/p2-corehygiene.log
+grep -n 'status=PASS' /tmp/p2-corehygiene.log
+sed -n '204,204p' internal/governance/corehygiene/cmd/corehygiene/main.go
+```
+
+贴 stdout 原文与 exit code；`grep -n 'status=PASS'` 必须命中（`status=` 落点在 `main.go:204`）。
+
+**判据 5 · 真实 Chrome 有头三张图，每态 `innerText` dump + 硬断言（§14.3 第 10 条）**
+
+| 态 | 造法 | 截图 / dump | 硬断言 |
+|---|---|---|---|
+| ① 六项声明 + 天花板 | 真实后端 `GET /programs/:id/evolution-contract` 只读投影 | `/tmp/p2-shot-1.png` + `/tmp/p2-shot-1.innerText.txt` | `innerText` 含六项声明与 `L1` 天花板；**不含 `PASS`** |
+| ② 超天花板拒绝原因 | 真实后端在「候选准入校验」表单提交 `kind=SOURCE, level=L2`（§4 Q6） | `/tmp/p2-shot-2.png` + `/tmp/p2-shot-2.innerText.txt` | **必含 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1`**（reason 带自己触发的数字，T28/M-O 落点）；**不含 `PASS`** |
+| ③ 未声明程序 | **路由拦截构造**：仅拦截契约响应、把 `declared` 改为 false 并走 `ConservativeDefaultContract()`；其余请求仍走真实后端 | `/tmp/p2-shot-3.png` + `/tmp/p2-shot-3.innerText.txt` | 含「未声明（按 L1 保守）」、**不许显示成 `L1`**（§3.3.2 #1）；**不含 `PASS`** |
+
+- **③「未声明态」生产上构造不出**：上线当天 10 个内置全 `Declared=true`（T4 钉死；
+  `grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go` → **8**，+ 2 个领域产品 = **10**），
+  ⇒ 必须在本行与报告里明确标注「**路由拦截构造，不冒充真实后端**」，不许写成真实后端证据。
+- 有头 Chrome 用 Playwright 缓存中的 Chrome for Testing（`chromium.launch({ headless: false })`，照 P7b 阶段报告 §4.5）；
+  环境偏差如实写，不冒充用户桌面 Chrome。三份 dump 合并硬断言：
+  ```bash
+  cat /tmp/p2-shot-*.innerText.txt | grep -oE 'REJECTED|LEVEL_ABOVE_CEILING|L2|L1' | sort -u | wc -l   # 期望 4
+  cat /tmp/p2-shot-*.innerText.txt | grep -cE '(^|[^[:alpha:]])PASS([^[:alpha:]]|$)'              # 期望 0
+  ```
+
+**判据 6 · API 契约权威载体 + 表驱动期望体 + 428 / 412 / 409 / 403（§5 Q6 / §3.5）**
+
+**契约权威载体是 `model.ProgramRegistry.EvolutionContract`（表 `program_registry` 的 JSONB 列）**，
+复跑 `git grep -n "type ProgramRegistry struct" -- internal/model/` → `program_registry.go:18`；
+`git grep -n "func .*SaveRegistryProgram" -- internal/store/repository.go` → `:783`；
+`sed -n '460,460p;783,783p' internal/store/repository.go` → 条件 `UPDATE` 先例与无条件 upsert 现状。
+**不是** v2 假设的 `GET /programs/:id` 那套：`GET /programs/:id` 响应里的 `evolution_contract`
+只是只读投影（§5 前端改动清单），不得当作权威副本验收。
+
+`internal/controlplane/evolution_handler_test.go`（新增，与 §5 后端改动表的 `evolution_handler.go` 同层）
+表驱动 **A1–A4**：准入校验端点 `POST /api/v1/programs/:id/candidate-admission`，
+响应体形状 `{verdict, code, reason, effective_level, declared, contract}`（§3.5）；
+`PASS`→200 / `REJECTED`→200 / `INVALID`→400，拒绝不用 4xx：
+
+| 行 | 输入 | 期望 HTTP | 期望体硬断言 |
+|---|---|---|---|
+| A1 | 合法 L1 候选 | 200 | `"verdict":"PASS"`、`code` 空、`declared=true` |
+| A2 | `kind=SOURCE, level=L2` 对 L1 契约 | 200 | `"verdict":"REJECTED"`、`"code":"LEVEL_ABOVE_CEILING"`、`reason` 同时含 `L2` 与 `L1` 数字 |
+| A3 | `TouchedScopes`/`Targets` 任一缺失 | 400 | `"verdict":"INVALID"`、`"code":"FACTS_INCOMPLETE"`（§3.2 ④ / §3.3.1） |
+| A4 | 已声明但契约残缺 | 400 | `"verdict":"INVALID"`、`"code":"DECLARATION_INVALID"`（§3.3.2 #3） |
+
+`UNVERIFIED` 只描述能力可实现性，**不得**出现在本表任一响应里当 PASS（§3.3.3）。
+表 B **B1–B4**：契约 PUT 与通用 `PUT /programs/:id` 共用一个「先提交数据库、后发布内存状态」写服务
+（修 `program_handler.go:177`→`:184` 顺序，命令见 9.0）：
+
+| 行 | 情形 | 期望 HTTP |
+|---|---|---|
+| B1 | 缺必要 `If-Match` | **428** |
+| B2 | 版本不匹配 / CAS `RowsAffected == 0` | **412** |
+| B3 | 独立业务状态冲突（**仅此一类，不得与 412 混用**） | **409** |
+| B4 | 放宽无 `ActionApprove` | **403**；同表收紧带 `If-Match` ⇒ 200 |
+
+```bash
+awk '/^## §9 /{on=1} /^## §10 /{on=0} on && /^\| A[0-9]+ \|/{n++} END{print n}' docs/governance/p2-design.md   # → 4
+awk '/^## §9 /{on=1} /^## §10 /{on=0} on && /^\| B[0-9]+ \|/{n++} END{print n}' docs/governance/p2-design.md   # → 4
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/controlplane/ -run 'TestEvolutionHandlerTable' -count=1 -v 2>&1 | tee /tmp/p2-handler-table.log
+BASE=http://127.0.0.1:8088/api/v1      # 端口 base：grep -n 'addr := ":8088"' cmd/rsi-web/main.go → :1468
+ID=<结项时填真实 program_id> ; ETAG=$(curl -sS -D - -o /dev/null "$BASE/programs/$ID/evolution-contract" | grep -i '^ETag:' | tr -d '\r' | awk '{print $2}')
+curl -sS -o /tmp/p2-b1.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -d '{"max_level":"L2"}' "$BASE/programs/$ID/evolution-contract"
+curl -sS -o /tmp/p2-b2.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -H "If-Match: $STALE_ETAG" -d '{"max_level":"L2"}' "$BASE/programs/$ID/evolution-contract"
+curl -sS -o /tmp/p2-b4.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG" -d '{"max_level":"L1"}' "$BASE/programs/$ID/evolution-contract"
+```
+
+- **ETag 与真实 CAS 行版本一致**：ETag 由 `program_registry` 的**独立行版本列**生成
+  （不是由契约 JSON 生成）；成功写入后行版本自增，响应 ETag == `GET` 回读 ETag == 写后行版本；
+  契约 `Version`/`Hash` 只用于冻结副本一致性（§5 HTTP 口径），**不参与 CAS 比对**。
+  贴上面 curl 的 `-w '%{http_code}'` 原文 + 响应体 + `ETag` 头，不许只写「接口返回正确」。
+- B3 的 409 必须由独立业务状态冲突夹具造出，**不得**用 412 版本不匹配冒充。
+
+**判据 7 · 放宽 / 收紧审批语义（并入判据 6 的 CAS 语义，单独给结果行）**
+
+保留「放宽无 `approve` ⇒ 403；收紧 ⇒ 200」，但**必须纳入判据 6 的 428 / 412 / 409 / 403 语义**：
+两次请求共用同一行版本/`If-Match`、共用同一写服务，收紧成功后 ETag 与行版本同步自增；
+403 的断言同时检查「DB 未变、内存未先变、未自动重试覆盖用户旧版本」（§5 数据库 CAS 写服务）。
+证据 = 表 B 的 B4 行原始输出 + 收紧前后 `program_registry` 行版本读回值；
+本条单独列结果，不得并入「其他」。
+
+**判据 8 · JobSpec 字段名集合身份 + 4 个包装入口 + 冻结事实逐个断言（§5 Q1 / §14.3 第 12 条）**
+
+- **唯一基础构造函数** `worker.NewJobSpec`（`internal/worker/job.go:121`，命令见 9.0）；
+  包装入口 **4 个**（命令见 9.0）：`agent.candidateJobSpec`（`agent.go:893`）、
+  `worker.NewJobSpecWithAdapter`（`adapter_identity.go:151`）、
+  `RegistryJobSpecSource.BuildJobSpecForRun`（`job_spec_source.go:182`，`:218` 直调基础构造函数）、
+  `controlplane.remoteJobSpec`（`runner.go:814`）。**不许按生产者计数口径验收**。
+- **按字段名集合身份断言，不按字段数计数**（防等量替换：删一个旧字段、补一个新字段仍凑得出原数）。
+  原 15 字段名集合（命令见 9.0）：
+  `JobID` / `IdempotencyKey` / `Attempt` / `ExperimentID` / `CandidateID` / `TaskID` /
+  `ProgramID` / `AdapterID` / `AdapterVersion` / `Configuration` / `Workload` / `Rounds` /
+  `SandboxLimits` / `Source` / `Requirements`；
+  新增三组按 §3.2.0 字段名逐个存在且非空：
+  `FrozenContract{Version, Hash, Body}`、`AdmissionFacts{Kind, Level, TouchedScopes, Targets}`、
+  `PayloadBinding{ContractHash, FactsHash, PayloadHash, Writes}`。
+  ```bash
+  printf '%s\n' JobID IdempotencyKey Attempt ExperimentID CandidateID TaskID ProgramID AdapterID AdapterVersion Configuration Workload Rounds SandboxLimits Source Requirements | sort > /tmp/p2-jobspec-base.txt
+  awk '/^type JobSpec struct \{/,/^\}/' internal/worker/job.go | grep -oE '^[[:space:]]+[A-Z][A-Za-z]+[[:space:]]' | tr -d '[:space:]' | sort > /tmp/p2-jobspec-now.txt
+  comm -23 /tmp/p2-jobspec-base.txt /tmp/p2-jobspec-now.txt | wc -l     # 期望 0（旧字段一个不少）
+  git grep -nE 'FrozenContract|AdmissionFacts|PayloadBinding' -- internal/worker/job.go
+  ```
+  4 个包装入口**逐个**贴冻结契约 + `AdmissionFacts` + `PayloadBinding` 摘要的赋值原文，
+  以及 `JobSpec` JSON 往返（含新字段）运行时解码测试；`git grep` 命中 0 不算「不存在」，
+  也不算「已验证」。
+- **判据 8-B（单独列，Q1 已并入 P2，不得省略、不得并入「其他」）· 旧 worker 阻断**：
+  claim 时**拒绝低于 `min_worker_version` / 不支持执行前复校的 worker**；
+  `internal/worker/worker.go:225` 分配时逐项检查带版本能力，缺该能力即
+  `ErrCapabilityMismatch` / `ErrWorkerUnavailable`（§5 旧 worker 阻断）。
+  证据 = 老 worker 夹具 claim 被拒 + 新 worker 放行 + 标准 `json` 解码的运行时测试
+  （`git grep -nE 'json\.(NewDecoder|Unmarshal)|DisallowUnknownFields' -- internal/worker/client.go` → `:63`/`:70`、无 `DisallowUnknownFields`）。
+  本条与 G1/G2/G3 挂点活性并列，结项四问里单独给结果，不许标「已完成」。
+
+**判据 9 · 五形态矩阵逐格取证（Q2 / Q4 / Q5 / §7.4）**
+
+**F1 固定 L1**：`L1` 是值域下界，**没有合法的「低于 L1 天花板」夹具**；
+不得宣称 F1 自然产生超天花板候选，**不得用作用域拒绝（`SCOPE_NOT_ALLOWED`）代证天花板拒绝
+（`LEVEL_ABOVE_CEILING`）**（§3.4.4 / §12.3 Q2）。五形态分别报告三路证据
+「**真实支线拒绝 / 完整四查 / 高层事实防御测试**」，每格一份独立原始输出；
+
+| 形态 | 门禁数 | ① 真实支线拒绝 | ② 完整四查 | ③ 高层事实防御测试（隔离夹具） |
+|---|---|---|---|---|
+| F1 | ✓✓ | T13 + M-C1/M-C2（`/tmp/p2-evidence-F1-1.log`） | T10 + M-B（`/tmp/p2-evidence-F1-2.log`） | T20 的 F1 形态 + M-F（`/tmp/p2-evidence-F1-3.log`，标注「防御测试，不是生产观测」） |
+| F2 | ✓✓✓ | T10 + M-A（`/tmp/p2-evidence-F2-1.log`） | T12 + M-B（`/tmp/p2-evidence-F2-2.log`） | T20 的 F2 形态 + T1/T28 + M-O（`/tmp/p2-evidence-F2-3.log`） |
+| F3 | ✓✓✓ | T14/T24 + M-D（`/tmp/p2-evidence-F3-1.log`） | T15 + M-N（`/tmp/p2-evidence-F3-2.log`） | T20 的 F3 形态 + M-D（`/tmp/p2-evidence-F3-3.log`） |
+| F4 | ✓✓ | T12 + M-B（`/tmp/p2-evidence-F4-1.log`） | T22 的 F4 Run B + M-B（`/tmp/p2-evidence-F4-2.log`） | T20 的 F4 形态 + M-B（`/tmp/p2-evidence-F4-3.log`） |
+| F5 | **✓✓** | T11 + G1 拒绝（`/tmp/p2-evidence-F5-1.log`） | T16 汇合终校 + M-E（`/tmp/p2-evidence-F5-2.log`） | T20 的 F5 形态 + M-E（`/tmp/p2-evidence-F5-3.log`） |
+
+- **F5 以 worktree 文件写入次数为零作证的判据是假话**：`internal/agent/agent.go:1459`
+  `CreateSourceWorktree` 在 `:1549` `ApplyPatch` **之前**已建 worktree 并复制测试资产；
+  coding-agent 分支 `:1506` 根本不调 `ApplyPatch`；容器模式 `:1852` 把 worktree 放进原 `WorkDir`
+  ⇒「整个 WorkDir 零写入」同样不成立（§3.4.3）。**改判据为**
+  「**原工程受保护内容零写入 + 隔离 worktree 拒绝后清理 + `Build`(`:1556`)/`RunTests`(`:1573`)/评价次数为零**」，
+  分开断言：G1 拒绝 ⇒ `CreateSourceWorktree` 调用次数为 0；终校拒绝 ⇒ 上述三个计数为 0、
+  副本已清理、受保护原工程未写入。**不许用 `ApplyPatch==0` 当证据**；门禁数 **✓✓**，不许 ✓✓✓（Q4）。
+- **F3 的 G3 不能断言 claim HTTP 为零**：复校前 claim 已完成；改断言
+  `internal/worker/executor.go:181` 的 **`e.resolve` adapter resolve 次数 == 0**（Q5 / T24）。
+  Run A 正向对照仍须含 claim HTTP > 0，证明夹具真走到生产路径。
+- **每格 Run A 正向对照 + Run B 拒绝**（T22）：Run A 放行契约 ⇒ 该形态副作用计数 **> 0**；
+  Run B 拒绝契约 ⇒ **同一副作用 == 0**，且结构化事件带 `stage` / `code` / `form_id`。
+  副作用身份按 T23 逐形态归属被测候选和阶段（F1 `Propose`/`cm.Add`/`ApplyConfiguration`、
+  F2 `CompleteJSON`、F3 resolver + claim HTTP、F4 `beginAttempt`、F5 `CreateSourceWorktree`/`ApplyPatch`）。
+  断言**副作用没发生**而非返回值（返回值能被恒 PASS 包装器伪造）。
+- **按 `form_id` 集合身份断言，不按计数**（防等量替换：少一格、多一格凑出同样 5 条仍应红）：
+  ```bash
+  grep -oE '"form_id"[[:space:]]*:[[:space:]]*"F[1-5]"' /tmp/p2-matrix-events.jsonl | grep -oE 'F[1-5]' | sort -u > /tmp/p2-form-ids.txt
+  printf 'F1\nF2\nF3\nF4\nF5\n' | diff -u - /tmp/p2-form-ids.txt      # exit 0 ⇒ 值域精确匹配；计数型判据不算覆盖
+  for f in F1 F2 F3 F4 F5; do for r in A B; do test -s /tmp/p2-matrix-$f-Run$r.log || exit 1; done; done
+  ls /tmp/p2-matrix-F*-Run*.log | wc -l                                  # → 10（5 形态 × Run A/B）
+  ```
+- **「任一格未验证 ⇒ 不 ACCEPTED」落成机器可判断言**：上面 10 份原始输出文件全部存在且非空、
+  `diff` exit 0、且每格 Run A 计数 > 0 / Run B 计数 == 0 三条同时成立才允许写 ✅；
+  **任一文件缺失 / 为空 / `diff` 非 0 ⇒ `ACCEPTED=false`**。
+  **不许留 R8 的人工逃生口**：不得用「某人看一眼」「本地造不出写未验证」「其余格绿」替代上述断言（§7.4）。
+
+### 9.2 逐条结果口径（AGENTS.md 结项四问④）
+
+| # | 判据 | 结果 | 原始输出（必须贴出，缺则记 ❌） |
+|---|---|---|---|
+| 1 | 构建 / `gofmt` / `go vet`（base 明确） | ❌ 未取证 | `/tmp/p2-build.log`、`/tmp/p2-gofmt.log`、`/tmp/p2-vet-before.log`、`/tmp/p2-vet-after.log`、`diff -u` 输出 |
+| 2 | T1–T28 `=== RUN` 实测数 == 期望数；`t.Skipf` → `t.Fatalf`；P6 跳过单列 | ❌ 未取证 | `/tmp/p2-t/T1.log`…`/tmp/p2-t/T27.log`、`/tmp/p2-t-all.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数 |
+| 3 | M-A ~ M-W 24 条变异逐条贴红输出（先编译、`-count=1`、worktree detach） | ❌ 未取证 | `/tmp/p2-mut/M-*.log` 与 `M-*-build.log` 各一份 |
+| 4 | `corehygiene` `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文 + exit code |
+| 5 | Chrome 有头三图 + 三份 `innerText` dump + 必含/必不含硬断言 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、两条断言命令输出 |
+| 6 | 契约权威载体 + A1–A4 期望体 + 428 / 412 / 409 / 403 + ETag 与行版本一致 | ❌ 未取证 | `/tmp/p2-handler-table.log`、表 A/B 期望体、`/tmp/p2-b*.json` 与 curl `-w '%{http_code}'` 原文 |
+| 7 | 放宽无 approve ⇒ 403 / 收紧 ⇒ 200（纳入 CAS 语义） | ❌ 未取证 | B4 行原始输出 + 收紧前后行版本读回值 |
+| 8 | JobSpec 字段集合身份 + 4 包装入口 + 冻结事实；**8-B 旧 worker 阻断** | ❌ 未取证 | `/tmp/p2-jobspec-now.txt`、`comm -23` 输出、4 入口赋值原文、老/新 worker claim 结果 |
+| 9 | 五形态 `form_id` 集合身份 + Run A/B + 三路证据；任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | 15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-*.log`、`/tmp/p2-form-ids.txt` 的 `diff` 输出 |
+
+**判定规则**：9 条各自独立给 ✅/❌ + 原始输出；**任一条 ❌ 或缺原始输出 ⇒ 整批不 ACCEPTED**。
+**不许写「九个格子都绿」之类的汇总结论替代逐条输出**；P2 未施工期间一律保持 ❌ 未取证，
+施工与架构师第 3 轮 + QA 复核完成后再逐条换成实测结果。
 
 ---
 
