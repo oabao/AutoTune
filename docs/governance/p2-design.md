@@ -2199,7 +2199,7 @@ print('S9_CODE_BLOCKS=%d S9_CODE_SHA256=%s' % (
 P2PY
 ```
 
-   R14 时点实测：`S9_CODE_BLOCKS=103` / `S9_CODE_SHA256=9500c2b45e2d7d63f4caa468034b037876cda91fed966f1dddd62cbc720df231`（口径：按行扫描 §9 切片，``` 成对内的内容逐块收集、
+   R14 时点实测：`S9_CODE_BLOCKS=103` / `S9_CODE_SHA256=5d16f954a836e1d9a67fb254163ab006339b480f5d2d3d64edadca445c3fd28a`（口径：按行扫描 §9 切片，``` 成对内的内容逐块收集、
    块间以 `\n\x00\n` 连接后取 `sha256`；**正文文字改动不影响该值，只有 §9 内的代码块被改才变**——算法自测：同一份样本只改节内散文 ⇒ 值不变、
    改节内代码块 ⇒ 值变，两个方向都实测过）。
 
@@ -2437,7 +2437,10 @@ paste -sd' ' /tmp/p2-m-expected.txt
 **R10/A5：指定用例表（designated）也现场生成（不再手写）**。旧写法里 `/tmp/p2-m-designated.tsv` 是手写、无生成命令 ⇒
 判据 3 的「`exp ⊆ produced ⊆ produced ⊆ exp`」对任意观测到的失败集合都成立（循环论证：「39 条变异各自抓住**指定**用例」
 退化成「各自抓到了一些用例」）。现在改为**从 §7.3 逐行抽取**：行内点名的 `` `TestXxx[/sub]` `` 作为**精确**指定（`exact=1`），
-行内只写 T 编号的取该 T 的身份闭包（`exact=0`，粒度到 T，不细到子用例），并把行内出现的全大写失败码当作断言关键字：
+行内只写 T 编号的取该 T 的身份闭包（`exact=0`，粒度到 T，不细到子用例），并把行内出现的全大写失败码当作断言关键字。
+**R14/STEP3b**：身份全集改从 **§9.1 表**现场抽（与判据 3 的 `EXPECTED_SET_SHA256` 同一套解析），**不再读 `/tmp/p2-t-expected.tsv`**
+——该文件在 R14/STEP3 之后**已无任何生成者**，读它只会在干净环境 `FileNotFoundError`、或在有上一轮残留时静默读陈旧数据；
+并新增不变量 `DESIGNATED_SHA256 == 18b6fbc8…`（生成器与判定端两个独立实现必须算出同一个 sha256）：
 
 ```bash
 # R14/STEP3：与本文件上一个生成器同一套头（`REPO` + `cd` + `test -r`），不许再出现第二种存在性断言。
@@ -2446,15 +2449,25 @@ cd "$REPO" || { echo "REPO_MISSING"; exit 1; }
 test -r "$REPO/docs/governance/p2-design.md" || { echo "SPEC_UNREADABLE §9.0.1-designated"; exit 1; }
 cat > /tmp/p2-designated-gen.py <<'P2PY'
 from pathlib import Path
-import re
+import re, hashlib
 text = Path('docs/governance/p2-design.md').read_text()
+# R14/STEP3b：期望身份集**只从 §9.1 表现场抽**（与判据 3 的 EXPECTED_SET_SHA256 / 判据 2 代码 ③ 段**同一套解析**）。
+#   旧写法读 /tmp/p2-t-expected.tsv —— 判据 3 已不写它，只剩 §9.0.1 第一个生成器写一份「交叉核对产物」⇒
+#   单独跑本段就 FileNotFoundError，且手上若有上一轮残留会**静默读陈旧数据**（同一个「读 /tmp 中转」缺陷换了个文件）。
+m1 = re.search(r'^### 9\.1 九条判据（逐条证据要求）$', text, re.M)
+m2 = re.search(r'^### 9\.2 逐条结果口径', text, re.M)
+assert m1 and m2, 'S91_SLICE_NOT_FOUND'
+t2ids, by_name = {}, {}
+for line in text[m1.end():m2.start()].splitlines():
+    if not re.match(r'^\| T[0-9]+ \|', line):
+        continue
+    c = [x.strip() for x in line.strip().strip('|').split('|')]
+    pkg = c[1].strip('`')
+    if pkg == '—': continue          # T19/T24/T28 复用既有身份（§9.1 记 0 个新增身份）⇒ 无新增身份可指定
+    for name in re.findall(r'`(Test[^`]*)`', c[2]):
+        t2ids.setdefault(c[0], set()).add((pkg, name)); by_name.setdefault(name, set()).add(pkg)
 s7 = text[text.index('### 7.3 变异清单'):text.index('### 7.4 对照变异')]
 rows = [l for l in s7.splitlines() if re.match(r'^\| M-[A-Z]+[0-9]* ', l)]
-t2ids, by_name = {}, {}
-for line in Path('/tmp/p2-t-expected.tsv').read_text().splitlines():
-    T, pkg, name = line.split('\t')
-    if pkg == '—': continue          # T19/T24/T28 复用既有身份（§9.1 记 0 个新增身份）⇒ 无新增身份可指定
-    t2ids.setdefault(T, set()).add((pkg, name)); by_name.setdefault(name, set()).add(pkg)
 out = []
 for line in rows:
     cells = [c.strip() for c in line.strip().strip('|').split('|')]
@@ -2479,11 +2492,19 @@ for line in rows:
         out.append('\t'.join([mut, pkg, name, str(ex), ';'.join(kw)]))
 Path('/tmp/p2-m-designated.tsv').write_text('\n'.join(out) + '\n')
 print('DESIGNATED_MUTS=%d DESIGNATED_ROWS=%d' % (len({o.split('\t')[0] for o in out}), len(out)))
+# R14/STEP3b 不变量：本生成器的三元组 sha256 **必须等于判据 3 的 EXPECTED_DESIGNATED_SHA256**
+#   （两个独立实现算出同一个 hash，才证明「生成器」与「判定端」没有各说各话）。
+#   口径与判据 3 逐字相同：`MUT\tpkg\t身份` 去重 → 字典序 → `\n` 连接 → sha256。
+EXPECTED_DESIGNATED_SHA256 = '18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925'
+triples = {(o.split('\t')[0], o.split('\t')[1], o.split('\t')[2]) for o in out}
+sha = hashlib.sha256('\n'.join('%s\t%s\t%s' % t for t in sorted(triples)).encode()).hexdigest()
+print('DESIGNATED_SHA256=%s' % sha)
+assert sha == EXPECTED_DESIGNATED_SHA256, 'DESIGNATED_SHA_MISMATCH %s != %s' % (sha, EXPECTED_DESIGNATED_SHA256)
 P2PY
 python3 /tmp/p2-designated-gen.py && cp /tmp/p2-m-designated.tsv /tmp/p2-m-designated.run1.tsv
 # 确定性：再生成一次必须逐字节相同（否则「现场生成」不成立）
 python3 /tmp/p2-designated-gen.py && diff -u /tmp/p2-m-designated.run1.tsv /tmp/p2-m-designated.tsv && echo DESIGNATED_DETERMINISTIC
-cut -f1 /tmp/p2-m-designated.tsv | sort -u | wc -l     # → 39（每条变异都有指定断言，无 NO_DESIGNATED）
+cut -f1 /tmp/p2-m-designated.tsv | sort -u | wc -l     # → 55（每条变异都有指定断言，无 NO_DESIGNATED；R10 时点为 39）
 wc -l < /tmp/p2-m-designated.tsv                        # → 指定（MUT, 身份）行数
 ```
 
@@ -2500,7 +2521,9 @@ EXPECTED_M_ROWS=55
 EXPECTED_M_DUPLICATES=0
 M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-AK M-AL M-AM M-AN M-AO M-AP M-AQ M-AR M-AS M-AT M-AU M-AV M-AW M-AX M-AY M-AZ M-B M-BA M-BB M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
 DESIGNATED_MUTS=55 DESIGNATED_ROWS=93
+DESIGNATED_SHA256=18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925
 DESIGNATED_MUTS=55 DESIGNATED_ROWS=93
+DESIGNATED_SHA256=18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925
 DESIGNATED_DETERMINISTIC
 55
 93
@@ -4684,7 +4707,7 @@ tail口径 uniq=24（两份 N/A 塌成同一空正文 ⇒ 恒 24）
 |---|---|---|---|
 | 1 | 构建 / `gofmt` / `go vet`：开工前固定 BASE、验收记录 BASE/AFTER、显式 `cd` 两个 worktree、保存上游退出码、vet 诊断身份比较、正负对照 | ❌ 未取证 | `/tmp/p2-base-meta.txt`、`/tmp/p2-base-after.txt`、`/tmp/p2-build.log`、`/tmp/p2-gofmt.log`、`/tmp/p2-vet-before.log`、`/tmp/p2-vet-after.log`、`NEW_DIAG` 输出、坏/好样本输出 |
 | 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 92 个 Go 身份；**验证器自跑 `go test -json`、stdout 在内存直读（不交接 log，R12/S1）**、规模锚 92、进程内判重、逐身份隔离检查、子进程退出码；前端与 P6 skip 单列；正负对照见 §9.7（J1–J5） | ❌ 未取证 | `/tmp/p2-t-expected.tsv`（规模锚，§9.0.1 生成）、`/tmp/p2-t-ident/*.jsonl`（**仅证据展示，不是判定输入**）、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、§9.7 的 J1–J5 原始输出 |
-| 3 | 55 条正式 M 编号逐条被抓（含 R8 `M-AK`、R9 `M-AL`、R14 `M-AM`…`M-BB`；**另有 R14/A1 路径对账 `PATH_NOT_DECLARED`、禁 `_test.go` `EVIDENCE_TEST_MUTATED`、A2 `DELETION_MUT_ADDED_LINES` 三条前置断言**）：**变异由 `scripts/mut/<MUT>.sh` 施加（R12/S3，apply → worktree 变脏 → patch 三连前置断言，`MUT_APPLY_FAILED` / `MUT_NOT_APPLIED` / `TOO_MANY_FILES` 任一即停）**、先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `scripts/mut/*.sh`（55 个施加入口）、`/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（§9.0.1 生成）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
+| 3 | 55 条正式 M 编号逐条被抓（含 R8 `M-AK`、R9 `M-AL`、R14 `M-AM`…`M-BB`；**另有 R14/A1 路径对账 `PATH_NOT_DECLARED`、禁 `_test.go` `EVIDENCE_TEST_MUTATED`、A2 `DELETION_MUT_ADDED_LINES` 三条前置断言**）：**变异由 `scripts/mut/<MUT>.sh` 施加（R12/S3，apply → worktree 变脏 → patch 三连前置断言，`MUT_APPLY_FAILED` / `MUT_NOT_APPLIED` / `TOO_MANY_FILES` 任一即停）**、先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `scripts/mut/*.sh`（55 个施加入口）、`/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（**仅 §9.0.1 交叉核对产物，非判定输入**——R14/STEP3 起判据 3 的三个输入全部现场 re-derive）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / `psql "$P2_DSN"` 行版本直查（不消费 `go test ./internal/store`） | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`ROW_VERSION_V0` / `ROW_VERSION_AFTER` 的 `psql` 直查输出、`DSN_EXIT` |
