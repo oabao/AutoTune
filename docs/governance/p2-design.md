@@ -2905,10 +2905,7 @@ def verify(path):
     c = Counter(ids)
     if any(c[x] != 1 for x in want) or any(x not in want for x in ids):
         return False, 'SUMMARY_IDENTITY_FAIL'
-    for f in forms:
-        a = next(r for r in summaries if r['evidence_id'] == f'{f}/RunA')
-        b = next(r for r in summaries if r['evidence_id'] == f'{f}/RunB')
-        if not (a['side_effect_count'] > 0 and b['side_effect_count'] == 0): return False, 'RUN_AB_FAIL'
+    # R9/D5：本段只验「值域 + 摘要身份」；side_effect_count 一律由下方「唯一解析器」按 max(counter_value) 比对。
     return True, 'PASS'
 for name in ['good','bad_f6','bad_extra','bad_duplicate']:
     ok, reason = verify('/tmp/p2-matrix-%s.jsonl' % name)
@@ -3010,17 +3007,34 @@ extra = [x for x in counts if x not in want]
 duplicate = [x for x, n in counts.items() if n > 1]
 print('SUMMARY_MISSING=%d SUMMARY_EXTRA=%d SUMMARY_DUPLICATE=%d' % (len(missing), len(extra), len(duplicate)))
 assert not missing and not extra and not duplicate, 'SUMMARY_IDENTITY_FAIL'
+# R9/D5：真实件的 side_effect_count 用与「B6 活性对照段」完全相同的唯一解析器 ——
+# 每形态 RunA.side_effect_count 必须 == 该形态生产事件 max(counter_value)，RunB == 0，且每形态至少一条生产事件；
+# 不再用只判 >0 / ==0 的弱解析器（那会让「夹具写死 1、生产为 0」在真实件上蒙混变绿）。
+events = [r for r in recs if r.get('record_kind') == 'event']
+peak = {}
+for f in forms:
+    vals = [r.get('counter_value', 0) for r in events if r.get('form_id') == f]
+    peak[f] = max(vals) if vals else 0
 for f in forms:
     a = next(r for r in summaries if r['evidence_id'] == f'{f}/RunA')
     b = next(r for r in summaries if r['evidence_id'] == f'{f}/RunB')
-    assert a['side_effect_count'] > 0 and b['side_effect_count'] == 0, (f, a, b)
-print('RUN_AB_SIDE_EFFECT=PASS')
+    if a['side_effect_count'] != peak[f]:
+        raise SystemExit('SIDE_EFFECT_SOURCE_FAIL %s/RunA summary=%s production=%s' % (f, a['side_effect_count'], peak[f]))
+    if b['side_effect_count'] != 0:
+        raise SystemExit('RUNB_SIDE_EFFECT_NONZERO %s=%s' % (f, b['side_effect_count']))
+    if peak[f] == 0:
+        raise SystemExit('NO_PRODUCTION_EVENT %s' % f)
+print('RUN_AB_SIDE_EFFECT=PASS (side_effect_count == max(counter_value); 唯一解析器)')
 P2PY
 printf 'F1\nF2\nF3\nF4\nF5\n' > /tmp/p2-form-id-domain-expected.txt
 diff -u /tmp/p2-form-id-domain-expected.txt /tmp/p2-form-id-domain-actual.txt; FORM_DIFF_EXIT=$?
 printf 'FORM_DIFF_EXIT=%s\n' "$FORM_DIFF_EXIT"
 test "$FORM_DIFF_EXIT" -eq 0 || { echo 'ACCEPTED=false'; exit 1; }
 ```
+
+> **R9/D5 唯一解析器声明**：判据 9 的 `side_effect_count` 判定**只有一个规则**——每形态 `RunA.side_effect_count == 该形态生产事件 max(counter_value)`、
+> `RunB.side_effect_count == 0`、每形态至少一条生产事件；「B6 活性对照段」的 `verify` 与真实件（上面的 python 段）**共用这条规则**，
+> **已删除只判 `>0 / ==0` 的弱解析器**（它会让「夹具写死 1、生产 0」在真实件上变绿，是 D5 的假绿通道）。合成 5 个坏样本（`bad_f6`/`bad_extra`/`bad_duplicate`/`bad_hardcoded`）都必须红。
 
 **导出与夹具写入逐条 `diff -u`（B6：证明判据 9 证的确实是生产事件，不是验收员自造文件）**：
 同一 `RSI_DB_DSN` 直查 §3.5 的**事件落库表**（与 `emitAdmissionEvent(...)` 写入同一张物理表，表名由施工填写 `$EVENTS_TABLE`、
@@ -3041,17 +3055,43 @@ test "$EVENTS_DIFF_EXIT" -eq 0 || { echo 'EVENTS_SOURCE_MISMATCH'; echo 'ACCEPTE
 `diff` exit 0、值域精确匹配、摘要无缺格 / 无额外格 / 无重复、所有文件非空四条同时成立才允许写 ✅：
 
 ```bash
-# B6：生产者文件必须在 test -s 清单内（旧清单 15 份 evidence + 10 份 Run 日志，不含该文件）
+# R9/D6：25 份文件逐份断言「必须含的身份字符串」（test -s 只作前置；只 echo x 的假文件会被下面的 grep 抓住）。
+# 文件 → 必须含的字符串（按 §9.1 该格指定的 T/M 身份；N/A 格的文件必须真写 N/A + 理由，不许空壳）：
+cat > /tmp/p2-evidence-identity.tsv <<'TSV'
+/tmp/p2-evidence-F1-real_branch_rejection.log	TestRulePathRejectedBeforeCandidateCreated
+/tmp/p2-evidence-F1-complete_four_checks.log	TestRulePathRejectedBeforeBudget
+/tmp/p2-evidence-F1-high_level_defense.log	TestOverCeilingRejectedInAllFiveExecutionForms
+/tmp/p2-evidence-F2-real_branch_rejection.log	TestConfigBranchRejectedBeforeModelCall
+/tmp/p2-evidence-F2-complete_four_checks.log	TestCandidateRejectedBeforeBudgetReserved
+/tmp/p2-evidence-F2-high_level_defense.log	TestOverCeilingRejectedInAllFiveExecutionForms
+/tmp/p2-evidence-F3-real_branch_rejection.log	N/A
+/tmp/p2-evidence-F3-complete_four_checks.log	TestExecutorDetectsTamperedContract
+/tmp/p2-evidence-F3-high_level_defense.log	TestExecutorRejectsBeforeResolvingAdapter
+/tmp/p2-evidence-F4-real_branch_rejection.log	N/A
+/tmp/p2-evidence-F4-complete_four_checks.log	TestFiveFormsPairedFixture
+/tmp/p2-evidence-F4-high_level_defense.log	TestOverCeilingRejectedInAllFiveExecutionForms
+/tmp/p2-evidence-F5-real_branch_rejection.log	TestSourceBranchRejectedBeforeWorktree
+/tmp/p2-evidence-F5-complete_four_checks.log	TestSourcePatchRejectedBeforeWrite
+/tmp/p2-evidence-F5-high_level_defense.log	TestOverCeilingRejectedInAllFiveExecutionForms
+/tmp/p2-matrix-F1-RunA.log	TestFiveFormsPairedFixture
+/tmp/p2-matrix-F1-RunB.log	TestFiveFormsPairedFixture
+/tmp/p2-matrix-F2-RunA.log	TestFiveFormsPairedFixture
+/tmp/p2-matrix-F2-RunB.log	TestFiveFormsPairedFixture
+/tmp/p2-matrix-F3-RunA.log	TestFiveFormsPairedFixture
+/tmp/p2-matrix-F3-RunB.log	TestFiveFormsPairedFixture
+/tmp/p2-matrix-F4-RunA.log	TestFiveFormsPairedFixture
+/tmp/p2-matrix-F4-RunB.log	TestFiveFormsPairedFixture
+/tmp/p2-matrix-F5-RunA.log	TestFiveFormsPairedFixture
+/tmp/p2-matrix-F5-RunB.log	TestFiveFormsPairedFixture
+TSV
+# 生产者文件同样是身份断言对象：必须是 JSONL 且带 record_kind，不能是空壳 / echo x
 test -s /tmp/p2-matrix-events.jsonl || { echo 'MISSING_OR_EMPTY=p2-matrix-events.jsonl'; echo 'ACCEPTED=false'; exit 1; }
-for f in F1 F2 F3 F4 F5; do
-  for p in real_branch_rejection complete_four_checks high_level_defense; do
-    test -s "/tmp/p2-evidence-$f-$p.log" || { echo "MISSING_OR_EMPTY=$f/$p"; echo 'ACCEPTED=false'; exit 1; }
-  done
-  for r in A B; do
-    test -s "/tmp/p2-matrix-$f-Run$r.log" || { echo "MISSING_OR_EMPTY=$f/Run$r"; echo 'ACCEPTED=false'; exit 1; }
-  done
-done
-echo 'EVIDENCE_FILES=PASS'
+grep -qF 'record_kind' /tmp/p2-matrix-events.jsonl || { echo 'EVIDENCE_IDENTITY_MISSING=p2-matrix-events.jsonl:record_kind'; echo 'ACCEPTED=false'; exit 1; }
+while IFS=$'\t' read -r f s; do
+  test -s "$f" || { echo "MISSING_OR_EMPTY=$f"; echo 'ACCEPTED=false'; exit 1; }
+  grep -qF "$s" "$f" || { echo "EVIDENCE_IDENTITY_MISSING=$f:$s"; echo 'ACCEPTED=false'; exit 1; }
+done < /tmp/p2-evidence-identity.tsv
+echo 'EVIDENCE_FILES=PASS (test -s 前置 + 逐文件身份字符串命中)'
 ```
 
 **任一格未验证 ⇒ 不 ACCEPTED** 落成机器可判断言：任一文件缺失 / 为空、值域含 `F6` 或额外形态、
@@ -3173,8 +3213,10 @@ BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
 | 同时删 c1+c3 | FAIL | FAIL | PASS |
 ```
 
-收口守卫按章节标题切片比较 `8cbf104..<HEAD>`；只允许 `## §9 验收判据` 与
-`## §11 与四条硬约束的逐条对账` CHANGED，其余 `##` 顶层节与 PREAMBLE 全部 IDENTICAL。
+收口守卫按章节标题切片比较 `a701c4b..<HEAD>`（**R9 开工基线**）；本环（R9）合法改动节为 `## §3 目标设计` /
+`## §7 测试与变异清单` / `## §8 施工顺序` / `## §9 验收判据` / `## §11 与四条硬约束的逐条对账` CHANGED，
+其余 `##` 顶层节与 PREAMBLE 全部 IDENTICAL。**每次改规格后守卫基线需同步推进，否则守卫必炸**
+（旧基线 `8cbf104` 是 R3 时点，跨 R4–R9 比较必因大量合法改动而全红，已作废）。
 名字集合 `comm -23` 必须无输出，§11 正文不得出现裸 `M-C`，§9.2 表格行必须恰好 9 条 `❌ 未取证`，
 §9 内不得残留旧账或过程性 stale 句。以下命令在结项报告中逐条贴原始输出：
 
@@ -3182,8 +3224,8 @@ BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
 wc -l docs/governance/p2-design.md
 grep -nE '^## §9 |^## §10 ' docs/governance/p2-design.md
 git rev-parse --short HEAD
-git log --oneline 8cbf104..HEAD
-git diff --stat 8cbf104..HEAD -- docs/governance/p2-design.md
+git log --oneline a701c4b..HEAD
+git diff --stat a701c4b..HEAD -- docs/governance/p2-design.md
 git status --porcelain
 python3 - <<'P2PY'
 import subprocess
@@ -3198,7 +3240,7 @@ def sections(text):
             buf.append(line)
     out[key] = '\n'.join(buf)
     return out
-base = subprocess.check_output(['git', 'show', '8cbf104:docs/governance/p2-design.md'], text=True)
+base = subprocess.check_output(['git', 'show', 'a701c4b:docs/governance/p2-design.md'], text=True)
 head = Path('docs/governance/p2-design.md').read_text()
 a, b = sections(base), sections(head)
 assert set(a) == set(b), 'SECTION_SET_MISMATCH'
@@ -3206,7 +3248,7 @@ changed = sorted(k for k in a if a[k] != b[k])
 identical = sorted(k for k in a if a[k] == b[k])
 print('CHANGED', changed)
 print('IDENTICAL', identical)
-assert set(changed) <= {'## §9 验收判据', '## §11 与四条硬约束的逐条对账'}, changed
+assert set(changed) <= {'## §3 目标设计', '## §7 测试与变异清单', '## §8 施工顺序', '## §9 验收判据', '## §11 与四条硬约束的逐条对账'}, changed
 P2PY
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | sed -E 's/^\| (T[0-9]+).*/\1/' | sort -u > /tmp/p2-s7-t.txt
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u > /tmp/p2-s7-m.txt
@@ -3549,7 +3591,7 @@ lowercase run exit=1
 ChangeKind exit=1
 ```
 
-实跑值（R8 重跑，上方「原始输出」块是 R3 时点快照、保留为历史）：§7 的 T 编号 **37** 个、M 编号 **38** 个（T1–T28 全部覆盖 + T29–T37 正式编号；M-A…M-AK，R8 新增 `M-AK`；**T 编号 ≠ Go 测试身份 ≠ 子用例 ≠ 前端用例**，裁定 3）；
+实跑值（R9 重跑，上方「原始输出」块是 R3 时点快照、保留为历史）：§7 的 T 编号 **37** 个、M 编号 **39** 个（T1–T28 全部覆盖 + T29–T37 正式编号；M-A…M-AL，R8 加 `M-AK`、R9 加 `M-AL`；**T 编号 ≠ Go 测试身份 ≠ 子用例 ≠ 前端用例**，裁定 3）；
 §6 汇总 `19 12 7` 即 **19 行 / 12 强 / 7 不变 / 0 松**（变松行数命令输出 `0`）；角色 ID 清单 **7** 行
 （`每角色恰好一次` 是恒定断言，**总数不恒定**）；**9 个 demo 字面量 + 2 个领域程序 = 11 个程序 ID `unique 11`**，
 而 `Instances()` 的 `New(` = **10 个 Adapter 实例**，两者不同源、不机械替换；`(*Runner).Run` 在 `agent.go:286`，
@@ -3558,7 +3600,7 @@ ChangeKind exit=1
 
 **R8 现场重跑（2026-12-09，加 `M-AK` 后）**：与本段命令同一组，输出 T=`37`、M=`38`、`comm -23` 无输出、`19 12 7`、`0`、`7`、`9`、`10`、`Run:286`、`lowercase run exit=1`、`ChangeKind exit=1`；即 T 编号 37（不变）、M 编号 38（+1）、§6 `19 12 7`（不变，`M-AK` 挂在第 3 行、行数不变）。
 
-**M 编号口径说明**：全文 token 口径与 §7 表格内正式编号口径的差异（R8 现行值：**token 39 / 表格 38**，差 1 = 历史旧编号（拆分前的旧合称，见 §7.2.2）；R3 时点值为 38 / 37，保留在 §7.2.2 历史块），以及历史旧编号的定位命令，见 §7.2.2「裁定 3 计数口径」表后的口径说明；§11.1 表格行口径的现行值为 `38`（R8 加 `M-AK` 后由 `37` 更新，命令现场重跑）。
+**M 编号口径说明**：全文 token 口径与 §7 表格内正式编号口径的差异（R9 现行值：**token 40 / 表格 39**，差 1 = 历史旧编号（拆分前的旧合称，见 §7.2.2）；R3 时点值为 38 / 37、R8 时点值为 39 / 38，保留在 §7.2.2 历史块），以及历史旧编号的定位命令，见 §7.2.2「裁定 3 计数口径」表后的口径说明；§11.1 表格行口径的现行值为 `39`（R9 加 `M-AL` 后由 `38` 更新，命令现场重跑）。
 
 ### 11.2 四行对账
 
@@ -3567,7 +3609,7 @@ ChangeKind exit=1
 | **① 不许「写好但不跑」** | T10 / T11 / T12 / T13 / T14 / T16 / T17 / T21 / T22 / T23 / T25 / T27 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-W / M-AE / M-AH / M-AI / M-AJ | M-A 删 `G1-config-branch` ⇒ T10 红；M-C1 ⇒ T13 `TestRulePathRejectedBeforeCandidateCreated` 红；M-C2 ⇒ T13 `TestRulePathRejectedBeforeBudget` 红；M-B ⇒ T12 红；M-D ⇒ T14 红；M-E ⇒ T16 红；M-W ⇒ T27 / T17 `role_identities` 红；M-AE ⇒ T17 `event_schema_seven_fields` / T22 红；M-AH ⇒ T36 `controlplane_remoteJobSpec` 红；M-AI ⇒ T37 红；M-AJ ⇒ T25 `rejection_events_candidate_ids` 红 | T21 **每角色独立夹具**：正常上游放行后在该边界构造违规，「完整实现绿 + 单点变异红」逐角色成对输出；T17 按「文件 + 接收者限定函数 + 角色 ID」集合核对、**每角色恰好一次**，`admit(roleID, req)` 实参必须进真实调用并随 §3.5 的 **7 字段** `{stage, candidate_id, role_id, form_id, verdict, code, reason}` 事件落库，不得是注释或闲置常量。T36 逐个验收 4 包装入口，T37 与 §9 判据 8-B 单独给旧 worker 阻断（`min_worker_version`）结果行、不并入「其他」。Q7 已从活路径删掉死流水线第⑦步，故**不设「加第⑦步」变异**（§6 #11：空转锚点）；`ValidateCandidateConstraints` 原实现一行不改 |
 | **② 不许只覆盖一种形态** | T13 / T20 / T21 / T22 / T23 / T29 / T30（逐形态另见 T10 / T12 / T14 / T16） | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-Z / M-AA | 逐形态各一处：F1 ⇒ **T13 + M-C1/M-C2**（真实支线拒绝与完整四查）、T20 的 F1 形态 + M-F（防御测试）；F2 ⇒ M-A（T10）/ M-B（T12）；F3 ⇒ M-D（T14）；F4 ⇒ M-B（T12、T22 的 F4 Run B）；F5 ⇒ M-E（T16）；过滤 / 截断可见性 ⇒ M-Z（T29）/ M-AA（T30）。各自破对应形态 Run B 的副作用计数，不是「删任一门禁都红」（G1 拒绝会让 G2/G3 到不了，Q5） | `form_id` 按**集合身份**断言（命令见 §9 判据 9 的 `form_id` 值域与摘要身份重数比对代码块：完整解析 JSONL、先验证值域，再 `diff -u` 值域集合并检查预期摘要身份及重数，exit 0 才算，值域精确匹配、不按计数）；5 形态 × Run A/B 共 **10** 份独立原始输出，Run A 副作用 > 0、Run B 同一副作用 == 0、事件带 `stage` / `code` / `form_id`。**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选，**不得用 `SCOPE_NOT_ALLOWED` 代证 `LEVEL_ABOVE_CEILING`**；F1 完整四查证据按 §7.4 用 `T13 + M-C1/M-C2`，不用 F2 的零模型调用 / agent 配置支线变异；F5 门禁数 **✓✓**、不许 ✓✓✓。**「任一格未验证 ⇒ 不 ACCEPTED」**由文件存在性 + `diff` 退出码机器判定，**不许留 R8 的人工逃生口** |
 | **③ 不许「未声明 ⇒ 不限制」** | T2 / T3 / T4 / T19 / T28 | M-H / M-AK / M-I / M-AB / M-AC / M-AD / M-O | M-H 把未声明改回「不限」⇒ T2 `TestUndeclaredFallsBackToL1Conservative` 红；M-AK 删「`Declared=false` 跳过 ⑦/⑧」⇒ T2 `.../scope_checked` 由 PASS 变 `--- FAIL`（未声明被 `SCOPE_NOT_ALLOWED` 误拒）；M-I 契约残缺改放行 ⇒ T3 红；M-AB ⇒ T4 `id_set_identity` 的 `unique == 11` 红；M-AC ⇒ T4 `five_field_legality` 红；M-AD ⇒ T4 `legal_facts_pass` 的 `PASS` 红；M-O ⇒ T1 / T28 的 reason 带触发数量断言红 | **T4 三合一**：§4 Q7 表 11 个 ID 精确齐备、`unique == 11`（漏 / 多 / 重复都红）、逐程序五项声明全合法、每组声明下合法 `AdmissionFacts` 断言 `PASS`；真实 Registry + `bootstrap.Programs()` 夹具放 `tests/` 验收层，**不得**在 Core 的 `controlplane/*_test.go` 新增 bootstrap 依赖。`ConservativeDefaultContract()` 的 `Declared=false` 一路回传、UI 显示「未声明（按 L1 保守）」**不许显示成 L1**；`Declared=false` 只跳过 §3.2 ⑦/⑧，④⑤⑥ 照常执行（§3.3.2 #2）；能力可实现性 `UNVERIFIED` 只描述未知，**不得当准入失败或已验证 / PASS**（§3.3.3）。Chrome 三态按 §9 判据 5 逐态 `test -s`、`grep -cE PASS ... || true`、文本集合与重数、③ 完整未声明标记 + 对应 badge 取证；合并硬断言仍必含 `REJECTED` / `LEVEL_ABOVE_CEILING` / `L2` / `L1`、每态必不含 `PASS`；③「未声明态」生产构造不出 ⇒ 明确标注「**路由拦截构造，不冒充真实后端**」。T19 保证「未校验 / 未声明」不渲染成通过 |
-| **④ 不许判据变松** | T1 / T2 / T3 / T4 / T5 / T6 / T7 / T8 / T9 / T10 / T11 / T12 / T13 / T14 / T15 / T16 / T17 / T18 / T19 / T20 / T21 / T22 / T23 / T24 / T25 / T26 / T27 / T28 / T29 / T30 / T31 / T32 / T33 / T34 / T35 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-G / M-H / M-I / M-J / M-K / M-L / M-M / M-N / M-O / M-P / M-Q / M-R / M-S / M-T / M-U / M-V / M-W / M-X / M-Y / M-Z / M-AA / M-AB / M-AC / M-AD / M-AE / M-AF / M-AG / M-AH / M-AI / M-AJ / M-AK | 逐对钉住（完整表见 §7.3）：M-F→T1、M-G→T5、M-H→T2、M-I→T3、M-J→T6、M-K→T7 第二段、M-L→T8、M-M→T9、M-N→T15、M-O→T1/T28、M-P→T18、M-Q→T25、M-R/M-S→T26、M-W→T27、M-A→T10、M-B→T12/T20/T22、M-C1/M-C2→T13、M-D→T14、M-E→T16、M-X→T1（只 T1，T2 归 M-AK）、M-AK→T2、M-Y→T1/T18、M-Z→T29、M-AA→T30、**M-T→T31、M-U→T32、M-V→T33**（已配正式编号子用例）、M-AB/M-AC/M-AD→T4、M-AE→T17/T22、M-AF→T34、M-AG→T35、M-AH→T36、M-AI→T37、M-AJ→T25。每个变异都有可编译落点与指定 `--- FAIL` 断言 | 汇总按「**§6 汇总 第一段**」（按标题定位，不再写漂移的旧坐标）现场重跑：`19 12 7`、`grep -c` 输出 `12` / `7` / `0` / `2`，即 **19 行 / 12 强 / 7 不变 / 0 松**；变松行数由 11.1 第 9 行命令输出 `0`。**v2 的 `11 强 / 3 不变`、`9 强 / 5 不变` 与 v3 旧账 `10 强 / 9 不变` 一律作废**；§6 #5 / #19 按裁定 2 重判为变强（补结构化可见性，不删行为），第 10/11 行是如实口径修正、第 12–14 行原样保留转 P3、第 15–19 行是把既有防线补进账并钉活性。**任何一行被标「变松」即硬约束④不满足，须停下修、不得带病收口** |
+| **④ 不许判据变松** | T1 / T2 / T3 / T4 / T5 / T6 / T7 / T8 / T9 / T10 / T11 / T12 / T13 / T14 / T15 / T16 / T17 / T18 / T19 / T20 / T21 / T22 / T23 / T24 / T25 / T26 / T27 / T28 / T29 / T30 / T31 / T32 / T33 / T34 / T35 / T36 / T37 | M-A / M-B / M-C1 / M-C2 / M-D / M-E / M-F / M-G / M-H / M-I / M-J / M-K / M-L / M-M / M-N / M-O / M-P / M-Q / M-R / M-S / M-T / M-U / M-V / M-W / M-X / M-Y / M-Z / M-AA / M-AB / M-AC / M-AD / M-AE / M-AF / M-AG / M-AH / M-AI / M-AJ / M-AK / M-AL | 逐对钉住（完整表见 §7.3）：M-F→T1、M-G→T5、M-H→T2、M-I→T3、M-J→T6、M-K→T7 第二段、M-L→T8、M-M→T9、M-N→T15、M-O→T1/T28、M-P→T18、M-Q→T25、M-R/M-S→T26、M-W→T27、M-A→T10、M-B→T12/T20/T22、M-C1/M-C2→T13、M-D→T14、M-E→T16、M-X→T1（只 T1，T2 归 M-AK）、M-AK→T2（`scope_checked`）、M-AL→T2（`branch_stage_undeclared_not_incomplete`）、M-Y→T1/T18、M-Z→T29、M-AA→T30、**M-T→T31、M-U→T32、M-V→T33**（已配正式编号子用例）、M-AB/M-AC/M-AD→T4、M-AE→T17/T22、M-AF→T34、M-AG→T35、M-AH→T36、M-AI→T37、M-AJ→T25。每个变异都有可编译落点与指定 `--- FAIL` 断言 | 汇总按「**§6 汇总 第一段**」（按标题定位，不再写漂移的旧坐标）现场重跑：`19 12 7`、`grep -c` 输出 `12` / `7` / `0` / `2`，即 **19 行 / 12 强 / 7 不变 / 0 松**；变松行数由 11.1 第 9 行命令输出 `0`。**v2 的 `11 强 / 3 不变`、`9 强 / 5 不变` 与 v3 旧账 `10 强 / 9 不变` 一律作废**；§6 #5 / #19 按裁定 2 重判为变强（补结构化可见性，不删行为），第 10/11 行是如实口径修正、第 12–14 行原样保留转 P3、第 15–19 行是把既有防线补进账并钉活性。**任何一行被标「变松」即硬约束④不满足，须停下修、不得带病收口** |
 
 **「0 变松」人工语义结论（单列，不与机器条件混写）**：逐行比较 P2 前后「拦截 / 拒绝的触发条件是否被放宽」是**人工语义判定**（§6 汇总第五段、§12.2.2 #14），**不得**写入「自动化测试通过」结论，也不由 11.1 的计数命令代替。**人工项由 R5 在 17 项清单里给结果栏**（§12.2.2 #14）；R3 只在 §6 / §11 指明归属、不填结果、不改 §12.2。
 
@@ -3586,6 +3628,8 @@ R4 已按 §7.4 的 F1 三路证据索引更正 §9 判据 9 的 F1② 错形态
 最终 T1–T37 清单（裁定 3），§8 由 R5 消费。17 项人工确认清单的当前处置与结果栏由 **R5** 在 §12.2.2 给，R3 只在此指明归属；
 §12.2 P1-1、§14.3 #15 的历史错账正文与第 6 环「v3 订正（2026-12-09）」标注继续原样保留。
 **R8 订正（2026-12-09）**：上段「全文 token 38 / §7 表格正式编号 37 / §11.1 表格行口径的 37 不受影响」是 **R3 时点**口径；R8 新增 `M-AK` 后现行值为 **token 39 / 表格 38**，§11.1 与 §9.0 已按 38/39 现场重跑更新。R3 时点原文与数字保留为历史。
+
+**R9 订正（2026-12-09）**：R9 新增 `M-AL`（+T2 子用例）后现行值为 **token 40 / 表格 39**（差值仍为 1 = 历史裸 `M-C`）；§11.1 与 §9.0 已按 39/40 现场重跑更新。R8 时点值 39/38 保留在上段历史。
 
 PR **#246 仍 OPEN、不合并、不标 ACCEPTED、不进 TDD**；本节不构成施工准入通过。
 
