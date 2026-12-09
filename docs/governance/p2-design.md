@@ -2261,8 +2261,8 @@ P2PY
 
    R14 时点实测：`S9_CODE_BLOCKS=103` / `S9_CODE_SHA256=5d16f954a836e1d9a67fb254163ab006339b480f5d2d3d64edadca445c3fd28a`（口径：按行扫描 §9 切片，``` 成对内的内容逐块收集、
    块间以 `\n\x00\n` 连接后取 `sha256`；**正文文字改动不影响该值，只有 §9 内的代码块被改才变**——算法自测：同一份样本只改节内散文 ⇒ 值不变、
-   改节内代码块 ⇒ 值变，两个方向都实测过）。**R15 起该值已变**（判据 3 加了 `INDEX_FLAG_SET` 代码块、§9.3 允许集加了 `## §10`）：
-   `103 / b14a6b2baf10ef4f54393a999f68e490ea6b15cdd18b1a4a9862e6e69a31f130`，见 §10 R13 的现场实测；5d16f9… 是 R14 历史值，不得当作现值比对。
+   改节内代码块 ⇒ 值变，两个方向都实测过）。**R15 起该值已变**（判据 3 加了 `INDEX_FLAG_SET` 代码块、§9.3 允许集加了 `## §10`、守卫加 `set -eu` fail-closed）：
+   `103 / 4da6f191faab9efad8f063b134d3a0f95fee719c934224e8f1716b19ba4176be`，见 §10 R13 的现场实测；5d16f9… 是 R14 历史值，不得当作现值比对。
 
 **R14 收口时守卫在本节落地后的判定行**（`GUARD_BASE=340bd50`，`bash` 实跑退出码 0）。**只列判定行**：其余 stdout 是
 `GUARD_BASE` / `wc -l` 行数 / §9§10 章节行号 / `HEAD` sha / `git log` 列表 / `git diff --stat` / `git status`，
@@ -4907,6 +4907,11 @@ BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
 - §9.2 表格行必须恰好 9 条 `❌ 未取证`；§9 内不得残留旧账或过程性 stale 句。以下命令在结项报告中逐条贴原始输出：
 
 ```bash
+# R15/STEP5：**fail-closed**。本节守卫是 §9.8 结构锚的承重件 —— 任何一步失败都必须红。
+#   旧写法没有 `set -e`：python 段的 `assert not out_of_scope` 抛 AssertionError 只进 stderr，bash 继续跑到末尾
+#   照样打印 `GUARD_OK True`、退出码 0（R15 实测：OUT_OF_SCOPE 非空与 GUARD_OK True 并存）⇒ 结构锚连「存在性」都证明不了。
+#   不用 pipefail：`diff -u … | sed -n 1,10p` 里 diff 对「有差异」合法返回 1，pipefail 会把它误判成失败。
+set -eu
 # R10/A2：守卫顶部自检 —— 基线写成变量（不再硬编码）；R11/R2：基线每轮推进，默认值 = 本轮开工 BASE
 GUARD_BASE="${GUARD_BASE:-a5d571a}"   # R13 开工 BASE（R12 时点为 74c27ab，历史块保留）
 echo "GUARD_BASE=$GUARD_BASE"
@@ -4922,7 +4927,7 @@ git rev-parse --short HEAD
 git log --oneline "$GUARD_BASE"..HEAD
 git diff --stat "$GUARD_BASE"..HEAD -- docs/governance/p2-design.md
 git status --porcelain
-python3 - "$GUARD_BASE" <<'P2PY'
+python3 - "$GUARD_BASE" <<'P2PY' || { echo 'GUARD_FAILED step=SECTIONS'; exit 1; }
 import subprocess, sys
 from pathlib import Path
 base_sha = sys.argv[1]
@@ -4984,6 +4989,8 @@ S92_ROWS=$(awk '/^### 9\.2 /,/^## §10 /' docs/governance/p2-design.md | grep -c
 echo "S92_ROWS=$S92_ROWS"
 test "$S92_ROWS" -eq 9 || { echo 'S92_ROWS_NOT_9'; exit 1; }
 awk '/^## §9 /{on=1} /^### 9\.3 /{on=0} on' docs/governance/p2-design.md | grep -nE 'T1–T28|M-A ~ M-W|24 条变异|19 10 9|8 \+ 2 = 10|未编号行为用例|第 6 环|架构师第 3 轮|由第 6 环收口' || true
+# R15/STEP5：走到这里说明上面每一步都成功（`set -eu` + 各步 `|| { …; exit 1; }`）；
+#   旧写法无条件打印这一行 ⇒ OUT_OF_SCOPE 非空时仍 `GUARD_OK True` / 退出码 0（R15 实测）。
 echo 'GUARD_OK True'
 ```
 
@@ -5735,10 +5742,12 @@ R15 的 `INDEX_FLAG_SET` / `EVIDENCE_TEST_MUTATED` / `DELETION_MUT_ADDED_LINES` 
 - `verifier_sha256` 全仓零命中（实测 `NO_VERIFIER_SHA_BINDING`）⇒ 验收协议可在两轮之间被全文改写而不触发守卫。
 - §9.3 章节守卫的 `ALLOWED` 含 `'## §9 验收判据'` ⇒ §9 内部代码语义改动照样 `GUARD_OK True`；`S9_CODE_SHA256` 只能防「**事后改写 §9 代码块**」。
 - 它**防不住 §7.3**：实测把 `§7.3:1622` M-A 行的路径格加一个 `docs/README.md`（`internal/agent/agent.go` → `internal/agent/agent.go`, `docs/README.md`），
-  `S9_CODE_SHA256` **逐位不变**（改前/改后均 `b14a6b2baf10ef4f54393a999f68e490ea6b15cdd18b1a4a9862e6e69a31f130`，`IDENTICAL True`）。
+  `S9_CODE_SHA256` **逐位不变**（改前/改后均 `4da6f191faab9efad8f063b134d3a0f95fee719c934224e8f1716b19ba4176be`，`IDENTICAL True`）。
   而 §7.3 的「路径 / 锚点 / 类别」正是判据 3 的三个判定输入之一 ⇒ **§7.3 是全规格唯一没有任何哈希绑定的判定输入**。
-- R15 时点实测（判据 3 加入 `INDEX_FLAG_SET`、§9.3 允许集加入 `## §10` 之后）：`S9_CODE_BLOCKS=103` /
-  `S9_CODE_SHA256=b14a6b2baf10ef4f54393a999f68e490ea6b15cdd18b1a4a9862e6e69a31f130`（R14 的 `5d16f954…` 是旧值，已过期）。
+- R15 时点实测（判据 3 加入 `INDEX_FLAG_SET`、§9.3 允许集加入 `## §10`、守卫加 `set -eu` fail-closed 之后）：`S9_CODE_BLOCKS=103` /
+  `S9_CODE_SHA256=4da6f191faab9efad8f063b134d3a0f95fee719c934224e8f1716b19ba4176be`（R14 的 `5d16f954…` 是旧值，已过期）。
+- **R15/STEP5 已把守卫改成 fail-closed**：`set -eu` + python 段 `|| { echo 'GUARD_FAILED step=SECTIONS'; exit 1; }`，
+  因此「改到未登记节」现在会 `GUARD_FAILED`/EXIT=1，不再打印 `GUARD_OK True`（同一负样本旧版实测 `GUARD_OK True`/EXIT=0）。
 
 ---
 
