@@ -2354,47 +2354,138 @@ internal/worker/client.go:70:		if err := json.Unmarshal(data, out); err != nil {
 证据 = 老 worker 夹具 claim 被拒 + 新 worker 放行 + 标准 `json` 解码运行时测试 + T37 两个子用例原始输出。
 本条与 G1/G2/G3 挂点活性并列，§9.2 单独给结果，不并入「其他」，P2 未施工期间仍记 `❌ 未取证`。
 
-**判据 9 · 五形态矩阵逐格取证（Q2 / Q4 / Q5 / §7.4）**
+**判据 9 · 五形态矩阵逐格取证：值域、证据身份与重数机器判定（Q2 / Q4 / Q5 / §7.4 / §12.4 R4）**
 
 **F1 固定 L1**：`L1` 是值域下界，**没有合法的「低于 L1 天花板」夹具**；
 不得宣称 F1 自然产生超天花板候选，**不得用作用域拒绝（`SCOPE_NOT_ALLOWED`）代证天花板拒绝
-（`LEVEL_ABOVE_CEILING`）**（§3.4.4 / §12.3 Q2）。五形态分别报告三路证据
+（`LEVEL_ABOVE_CEILING`）**。五形态分别报告三路证据
 「**真实支线拒绝 / 完整四查 / 高层事实防御测试**」，每格一份独立原始输出；
+**F1② 完整四查按 §7.4 改为 `T13 + M-C1/M-C2`**，不再用 F2 的 `T10 + M-B` 错形态代证：
 
 | 形态 | 门禁数 | ① 真实支线拒绝 | ② 完整四查 | ③ 高层事实防御测试（隔离夹具） |
 |---|---|---|---|---|
-| F1 | ✓✓ | T13 + M-C1/M-C2（`/tmp/p2-evidence-F1-1.log`） | T10 + M-B（`/tmp/p2-evidence-F1-2.log`） | T20 的 F1 形态 + M-F（`/tmp/p2-evidence-F1-3.log`，标注「防御测试，不是生产观测」） |
-| F2 | ✓✓✓ | T10 + M-A（`/tmp/p2-evidence-F2-1.log`） | T12 + M-B（`/tmp/p2-evidence-F2-2.log`） | T20 的 F2 形态 + T1/T28 + M-O（`/tmp/p2-evidence-F2-3.log`） |
-| F3 | ✓✓✓ | T14/T24 + M-D（`/tmp/p2-evidence-F3-1.log`） | T15 + M-N（`/tmp/p2-evidence-F3-2.log`） | T20 的 F3 形态 + M-D（`/tmp/p2-evidence-F3-3.log`） |
-| F4 | ✓✓ | T12 + M-B（`/tmp/p2-evidence-F4-1.log`） | T22 的 F4 Run B + M-B（`/tmp/p2-evidence-F4-2.log`） | T20 的 F4 形态 + M-B（`/tmp/p2-evidence-F4-3.log`） |
-| F5 | **✓✓** | T11 + G1 拒绝（`/tmp/p2-evidence-F5-1.log`） | T16 汇合终校 + M-E（`/tmp/p2-evidence-F5-2.log`） | T20 的 F5 形态 + M-E（`/tmp/p2-evidence-F5-3.log`） |
+| F1 | ✓✓ | `T13 + M-C1/M-C2`（`/tmp/p2-evidence-F1-real_branch_rejection.log`） | **`T13 + M-C1/M-C2`**（`/tmp/p2-evidence-F1-complete_four_checks.log`；`T10 + M-B` 是 F2 证据，不得配给 F1） | T20 的 F1 形态 + `M-F`（`/tmp/p2-evidence-F1-high_level_defense.log`，标注「防御测试，不是生产观测」） |
+| F2 | ✓✓✓ | `T10 + M-A`（`/tmp/p2-evidence-F2-real_branch_rejection.log`） | `T12 + M-B`（`/tmp/p2-evidence-F2-complete_four_checks.log`） | T20 的 F2 形态 + `T1/T28 + M-O`（`/tmp/p2-evidence-F2-high_level_defense.log`） |
+| F3 | ✓✓✓ | `T14/T24 + M-D`（`/tmp/p2-evidence-F3-real_branch_rejection.log`） | `T15 + M-N`（`/tmp/p2-evidence-F3-complete_four_checks.log`）；G3 断言 `executor.go:181` 的 `e.resolve(spec.AdapterID)` adapter resolve 为 0，**不写 claim HTTP 为零** | T20 的 F3 形态 + `M-D`（`/tmp/p2-evidence-F3-high_level_defense.log`） |
+| F4 | ✓✓ | `T12 + M-B`（`/tmp/p2-evidence-F4-real_branch_rejection.log`） | T22 的 F4 Run B + `M-B`（`/tmp/p2-evidence-F4-complete_four_checks.log`） | T20 的 F4 形态 + `M-B`（`/tmp/p2-evidence-F4-high_level_defense.log`） |
+| F5 | **✓✓** | `T11 + G1` 拒绝（`/tmp/p2-evidence-F5-real_branch_rejection.log`） | `T16 + M-E` 汇合终校（`/tmp/p2-evidence-F5-complete_four_checks.log`） | T20 的 F5 形态 + `M-E`（`/tmp/p2-evidence-F5-high_level_defense.log`） |
 
 - **F5 以 worktree 文件写入次数为零作证的判据是假话**：`internal/agent/agent.go:1459`
   `CreateSourceWorktree` 在 `:1549` `ApplyPatch` **之前**已建 worktree 并复制测试资产；
-  coding-agent 分支 `:1506` 根本不调 `ApplyPatch`；容器模式 `:1852` 把 worktree 放进原 `WorkDir`
-  ⇒「整个 WorkDir 零写入」同样不成立（§3.4.3）。**改判据为**
-  「**原工程受保护内容零写入 + 隔离 worktree 拒绝后清理 + `Build`(`:1556`)/`RunTests`(`:1573`)/评价次数为零**」，
-  分开断言：G1 拒绝 ⇒ `CreateSourceWorktree` 调用次数为 0；终校拒绝 ⇒ 上述三个计数为 0、
-  副本已清理、受保护原工程未写入。**不许用 `ApplyPatch==0` 当证据**；门禁数 **✓✓**，不许 ✓✓✓（Q4）。
-- **F3 的 G3 不能断言 claim HTTP 为零**：复校前 claim 已完成；改断言
-  `internal/worker/executor.go:181` 的 **`e.resolve` adapter resolve 次数 == 0**（Q5 / T24）。
+  coding-agent 分支 `:1506` 根本不调 `ApplyPatch`；容器模式 `:1852` 把 worktree 放进原 `WorkDir`。
+  改判据为「**原工程受保护内容零写入 + 隔离 worktree 拒绝后清理 + `Build`(`:1556`)/`RunTests`(`:1573`)/评价次数为零**」，
+  **不许用 `ApplyPatch==0` 当证据**；门禁数 **✓✓**，不许 ✓✓✓。
+- **F3 的 G3 不能断言 claim HTTP 为零**：复校前 claim 已完成；断言 `e.resolve` adapter resolve 次数 == 0，
   Run A 正向对照仍须含 claim HTTP > 0，证明夹具真走到生产路径。
-- **每格 Run A 正向对照 + Run B 拒绝**（T22）：Run A 放行契约 ⇒ 该形态副作用计数 **> 0**；
-  Run B 拒绝契约 ⇒ **同一副作用 == 0**，且结构化事件带 `stage` / `code` / `form_id`。
+- **每格 Run A 正向对照 + Run B 拒绝**（T22/T23）：Run A 放行契约 ⇒ 该形态副作用计数 **> 0**；
+  Run B 拒绝契约 ⇒ **同一副作用 == 0**，且 §3.5 的 7 字段结构化事件带 `stage` / `code` / `form_id`。
   副作用身份按 T23 逐形态归属被测候选和阶段（F1 `Propose`/`cm.Add`/`ApplyConfiguration`、
   F2 `CompleteJSON`、F3 resolver + claim HTTP、F4 `beginAttempt`、F5 `CreateSourceWorktree`/`ApplyPatch`）。
   断言**副作用没发生**而非返回值（返回值能被恒 PASS 包装器伪造）。
-- **按 `form_id` 集合身份断言，不按计数**（防等量替换：少一格、多一格凑出同样 5 条仍应红）：
-  ```bash
-  grep -oE '"form_id"[[:space:]]*:[[:space:]]*"F[1-5]"' /tmp/p2-matrix-events.jsonl | grep -oE 'F[1-5]' | sort -u > /tmp/p2-form-ids.txt
-  printf 'F1\nF2\nF3\nF4\nF5\n' | diff -u - /tmp/p2-form-ids.txt      # exit 0 ⇒ 值域精确匹配；计数型判据不算覆盖
-  for f in F1 F2 F3 F4 F5; do for r in A B; do test -s /tmp/p2-matrix-$f-Run$r.log || exit 1; done; done
-  ls /tmp/p2-matrix-F*-Run*.log | wc -l                                  # → 10（5 形态 × Run A/B）
-  ```
-- **「任一格未验证 ⇒ 不 ACCEPTED」落成机器可判断言**：上面 10 份原始输出文件全部存在且非空、
-  `diff` exit 0、且每格 Run A 计数 > 0 / Run B 计数 == 0 三条同时成立才允许写 ✅；
-  **任一文件缺失 / 为空 / `diff` 非 0 ⇒ `ACCEPTED=false`**。
-  **不许留 R8 的人工逃生口**：不得用「某人看一眼」「本地造不出写未验证」「其余格绿」替代上述断言（§7.4）。
+
+**完整解析证据记录，先验证值域，再对预期证据身份及重数比对**：
+`/tmp/p2-matrix-events.jsonl` 每行是 JSON；`record_kind="event"` 是允许合法多次出现的原始事件，
+`record_kind="summary"` 是每格验收摘要。**禁止先裁掉 `F6` 再去重**；任何 `form_id` 不在 `F1–F5` 值域都直接失败。
+预期摘要身份 = 5 形态 × 3 路证据 + 5 形态 × Run A/B，现场点数命令与原始输出：
+
+```bash
+python3 - <<'P2PY'
+from pathlib import Path
+import json
+from collections import Counter
+forms = ['F1','F2','F3','F4','F5']
+paths = ['real_branch_rejection','complete_four_checks','high_level_defense']
+want = [f'{f}/{p}' for f in forms for p in paths] + [f'{f}/Run{r}' for f in forms for r in ['A','B']]
+print('EXPECTED_SUMMARY_IDS=%d' % len(want))
+def make(name, summaries, events=None):
+    rows = [dict(record_kind='event', form_id=f, event_seq=i) for i,f in enumerate(events or forms*2)]
+    rows += [dict(record_kind='summary', form_id=s.split('/')[0], evidence_id=s, side_effect_count=(1 if s.endswith('RunA') else 0)) for s in summaries]
+    Path('/tmp/p2-matrix-%s.jsonl' % name).write_text(''.join(json.dumps(r, ensure_ascii=False)+'\n' for r in rows))
+make('good', want)
+make('bad_f6', want, forms*2+['F6'])
+make('bad_extra', want+['F3/Extra'])
+make('bad_duplicate', want+[want[0]])
+def verify(path):
+    recs = [json.loads(x) for x in Path(path).read_text().splitlines()]
+    if any(r.get('form_id') not in forms for r in recs): return False, 'DOMAIN_FAIL'
+    summaries = [r for r in recs if r.get('record_kind') == 'summary']
+    ids = [r['evidence_id'] for r in summaries]
+    c = Counter(ids)
+    if any(c[x] != 1 for x in want) or any(x not in want for x in ids) or any(v > 1 for v in c.values()):
+        return False, 'SUMMARY_IDENTITY_FAIL'
+    for f in forms:
+        a = next(r for r in summaries if r['evidence_id'] == f'{f}/RunA')
+        b = next(r for r in summaries if r['evidence_id'] == f'{f}/RunB')
+        if not (a['side_effect_count'] > 0 and b['side_effect_count'] == 0): return False, 'RUN_AB_FAIL'
+    return True, 'PASS'
+for name in ['good','bad_f6','bad_extra','bad_duplicate']:
+    ok, reason = verify('/tmp/p2-matrix-%s.jsonl' % name)
+    print('%s=%s%s' % (name.upper(), 'PASS' if ok else 'FAIL', '' if ok else ' '+reason))
+P2PY
+```
+
+原始输出（正常样本通过；额外 `F6`、额外摘要、重复摘要全部失败）：
+
+```text
+EXPECTED_SUMMARY_IDS=25
+GOOD=PASS
+BAD_F6=FAIL DOMAIN_FAIL
+BAD_EXTRA=FAIL SUMMARY_IDENTITY_FAIL
+BAD_DUPLICATE=FAIL SUMMARY_IDENTITY_FAIL
+```
+
+验收时用同一个解析器读真实 `/tmp/p2-matrix-events.jsonl`，并保留 `form_id` 值域的 `diff -u` 退出码；
+`sort -u` 只能在值域验证通过之后用于「值域集合」展示，**不得用来抹掉重复摘要**：
+
+```bash
+python3 - <<'P2PY'
+from pathlib import Path
+import json
+from collections import Counter
+forms = ['F1','F2','F3','F4','F5']
+paths = ['real_branch_rejection','complete_four_checks','high_level_defense']
+want = [f'{f}/{p}' for f in forms for p in paths] + [f'{f}/Run{r}' for f in forms for r in ['A','B']]
+recs = [json.loads(x) for x in Path('/tmp/p2-matrix-events.jsonl').read_text().splitlines()]
+assert all(r.get('form_id') in forms for r in recs), 'FORM_ID_DOMAIN_FAIL'
+Path('/tmp/p2-form-id-domain-actual.txt').write_text('\n'.join(sorted({r['form_id'] for r in recs}))+'\n')
+summaries = [r for r in recs if r.get('record_kind') == 'summary']
+counts = Counter(r['evidence_id'] for r in summaries)
+missing = [x for x in want if counts[x] != 1]
+extra = [x for x in counts if x not in want]
+duplicate = [x for x, n in counts.items() if n > 1]
+print('SUMMARY_MISSING=%d SUMMARY_EXTRA=%d SUMMARY_DUPLICATE=%d' % (len(missing), len(extra), len(duplicate)))
+assert not missing and not extra and not duplicate, 'SUMMARY_IDENTITY_FAIL'
+for f in forms:
+    a = next(r for r in summaries if r['evidence_id'] == f'{f}/RunA')
+    b = next(r for r in summaries if r['evidence_id'] == f'{f}/RunB')
+    assert a['side_effect_count'] > 0 and b['side_effect_count'] == 0, (f, a, b)
+print('RUN_AB_SIDE_EFFECT=PASS')
+P2PY
+printf 'F1\nF2\nF3\nF4\nF5\n' > /tmp/p2-form-id-domain-expected.txt
+diff -u /tmp/p2-form-id-domain-expected.txt /tmp/p2-form-id-domain-actual.txt; FORM_DIFF_EXIT=$?
+printf 'FORM_DIFF_EXIT=%s\n' "$FORM_DIFF_EXIT"
+test "$FORM_DIFF_EXIT" -eq 0 || { echo 'ACCEPTED=false'; exit 1; }
+```
+
+**按文件身份而不是 `ls | wc -l` 计数**：15 份三路证据日志 + 10 份 Run A/B 日志逐文件 `test -s`；
+每格 Run A 计数 > 0 / Run B 同一计数 == 0 由上面 JSONL 摘要机器判定，
+`diff` exit 0、值域精确匹配、摘要无缺格 / 无额外格 / 无重复、所有文件非空四条同时成立才允许写 ✅：
+
+```bash
+for f in F1 F2 F3 F4 F5; do
+  for p in real_branch_rejection complete_four_checks high_level_defense; do
+    test -s "/tmp/p2-evidence-$f-$p.log" || { echo "MISSING_OR_EMPTY=$f/$p"; echo 'ACCEPTED=false'; exit 1; }
+  done
+  for r in A B; do
+    test -s "/tmp/p2-matrix-$f-Run$r.log" || { echo "MISSING_OR_EMPTY=$f/Run$r"; echo 'ACCEPTED=false'; exit 1; }
+  done
+done
+echo 'EVIDENCE_FILES=PASS'
+```
+
+**任一格未验证 ⇒ 不 ACCEPTED** 落成机器可判断言：任一文件缺失 / 为空、值域含 `F6` 或额外形态、
+`diff` 非 0、摘要缺 / 额外 / 重复、Run A 副作用不大于 0、Run B 副作用不等于 0 ⇒ `ACCEPTED=false`。
+**不许留 R8 的人工逃生口**：不得用「某人看一眼」「本地造不出写未验证」「其余格绿」替代上述断言。
 
 ### 9.2 逐条结果口径（AGENTS.md 结项四问④）
 
