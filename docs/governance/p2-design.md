@@ -2081,7 +2081,8 @@ DESIGNATED_DETERMINISTIC
 二次生成逐字节相同（`DESIGNATED_DETERMINISTIC`）——「每条变异都有一条**从 §7.3 抽出来**的指定断言」不再靠人写。
 
 现行口径（**只此一块作数**）：**T 行 37 / Go 身份 92 / M 行 39（含 M-AL）/ M 重复 0**；`/tmp/p2-t-expected.tsv` 与
-`/tmp/p2-m-expected.txt` 由上述命令现场生成，判据 2 / 判据 3 直接消费，**不写死清单**。
+`/tmp/p2-m-expected.txt` 由上述命令现场生成，**判据 3 直接消费**（**R13/R3 起判据 2 不再读 `/tmp/p2-t-expected.tsv`**：
+它改为从 §9.1 表格现场 re-derive 同一份期望集，见 §9.1 判据 2 代码 ③ 段），**不写死清单**。
 
 **历史快照（R11 前的轮次，仅存档、不作现行口径；命令与上面完全相同，只有输入正文不同）**：
 
@@ -2352,42 +2353,76 @@ R13 另加一道**静态清单加固**（能抓 `TestMain` 伪造）：每个身
 # 本段必须在 bash 下执行（heredoc + go 的包词分割依赖 bash，见 §9.0.1「shell 口径」）。
 # R12/S1 结构改造（2026-12-09）：判据 2 的判定面从「施工方交 log、验收方读 log」改为
 #   「验证器自己跑 go test、在内存里读 stdout、自己判定」——不再交接任何日志文件。
-#   ① 期望身份来自 §9.0.1 现场生成的 /tmp/p2-t-expected.tsv（**规模锚**，断言 92；不是循环自己写出的 resolved）；
-#   ② go test 的 stdout 由 subprocess 在内存里直接读（capture_output=True），不落盘再读回 ⇒ 没有「交接面」可伪造；
-#   ③ NO_GO_TEST_OUTPUT 只作**防御性**断言（自己跑必然有 output），不再是主要鉴别手段；
-#   ④ /tmp/p2-t-ident/*.jsonl 仍落盘，但只作**证据展示**（供人看），不作为判定输入；
-#   ⑤ 断言规模 == 92（EXPECTED_SIZE_MISMATCH），并断言期望集合全跑到（MISSING）。
+#   R13/R2：**零 env 开关**。历史四个覆写口（P2_REPO / P2_GO / P2_EXPECTED_TSV / P2_EXPECTED_N）全部删除，改常量；
+#     任何同名环境变量存在即当场 ❌（第 9 轮架构师 C-1 / QA P1-1：主理人用 20 行假 go + 空目录 fakerepo
+#     + 92 行伪造表跑出 `EXPECTED=92 RUN=92 PASS=92 VERDICT=✅ EXIT=0`）⇒ 判定面不再可被「换一个 go / 换一个仓」搬走。
+#   R13/R3：期望身份**不再读 /tmp/p2-t-expected.tsv 中转**，改为**从 §9.1 表格现场 re-derive**（与 §9.0.1 同一套解析），
+#     并同时断言 `TABLE_SUM == 92` 与身份不重复 ⇒ 规模锚升级为身份锚（用 92 个本来就绿的既有测试填表不再可能）。
 mkdir -p /tmp/p2-t /tmp/p2-t-ident
 python3 - <<'P2PY'
-import subprocess, json, sys, os, re
+import subprocess, json, sys, os, re, hashlib
 from collections import Counter
 from pathlib import Path
 
-REPO = os.environ.get('P2_REPO', '/Users/zmb/study/RSIPlateform')
-GO   = os.environ.get('P2_GO', '/Users/zmb/rsi-toolchain/go/bin/go')
-EXPECTED_TSV = os.environ.get('P2_EXPECTED_TSV', '/tmp/p2-t-expected.tsv')
-EXPECTED_N   = int(os.environ.get('P2_EXPECTED_N', '92'))   # 验收口径固定 92；仅 §9.7 样本对照覆写为样本真实规模
-EVID_DIR     = os.environ.get('P2_EVID_DIR', '/tmp/p2-t-ident')
-Path(EVID_DIR).mkdir(parents=True, exist_ok=True)
+# ① R13/R2：环境变量一律拒绝（不是「用例覆盖」，是机器断言）
+for k in ('P2_REPO', 'P2_GO', 'P2_EXPECTED_TSV', 'P2_EXPECTED_N', 'P2_EVID_DIR', 'P2_AFTER'):
+    if k in os.environ:
+        print('VERDICT=❌ ENV_OVERRIDE_FORBIDDEN %s（判据 2 不接受环境变量覆写）' % k)
+        sys.exit(1)
+
+REPO = '/Users/zmb/study/RSIPlateform'
+GO = '/Users/zmb/rsi-toolchain/go/bin/go'
+EXPECTED_N = 92
+AFTER_FILE = '/tmp/p2-base-after.txt'      # 判据 1 落盘的 AFTER（被验收提交）
+EVID_DIR = '/tmp/p2-t-ident'
 
 def fail(m):
     print('VERDICT=❌ ' + m); sys.exit(1)
 
-# ① 期望身份来自 §9.0.1 现场生成的 expected.tsv（规模锚），不是循环自己写出的 resolved
-expected = set()
-for line in Path(EXPECTED_TSV).read_text().splitlines():
-    if not line.strip(): continue
-    cells = line.split('\t')
-    if len(cells) == 3:              # §9.0.1 现场生成格式：T \t pkg \t TestXxx[/sub]
-        t, pkg, name = cells; names = [name]
-    elif len(cells) == 4:            # 兼容 §9.1 表格行格式：T \t pkg \t `TestXxx`… \t 数
-        t, pkg, cell, _cnt = cells; names = re.findall(r'`(Test[^`]*)`', cell) or [cell]
-    else:
-        fail('EXPECTED_TSV_BAD_ROW %r' % line)
-    if pkg in ('—', ''): continue
-    for name in names: expected.add((pkg, name))
+# ② provenance + 与判据 1 的 AFTER 硬比较（跑的是哪棵树必须是**被验收提交**，不是任何本地改动的树）
+head = subprocess.run(['git', '-C', REPO, 'rev-parse', 'HEAD'],
+                      capture_output=True, text=True, timeout=60).stdout.strip()
+if not Path(AFTER_FILE).exists() or not Path(AFTER_FILE).read_text().strip():
+    fail('AFTER_FILE_MISSING %s（判据 1 必须先落盘 AFTER；缺失即无法证明判据 2 跑的是被验收提交）' % AFTER_FILE)
+AFTER = Path(AFTER_FILE).read_text().strip().splitlines()[0].strip()
+if head != AFTER:
+    fail('REPO_SHA_MISMATCH head=%s AFTER=%s' % (head, AFTER))
+print('REPO_ABS=%s' % REPO)
+print('REPO_SHA=%s' % head)
+print('AFTER=%s' % AFTER)
+print('GO_VER=%s' % subprocess.run([GO, 'version'], capture_output=True, text=True, timeout=60).stdout.strip())
+print('EXPECTED_N=%d' % EXPECTED_N)
+
+# ③ R13/R3：期望身份从 §9.1 表格**现场 re-derive**（不再有 /tmp tsv 这个中转文件可被填充）
+text = (Path(REPO) / 'docs/governance/p2-design.md').read_text()
+m1 = re.search(r'^### 9\.1 九条判据（逐条证据要求）$', text, re.M)
+m2 = re.search(r'^### 9\.2 逐条结果口径', text, re.M)
+if not (m1 and m2):
+    fail('S91_SLICE_NOT_FOUND（按标题定位 §9.1/§9.2 失败）')
+rows = [l for l in text[m1.end():m2.start()].splitlines() if re.match(r'^\| T[0-9]+ \|', l)]
+expected, table_sum = set(), 0
+for line in rows:
+    cells = [c.strip() for c in line.strip().strip('|').split('|')]
+    pkg, ident_cell, cnt = cells[1].strip('`'), cells[2], int(cells[3])   # package 单元格含反引号，必须剥（R9/B2）
+    tests = re.findall(r'`(Test[^`]*)`', ident_cell)
+    if cnt != len(tests):
+        fail('S91_ROW_COUNT_MISMATCH %s count=%d tests=%d' % (cells[0], cnt, len(tests)))
+    table_sum += cnt
+    if pkg in ('—', ''):
+        continue                       # T19/T24/T28 复用既有身份、记 0 个新增身份
+    for name in tests:
+        expected.add((pkg, name))
+if table_sum != EXPECTED_N:
+    fail('TABLE_SUM_MISMATCH %d != %d' % (table_sum, EXPECTED_N))
 if len(expected) != EXPECTED_N:
     fail('EXPECTED_SIZE_MISMATCH %d != %d' % (len(expected), EXPECTED_N))
+dups = [k for k, v in Counter(expected).items() if v > 1]
+if dups:
+    fail('DUPLICATE_IDENTITIES %s' % dups[:5])
+print('EXPECTED_DERIVED=%d' % len(expected))
+print('TABLE_SUM=%d' % table_sum)
+print('EXPECTED_SET_SHA256=%s' % hashlib.sha256(
+    '\n'.join('%s\t%s' % (p, n) for p, n in sorted(expected)).encode()).hexdigest())
 
 def path_related(a, b):
     return a == b or a.startswith(b + '/') or b.startswith(a + '/')
@@ -2413,8 +2448,8 @@ for pkg, test in sorted(expected):
     static = {l.strip() for l in listed.stdout.splitlines() if l.strip().startswith('Test')}
     top = test.split('/')[0]
     if top not in static:
-        fail('TEST_NOT_IN_STATIC_LIST %s/%s（`go test -list` 未列出该顶层测试 ⇒ TestMain 伪造或无该测试；实测 static=%s）'
-             % (pkg, test, sorted(static)))
+        fail('TEST_NOT_IN_STATIC_LIST %s/%s（`go test -list` 未列出该顶层测试 ⇒ TestMain 伪造或无该测试；static 共 %d 个，前 5 例=%s）'
+             % (pkg, test, len(static), sorted(static)[:5]))
     # ③ 自己跑、自己读 stdout（-count=1 必须）；stdout 只在内存，不落盘再读回
     p = subprocess.run([GO, 'test', importpath, '-run', runre, '-count=1', '-json'],
                        cwd=REPO, capture_output=True, text=True,
@@ -2460,7 +2495,8 @@ print('VERDICT=✅ 逐身份自跑 %d 个身份，各自独立 -run、进程内�
 P2PY
 ```
 
-判定：脚本输出 `VERDICT=✅` 且同时满足 **`EXPECTED == 92`**（规模锚，`EXPECTED_SIZE_MISMATCH` 未触发）、
+判定：脚本输出 `VERDICT=✅` 且同时满足 **`EXPECTED == 92`**（R13/R3 起是**身份锚**：`TABLE_SUM == 92` 且 `EXPECTED_DERIVED == 92`、
+身份不重复，全部从 §9.1 表格现场 re-derive；`TABLE_SUM_MISMATCH` / `EXPECTED_SIZE_MISMATCH` / `DUPLICATE_IDENTITIES` 均未触发）、
 **`EXPECTED ⊆ RUN`**（每个期望身份都由验证器自己跑出 `Action="run"`，`MISSING` 为空）、
 **每个期望身份自己 `Action="pass"`**（`NOT_PASSED` 未触发）、**`SKIP=0` / `FAIL=0` / 所有子进程退出码 0**（`TEST_EXIT_NONZERO` 未触发）、
 **同一进程内无重复 `run`**（`DUPLICATE`）、**`NOT_ISOLATED` 未触发（逐身份隔离，R10/A1）**、
@@ -2476,6 +2512,28 @@ P2PY
 （那会把父测试 N 次 `run` 误判 `dup`，任何正确实现都必红，见 B1），也不要求 `run == want`（3 层身份的中间层是合法祖先）。
 **正负对照**：§9.5（A 1 级 / B 3 层必须 ✅；C/D/E 必须 ❌ 抓法）、§9.6（I1/I4 正例 ✅、I2/I3 反例 ❌）、
 **§9.7（J1 ✅ / J2 规模 ❌ / J3 隔离 ❌ / J4 鉴别边界如实降级 / J5 失败传播 ❌ / J6 静态清单 ❌伪造·✅真实，用本节代码原样实跑）**。
+
+**R13/R2 三个机器断言的正负样本（现场实跑，代码从本节代码块原样抽出）**：
+
+```bash
+cd /Users/zmb/study/RSIPlateform
+P2_REPO=/tmp/p2-r13/fake python3 /tmp/p2-r13/verify2_prod.py; echo "EXIT=$?"
+P2_GO=/tmp/p2-r13/fakego python3 /tmp/p2-r13/verify2_prod.py; echo "EXIT=$?"
+python3 /tmp/p2-r13/verify2_prod.py; echo "EXIT=$?"     # 未落盘 /tmp/p2-base-after.txt 时
+```
+
+```text
+VERDICT=❌ ENV_OVERRIDE_FORBIDDEN P2_REPO（判据 2 不接受环境变量覆写）
+EXIT=1
+VERDICT=❌ ENV_OVERRIDE_FORBIDDEN P2_GO（判据 2 不接受环境变量覆写）
+EXIT=1
+VERDICT=❌ AFTER_FILE_MISSING /tmp/p2-base-after.txt（判据 1 必须先落盘 AFTER；缺失即无法证明判据 2 跑的是被验收提交）
+EXIT=1
+```
+
+> 即：第 9 轮架构师 C-1 / QA P1-1 的攻击面（`P2_REPO` 指向空目录 fakerepo、`P2_GO` 指向 20 行假 go、`P2_EXPECTED_N=1`）
+> 在**进入任何 `go test` 之前**就被挡掉；`REPO_SHA != AFTER` 同样直接 ❌（`REPO_SHA_MISMATCH`）。
+> 这三个断言的落地位置是代码 ① ② 段，**不在正文口头约束**（R12 只有一句「验收时一律用默认值」的文字约束、零机器断言）。
 
 前端与 P6 单独取证（不混入 92 个 Go 身份）：
 
@@ -4371,8 +4429,10 @@ VERDICT=❌ CMD_RUN_MISMATCH /tmp/p2-r11/i8/02-TestAdmit_SCOPE_NOT_ALLOWED.cmd�
 > 本节用 6 个样本证明这条改造**能红也能绿**：J1 正例必须 ✅，J2（规模）/ J3（隔离）/ J5（失败传播）/ **J6（静态清单：伪造包 ❌、真实包 ✅）** 必须按列出的错误码红；
 > **J4 不再是「伪造不可能」的论证，而是如实的鉴别边界声明**（R13：伪造面下移到被测进程的 `TestMain`，`go test -json` 信任它）。
 
-**样本构造（`/tmp/p2-r12`，`go1.22.5`；验证器 = §9.1 判据 2 的 python 段逐字原样，仅用 `P2_REPO` / `P2_EXPECTED_TSV` /
-`P2_EXPECTED_N` / `P2_EVID_DIR` 四个环境变量指向内联样本模块；**验收时一律用默认值**（REPO=仓库、TSV=`/tmp/p2-t-expected.tsv`、N=92））**：
+**样本构造（`/tmp/p2-r12` 的 J1–J5，`/tmp/p2-r13` 的 J6，`go1.22.5`；验证器核心 = §9.1 判据 2 的 python 段逐字原样）**：
+**R13/R2 起样本与生产脚本分离**——生产验证器（§9.1）**零 env 开关**（四个 `P2_*` 覆写口已删、见 §9.1 ① 的 `ENV_OVERRIDE_FORBIDDEN`），
+样本改由**独立的 `verify_samples.py`** 跑（常量 + 位置参数选样本目录；这个开关**只存在于样本脚本**，不进生产脚本）。
+下表 J1–J5 的输出是 **R12 时点**的（当时用 env 覆写指向样本），R13 未重跑 J1–J5、**不冒充新实测**；J6 是 R13 现场产出。
 
 | 样本 | 构造 | 期望 |
 |---|---|---|
@@ -4473,17 +4533,33 @@ J3 必须 ❌ 且错误码是 `NOT_ISOLATED`；J5 必须 ❌ 且错误码是 `TE
 **J4 不是通过条件，是边界声明**：不得再用 J1–J3/J5/J6 的 ✅ 推出「判据 2 无法伪造」。
 任一条不符 ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
 
-**在真实仓库上跑同一份验证器（规模锚 92 生效、但 P2 未施工故记 ❌ 的实证）**：
+**在真实仓库上跑同一份验证器（R13 现场，`TABLE_SUM`/`EXPECTED_DERIVED` 92 生效、但 P2 未施工故记 ❌ 的实证）**：
 
 ```text
+# R12 时点（历史，验证器读 /tmp/p2-t-expected.tsv；R13 起不再有 tsv 中转）
 cd /Users/zmb/study/RSIPlateform && python3 /tmp/p2-r12/verify2.py
 VERDICT=❌ NO_RUN_ACTION_FOR ./internal/adapter/TestAdmitCandidateTable
 REAL_EXIT=1
+
+# R13 现行验证器（代码从 §9.1 判据 2 代码块**原样抽出**为 /tmp/p2-r13/verify2_prod.py 后实跑；
+#   /tmp/p2-base-after.txt 临时写入当前 HEAD 以满足判据 1 的前置，跑完即删）
+$ git rev-parse HEAD > /tmp/p2-base-after.txt && python3 /tmp/p2-r13/verify2_prod.py
+REPO_ABS=/Users/zmb/study/RSIPlateform
+REPO_SHA=a25af61979d0df8424f30d9fa557d224f92b141f
+AFTER=a25af61979d0df8424f30d9fa557d224f92b141f
+GO_VER=go version go1.22.5 darwin/arm64
+EXPECTED_N=92
+EXPECTED_DERIVED=92
+TABLE_SUM=92
+EXPECTED_SET_SHA256=0e8e140972e36963aa90e93449cc9c7c332df8fdc47588bf477035f559a9f212
+VERDICT=❌ TEST_NOT_IN_STATIC_LIST ./internal/adapter/TestAdmitCandidateTable（`go test -list` 未列出该顶层测试 ⇒ TestMain 伪造或无该测试；static 共 365 个，前 5 例=['TestAcceptedValuesCarryNoCause', 'TestAcquireServeLease_DifferentKeysParallel', 'TestAcquireServeLease_RejectsEmptyKey', 'TestAcquireServeLease_RejectsSecondAcquire', 'TestAcquireServeLease_ReleaseIsIdempotentAndReusable']）
+EXIT=1
 ```
 
-即：92 身份的期望表**被真的读进去了**（没有 `EXPECTED_SIZE_MISMATCH`）、验证器**真的去跑了** `./internal/adapter`，
-只是 P2 的三处门禁与 T1 测试尚未施工（`TestAdmitCandidateTable` 不存在）⇒ 如实记 ❌。**这正是「规格未施工」的预期输出，
-不得把它写成施工方问题，也不得用样本 J1 的 ✅ 冒充真实件的 ✅。**
+即：92 身份的期望集**从 §9.1 表格现场 re-derive 成功**（`TABLE_SUM=92`、`EXPECTED_DERIVED=92`、无 `EXPECTED_SIZE_MISMATCH`），
+`REPO_SHA == AFTER` 的前置也过了，验证器**真的进入** `./internal/adapter` 并执行了 ⓪ 静态清单，
+只是 P2 的三处门禁与 T1 测试尚未施工（`TestAdmitCandidateTable` 不存在 ⇒ `static` 里没有它）⇒ 如实记 ❌。
+**这正是「规格未施工」的预期输出，不得把它写成施工方问题，也不得用样本 J1/J6 的 ✅ 冒充真实件的 ✅。**
 
 ## §10 风险与诚实标注
 
