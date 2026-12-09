@@ -1656,7 +1656,7 @@ internal/worker/job.go:121:func NewJobSpec(actx *adapter.Context, rs benchmark.R
 默认监听 `:8088`（`cmd/rsi-web/main.go:1468`）、API 前缀 `/api/v1`（`router.go:15`）、`status=` 落 `corehygiene/main.go:204`、
 `(*Runner).Run` 在 `agent.go:286`（小写 `run` 零命中）。
 **§9 判据 2 期望数按身份而非按 T 编号点数**：§9.1 判据 2 的期望表有 **37 个 T 行**；
-按裁定 3 展开 `package + TestXxx[/sub]` 后是 **90 个 Go 身份**（T19 前端单列、T24/T28 复用既有身份各记 **0 个新增身份**），
+按裁定 3 展开 `package + TestXxx[/sub]` 后是 **91 个 Go 身份**（T19 前端单列、T24/T28 复用既有身份各记 **0 个新增身份**），
 **T 编号数 ≠ Go 身份数 ≠ 子用例数 ≠ 前端用例数**。判据 3 的 M 清单由 §7.3 现场生成 **37 行**，
 包含 M-X–M-AJ 与已配 T31/T32/T33 的 M-T/M-U/M-V。完整命令与原始输出见 9.0.1；步骤 8 守卫再复跑一次。
 **本节不新增任何未复跑的数字。**
@@ -1673,10 +1673,9 @@ m1 = re.search(r'^### 9\.1 九条判据（逐条证据要求）$', text, re.M)
 m2 = re.search(r'^### 9\.2 逐条结果口径', text, re.M)
 assert m1 and m2, '按标题定位失败'
 s = text[m1.end():m2.start()]
+table_lines = [l for l in s.splitlines() if re.match(r'^\| T[0-9]+ \|', l)]
 rows = []
-for line in s.splitlines():
-    if not re.match(r'^\| T[0-9]+ \|', line):
-        continue
+for line in table_lines:
     cells = [c.strip() for c in line.strip().strip('|').split('|')]
     t, pkg, ident_cell, count = cells[0], cells[1], cells[2], int(cells[3])
     tests = re.findall(r'`(Test[^`]*)`', ident_cell)
@@ -1685,9 +1684,9 @@ for line in s.splitlines():
     assert count == len(tests), (t, count, tests)
 want = [(pkg, name) for _, pkg, name in rows if pkg != '—']
 dups = [k for k, v in Counter(want).items() if v > 1]
-print('EXPECTED_T_ROWS=' + str(len({t for t, _, _ in rows})))
+print('EXPECTED_T_ROWS=' + str(len(table_lines)))
 print('EXPECTED_GO_IDENTITIES=' + str(len(want)))
-print('TABLE_SUM=' + str(sum(int([c.strip() for c in l.strip().strip('|').split('|')][3]) for l in s.splitlines() if re.match(r'^\| T[0-9]+ \|', l))))
+print('TABLE_SUM=' + str(sum(int([c.strip() for c in l.strip().strip('|').split('|')][3]) for l in table_lines)))
 print('DUPLICATE_IDENTITIES=' + str(len(dups)))
 Path('/tmp/p2-t-expected.tsv').write_text('\n'.join('\t'.join(r) for r in rows) + '\n')
 P2PY
@@ -1701,8 +1700,8 @@ paste -sd' ' /tmp/p2-m-expected.txt
 
 ```text
 EXPECTED_T_ROWS=37
-EXPECTED_GO_IDENTITIES=90
-TABLE_SUM=90
+EXPECTED_GO_IDENTITIES=91
+TABLE_SUM=91
 DUPLICATE_IDENTITIES=0
 EXPECTED_M_ROWS=37
 EXPECTED_M_DUPLICATES=0
@@ -1804,7 +1803,7 @@ GOFMT_GOOD_LINES=0
 **判据 2 · T1–T37 按 `package + TestXxx/sub` 身份实跑（§7.1 / §7.2 / §7.2.1 / §7.2.2 / §12.4 R4）**
 
 不数全仓顶层 `=== RUN`，不把 `ok` 当覆盖；用 `go test -json` 逐身份检查 `run` / `pass` / `skip` / `fail` 与进程退出码。
-期望身份表按最终清单展开，**37 个 T 行 / 90 个 Go 身份 / 0 个重复身份**（命令与原始输出见 9.0.1）；
+期望身份表按最终清单展开，**37 个 T 行 / 91 个 Go 身份 / 0 个重复身份**（命令与原始输出见 9.0.1）；
 T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6 运行时 `--- SKIP:` 单列「已跳过 N 个，未计入」。
 
 | T | package | 期望身份（`TestXxx[/sub]`） | 期望身份数 | 原始输出 |
@@ -1884,11 +1883,11 @@ print('RUN=%d PASS=%d SKIP=%d FAIL=%d DUPLICATE=%d PROC_EXIT_NONZERO=%d' % (
 P2PY
 ```
 
-判定：`RUN` 覆盖 `/tmp/p2-t-expected.tsv` 展开的 90 个身份、无额外 `run` 身份、`PASS` 与期望集合一致、
+判定：`RUN` 覆盖 `/tmp/p2-t-expected.tsv` 展开的 91 个身份、无额外 `run` 身份、`PASS` 与期望集合一致、
 `SKIP=0`、`FAIL=0`、`DUPLICATE=0`、所有 `TEST_EXIT=0`，且每个 `-run` 日志含目标身份的 `Action="run"`；
 缺文件 / 空输出 / `ok` 冒充覆盖 / 正则未命中 / 错测试 / 额外身份任一命中 ⇒ ❌。
 
-前端与 P6 单独取证（不混入 90 个 Go 身份）：
+前端与 P6 单独取证（不混入 91 个 Go 身份）：
 
 ```bash
 ( cd /Users/zmb/study/RSIPlateform/web && npm run build > /tmp/p2-web-build.log 2>&1 ); WEB_BUILD_EXIT=$?
