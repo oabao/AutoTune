@@ -2506,6 +2506,114 @@ echo 'EVIDENCE_FILES=PASS'
 施工完成后由 **R6 架构师第 4 轮 / R7 QA 第 4 轮**对同一最终正文复核；两路结论回填前不开放 P2 TDD，
 R4 只定义机械取证程序，不把任何结果栏改成 ✅、不标 ACCEPTED、不合并 #246。
 
+### 9.3 R4 正负对照与章节守卫自检（不替代 §9.2 结果栏）
+
+本节只证明「机械取证程序能区分好样本与坏样本」，**不把 §9.2 的 9 条结果栏改成 ✅**。
+六类坏样本覆盖：缺文件、空输出、漏测、skip、错测试、额外或重复身份；好样本必须通过。
+现场复跑命令与原始输出：
+
+```bash
+python3 - <<'P2PY'
+from pathlib import Path
+import json, shutil
+root = Path('/tmp/p2-verify')
+if root.exists(): shutil.rmtree(root)
+root.mkdir()
+want = {'pkgA/TestOne', 'pkgA/TestOne/sub', 'pkgB/TestTwo'}
+def write(name, ids, statuses=None):
+    statuses = statuses or ['pass'] * len(ids)
+    (root / f'{name}.jsonl').write_text(''.join(json.dumps({'id': i, 'status': s}, ensure_ascii=False) + '\n' for i, s in zip(ids, statuses)))
+good_ids = sorted(want)
+write('good', good_ids)
+write('bad_missing_test', good_ids[:-1])
+write('bad_skip', good_ids, ['pass', 'skip', 'pass'])
+write('bad_wrong_test', [good_ids[0], 'pkgA/TestWrong', good_ids[2]])
+write('bad_extra_or_duplicate_identity', good_ids + [good_ids[0], 'pkgC/TestExtra'])
+(root / 'bad_empty_output.jsonl').write_text('')
+def verify(path):
+    p = Path(path)
+    if not p.exists(): return False, '缺文件'
+    if p.stat().st_size == 0: return False, '空输出'
+    recs = [json.loads(x) for x in p.read_text().splitlines()]
+    ids = [r['id'] for r in recs]
+    if len(ids) != len(set(ids)): return False, '额外或重复身份'
+    got = set(ids)
+    if got - want: return False, '错测试'
+    if want - got: return False, '漏测'
+    if any(r.get('status') != 'pass' for r in recs): return False, 'skip'
+    return True, 'PASS'
+results = []
+for case in ['good', 'bad_missing_file', 'bad_empty_output', 'bad_missing_test', 'bad_skip', 'bad_wrong_test', 'bad_extra_or_duplicate_identity']:
+    ok, reason = verify(root / f'{case}.jsonl')
+    if case == 'good': print('GOOD: %s' % ('PASS' if ok else 'FAIL'))
+    else:
+        print('%s: FAIL %s' % (case.upper(), reason))
+        results.append(not ok)
+print('SUMMARY good=PASS bad_all_FAIL=', all(results))
+P2PY
+```
+
+原始输出：
+
+```text
+GOOD: PASS
+BAD_MISSING_FILE: FAIL 缺文件
+BAD_EMPTY_OUTPUT: FAIL 空输出
+BAD_MISSING_TEST: FAIL 漏测
+BAD_SKIP: FAIL skip
+BAD_WRONG_TEST: FAIL 错测试
+BAD_EXTRA_OR_DUPLICATE_IDENTITY: FAIL 额外或重复身份
+SUMMARY good=PASS bad_all_FAIL= True
+```
+
+收口守卫按章节标题切片比较 `8cbf104..<HEAD>`；只允许 `## §9 验收判据` 与
+`## §11 与四条硬约束的逐条对账` CHANGED，其余 `##` 顶层节与 PREAMBLE 全部 IDENTICAL。
+名字集合 `comm -23` 必须无输出，§11 正文不得出现裸 `M-C`，§9.2 表格行必须恰好 9 条 `❌ 未取证`，
+§9 内不得残留旧账或过程性 stale 句。以下命令在结项报告中逐条贴原始输出：
+
+```bash
+wc -l docs/governance/p2-design.md
+grep -nE '^## §9 |^## §10 ' docs/governance/p2-design.md
+git rev-parse --short HEAD
+git log --oneline 8cbf104..HEAD
+git diff --stat 8cbf104..HEAD -- docs/governance/p2-design.md
+git status --porcelain
+python3 - <<'P2PY'
+import subprocess
+from pathlib import Path
+def sections(text):
+    out, key, buf = {}, 'PREAMBLE', []
+    for line in text.splitlines():
+        if line.startswith('## '):
+            out[key] = '\n'.join(buf)
+            key, buf = line.strip(), []
+        else:
+            buf.append(line)
+    out[key] = '\n'.join(buf)
+    return out
+base = subprocess.check_output(['git', 'show', '8cbf104:docs/governance/p2-design.md'], text=True)
+head = Path('docs/governance/p2-design.md').read_text()
+a, b = sections(base), sections(head)
+assert set(a) == set(b), 'SECTION_SET_MISMATCH'
+changed = sorted(k for k in a if a[k] != b[k])
+identical = sorted(k for k in a if a[k] == b[k])
+print('CHANGED', changed)
+print('IDENTICAL', identical)
+assert set(changed) <= {'## §9 验收判据', '## §11 与四条硬约束的逐条对账'}, changed
+P2PY
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | sed -E 's/^\| (T[0-9]+).*/\1/' | sort -u > /tmp/p2-s7-t.txt
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u > /tmp/p2-s7-m.txt
+cat /tmp/p2-s7-t.txt /tmp/p2-s7-m.txt | sort -u > /tmp/p2-s7-names.txt
+awk '/^## §11 /{on=1} /^## §12 /{on=0} on{print}' docs/governance/p2-design.md | grep -oE 'T[0-9]+|M-[A-Z]+[0-9]*' | sort -u > /tmp/p2-s11-names.txt
+comm -23 /tmp/p2-s11-names.txt /tmp/p2-s7-names.txt
+awk '/^## §11 /{on=1} /^## §12 /{on=0} on{print}' docs/governance/p2-design.md | grep -nE 'M-C([^0-9A-Z]|$)' || true
+awk '/^### 9\.2 /,/^## §10 /' docs/governance/p2-design.md | grep -cE '^\| [0-9]+ \|.*❌ 未取证'
+awk '/^## §9 /,/^## §10 /' docs/governance/p2-design.md | grep -nE 'T1–T28|M-A ~ M-W|24 条变异|19 10 9|8 \+ 2 = 10|未编号行为用例|第 6 环|架构师第 3 轮|由第 6 环收口' || true
+```
+
+本环不 push、不改 `docs/development/global-development-plan.md`、不合并 #246、不标 ACCEPTED、不进 TDD；
+R5 负责 §8 / §0 / 标题与 17 项人工结果栏，R6 / R7 负责同一最终正文的架构师第 4 轮与 QA 第 4 轮复核。
+
 ---
 
 ## §10 风险与诚实标注
