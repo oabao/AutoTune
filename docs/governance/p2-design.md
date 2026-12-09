@@ -2113,20 +2113,28 @@ PR3 T10–T17/T20–T24/T26/T27/T13；PR4 T25/T29–T33/T26；PR5 T15/T36；PR6 
 
 > 编号接 9.7；**位置故意放在 §9 开头**（先读拓扑、再看单条判据）。本节**只改「哪几条能承重」**，不改任何判据的取证程序。
 
-P2 的 ACCEPTED **只**由以下三条共同决定：
+P2 的 ACCEPTED **只**由以下**二条**共同决定（R15 诚实降级：三锚 → 二锚）：
 
 | # | 锚 | 类型 | 为什么它能承重 |
 |---|---|---|---|
 | 1 | **判据 3** | 关系量（A 绿 ∧ A−X 红） | 唯一「伪造成本 = 真做对成本」的判据：它要求存在一处**生产代码**删除使指定测试变红。空实现给不出这个见证。 |
-| 2 | **判据 9 的 DB 导出 `diff -u`** | 关系量（两侧独立计算） | 导出由验证器自己跑 `psql`，与夹具投影比对，两侧由不同子系统产生。 |
-| 3 | **结构锚** | 存在性 | §9.3 章节守卫 `GUARD_OK True` / `go build ./...` / `corehygiene status=PASS`。 |
+| 2 | **结构锚** | 存在性 | §9.3 章节守卫 `GUARD_OK True` / `go build ./...` / `corehygiene status=PASS`。 |
 
 **判据 2 降为「前置闸门」**：它只作**负向否决**（不通过则一票否决），**不得作为任何 ✅ 的正面依据**。
 理由：它只能证明「某进程输出了 run/pass」，不能证明断言被执行（R13 已如实承认这一点）。
 
-**三条锚的机器判定（缺任一条 ⇒ 不得 ACCEPTED）**：判据 3 = `VERDICT=✅ 55/55` 且退出码 0；判据 9 = `EXPORT_EXIT=0` +
-`EVENTS_DIFF_EXIT=0` + `FORM_DIFF_EXIT=0` + `RUN_AB_SIDE_EFFECT=PASS`；结构锚 = `GUARD_OK True` + `go build ./...` 退出码 0 +
-`corehygiene` 唯一一行 `status=PASS`。判据 2 的 ✅ **不进这张表**（它连「断言被执行」都证明不了）。
+**判据 9 的 DB `diff -u` 降为「闸门」（R15，与判据 2 同级）**：同样只作**负向否决**，**不得作为任何 ✅ 的正面依据**。
+R14 把它列为「两侧独立计算」的第二锚是**错的**：导出侧由 `emitAdmissionEvent`（`internal/controlplane/admission_event.go`，施工方生产代码）写，
+夹具侧由 `tests/evolution_liveness_test.go`（施工方测试代码）写，**两侧同源、同一 PR**，不构成独立计算；
+它当前的红/绿实际由 M-AE / M-AJ 驱动 ⇒ 又踢回判据 3，是判据 3 的影子。
+
+> **P2 的对抗性证据只有一条：判据 3。** 判据 9 的 DB 导出与夹具投影**两侧均由施工方产生**
+> （`internal/controlplane/admission_event.go` 与 `tests/evolution_liveness_test.go`，同一 PR），不构成独立计算；
+> 它当前的红/绿实际由 M-AE / M-AJ 驱动，即判据 3 的影子。**诚实的二锚，好过虚张的三锚。**
+
+**二条锚的机器判定（缺任一条 ⇒ 不得 ACCEPTED）**：判据 3 = `VERDICT=✅ 55/55` 且退出码 0；结构锚 = `GUARD_OK True` +
+`go build ./...` 退出码 0 + `corehygiene` 唯一一行 `status=PASS`。判据 2 与判据 9 的 ✅ **都不进这张表**
+（一个连「断言被执行」都证明不了，一个不是独立计算）。
 
 **冻结对象（不可由施工方修改）**：§9 判定脚本（本规格内的代码块）/ 各判据的夹具生成器 /
 **`scripts/mut/` 在 PR0 落地后的增量**。
@@ -2209,7 +2217,7 @@ FROZEN_TESTS_MODIFIED        # 只新增 internal/adapter/evolution_test.go 一�
 注意 `docs/governance/p2-design.md` **仍**在冻结路径里：`AFTER_BASE..AFTER` 之间它一旦被改就 `FROZEN_ARTIFACT_MODIFIED`，
 即「施工方不许改 §9」。R14 本身是改规格的轮次，用它自己前后的提交跑必然红——这不是缺陷，正是这条断言的意思。
 
-**§6 是否需要体现「判据 2 降级」？——不需要**：§6 的 19 行是 **P2 行为变化**（变强 / 不变 / 变松），判据 2 降级属**验收拓扑**、
+**§6 是否需要体现「判据 2 / 判据 9 降级」？——不需要**：§6 的 19 行是 **P2 行为变化**（变强 / 不变 / 变松），两条降级都属**验收拓扑**、
 不改任何行为；故 §6 一行不动，`19 12 7 0` 的现场复跑值不变（本 STEP 未改 §6）。
 
 **必须如实声明（D-6，不美化）**：
@@ -4779,6 +4787,9 @@ tail口径 uniq=24（两份 N/A 塌成同一空正文 ⇒ 恒 24）
 | 9 | 五形态 `form_id` 值域 / 25 个验收摘要身份及重数 / Run A/B 副作用机器判定（`side_effect_count` 来自生产 `atomic.Int64`，非写死常量）/ 三路证据 + F1 正确证据 / 事件导出与夹具写入 `diff` / 任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | `/tmp/p2-matrix-events.jsonl`、`/tmp/p2-matrix-events-export.tsv`、`EVENTS_DIFF_EXIT`、`FORM_DIFF_EXIT`、摘要缺/额外/重复计数、`/tmp/p2-evidence-plan.tsv`（26 份逐文件首行命令 + `=== RUN`/`--- PASS` 身份断言）、15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-F*-Run*.log`、`/tmp/p2-handler-table.log` |
 
 **判定规则**：9 条各自独立给 ✅/❌ + 原始输出；**任一条 ❌ 或缺原始输出 ⇒ 整批不 ACCEPTED**。
+
+> **R15 消歧（消解本节与 §9.8 的两套互斥定义）**：**ACCEPTED 由 §9.8 拓扑判定；本节 9 行为「取证完整性清单」，不是 ACCEPTED 的必要条件。**
+> 判据 5（Chrome 三图）/ 6（HTTP 状态矩阵）/ 7（CAS 三 key）/ 8（JobSpec 四入口）为**发布门禁**，非 ACCEPTED 门禁。
 **不许写「九个格子都绿」之类的汇总结论替代逐条输出**；P2 未施工期间一律保持 ❌ 未取证。
 施工完成后由 **R6 架构师第 4 轮 / R7 QA 第 4 轮**对同一最终正文复核；两路结论回填前不开放 P2 TDD，
 R4 只定义机械取证程序，不把任何结果栏改成 ✅、不标 ACCEPTED、不合并 #246。
