@@ -550,7 +550,7 @@ v2 表格七行按 `(文件, 函数名)` 去重：`Runner.run` ×3、`Engine.Run
 
 **Q5 身份定义**：`身份 = 文件 + 接收者限定函数 + 角色 ID`。**逐个核对、每角色恰好出现一次**；
 角色 ID **必须作为实参进入真实门禁调用**（如 `admit(roleID, req)`）**并随结构化事件落库**
-（`{stage, candidate_id, verdict, code, reason, role_id}`；§3.5 事件字段补 `role_id` 属第 6 环收口），
+（`{stage, candidate_id, role_id, form_id, verdict, code, reason}`，见 §3.5 结构化拒绝事件 schema），
 **不得是注释或闲置常量**。AST 只核对「角色 ID 集合身份」；**符号存在不等于行为有效**。
 
 **身份清单从修订后实际边界生成**（五形态 × 三阶段真实挂点），数量**实测**：
