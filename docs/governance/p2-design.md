@@ -2198,6 +2198,15 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 `-run '^TestParse/天语法$'` 跑出 **4** 个身份（多拉 `TestParse/小数天语法` 与 `TestParseZeroDefault`），
 `-run '^TestParse$/^天语法$'` 才精确跑 **2** 个。故**含 `/` 的身份必须拆成 `'^PARENT$/^SUB$'`**，否则判据 2 对任何子测试身份都失效（正确实现也必判 ❌）。
 
+**R11/R1+R3 出处断言（2026-12-09，判据 2 的主判据不许可伪造）**：判据 2 是「测试真跑过」的**主判据**，而 R10 只把「首行 `# CMD:` + `=== RUN` + `--- PASS`」三件套加在判据 9 的 26 份证据上，
+判据 2 的 92 份 log 曾可被 `printf` 两份裸 JSON（`{"Action":"run",…}` + `{"Action":"pass",…}`）**零成本伪造**：
+主理人实测旧验证器对 3 份手写 log 报 `WANT=3 RUN=3 PASS=3 / NOT_ISOLATED=[] / VERDICT=✅`（这 3 份 log 的 `grep -c CMD` = **0**）。
+故本判据为每份 log 落一份**同目录 `.cmd` 出处记录**，验证器逐身份断言：① `.cmd` 存在（`NO_PROVENANCE`）；
+② log 内至少一行 `Action="output"`（`NO_GO_TEST_OUTPUT`）——`go1.22.5` 的 `go test -json` 对 `=== RUN` / `--- PASS` / `ok` 都会发 `Action="output"`（实测每份 6–8 行，见 §9.6 I8），
+两行裸 JSON 不含该 action；③ `.cmd` 首行命令里的 `-run` 与**本身份**的期望正则**逐字相等**（`CMD_RUN_MISMATCH`）。
+其中 ③ 同时封死 R3：`path_related` 对称允许「父身份用自己的后代 log」，但父身份 `.cmd` 的 `-run` 是 `^Self$`、后代是 `^Parent$/^Sub$`，
+**逐字不同** ⇒ 父身份拿后代的 log + 后代的 `.cmd` 顶替必被抓（实测 §9.6 I9）。正负对照见 §9.6 的 I7（伪造 ❌）/ I8（真实 ✅）。
+
 **R9/B1 结构订正（2026-12-09）**：`go test` 每跑一个子身份都会**重发父测试的 `Action="run"`**。旧写法把各身份输出
 `cat` 拼成一个 `/tmp/p2-t-all.jsonl` 后做**全局** `Counter`，父测试在 N 个子进程里 N 次 `run` 必被误判成 `dup`
 （主理人实测：**完全正确的 1 级子测试** WANT=3 RUN=3 DUPLICATE=3，见 `/tmp/p2-r9-blockers.txt` B1）。
@@ -2217,6 +2226,8 @@ while IFS=$'\t' read -r T_ID PKG TEST_NAME; do
   IMPORT_PATH=$(cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go list -f '{{.ImportPath}}' "$PKG")
   # B1/D10：每身份独立 log 文件（不再覆盖同一 T 的 /tmp/p2-t/${T_ID}.jsonl）。
   LOG="/tmp/p2-t-ident/${T_ID}-$(printf '%s' "$TEST_NAME" | tr '/' '_').jsonl"
+  # R11/R1+R3：出处记录与 log 同目录同名（仅扩展名不同），验证器据此断言「真跑过」且 `-run` 逐字等于本身份期望正则
+  CMDLOG="${LOG%.jsonl}.cmd"
   # B3：含 / 的身份拆成 '^PARENT$/^SUB$'；否则尾部 $ 只锁最后一段、会多拉同前缀兄弟测试。
   if [[ "$TEST_NAME" == */* ]]; then
     P="${TEST_NAME%%/*}"; S="${TEST_NAME#*/}"
@@ -2226,6 +2237,8 @@ while IFS=$'\t' read -r T_ID PKG TEST_NAME; do
   fi
   printf '%s\t%s\n' "$TEST_NAME" "$RUN_RE" >> /tmp/p2-t-runre.log
   ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test "$IMPORT_PATH" -run "$RUN_RE" -count=1 -json > "$LOG" 2>&1 ); TEST_EXIT=$?
+  # R11/R1+R3：落出处记录（首行命令逐字可复核；`-run` 必须是本身份的正则，父身份不得写后代的 `-run`）
+  printf '# CMD: go test %s -run %s -count=1 -json\n# EXIT: %s\n' "$IMPORT_PATH" "$RUN_RE" "$TEST_EXIT" > "$CMDLOG"
   printf '%s\t%s\t%s\t%s\n' "$T_ID" "$IMPORT_PATH/$TEST_NAME" "$TEST_EXIT" "$LOG" >> /tmp/p2-t-status.tsv
   # resolved tsv 四列：importPath \t TestXxx[/sub] \t 退出码 \t 该身份独立 log（供下面逐身份断言）
   printf '%s\t%s\t%s\t%s\n' "$IMPORT_PATH" "$TEST_NAME" "$TEST_EXIT" "$LOG" >> /tmp/p2-t-expected-resolved.tsv
@@ -2244,6 +2257,35 @@ resolved = []
 for line in Path('/tmp/p2-t-expected-resolved.tsv').read_text().splitlines():
     pkg, test, ex, log = line.split('\t')
     resolved.append((pkg, test, int(ex), log))
+def expected_run_re(test):
+    # 与上面循环里的 RUN_RE 构造规则**同一口径**：含 / 拆 '^PARENT$/^SUB$'，否则 '^TEST$'
+    if '/' in test:
+        p, s = test.split('/', 1)
+        return '^%s$/^%s$' % (p, s)
+    return '^%s$' % test
+# R11/R1+R3：出处断言 —— 必须在读 run/pass 之前先过这一关（旧验证器只读 Action，两份裸 JSON 就能伪造）
+for pkg, test, _e, log in resolved:
+    cmdlog = log[:-len('.jsonl')] + '.cmd' if log.endswith('.jsonl') else log + '.cmd'
+    if not Path(cmdlog).exists():
+        fail('NO_PROVENANCE %s（该 log 无同目录 .cmd 出处记录）' % log)
+    txt = Path(log).read_text()
+    if not txt.strip(): fail('EMPTY_LOG %s' % log)
+    # go test -json 的真实输出必然含 Action="output" 行（=== RUN / --- PASS / ok 等），伪造两行裸 JSON 不满足
+    outputs = 0
+    for raw in txt.splitlines():
+        if not raw.strip(): continue
+        try: obj = json.loads(raw)
+        except json.JSONDecodeError: continue
+        if obj.get('Action') == 'output': outputs += 1
+    if outputs == 0:
+        fail('NO_GO_TEST_OUTPUT %s（log 内无 Action=output，疑似手工伪造）' % log)
+    cmdtxt = Path(cmdlog).read_text()
+    if ('-count=1' not in cmdtxt) or ('-json' not in cmdtxt):
+        fail('BAD_CMD %s（缺 -count=1 或 -json）' % cmdlog)
+    # R3：`.cmd` 首行必须逐字等于本身份的期望命令 —— 父身份用后代 log/后代 cmd 顶替会在此处被抓
+    want_line = '# CMD: go test %s -run %s -count=1 -json' % (pkg, expected_run_re(test))
+    if cmdtxt.splitlines()[0] != want_line:
+        fail('CMD_RUN_MISMATCH %s（首行 %r != 期望 %r）' % (cmdlog, cmdtxt.splitlines()[0], want_line))
 want = {(pkg, test) for pkg, test, _e, _l in resolved}
 run, passed, skipped, failed = set(), set(), set(), set()
 # B1：按进程判重 —— 每个 -count=1 log 文件内每个身份最多 run 一次；
@@ -2327,9 +2369,11 @@ P2PY
 判定：脚本输出 `VERDICT=✅` 且同时满足 **`want ⊆ run`**（每个期望身份都真跑到，`MISSING` 为空）、
 **`run ⊆ ancestors_closure(want)`**（`run` 中每个身份都是某个 `want` 的祖先或自身，`EXTRA` 为空）、
 **`want ⊆ passed`**（每个期望身份都 PASS，`PASS_MISSING` 为空）；`SKIP=0`、`FAIL=0`、所有 `TEST_EXIT=0`、
-每个期望身份独立 log 都含其 `Action="run"`、**同一进程内无重复 `run`**、**`NOT_ISOLATED=[]`（逐身份隔离，R10/A1）**。
+每个期望身份独立 log 都含其 `Action="run"`、**同一进程内无重复 `run`**、**`NOT_ISOLATED=[]`（逐身份隔离，R10/A1）**、
+**每份 log 都有同目录 `.cmd`、log 内有 `Action="output"`、`.cmd` 的 `-run` 与本身份期望正则逐字相等（R11/R1+R3）**。
 缺文件 / 空输出 / `ok` 冒充覆盖 / 正则未命中 / 错测试 / 漏一个（`MISSING`）/ 多一个无关身份（`EXTRA`）/
-同进程重复（`DUPLICATE`）/ **`-run` 没锁住这一支（`NOT_ISOLATED`，见 §9.6）** 任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
+同进程重复（`DUPLICATE`）/ **`-run` 没锁住这一支（`NOT_ISOLATED`，见 §9.6）** /
+**无出处（`NO_PROVENANCE`）/ log 内无 `Action="output"`（`NO_GO_TEST_OUTPUT`）/ `.cmd` 的 `-run` 不匹配（`CMD_RUN_MISMATCH`）** 任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
 **本判据不再用「拼接后全局计数」判重**（那会把父测试 N 次 `run` 误判 `dup`，任何正确实现都必红，见 B1）；
 也不再要求 `run == want`（3 层身份的中间层是合法祖先）。**四个坏样本 + 两个正确样本（A 1 级 / B 3 层，均须 ✅）
 的正负对照见 §9.5**；§9.4 的简化 1 层对照保留但不足以证明鉴别力（见 §9.4 开头）。
@@ -3345,7 +3389,7 @@ echo 'EVIDENCE_FILES=PASS (26 份逐文件：首行命令 + === RUN 身份 + ---
 | # | 判据 | 结果 | 原始输出（必须贴出，缺则记 ❌） |
 |---|---|---|---|
 | 1 | 构建 / `gofmt` / `go vet`：开工前固定 BASE、验收记录 BASE/AFTER、显式 `cd` 两个 worktree、保存上游退出码、vet 诊断身份比较、正负对照 | ❌ 未取证 | `/tmp/p2-base-meta.txt`、`/tmp/p2-base-after.txt`、`/tmp/p2-build.log`、`/tmp/p2-gofmt.log`、`/tmp/p2-vet-before.log`、`/tmp/p2-vet-after.log`、`NEW_DIAG` 输出、坏/好样本输出 |
-| 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 92 个 Go 身份、逐身份 `-run`、`go test -json` 检查 run/pass/skip/fail/进程退出码；前端与 P6 skip 单列 | ❌ 未取证 | `/tmp/p2-t-expected.tsv`、`/tmp/p2-t-ident/*.jsonl`、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、`/tmp/p2-t-ident/` 逐身份 log |
+| 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 92 个 Go 身份、逐身份 `-run`、`go test -json` 检查 run/pass/skip/fail/进程退出码；每份 log 有同目录 `.cmd` 出处且 `-run` 逐字等于本身份（R11/R1+R3）；前端与 P6 skip 单列 | ❌ 未取证 | `/tmp/p2-t-expected.tsv`、`/tmp/p2-t-ident/*.jsonl`、`/tmp/p2-t-ident/*.cmd`（出处）、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、`/tmp/p2-t-ident/` 逐身份 log |
 | 3 | 39 条正式 M 编号逐条被抓（含 R8 新增 `M-AK`、R9 新增 `M-AL`）：先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（§9.0.1 生成）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
@@ -3835,7 +3879,7 @@ VERDICT=❌ DUPLICATE (same process) [('p2r9samples', 'TestDup/SCOPE_NOT_ALLOWED
 A 或 B 任一 ❌ ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
 样本源码放在 `/tmp` 内联构造，**不碰生产文件**；验收时用真实 `/tmp/p2-t-ident/*.jsonl` 跑同一验证器。
 
-### 9.6 逐身份隔离正负对照（R10/A1，I1/I4 必须 ✅、I2/I3 必须 ❌）
+### 9.6 逐身份隔离 + 出处断言正负对照（R10/A1 的 I1/I4 必须 ✅、I2/I3 必须 ❌；R11/R1+R3 的 I7/I7b/I9 必须 ❌、I8 必须 ✅）
 
 > **A1 缺陷（第 6 轮 QA D-3/D-4 + 主理人实测）**：R9 只修了「恒红」。若只跑一次 `-run '^TestFixture$'`（父测试自动跑出全部子测试），
 > 得到 **1 份** log，用 6 身份期望表判定仍是 `WANT=6 RUN=8 EXTRA=[] MISSING=[] VERDICT=✅ rc=0`；把 §9.1 的 `for` 循环退化成
@@ -3888,6 +3932,46 @@ VERDICT=❌ NOT_ISOLATED p2r9samples/TestFixture/form_id_in_events 的 log 里�
 **为什么 I2/I3 只有 5 个身份红、父身份 `TestFixture` 不红**：父身份用 `-run '^TestFixture$'` 跑出整棵子树是**它的正确语义**（log 里全是它的后代），
 并非「没锁住」。但**同一份 log 冒充 5 个子身份**必然把兄弟跑出来 ⇒ 5 条 `NOT_ISOLATED` ⇒ 整体 `VERDICT=❌`。
 这正是 R9 放过的假绿：旧验证器对 I2/I3 给 `VERDICT=✅`（主理人实测 `NO_RUN_ACTION_FOR=[]` 也为空），现在必红。
+
+**I7（伪造 ❌）/ I8（真实 ✅）/ I9（R3 顶替 ❌）：出处断言的正负对照（R11/R1+R3，2026-12-09 实测 `go1.22.5`）**
+
+样本构造（`/tmp/p2-r11`，`probe` 模块的 `TestAdmit` + 2 个子测试 = 3 身份，与 §9.1 判据 2 的 python 段**原样**同一份验证器）：
+
+| 样本 | 构造 | 期望 |
+|---|---|---|
+| **I7（伪造·无 `.cmd`）** | 完全没跑 `go test`，手工 `printf` 3 份**两行裸 JSON**（`{"Action":"run",…}` + `{"Action":"pass",…}`），不写 `.cmd` | **❌ `NO_PROVENANCE`** |
+| **I7b（伪造·`.cmd` 齐全）** | 同一份伪造 log，但 `.cmd` 按期望格式写好 ⇒ 证明只补 `.cmd` 不够，`Action="output"` 才是「真跑过」的痕迹 | **❌ `NO_GO_TEST_OUTPUT`** |
+| **I8（真实）** | `go test probe -run '<RE>' -count=1 -json` 真实产出的 3 份 log + 同名 `.cmd` | **✅** |
+| **I9（R3 顶替）** | 父身份 `TestAdmit` 的 resolved 行指向后代 `TestAdmit/SCOPE_NOT_ALLOWED` 的 log 与其 `.cmd`（`path_related` 认为同路径因而旧规则放行） | **❌ `CMD_RUN_MISMATCH`** |
+
+实测原始输出：
+
+```text
+# 旧验证器（R10 版，无出处断言）对 I7 的伪造 log —— 这就是第 7 轮 QA D-1 / 主理人实测的假绿
+WANT=3 RUN=3 PASS=3 SKIP=0 FAIL=0 PROC_EXIT_NONZERO=0
+EXTRA=[] MISSING=[] PASS_MISSING=[]
+NOT_ISOLATED=[]
+VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want), 每身份自有 log 只含本路径 (3 identities) / SKIP+FAIL+DUPLICATE=0
+
+# I7（伪造·无 .cmd）⇒ 必须 ❌
+VERDICT=❌ NO_PROVENANCE /tmp/p2-r11/i7/01-TestAdmit.jsonl（该 log 无同目录 .cmd 出处记录）
+
+# I7b（伪造·.cmd 齐全，但 3 份 log 的 Action="output" 行数均为 0）⇒ 必须 ❌
+VERDICT=❌ NO_GO_TEST_OUTPUT /tmp/p2-r11/i7b/01-TestAdmit.jsonl（log 内无 Action=output，疑似手工伪造）
+
+# I8（真实 go test -json + .cmd）⇒ 必须 ✅
+WANT=3 RUN=3 PASS=3 SKIP=0 FAIL=0 PROC_EXIT_NONZERO=0
+EXTRA=[] MISSING=[] PASS_MISSING=[]
+NOT_ISOLATED=[]
+VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want), 每身份自有 log 只含本路径 (3 identities) / SKIP+FAIL+DUPLICATE=0
+
+# I9（R3：父身份指向后代的 log + 后代 .cmd）⇒ 必须 ❌
+VERDICT=❌ CMD_RUN_MISMATCH /tmp/p2-r11/i8/02-TestAdmit_SCOPE_NOT_ALLOWED.cmd（首行 '# CMD: go test probe -run ^TestAdmit$/^SCOPE_NOT_ALLOWED$ -count=1 -json' != 期望 '# CMD: go test probe -run ^TestAdmit$ -count=1 -json'）
+```
+
+`grep -c '"Action":"output"'` 实测：I7 / I7b 三份 log 全 **0**；I8 三份真实 log 为 **8 / 6 / 6**（父身份 8 行、两个子身份各 6 行）。
+`grep -c CMD` 实测：I7 三份全 **0**（无任何「跑过 `go test`」的痕迹）。I7（或 I7b）任一被判 ✅、或 I8 被判 ❌、或 I9 未被抓 ⇒
+判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
 
 > **R10 订正（施工单原式的实测反例，必须记）**：若把 ⑥ 写成「只允许 `{自身} ∪ 严格祖先`」，则**正确**的 I1 样本里父身份
 > `TestFixture` 会因为 log 里出现自己的后代（`F1` / `F1/RunA` / `form_id_in_events` …）被判 `NOT_ISOLATED`：
