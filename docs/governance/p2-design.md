@@ -973,7 +973,7 @@ cd web && npm run build && npm run test:evolution-admission
 
 | # | 文件 | 用例 | 钉住什么 |
 |---|---|---|---|
-| T1 | `adapter/evolution_test.go` | `TestAdmitCandidateTable`（≥18 行） | 判定顺序与 code/reason |
+| T1 | `adapter/evolution_test.go` | `TestAdmitCandidateTable`（≥18 行） | 判定顺序与 code/reason；**每行断言 reason 带自己触发的数量**（如 `L2`/`L1` 与门条件互相印证），给 M-O 留可红落点（QA P0-7：v2 删了唯一带数字文案示例，见 T28） |
 | T2 | 同上 | `TestUndeclaredFallsBackToL1Conservative` | 未声明语义 |
 | T3 | 同上 | `TestDeclaredButIncompleteIsInvalid`（5 个残缺维度各一行） | 契约残缺拒绝 |
 | T4 | `controlplane/programs_test.go` | `TestEveryRegisteredProgramDeclaresContract`（**真实 Registry，含 `bootstrap.Programs()`**） | 10 个程序全部声明 |
@@ -986,13 +986,33 @@ cd web && npm run build && npm run test:evolution-admission
 | T11 | 同上 | `TestSourceBranchRejectedBeforeWorktree`（**必须造出 `len(evals)>0` 前置**） | G1（F5） |
 | T12 | 同上 | `TestCandidateRejectedBeforeBudgetReserved` | G2（F2）零预算 |
 | T13 | `optimizer/evolution_gate_test.go`（新） | `TestRulePathRejectedBeforeCandidateCreated` + `TestRulePathRejectedBeforeBudget` | **F1** 两个门禁 |
-| T14 | `worker/executor_evolution_test.go`（新） | `TestExecutorRejectsBeforeResolvingAdapter` | G3（F3）零 adapter 解析 |
+| T14 | `worker/executor_evolution_test.go`（新） | `TestExecutorRejectsBeforeResolvingAdapter`（名沿用） | G3（F3）：worker 复校前已完成 claim ⇒ **不能断言 claim HTTP 为零**；改断言 `internal/worker/executor.go:181` 的 **adapter resolve 为零**（Q5，见 T24） |
 | T15 | 同上 | `TestExecutorDetectsTamperedContract` / `TestExecutorDerivesKindFromPayload` | 指纹 + 载荷推导 |
-| T16 | `agent/source_gate_test.go`（新） | `TestSourcePatchRejectedBeforeWrite` | G3（F5）零文件写入 |
-| T17 | `controlplane/evolution_liveness_test.go`（新） | `TestAdmissionCallSitesAreExactlySeven` | AST：7 个 `(文件, 函数名)` |
+| T16 | `agent/source_gate_test.go`（新） | `TestSourcePatchRejectedBeforeWrite` | **Q4 如实口径**（「G3（F5）零文件写入」是假话：`internal/agent/agent.go:1459` `CreateSourceWorktree` 在 `ApplyPatch`（`:1549`）之前就已创建 worktree 并复制测试资产；coding-agent 分支（`:1506`）**根本不调 `ApplyPatch`**；容器模式 `:1852` 把 worktree 放进原 WorkDir）：**G1 拒绝 ⇒ 不创建 worktree**；**终校拒绝 ⇒ 允许生成阶段写过隔离副本，但 Build/RunTests/评价次数为零、副本已清理、受保护原工程未被写入**。快照哈希相同只证明无净变化；**不许用 `ApplyPatch==0` 证明门禁有效** |
+| T17 | `controlplane/evolution_liveness_test.go`（新） | `TestAdmissionRoleIDIdentitiesAreComplete`（Q5 改名；§6 未引用 T17 名，允许改） | **身份 = 文件 + 接收者限定函数 + 角色 ID**，逐个核对、**每角色恰好一次**。旧口径按 `(文件,函数名)` 去重只剩 4 个身份（`agent.Runner.run` 挤 3 个、`Engine.Run` 挤 2 个），删 `agent.go:Run` 内两个 G1 调用时 M-A 不红、T17 恒绿。角色 ID **必须作为实参进入真实门禁调用并随结构化事件落库** `{stage, candidate_id, verdict, code, reason, role_id}`，**不得是注释或闲置常量**；清单从修订后实际边界生成、**数量实测**，恒定断言是「每角色恰好一次」**不是「总数恒定」**；**符号存在不等于行为有效** |
 | T18 | 同上 | `TestAdmissionIsDeterministicUnderShuffle`（乱序输入 ⇒ 字节级相同 reason + 相同 Hash） | 确定性规则 1–5 |
 | T19 | `web/tests/evolutionAdmission.test.ts` | 四态 + 「未校验/未声明」不得渲染成通过 | 前端不给假通过 |
-| T20 | `tests/evolution_matrix_test.go`（新） | `TestOverCeilingRejectedInAllFiveExecutionForms` | §9 第 9 条五形态矩阵 |
+| T20 | `tests/evolution_matrix_test.go`（新） | `TestOverCeilingRejectedInAllFiveExecutionForms`（**名字沿用 v2，语义按 Q2 修正为「按契约准入拒绝」**） | **Q2 如实口径**：**F1 固定 L1，没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选；五形态须分别报告「真实支线拒绝 / 完整四查 / 高层事实防御测试」三路证据；**不得用作用域拒绝代证天花板拒绝**；按 `form_id` 集合身份断言（见 7.4） |
+
+### 7.2.1 v3 新增 / 补强用例（Q2 / Q4 / Q5 / QA P0-7，编号 T21–T28）
+
+> §6 已引用的用例名（T1 `TestAdmitCandidateTable`、T2 `TestUndeclaredFallsBackToL1Conservative`、T7、T9
+> `TestSyncProgramsBackfillsOnlyWhenMissing`、T10、T13 `TestRulePathRejectedBeforeCandidateCreated`、T15、
+> T18、T20 `TestOverCeilingRejectedInAllFiveExecutionForms`）一字未改；下表是本环新增 / 补强。
+> 新增用例一律走**生产入口**（§12.2 D 节 `Runner.run → execute` 里「已配 LLM ⇒ `agent.Runner.Run` /
+> 否则 ⇒ `optimizer.Engine.Run`」的 if/else 分叉语义定位，不钉行号——行号会漂），断言**副作用没发生**而非返回值。
+> 登记（本环不改）：新增 T21–T28 / M-Q 起后，§9-2「T1–T20」、§9-3「M-A ~ M-P」计数须由第 5 环同步扩展。
+
+| # | 文件 | 用例 | 钉住什么 |
+|---|---|---|---|
+| T21 | `tests/admission_role_liveness_test.go`（新，包外） | `TestEachAdmissionRoleHasIndependentFixture` | **每角色独立夹具（Q5）**：正常上游放行后**在该边界**构造违规；生产无法形成的状态明确归类为防御测试，在隔离 `git worktree` 中固定解除上游遮挡，再单独删除被测拒绝效果。**完整实现绿 + 单点变异红，缺一不可**。明确写「**『同一拒绝契约下删任一门禁都红』不成立**」——G1 拒绝会让 G2/G3 永远到不了 |
+| T22 | `tests/evolution_liveness_test.go`（新，包外，与 P7b `tests/core_hygiene_test.go` 同层） | `TestFiveFormsPairedFixture` | **QA 成对夹具**：Run A 放行契约 ⇒ 断言该形态**副作用计数 > 0**（正向对照，证明夹具真走到生产路径）；Run B 拒绝契约 ⇒ 同一计数 **== 0**，且事件带 `stage`/`code`/`form_id`。**断言副作用没发生而非返回值**（返回值能被恒 PASS 包装器伪造） |
+| T23 | `tests/evolution_liveness_test.go` | `TestSideEffectIdentityPerForm` | **副作用身份（逐形态）**：F1 `Propose`/`cm.Add`/`ApplyConfiguration` 计数；F2 `CompleteJSON` 调用数；F3 resolver + claim HTTP；F4 `beginAttempt` attempt 计数；F5 `CreateSourceWorktree`/`ApplyPatch` 计数。副作用计数必须**归属被测候选和阶段、排除基线及前置实验** |
+| T24 | `worker/executor_evolution_test.go`（补 T14 断言，用例名沿用） | `TestExecutorRejectsBeforeResolvingAdapter` | **G3 的正确断言**：worker 复校前已完成 claim ⇒ **不能**断言 claim HTTP 为零；改断言 `internal/worker/executor.go:181` 的 **adapter resolve 为零**（Q5） |
+| T25 | `optimizer/skip_record_test.go`（新） | `TestSkipRecordIdentity` | **SkipRecord 恒等式（§6 #16）**：`实测执行数 + 被拒数 + skip 数 == MaxExperiments`（`engine.go:74`），`SkipsTotal = 被拒数 + Apply/Precheck/Measure 跳过数`，硬不变量 `Σ SkipCounts == SkipsTotal`；全批被拒时 `NoMeasurementError` 文案不得回退成「都测过了」 |
+| T26 | `agent/evolution_gate_test.go`（新，与 T12 同文件） | `TestG2BetweenIsTestedAndMarkTested` | **G2 落点（§6 #15/#17）**：G2 钉在 `IsTested`（`agent.go:577-580`）之后 / `MarkTested` 之前 / `beginAttempt`（`:585`）之前；被拒候选**不写 memo**、不白耗预算 |
+| T27 | `controlplane/evolution_liveness_test.go`（与 T17 同文件） | `TestAdmissionRoleIDPresentInEvents` | **删除角色 ID 实参** ⇒ 结构化事件缺 `role_id` ⇒ 断言红（证明 Q5 的「ID 进真实调用 / 事件」不是装饰；对应变异 M-W） |
+| T28 | `adapter/evolution_test.go`（补 T1 断言，用例名沿用） | `TestAdmitCandidateTable` | **T1 补断言落点**：reason 文案必须带**自己触发的数量**（如 `L2`/`L1` 与门条件互相印证），供 M-O 变异有可红之处（QA P0-7 指出 v2 把唯一带数字文案示例删了） |
 
 ### 7.3 变异清单（每条先 `go build` 确认变异体编译通过）
 
