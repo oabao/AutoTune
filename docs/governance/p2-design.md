@@ -2029,18 +2029,27 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 `-run '^TestParse/天语法$'` 跑出 **4** 个身份（多拉 `TestParse/小数天语法` 与 `TestParseZeroDefault`），
 `-run '^TestParse$/^天语法$'` 才精确跑 **2** 个。故**含 `/` 的身份必须拆成 `'^PARENT$/^SUB$'`**，否则判据 2 对任何子测试身份都失效（正确实现也必判 ❌）。
 
+**R9/B1 结构订正（2026-12-09）**：`go test` 每跑一个子身份都会**重发父测试的 `Action="run"`**。旧写法把各身份输出
+`cat` 拼成一个 `/tmp/p2-t-all.jsonl` 后做**全局** `Counter`，父测试在 N 个子进程里 N 次 `run` 必被误判成 `dup`
+（主理人实测：**完全正确的 1 级子测试** WANT=3 RUN=3 DUPLICATE=3，见 `/tmp/p2-r9-blockers.txt` B1）。
+⇒ 只删 `dup` 会让 §9.4 的 `bad_duplicate_identity` 因 `run == want` 变绿（最锋利的假绿刀）。故本判据改为：
+**① 每身份独立 log（不再覆盖同一 T 的 log）；② 按进程（每个 `-count=1` log 文件）分别判重；③ `want` 用祖先闭包比较
+（`run ⊆ ancestors_closure(want)`，允许 3 层身份的中间层 `F1`/`F2` 这类祖先多出）；④ `passed ⊇ want`（中间层也 PASS）；
+⑤ 每个期望身份的独立 log 必须真含该身份的 `Action="run"`。** 正负对照见 §9.5（A/B 正确样本必须 ✅）。
+
 ```bash
-mkdir -p /tmp/p2-t
-: > /tmp/p2-t-all.jsonl
+# 本段必须在 bash 下执行（go test 的包词分割依赖 shell，见 §9.0.1「shell 口径」）。
+mkdir -p /tmp/p2-t /tmp/p2-t-ident
 : > /tmp/p2-t-status.tsv
 : > /tmp/p2-t-expected-resolved.tsv
 : > /tmp/p2-t-runre.log
 while IFS=$'\t' read -r T_ID PKG TEST_NAME; do
   IMPORT_PATH=$(cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go list -f '{{.ImportPath}}' "$PKG")
-  LOG="/tmp/p2-t/${T_ID}.jsonl"
+  # B1/D10：每身份独立 log 文件（不再覆盖同一 T 的 /tmp/p2-t/${T_ID}.jsonl）。
+  LOG="/tmp/p2-t-ident/${T_ID}-$(printf '%s' "$TEST_NAME" | tr '/' '_').jsonl"
   # B3：含 / 的身份拆成 '^PARENT$/^SUB$'；否则尾部 $ 只锁最后一段、会多拉同前缀兄弟测试。
   if [[ "$TEST_NAME" == */* ]]; then
-    IFS='/' read -r P S <<< "$TEST_NAME"
+    P="${TEST_NAME%%/*}"; S="${TEST_NAME#*/}"
     RUN_RE="^${P}\$/^${S}\$"
   else
     RUN_RE="^${TEST_NAME}\$"
@@ -2048,8 +2057,8 @@ while IFS=$'\t' read -r T_ID PKG TEST_NAME; do
   printf '%s\t%s\n' "$TEST_NAME" "$RUN_RE" >> /tmp/p2-t-runre.log
   ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test "$IMPORT_PATH" -run "$RUN_RE" -count=1 -json > "$LOG" 2>&1 ); TEST_EXIT=$?
   printf '%s\t%s\t%s\t%s\n' "$T_ID" "$IMPORT_PATH/$TEST_NAME" "$TEST_EXIT" "$LOG" >> /tmp/p2-t-status.tsv
-  printf '%s\t%s\t%s\n' "$IMPORT_PATH" "$TEST_NAME" "$TEST_EXIT" >> /tmp/p2-t-expected-resolved.tsv
-  cat "$LOG" >> /tmp/p2-t-all.jsonl
+  # resolved tsv 四列：importPath \t TestXxx[/sub] \t 退出码 \t 该身份独立 log（供下面逐身份断言）
+  printf '%s\t%s\t%s\t%s\n' "$IMPORT_PATH" "$TEST_NAME" "$TEST_EXIT" "$LOG" >> /tmp/p2-t-expected-resolved.tsv
 done < /tmp/p2-t-expected.tsv
 python3 - <<'P2PY'
 from pathlib import Path
@@ -2057,46 +2066,78 @@ from collections import Counter
 import json, sys
 def fail(msg):
     print('VERDICT=❌ ' + msg); sys.exit(1)
-# want：{(importPath, TestXxx[/sub])} 集合，来自 tsv 逐行 resolved 后的真实身份（不是 T 编号、不是计数）
-want = set()
+def ancestors(t):
+    parts = t.split('/')
+    return {'/'.join(parts[:i]) for i in range(1, len(parts) + 1)}
+# resolved tsv 四列：importPath \t TestXxx[/sub] \t 退出码 \t 该身份独立 log
+resolved = []
 for line in Path('/tmp/p2-t-expected-resolved.tsv').read_text().splitlines():
-    pkg, test, _exit = line.split('\t')
-    want.add((pkg, test))
+    pkg, test, ex, log = line.split('\t')
+    resolved.append((pkg, test, int(ex), log))
+want = {(pkg, test) for pkg, test, _e, _l in resolved}
 run, passed, skipped, failed = set(), set(), set(), set()
-seen = Counter()
-for raw in Path('/tmp/p2-t-all.jsonl').read_text().splitlines():
-    obj = json.loads(raw)
-    if 'Test' not in obj: continue
-    ident = (obj.get('Package', ''), obj['Test'])
-    act = obj.get('Action')
-    if act == 'run':
-        run.add(ident); seen[ident] += 1
-    elif act == 'pass': passed.add(ident)
-    elif act == 'skip': skipped.add(ident)
-    elif act == 'fail': failed.add(ident)
-dup = {k: v for k, v in seen.items() if v > 1}
-nonzero = [l for l in Path('/tmp/p2-t-status.tsv').read_text().splitlines() if l.split('\t')[2] != '0']
-print('WANT=%d RUN=%d PASS=%d SKIP=%d FAIL=%d DUPLICATE=%d PROC_EXIT_NONZERO=%d' % (
-    len(want), len(run), len(passed), len(skipped), len(failed), len(dup), len(nonzero)))
-# 写成 assert（集合身份比较），失败即非零退出 —— 不是只 print 计数
-if run != want: fail('RUN_SET != WANT_SET missing=%s extra=%s' % (sorted(want - run), sorted(run - want)))
-if passed != want: fail('PASS_SET != WANT_SET pass_missing=%s' % sorted(want - passed))
+# B1：按进程判重 —— 每个 -count=1 log 文件内每个身份最多 run 一次；
+# 同一身份在不同进程各 run 一次（父测试被每个子身份子进程重跑）是正常，不算重复。
+for _pkg, _test, _ex, log in resolved:
+    txt = Path(log).read_text()
+    if not txt.strip(): fail('EMPTY_LOG %s' % log)
+    proc_run = Counter()
+    for raw in txt.splitlines():
+        raw = raw.strip()
+        if not raw: continue
+        try: obj = json.loads(raw)
+        except json.JSONDecodeError: continue
+        if 'Test' not in obj: continue
+        ident = (obj.get('Package', ''), obj['Test'])
+        act = obj.get('Action')
+        if act == 'run': proc_run[ident] += 1; run.add(ident)
+        elif act == 'pass': passed.add(ident)
+        elif act == 'skip': skipped.add(ident)
+        elif act == 'fail': failed.add(ident)
+    dup = {k: v for k, v in proc_run.items() if v > 1}
+    if dup: fail('DUPLICATE (same process) %s in %s' % (sorted(dup), log))
+# want 用祖先闭包比较：允许中间层（如 .../F1）作为祖先多出；run ⊆ closure(want)、want ⊆ run ⊆ passed
+closure = set()
+for pkg, t in want:
+    for anc in ancestors(t):
+        closure.add((pkg, anc))
+extra = run - closure
+missing = want - run
+pass_missing = want - passed
+nonzero = [r for r in resolved if r[2] != 0]
+print('WANT=%d RUN=%d PASS=%d SKIP=%d FAIL=%d PROC_EXIT_NONZERO=%d' % (
+    len(want), len(run), len(passed), len(skipped), len(failed), len(nonzero)))
+print('EXTRA=%s MISSING=%s PASS_MISSING=%s' % (sorted(extra), sorted(missing), sorted(pass_missing)))
+if nonzero: fail('TEST_EXIT_NONZERO')
+if extra: fail('EXTRA %s' % sorted(extra))
+if missing: fail('MISSING %s' % sorted(missing))
+if pass_missing: fail('PASS_MISSING %s' % sorted(pass_missing))
 if skipped: fail('SKIP != 0 %s' % sorted(skipped))
 if failed: fail('FAIL != 0 %s' % sorted(failed))
-if dup: fail('DUPLICATE %s' % sorted(dup))
-if nonzero: fail('TEST_EXIT_NONZERO %s' % nonzero)
-for ident in want:
-    if ident not in run: fail('NO_RUN_ACTION_FOR %s' % (ident,))
-print('VERDICT=✅ RUN_SET==WANT_SET (%d identities) / PASS_SET==WANT_SET / SKIP+FAIL+DUPLICATE=0' % len(want))
+# 每个期望身份的独立 log 必须真含该身份的 Action="run"
+for pkg, test, _e, log in resolved:
+    ok = False
+    for raw in Path(log).read_text().splitlines():
+        raw = raw.strip()
+        if not raw: continue
+        try: obj = json.loads(raw)
+        except json.JSONDecodeError: continue
+        if obj.get('Action') == 'run' and (obj.get('Package'), obj.get('Test')) == (pkg, test):
+            ok = True; break
+    if not ok: fail('NO_RUN_ACTION_FOR %s/%s' % (pkg, test))
+print('VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want) (%d identities) / SKIP+FAIL+DUPLICATE=0' % len(want))
 P2PY
 ```
 
-判定：脚本输出 `VERDICT=✅` 且 `RUN` / `PASS` 两个**身份集合**与 `/tmp/p2-t-expected-resolved.tsv` 展开的 91 个
-`(importPath, TestXxx[/sub])` **逐元素相等**（`assert run == want`、`assert passed == want`），`SKIP=0`、`FAIL=0`、
-`DUPLICATE=0`、所有 `TEST_EXIT=0`、每个期望身份都出现 `Action="run"`；缺文件 / 空输出 / `ok` 冒充覆盖 /
-正则未命中 / 错测试 / 漏一个 / 多一个 / 重复身份任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
-**判据不再只比计数**：`want` 与 `run` / `passed` 都建成 `{(package, 名称)}` 集合后真比较，
-**数量相同但身份不同也会红**（四个坏样本的正负对照见 §9.4）。
+判定：脚本输出 `VERDICT=✅` 且同时满足 **`want ⊆ run`**（每个期望身份都真跑到，`MISSING` 为空）、
+**`run ⊆ ancestors_closure(want)`**（`run` 中每个身份都是某个 `want` 的祖先或自身，`EXTRA` 为空）、
+**`want ⊆ passed`**（每个期望身份都 PASS，`PASS_MISSING` 为空）；`SKIP=0`、`FAIL=0`、所有 `TEST_EXIT=0`、
+每个期望身份独立 log 都含其 `Action="run"`、**同一进程内无重复 `run`**。
+缺文件 / 空输出 / `ok` 冒充覆盖 / 正则未命中 / 错测试 / 漏一个（`MISSING`）/ 多一个无关身份（`EXTRA`）/
+同进程重复（`DUPLICATE`）任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
+**本判据不再用「拼接后全局计数」判重**（那会把父测试 N 次 `run` 误判 `dup`，任何正确实现都必红，见 B1）；
+也不再要求 `run == want`（3 层身份的中间层是合法祖先）。**四个坏样本 + 两个正确样本（A 1 级 / B 3 层，均须 ✅）
+的正负对照见 §9.5**；§9.4 的简化 1 层对照保留但不足以证明鉴别力（见 §9.4 开头）。
 
 前端与 P6 单独取证（不混入 91 个 Go 身份）：
 
@@ -3006,6 +3047,10 @@ R5 负责 §8 / §0 / 标题与 17 项人工结果栏，R6 / R7 负责同一最�
 
 ### 9.4 判据 2 正负对照（四个坏样本必须红，R8/B4）
 
+> **R9/B1 订正（2026-12-09）**：本节的样本是 1 层独立形态（`want` 恰为 `run`，无中间层、不跨进程重复），**不足以证明判据 2 对真实
+> Go 形态的鉴别力**（真实 `go test` 会在每个子进程重发父测试 `Action="run"`，且 3 层身份有中间层）。**真实 Go 形态的正负对照见 §9.5**；
+> 本节 4 个坏样本仍保留为「集合身份 vs 计数」的最小对照。
+
 判据 2 的身份比较从「只 print 计数」改成 `want` / `run` / `passed` 三个 `{(package, TestXxx[/sub])}` 集合真比较后，
 下面四个坏样本必须全部被抓住、好样本必须通过。命令与 §9.1 判据 2 的 verify 同一逻辑，样本在 `/tmp` 内联构造，**不碰生产文件**：
 
@@ -3074,6 +3119,152 @@ COUNT_CHECK: want_run=3 bad_swapped_run=3
 - **④ 数量相同但身份不同** ⇒ `want_run=3` / `bad_swapped_run=3` **计数完全相同仍红**，`missing` / `extra` 精确指出被换掉的身份 —— 这是「只比计数」永远抓不到、必须靠集合身份才抓得到的一类假绿（R6-B3 / B4 的核心）。
 
 四个坏样本任一被放行（输出 `✅`）即判据 2 不合格，按 §9.2 记 ❌、整批不 ACCEPTED。
+
+### 9.5 判据 2 验证器正负对照（含真实 Go 形态，R9/B1）
+
+> **为什么单开本节**：§9.4 的四个坏样本都是「`want` 恰等于 `run` 的 1 层独立形态」。真实 `go test -json` 有两个 §9.4 完全没覆盖的形态：
+> **(1) 父测试被每个子身份子进程重发 `Action="run"`**（跨进程重复——旧全局 `Counter` 必误判 dup）；**(2) 3 层身份的中间层**（如 `.../F1`）
+> 不在期望表里但必然出现。两种形态都必须用真实 Go 证明「正确样本 ✅、错误样本 ❌」，否则判据 2 要么恒红（B1），要么放过最锋利的假绿刀。
+
+**验证器（与 §9.1 判据 2 完全同一逻辑：每进程判重 + 祖先闭包 + `want ⊆ run ⊆ passed` + 每身份独立 log 含 `run`）**：
+
+```python
+from pathlib import Path
+from collections import Counter
+import glob, json, sys
+def fail(m): print('VERDICT=❌ ' + m); sys.exit(1)
+def ancestors(t):
+    parts = t.split('/')
+    return {'/'.join(parts[:i]) for i in range(1, len(parts)+1)}
+def load_want(p):
+    return {tuple(l.split('\t')) for l in Path(p).read_text().splitlines() if l.strip()}
+def verify(want, logdir):
+    run, passed, skipped, failed = set(), set(), set(), set()
+    for lf in sorted(glob.glob(logdir + '/*.jsonl')):
+        txt = Path(lf).read_text()
+        if not txt.strip(): fail('EMPTY_LOG %s' % lf)
+        proc = Counter()
+        for raw in txt.splitlines():
+            raw = raw.strip()
+            if not raw: continue
+            try: o = json.loads(raw)
+            except json.JSONDecodeError: continue
+            if 'Test' not in o: continue
+            ident = (o.get('Package',''), o['Test']); a = o.get('Action')
+            if a == 'run': proc[ident] += 1; run.add(ident)
+            elif a == 'pass': passed.add(ident)
+            elif a == 'skip': skipped.add(ident)
+            elif a == 'fail': failed.add(ident)
+        d = {k: v for k, v in proc.items() if v > 1}
+        if d: fail('DUPLICATE (same process) %s in %s' % (sorted(d), lf))
+    closure = set()
+    for pkg, t in want:
+        for anc in ancestors(t): closure.add((pkg, anc))
+    print('WANT=%d RUN=%d PASS=%d SKIP=%d FAIL=%d' % (len(want), len(run), len(passed), len(skipped), len(failed)))
+    print('EXTRA=%s MISSING=%s' % (sorted(run - closure), sorted(want - run)))
+    if run - closure: fail('EXTRA %s' % sorted(run - closure))
+    if want - run: fail('MISSING %s' % sorted(want - run))
+    if want - passed: fail('PASS_MISSING %s' % sorted(want - passed))
+    if skipped: fail('SKIP %s' % sorted(skipped))
+    if failed: fail('FAIL %s' % sorted(failed))
+    for pkg, test in want:
+        ok = any(o.get('Action') == 'run' and (o.get('Package'), o.get('Test')) == (pkg, test)
+                 for lf in glob.glob(logdir + '/*.jsonl') for o in map(json.loads, [x for x in Path(lf).read_text().splitlines() if x.strip()]))
+        if not ok: fail('NO_RUN_ACTION_FOR %s/%s' % (pkg, test))
+    print('VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want) (%d identities)' % len(want))
+```
+
+**跑法（每身份一条独立 `go test -json`，文件名 = `<序号>-<safe(test)>.jsonl`，含 `/` 的身份拆 `^PARENT$/^SUB$`）**：
+
+```bash
+run_want() {  # $1=want.tsv（pkg<TAB>test）  $2=logdir  $3=go module 目录
+  rm -rf "$2"; mkdir -p "$2"; i=0
+  while IFS=$'\t' read -r PKG TEST; do
+    [ -z "$PKG" ] && continue; i=$((i+1))
+    if [[ "$TEST" == */* ]]; then P="${TEST%%/*}"; S="${TEST#*/}"; RE="^${P}\$/^${S}\$"
+    else RE="^${TEST}\$"; fi
+    ( cd "$3" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test "$PKG" -run "$RE" -count=1 -json \
+        > "$2/$(printf '%02d' "$i")-$(printf '%s' "$TEST" | tr '/' '_').jsonl" 2>&1 )
+  done < "$1"
+}
+```
+
+**样本 A（正确 1 级：父 `TestAdmit` + 2 个子测试，`want` 3 身份）** —— `a_test.go`：
+
+```go
+package p2r9samples
+import "testing"
+func TestAdmit(t *testing.T) {
+	t.Run("SCOPE_NOT_ALLOWED", func(t *testing.T) {})
+	t.Run("FORBIDDEN_TARGET", func(t *testing.T) {})
+}
+```
+
+**样本 B（正确 3 层：`TestFixture` + `form_id_in_events` + `F1/F2·RunA/RunB`，期望表**不含**中间层 `F1`/`F2`，`want` 6 身份）** —— `b_test.go`：
+
+```go
+package p2r9samples
+import "testing"
+func TestFixture(t *testing.T) {
+	t.Run("form_id_in_events", func(t *testing.T) {})
+	for _, f := range []string{"F1", "F2"} {
+		f := f
+		t.Run(f, func(t *testing.T) {
+			t.Run("RunA", func(t *testing.T) {})
+			t.Run("RunB", func(t *testing.T) {})
+		})
+	}
+}
+```
+
+**实测输出（2026-12-09，`go test -json` + 上面验证器；A/B 为本 STEP 通过硬条件，均 ✅）**：
+
+```text
+# 样本 A：want 3 身份（父 TestAdmit + 2 子）
+WANT=3 RUN=3 PASS=3 SKIP=0 FAIL=0
+EXTRA=[] MISSING=[]
+VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want) (3 identities)
+
+# 样本 B：want 6 身份（父 TestFixture + form_id_in_events + F1/F2 RunA/RunB），中间层 F1/F2 不在 want
+WANT=6 RUN=8 PASS=8 SKIP=0 FAIL=0
+EXTRA=[] MISSING=[]
+VERDICT=✅ want ⊆ run ⊆ passed, run ⊆ ancestors_closure(want) (6 identities)
+```
+
+> **B 为什么 `RUN=8` 却 `EXTRA=[]`**：`run` 比 `want` 多的正是中间层 `TestFixture/F1`、`TestFixture/F2`，它们是 `.../F1/RunA` 的**祖先**，
+> 落在 `ancestors_closure(want)` 内，故不判 extra——这正是「`run ⊆ 闭包`」而非「`run == want`」的意义（旧 `run == want` 在真实 3 层必红）。
+
+**「跨进程判重」的必要性（B1 根因，实测）**：把样本 A 的 3 个进程 log 拼接后再做**全局** `Counter`（旧写法）得到：
+
+```text
+3 TestAdmit
+2 TestAdmit/FORBIDDEN_TARGET
+2 TestAdmit/SCOPE_NOT_ALLOWED
+```
+
+即一个**完全正确**的 1 级实现在旧全局判重下 `DUPLICATE=3`、`VERDICT=❌`（与 `/tmp/p2-r9-blockers.txt` B1 实测一致）。
+新验证器改为**每个 log 文件内**判重 ⇒ 每个进程内每身份恰 1 次 ⇒ A/B 均 ✅。
+
+**三个错误样本（同一验证器，必须 ❌）**：
+
+```text
+# 样本 C：漏一个子身份（want 有 FORBIDDEN_TARGET，run 没有）
+WANT=3 RUN=2 PASS=2 SKIP=0 FAIL=0
+EXTRA=[] MISSING=[('p2r9samples', 'TestAdmit/FORBIDDEN_TARGET')]
+VERDICT=❌ MISSING [('p2r9samples', 'TestAdmit/FORBIDDEN_TARGET')]
+
+# 样本 D：多一个无关身份（run 多出 TestOther，非任何 want 的祖先）
+WANT=3 RUN=4 PASS=4 SKIP=0 FAIL=0
+EXTRA=[('p2r9samples', 'TestOther')] MISSING=[]
+VERDICT=❌ EXTRA [('p2r9samples', 'TestOther')]
+
+# 样本 E：同一进程内同身份重复 run（双 t.Run 同名样本）
+VERDICT=❌ DUPLICATE (same process) [('p2r9samples', 'TestAdmit/SCOPE_NOT_ALLOWED')] in .../01-TestAdmit.jsonl
+```
+
+**判定（本 STEP 通过硬条件）**：样本 A（正确 1 级）与样本 B（正确 3 层）**都必须 ✅**；样本 C/D/E **都必须 ❌**
+（`MISSING` / `EXTRA` / `DUPLICATE (same process)` 各命中）。A 或 B 任一 ❌ ⇒ 判据 2 验证器不合格 ⇒ 整批不 ACCEPTED。
+样本源码放在 `/tmp` 内联构造，**不碰生产文件**；验收时用真实 `/tmp/p2-t-ident/*.jsonl` 跑同一验证器。
 
 ---
 
