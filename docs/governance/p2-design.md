@@ -1567,13 +1567,39 @@ awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0
 
 ## §8 施工顺序
 
-| 步 | 内容 | 必须同 commit 的原因 |
-|---|---|---|
-| 1 | `adapter/evolution.go` + T1–T3/T18 | 纯函数先行 |
-| 2 | 契约落地：`ProgramRegistry` 列 + 映射 + 仓储 16 列 + Sync 规则 + 内置声明（T4–T9） | 列与映射缺一就「写进去读不到」 |
-| 3 | **五形态门禁 + 结构化事件**（T10–T17、T20） | 必须一个 PR 评审，否则出现「只保一格」的半成品 |
-| 4 | API + 前端（T19） | 前后端同 PR |
-| 5 | 计划状态 + 阶段报告 | M1 |
+> **本节是 P2 TDD 的施工顺序计划，不是「已完成」的施工记录**。P2 当前未施工、未合并、未标 ACCEPTED；
+> 每个 PR 结尾**必须**贴 §7.1 的必跑命令与 `=== RUN` 计数原始输出，缺原始输出即该 PR 未完成。
+> **T 编号 / Go 测试身份 / 子用例 / 前端用例是四种不同计数单位**：本表「覆盖 T」列的 T 行共 **37 个**
+> （T1–T37），展开 `package + TestXxx[/sub]` 后是 **91 个 Go 身份**（§9.0 实测），
+> **不得**把「37 个 T 行」写成「37 个 Go 测试」。
+>
+> **仓储列口径（全节统一）**：`program_registry` 的 `evolution_contract` 契约列与独立行版本列必须
+> 一起加进 `SaveRegistryProgram` 的 `DoUpdates` 与 AutoMigrate，按「15 列原列集合 ＋ `evolution_contract`
+> 契约列 ＋ 独立行版本列，按列名集合身份断言、不按计数（防等量替换）」核对（§12.4 R5 完成判据即
+> 「原列集合＋契约列＋行版本列」口径）；**不按任何总数计数**（等量替换可绕过整数计数）；与 §13 自查-11 口径一致。
+> §3.1 那句「`DoUpdates` 是手写 15 列（N13），不加 `evolution_contract` 就退化」是**局部口径真命题**，
+> 只点出契约列、未提行版本列；本表按 R2 起权威口径补全契约列与行版本列，**不照抄 §3.1 的单列说法**（§3.1 已就地追加 R5 订正标注）。
+>
+> 三类「Q4」按轮次区分、不得混写：**§4 Q4**（生成处判据 + P2/P3 边界）、
+> **§12.3 Q4**（F5 = 生成前支线门禁 + 两生成分支汇合后的完整终校，门禁数 **✓✓** 不是 ✓✓✓）、
+> **§12.4 Q4**（五项声明字面量唯一落点，11 程序 / 10 Adapter 实例，按现有生产者分工，不得机械替换）。
+
+| PR | 改动范围 | 覆盖 T | 覆盖 M | 必须同 PR 的原因 |
+|---|---|---|---|---|
+| **1 纯函数 + 能力契约 + 11 程序声明** | `internal/adapter/evolution.go`（新）、`program_decl.go`、`evolution_test.go`、`controlplane/programs.go`（9 demo 五项字面量 + 两转换函数）、`adapter/starrocks/programs.go`、`adapter/pulsar/programs.go`、`bootstrap/programs.go`、`tests/program_declaration_identity_test.go` | T1–T6 / T18 / T28 / T4 | M-F/G/H/I/J/O/P/X/Y/AB/AC/AD | 判定纯函数与声明字面量同源；T4 三合一（11 ID 集合 `unique==11` / 五项全合法 / 合法候选 PASS）一次配齐，否则「全判 `DECLARATION_INVALID` 而 T4 全绿」假绿；T28 补 T1 数字文案断言是 M-O 唯一可红落点；声明落点按 §12.4 Q4 |
+| **2 契约持久化 + DB CAS + HTTP + 仓储列** | `model/program_registry.go`（契约 JSONB 列 + **独立行版本列** + AutoMigrate）、`store/repository.go:783`（条件 UPDATE、`DoUpdates` 按列名集合补齐契约列与行版本列）、`program_handler.go:177/:184/:663`、`admin.go:86` WARN、`evolution_handler.go`（新 3 端点）、`cmd/rsi-web/main.go`、`store/registry_cas_test.go`、`controlplane/evolution_handler_test.go`、`programs_registry_test.go` | T7 / T8 / T9 / T34 / T35 | M-K/L/M/AF/AG | 列与 `DoUpdates` 缺一即「插入成功、更新丢失」；CAS/ETag/两个 PUT 的「先 DB 后内存」写服务同源；428/412/409/403，契约 `Version`/`Hash` **不参与** CAS；仓储按「原列集合＋契约列＋行版本列、按列名集合身份」核对 |
+| **3 三门禁 × 五形态 + 结构化事件 + 冻结注入链** | `agent/agent.go`（4 角色挂点）、`optimizer/engine.go`（2 角色）、`worker/executor.go:181`、`controlplane/runner.go` + 各 `*_evolution_test.go`、`source_gate_test.go`、`tests/evolution_matrix_test.go`、`admission_role_liveness_test.go`、`evolution_liveness_test.go` | T10–T17 / T20–T24 / T26 / T27 / T13 | M-A/B/C1/C2/D/E/N/W/AE | 五形态门禁 + 结构化事件必须一个 PR 评审否则「只保一格」半成品；7 角色 ID 必须作实参进真实调用并随 7 字段事件落库；逐门禁活性每角色独立夹具；F5 门禁数 **✓✓**（不是 ✓✓✓，§12.3 Q4）；G3 不断言 claim HTTP 为零 |
+| **4 SkipRecord/过滤截断可见性/既有防线** | `optimizer/skip_record_test.go`、`tests/candidate_visibility_test.go`、`agent/candidate_count_test.go`、`optimizer/rollback_test.go` + 对应生产落点 | T25 / T29 / T30 / T31 / T32 / T33 / T26 | M-Q/R/S/T/U/V/Z/AA/AJ | 拒绝事件 `candidate_id` ↔ SkipRecord 的**独立观测链**与过滤/截断可查询记录同源；删写入或删 emit 必须直接破坏对账；被拒数**禁止用预算恒等式反算** |
+| **5 JobSpec 4 包装入口 + 三组结构** | `worker/job.go`、`agent.go:893`、`worker/adapter_identity.go:151`、`controlplane/job_spec_source.go:182/:218`、`runner.go:814`、`tests/job_spec_wrappers_test.go` | T15 / T36 | M-N/AH | 4 入口必须同时填齐 `FrozenContract`/`AdmissionFacts`/`PayloadBinding`，只改一处即 T36 子用例红；**按字段名集合身份、不按计数**；基础构造唯一 `worker.NewJobSpec` |
+| **6 旧 worker 阻断（并入 P2）** | `worker/worker.go:225`、`worker/client.go`、`worker/claim_version_test.go` | T37 | M-AI | 与 G3 的 F3 覆盖互为正确性前提（老 worker 静默忽略新字段 ⇒ 门禁写好但不跑）；不得拆出后补、不得标已完成；判据 8-B 单独结果行 |
+| **7 API + 前端 + Chrome 有头三态** | `evolution_handler.go`/3 路由、`web/src/api/types.ts`、`api/client.ts`、`ProgramPage.tsx`、`evolutionAdmission.ts`（新）、`evolutionAdmission.test.ts`（新） | T19 / T34 端点消费 / 判据 5 | — | 前后端同 PR；Chrome 有头三态截图 + innerText dump 需真实端点齐备；③ 明确标注「路由拦截构造，不冒充真实后端」；UI/API 必须展示拒绝原因，未声明/未校验不渲染成通过 |
+| **8 计划状态/阶段报告/全文收口** | 无新增 T/M；§8 本体、§0/§10/§11/§12–§14 说明与历史标注、17 项结果栏 | — | — | 不得标 ACCEPTED、#246 保持 OPEN；**R6 架构师第 4 轮 / R7 QA 第 4 轮对同一最终正文都判可施工才开放 P2 TDD** |
+
+**覆盖校验（无遗漏）**：**T1–T37 全部 37 个 T** 覆盖（PR1 T1–T6/T18/T28；PR2 T7/T8/T9/T34/T35；
+PR3 T10–T17/T20–T24/T26/T27/T13；PR4 T25/T29–T33/T26；PR5 T15/T36；PR6 T37；PR7 T19/T34）；
+**37 个 M 编号**全部覆盖（M-A…M-AJ，见各 PR「覆盖 M」列）；**11 程序**（PR1）；**4 入口**（PR5）；
+**F1–F5 五形态**（PR3 + §9 判据 9）；**三门禁**（PR3）；**CAS**（PR2）；**SkipRecord 独立观测**（PR4）；
+**旧 worker 阻断**（PR6）；**前端三态**（PR7）均**无遗漏**。
 
 ---
 
