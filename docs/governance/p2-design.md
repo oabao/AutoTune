@@ -658,7 +658,38 @@ sed -n '780,786p' internal/agent/agent.go                                      #
 - `POST /api/v1/programs/:id/candidate-admission` → `{verdict, code, reason, effective_level, declared, contract}`
   - `PASS` → 200；`REJECTED` → **200**（判定成功，结论是拒绝）；`INVALID` → **400**。
     拒绝不用 4xx：拒绝是**判定结果**，用 4xx 会让前端把「被门禁拒绝」和「请求写错」混成一类。
-- 三处门禁拒绝时 emit **结构化事件** `{stage, candidate_id, verdict, code, reason}`，不是自由文本。
+
+**结构化拒绝事件（T27 / M-W / §9 判据 9 / §11 硬约束① 的落点）**：三处门禁拒绝时 emit 的**不是自由文本**，
+而是一条带 7 个字段的结构化事件：
+
+```text
+{ stage, candidate_id, role_id, form_id, verdict, code, reason }
+```
+
+字段职责（生产者 / 消费者 / 真实挂点逐项写死，不许留「测试里伪造」）：
+
+| 字段 | 值域 | 生产者（真实挂点） | 消费者 |
+|---|---|---|---|
+| `stage` | `G1` / `G2` / `G3` | 三处门禁的拒绝分支（`AdmitCandidate` 返回非 `PASS` 处） | 事件表 / API / 前端 |
+| `candidate_id` | 候选身份 | 被评估的候选（G2 候选循环 / 执行前复校对象） | 事件表 / 对账夹具 |
+| `role_id` | §3.4.1 的 **7 个角色 ID 之一**（`G1-config-branch`…`G3-source-final`） | **作为实参进入真实门禁调用** `admit(roleID, req)` 后随结果落库，**不是注释或闲置常量** | AST 身份核对（T17）/ 事件表 / 前端（按角色归因） |
+| `form_id` | **F1–F5** 执行形态标识 | 执行形态分派点（`runner.go` 的 `engine.Run` / `ar.Run`、`agent.go` 的 `RunSourceOptimization` / `runCandidate`、`worker/executor.go` 的 `Execute`）判定并透传给门禁 | §3.4.2 矩阵逐格对账（**每格恰好一次**）/ API |
+| `verdict` | `REJECTED` / `INVALID` | `AdmitCandidate` 结论 | 前端 |
+| `code` | 失败码（`LEVEL_ABOVE_CEILING` / `SCOPE_NOT_ALLOWED` / `KIND_NOT_ALLOWED` …） | `AdmitCandidate` 判定 ①–⑨ | 前端 |
+| `reason` | 含实测 L 值的可读文本 | `AdmitCandidate` | 前端 |
+
+- **`role_id` 不得是空转**：它必须与 §3.4.1 身份表的 7 个角色 ID 一致、作为**门禁调用实参**进入、
+  并随事件落库；T17 从真实调用 / 事件中提取集合核对「每角色恰好一次」，**不能从注释 grep 自证**。
+- **`form_id` 每格恰好一次**：§3.4.2 五形态 × 三阶段矩阵里每个有门禁的格子，产出的事件 `form_id`
+  唯一标识该形态；缺格 / 额外格 / 重复格都判红（§9 判据 9）。F5 的终校事件 `form_id=F5`。
+- **可观测路径（生产链真实可产出，不是测试伪造）**：门禁拒绝 → `emitAdmissionEvent(...)` 落结构化事件
+  （表 / 审计流，`AdminService.Audit` 同一审计通道）→ `GET` 事件接口 / `POST candidate-admission` 响应回显 →
+  前端程序详情页「进化能力声明」区块与「候选准入校验」表单展示拒绝原因。三处门禁是**同一 `AdmitCandidate`
+  函数的不同 `role_id` 调用点**，故同一条 emit 链能被生产真实驱动。
+- **独立拒绝观测对账（codex 第 4 轮实施裁定 4）**：拒绝事件里的 `candidate_id` 集合必须与夹具中
+  **独立观测的实际门禁拒绝候选身份**逐项比对（不是用 `MaxExperiments − 执行数 − 其他 skip` 反算「被拒数」）；
+  再与 `SkipStageAdmission` 的 `SkipRecord` 记录逐项对账（§5「独立拒绝观测」）。删 `SkipRecord` 写入或删
+  emit 必须直接破坏该对账 ⇒ 事件链不是装饰。
 - 前端：程序详情页「进化能力声明」区块（六项 + 未声明标记 + 可实现性 UNVERIFIED 标记）+「候选准入校验」表单。
 
 ### 3.6 天花板变更：契约 + 审批，不可运行时改
