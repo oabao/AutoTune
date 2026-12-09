@@ -434,37 +434,123 @@ git grep -nE 'ModeNone[[:space:]]+[A-Za-z]+Mode[[:space:]]*=[[:space:]]*"NONE"' 
 sed -n '85,90p' internal/adapter/capability_matrix.go                            # → :87 nil Profile 兼容放行
 ```
 
-### 3.4 三处门禁 × 五条执行形态的覆盖矩阵（v2 核心）
+### 3.4 三处门禁 × 五条执行形态的覆盖矩阵（Q2 / Q4 / Q5 重写）
 
-七个调用点，全部在生产可达函数内，全部调用同一个 `admit(...)` 包装（只填输入 + 翻译 verdict，**不重写判定**）：
+> 本节按 §12.3 的 Q2（G1/G2/G3 分层）、Q4（F5 两个检查点）、Q5（角色 ID）**整体重写**，
+> 不沿用 v2 的任何一段。v2 的「七个 `(文件, 所在函数名)` 三元组」恒等断言已删除（理由见 3.4.1）。
+> 本节只重写正文；标题与状态行仍是 v2，第 6 环收口，**不宣称 v3 已整体重写 / 已完成**。
 
-| 门禁 | 调用点（`文件:函数`） | 覆盖形态 | 零副作用证明点 |
-|---|---|---|---|
-| **G1 生成** | `agent.go: Runner.run`（配置支线，**调模型之前**） | F2 | 一次模型调用都不发 |
-| **G1 生成** | `agent.go: Runner.run`（源码支线，`:795` **之前**） | F2/F5 | 不进 worktree、不改文件 |
-| **G1 生成** | `optimizer/engine.go: Engine.Run`（生成前） | **F1** | 一个候选都不生成 |
-| **G2 预筛** | `agent.go: Runner.run` 候选循环，`beginAttempt` **之前**（`:574-596`） | F2 | **不预占实验预算** |
-| **G2 预筛** | `optimizer/engine.go: Engine.Run` 候选循环，`cm.Add`/实验**之前**（`:689`） | **F1** | **不预占实验预算** |
-| **G3 执行前** | `worker/executor.go: Executor.Execute` 开头（`e.resolve` 之前） | **F3** | adapter 一次都不被解析 |
-| **G3 执行前** | 源码支线**应用 patch 到 worktree 之前** | **F5** | 不产生任何文件写入 |
+#### 3.4.1 身份口径：删三元组断言，改用 Q5 角色 ID
 
-**明确不设 G3 的位置及理由（防装饰断言）**：
-- **F4 进程内（配置候选）**：候选在 `:574` 已被 G2 判定，同进程内存无篡改面 ⇒ 再加一次是同一函数的第二次调用，属装饰。
-- **F2 配置候选 → 远端**：G3 只落在 worker 侧（信任边界），agent 侧不重复。
+**实测复跑（命令原文，含 flag）**：
 
-⇒ 覆盖：**F1 ✓✓、F2 ✓✓✓、F3 ✓✓✓、F4 ✓✓、F5 ✓✓✓**（✓ 的个数 = 通过的门禁数）。
+```bash
+git show 281abc8:docs/governance/p2-design.md | sed -n '304,312p' | grep -oE '`(agent|optimizer/engine|worker/executor)[^`]*`' | sed -E 's/.*:[ ]*//' | sort | uniq -c
+```
 
-**「真的被调用」的证明（身份守卫，不用行号）**：AST 扫描断言 `admit(` 的非测试调用点集合
-**恰好等于上表 7 个 `(文件, 所在函数名)` 三元组**，清单写成代码常量；增删一处必须显式改清单。
+v2 表格七行按 `(文件, 函数名)` 去重：`Runner.run` ×3、`Engine.Run` ×2、`Executor.Execute` ×1，
+第 7 行连函数名都没给 ⇒ **至多 4 个可区分身份**（§14.3 第 2 条 / QA P0-2）。
+删 `agent.go:Run` 内两个 G1 调用时 M-A 不红、T17 恒绿 ⇒ 「七个三元组」既不是事实，
+也不该当架构目标。
 
-**已知绕过路径与对应判据（架构师 E）**：
+**Q5 身份定义**：`身份 = 文件 + 接收者限定函数 + 角色 ID`。**逐个核对、每角色恰好出现一次**；
+角色 ID **必须作为实参进入真实门禁调用**（如 `admit(roleID, req)`）**并随结构化事件落库**
+（`{stage, candidate_id, verdict, code, reason, role_id}`；§3.5 事件字段补 `role_id` 属第 6 环收口），
+**不得是注释或闲置常量**。AST 只核对「角色 ID 集合身份」；**符号存在不等于行为有效**。
 
-| 绕过 | 判据 |
-|---|---|
-| 三处都调恒 PASS 的包装器 | 行为变异：删掉**实际拒绝效果**（不是删符号）后，模型调用数/预算计数/adapter resolve 数必须变化 |
-| 调用点在、输入永远构造不出来 | 每个入口必须有「从生产入口驱动、不带测试 seam」的拒绝用例；F5 还必须满足 `len(evals)>0` 前置（`:782-784`） |
-| 只护符号不护顺序 | 注入计数型 resolver/budget gate，拒绝时调用次数为 0；变异改为「把门禁移到副作用之后」必须红 |
-| 第四处旁路 | §2.4 五形态矩阵逐格验收（§9 第 9 条） |
+**身份清单从修订后实际边界生成**（五形态 × 三阶段真实挂点），数量**实测**：
+
+| 角色 ID | 文件 | 接收者限定函数 | 真实挂点 | 覆盖形态 |
+|---|---|---|---|---|
+| `G1-config-branch` | `internal/agent/agent.go` | `(*Runner).run` | 配置支线、调模型之前 | F2 |
+| `G1-source-branch` | `internal/agent/agent.go` | `(*Runner).run` | 源码支线 `:795` 之前，取生成前快照 | F5 |
+| `G1-engine-pregen` | `internal/optimizer/engine.go` | `(*Engine).Run` | 生成前 | F1 |
+| `G2-candidate-loop` | `internal/agent/agent.go` | `(*Runner).run` | 候选循环 `beginAttempt`(`:585`) 之前 | F2 / F4 |
+| `G2-engine-loop` | `internal/optimizer/engine.go` | `(*Engine).Run` | 候选循环 `cm.Add`(`:699`) 之前 | F1 |
+| `G3-worker-boundary` | `internal/worker/executor.go` | `(*Executor).Execute` | `e.resolve`(`:181`) 之前 | F3 |
+| `G3-source-final` | `internal/agent/agent.go` | `(*Runner).RunSourceOptimization` | 两生成分支汇合、`Build`(`:1556`) 之前 | F5 |
+
+```bash
+# 本修订版实测：清单行数（由下表行数得出，不是「架构目标 = 7」）
+grep -c '^| `G[123]-' docs/governance/p2-design.md   # → 7（§3.4 身份清单实测）
+# 边界变更 ⇒ 数量随之变；恒定断言是「每角色恰好一次」，不是「总数恒定」。
+# 施工后必须从真实调用/事件中提取角色 ID，不能从注释里 grep 出来自证
+git grep -nE 'admit\(' -- 'internal/**/*.go' ':!*_test.go'   # P2 未施工 → 0；不宣称已落地
+```
+
+#### 3.4.2 五形态矩阵（Q2 分层；每形态标真实挂点与门禁数）
+
+| 形态 | 生产入口（实测行号） | G1 支线准入 | G2 完整四查 | G3 完整复校 + 载荷绑定 | 门禁数 |
+|---|---|---|---|---|---|
+| **F1** 无模型默认部署 | `runner.go:643-674`（`engine.Run`） | `G1-engine-pregen` | `G2-engine-loop` | 无（进程内、无信任边界；Q2 不设装饰断言） | **✓✓** |
+| **F2** LLM 多 Agent 配置支线 | `runner.go:598-642`（`ar.Run`） | `G1-config-branch` | `G2-candidate-loop` | `G3-worker-boundary`（分发到远端时；agent 侧不重复） | **✓✓✓** |
+| **F3** 远端 worker | `worker/executor.go:Executor.Execute` | 上游继承（F1/F2 的 G1） | 上游继承（F1/F2 的 G2） | `G3-worker-boundary`（唯一位于 worker 的门禁，`e.resolve` :181 之前） | **✓✓✓** |
+| **F4** 进程内配置候选（不走 worker） | `agent.go:861-870`（`runCandidate` 回退 `runExperiment`） | 上游继承 | `G2-candidate-loop`（`:585` 之前） | 无（同进程内存无篡改面；Q2 不设装饰断言） | **✓✓** |
+| **F5** 源码支线（不走 worker） | `agent.go:795`（`RunSourceOptimization`） | `G1-source-branch`（生成前快照） | **并入终校，不单独设点** | `G3-source-final`（两分支汇合、`Build` :1556 之前；**合并预筛与执行前职责**） | **✓✓**（Q4） |
+
+- **F1 固定 L1**：无模型默认部署走规则化 `Engine`，候选全是 L1 配置候选。
+- **F5 的 ✓✓ 不是「少一道门禁」**：第二个检查点是**完整终校**（跑完四查并核对事实与实际载荷
+  绑定），只是把「预筛」与「执行前」两职责**合并到同一个汇合点**、不重复计数（Q4）。
+- **F4 / F2 的区分**：`agent.go:861-870` 的 `runCandidate` 在 `dispatcher` 不可用或能力不匹配时
+  回退 `runExperiment`（进程内，F4）；只有成功分发才落到远端 worker（F3）。G3 只落在信任边界一侧。
+
+#### 3.4.3 F5 事实与真实顺序（Q4；「WorkDir 零写入」是假话）
+
+**真实顺序（复跑命令见 3.4.5）**：
+
+```
+ParseSource :1443 → CreateSourceWorktree :1459（已复制测试资产、已写文件）
+  → 分支 A：codingAgent.OptimizeSource :1506（直接改 worktree）
+  → 分支 B：fallback ApplyPatch :1549
+  → 两分支汇合：Build :1556 → RunTests :1573
+```
+
+- **coding-agent 分支根本不调 `ApplyPatch`**：用「`ApplyPatch` 调用次数为 0」证明门禁有效是假绿；
+  两条分支必须由**同一个汇合后的终校**（`G3-source-final`）覆盖。
+- **F5 事实必须覆盖「生成前快照 → 生成后 worktree 的完整变更集」**：新增 / 删除 / 其他文件
+  全部计入 `PayloadHash`。当前单文件 `sourceDiff`（`agent.go:1529`，只
+  `diffSource(src, string(newBytes), file)`）**不足**：它只比一个文件，看不到新建、删除或其他文件被改。
+- **「整个 WorkDir 零写入」是假话**：容器模式 `agent.go:1852` 把 worktree 放进原 `WorkDir`
+  （`filepath.Join(actx.WorkDir, worktreeDirName)`）；**仅设工作目录不等于写隔离**。
+  可接受的验收口径是「**原工程受保护内容零写入 + 隔离 worktree 拒绝后清理**」，且**分开断言**：
+  1. G1 拒绝 ⇒ **不创建 worktree**（`CreateSourceWorktree` 调用次数为 0）；
+  2. 终校拒绝 ⇒ `Build`(`:1556`) / `RunTests`(`:1573`) / 评价次数为 0、副本已清理、
+     受保护原工程未写入。
+- `len(evals) > 0` 前置（`agent.go:782-784`）仍是 F5 用例必须显式构造的条件。
+
+#### 3.4.4 逐门禁活性与「超天花板」判据（Q2 / Q5；不新增生产不可达判定）
+
+- **「同一拒绝契约下删任一门禁都红」不成立**：G1 一拒绝，G2/G3 就到不了（Q5）。
+  ⇒ 逐门禁活性必须**每角色独立夹具**：正常上游放行后，在**该边界**构造违规；
+  生产无法形成的状态归**防御测试**，并在隔离 worktree 固定解除上游遮挡。
+- **G3 不断言 claim HTTP 为零**（claim 已完成），改断言 `executor.go:181` 的
+  `e.resolve` adapter resolve 次数为 0。
+- **「三处超天花板拒绝」不得用作用域拒绝代证（Q2）**：F1 固定 L1，`L1` 是值域下界，
+  **没有合法的「低于 L1 天花板」夹具**；⇒ 分别报告三类证据，**不得宣称 F1 自然产生超天花板候选**：
+  1. **真实支线拒绝**：G1 源码支线 SOURCE（最低 L2）vs L1 契约的 `LEVEL_ABOVE_CEILING`；
+  2. **完整四查**：G2 在 F1/F2 候选循环对层级 / 作用域 / 变更类型 / 禁止边界四项的实拒；
+  3. **高层事实防御测试**：生产无法形成的 L2+ 事实，在隔离夹具中构造并断言
+     `LEVEL_ABOVE_CEILING`，明确标注「防御测试，不是生产观测」。
+  变异红的是 `SCOPE_NOT_ALLOWED` 时**不得**结项宣称「天花板在预筛处被拒」——
+  **证据与结论不是同一个物**。
+- **四条纪律**：不把「符号存在」当「行为有效」、不把「最低层级」当「实际层级」、
+  不把「作用域拒绝」当「天花板拒绝」、不把合并检查点冒称三个独立门禁（§12.3 结论原文）。
+- **本环不新增任何生产不可达判定**：所有断言要么能从生产入口驱动，要么明确标为防御测试
+  并在隔离 worktree 固定解除上游遮挡。
+
+#### 3.4.5 数字纪律（每个行号附复跑命令；POSIX ERE 不认 `\s`/`\b`，一律 `[[:space:]]`）
+
+```bash
+git grep -n "beginAttempt" -- internal/agent/agent.go                           # → :585
+git grep -n "cm.Add" -- internal/optimizer/engine.go                            # → :699
+git grep -n "e.resolve(spec.AdapterID)" -- internal/worker/executor.go         # → :181
+git grep -nE 'sa\.Build\(&wtCtx\)|sa\.RunTests\(&wtCtx\)' -- internal/agent/agent.go   # → :1556 / :1573
+git grep -nE 'ParseSource\(actx\)|CreateSourceWorktree\(actx|OptimizeSource\(ctx|ApplyPatch\(&wtCtx|sourceDiff = diffSource' -- internal/agent/agent.go  # → :1443 / :1459 / :1506 / :1549 / :1529
+git grep -n "filepath.Join(actx.WorkDir, worktreeDirName)" -- internal/agent/agent.go  # → :1852
+git grep -nE 'RunSourceOptimization\(ctx|func \(r \*Runner\) runCandidate' -- internal/agent/agent.go  # → :795 / :861
+sed -n '598,674p' internal/controlplane/runner.go                              # → F2 :598-642 / F1 :643-674
+sed -n '780,786p' internal/agent/agent.go                                      # → :782-784 len(evals)>0
+```
 
 ### 3.5 拒绝原因到用户
 
