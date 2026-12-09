@@ -3120,6 +3120,17 @@ for MUT in $M_LIST; do   # R14/STEP3：不再 `done < /tmp/p2-m-expected.txt`（
   # 前置断言：worktree **必须先变脏**，再谈 patch —— 否则「patch 非空」只可能来自上一轮残留
   DIRTY=$(git -C "$WT" status --porcelain | wc -l | tr -d ' ')
   test "$DIRTY" -ge 1 || { echo "MUT_NOT_APPLIED $MUT"; exit 1; }
+  # R15：**索引标志族旁路**（第 11 轮 QA BLK-R11-1）。`git status` 与 `git diff` 都尊重两类索引标志：
+  #   assume-unchanged（`ls-files -v` 显示为**小写** `h`）与 skip-worktree（同一命令显示为**大写** `S`）。
+  #   实测：对一个 tracked 的 `_test.go` 打上标志、往里插 `t.Fatalf("FAKE_RED")`，再删一行生产代码作诱饵
+  #   （声明的 delete 类、ADDED=0）⇒ status/diff 都看不见测试文件，A1 五条前置断言全绿、go build=0（不编译 _test.go）、
+  #   go test=1 且 `--- FAIL` 恰好落在 designated 身份上 ⇒ 生产代码 0 行业务改动即伪造「指定红」。
+  #   R14 的 `-uall` 只解决 untracked，**不解决索引标志**。
+  #   检测式：`ls-files -v` 正常文件是**大写** `H`（1223/1223 实测），只有这两类标志会落到非 `H` ⇒
+  #   捕获面 = 小写字母（assume-unchanged）∪ `S `（skip-worktree），正常文件不误报。
+  #   注意：skip-worktree 在 `-v` 下是**大写** `S`（git 2.50.1 实测），只写 `^[a-z]` 漏掉 N2，故正则取并集。
+  FLAGGED=$(git -C "$WT" ls-files -v | grep -E '^[a-z]|^S ' || true)
+  test -z "$FLAGGED" || { echo "INDEX_FLAG_SET $MUT"; echo "$FLAGGED" | head -5; exit 1; }
   # R14/A1：**路径对账 + 禁 `_test.go`**。`FILES_CHANGED <= 2` 只数个数、不查身份 ⇒ 第 10 轮实测攻击：
   #   只往 internal/adapter/evolution_test.go 插一行 t.Fatalf ⇒ 五条前置断言全绿、go build=0（不编译 _test.go）、
   #   go test=1、designated/关键字全命中，生产代码改 0 行。
