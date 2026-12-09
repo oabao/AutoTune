@@ -1389,11 +1389,19 @@ grep -nE '^\| [0-9]+ \|' /tmp/p2-s6-rows.txt | grep -cE 'R3 重新评审'
 
 ```bash
 CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./...
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/adapter/ ./internal/controlplane/ ./internal/agent/ ./internal/optimizer/ ./internal/worker/ -count=1
+# B5（R6-B4 / R7-Q5）：包清单按 §9.0.1 生成的 tsv 动态去重，不硬编码；显式断言含 ./internal/store。
+PKGS=$(cut -f2 /tmp/p2-t-expected.tsv | grep -v '^—$' | sort -u | paste -sd' ' -)
+printf 'PKGS=%s\n' "$PKGS"
+case " $PKGS " in *" ./internal/store "*) ;; *) echo 'STORE_PKG_MISSING'; exit 1;; esac
+CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test $PKGS -count=1
 CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./tests -count=1
 CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go run ./internal/governance/corehygiene/cmd/corehygiene
 cd web && npm run build && npm run test:evolution-admission
 ```
+
+`/tmp/p2-t-expected.tsv` 由 §9.0.1 现场生成（`package` 列即上表 package 列），**包清单不硬编码**；
+`case` 断言保证 `./internal/store` 在清单内 —— 旧清单（`adapter/controlplane/agent/optimizer/worker`）漏了
+`./internal/store`，会让 T35 / M-AG 永久 `NO_EVIDENCE`（B5 / R7-Q5）。
 
 每条贴 `=== RUN` 计数，不只贴 `ok`；补充三条总则（QA P0-8 / AGENTS.md）：
 
@@ -1985,54 +1993,91 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 
 逐身份执行命令（不拼一个宽松正则；每个 `-run` 精确锁定 `^TestXxx[/sub]$`，缺文件 / 空输出 / 正则未命中 / 漏一个 / skip / 错测试 / 额外或重复身份一律失败）：
 
+**R8/B3 实测依据（`-run` 必须按 `/` 拆分，R7-Q2）**：Go 按 `/` 切分 `-run`，尾部 `$` 只作用于最后一段；
+`-run '^TestA/sub$'` 会把 `TestA` 的所有子测试与同前缀兄弟测试一并跑。主理人本机实测：
+`-run '^TestParse/天语法$'` 跑出 **4** 个身份（多拉 `TestParse/小数天语法` 与 `TestParseZeroDefault`），
+`-run '^TestParse$/^天语法$'` 才精确跑 **2** 个。故**含 `/` 的身份必须拆成 `'^PARENT$/^SUB$'`**，否则判据 2 对任何子测试身份都失效（正确实现也必判 ❌）。
+
 ```bash
 mkdir -p /tmp/p2-t
 : > /tmp/p2-t-all.jsonl
 : > /tmp/p2-t-status.tsv
+: > /tmp/p2-t-expected-resolved.tsv
+: > /tmp/p2-t-runre.log
 while IFS=$'\t' read -r T_ID PKG TEST_NAME; do
   IMPORT_PATH=$(cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go list -f '{{.ImportPath}}' "$PKG")
   LOG="/tmp/p2-t/${T_ID}.jsonl"
-  ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test "$IMPORT_PATH" -run "^${TEST_NAME}$" -count=1 -json > "$LOG" 2>&1 ); TEST_EXIT=$?
+  # B3：含 / 的身份拆成 '^PARENT$/^SUB$'；否则尾部 $ 只锁最后一段、会多拉同前缀兄弟测试。
+  if [[ "$TEST_NAME" == */* ]]; then
+    IFS='/' read -r P S <<< "$TEST_NAME"
+    RUN_RE="^${P}\$/^${S}\$"
+  else
+    RUN_RE="^${TEST_NAME}\$"
+  fi
+  printf '%s\t%s\n' "$TEST_NAME" "$RUN_RE" >> /tmp/p2-t-runre.log
+  ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test "$IMPORT_PATH" -run "$RUN_RE" -count=1 -json > "$LOG" 2>&1 ); TEST_EXIT=$?
   printf '%s\t%s\t%s\t%s\n' "$T_ID" "$IMPORT_PATH/$TEST_NAME" "$TEST_EXIT" "$LOG" >> /tmp/p2-t-status.tsv
+  printf '%s\t%s\t%s\n' "$IMPORT_PATH" "$TEST_NAME" "$TEST_EXIT" >> /tmp/p2-t-expected-resolved.tsv
   cat "$LOG" >> /tmp/p2-t-all.jsonl
 done < /tmp/p2-t-expected.tsv
 python3 - <<'P2PY'
 from pathlib import Path
 from collections import Counter
-import json
+import json, sys
+def fail(msg):
+    print('VERDICT=❌ ' + msg); sys.exit(1)
+# want：{(importPath, TestXxx[/sub])} 集合，来自 tsv 逐行 resolved 后的真实身份（不是 T 编号、不是计数）
 want = set()
-for line in Path('/tmp/p2-t-expected.tsv').read_text().splitlines():
-    t, pkg, test = line.split('\t')
-    want.add(t + '\t' + pkg + '\t' + test)
-run, passed, skipped, failed = [], [], [], []
+for line in Path('/tmp/p2-t-expected-resolved.tsv').read_text().splitlines():
+    pkg, test, _exit = line.split('\t')
+    want.add((pkg, test))
+run, passed, skipped, failed = set(), set(), set(), set()
+seen = Counter()
 for raw in Path('/tmp/p2-t-all.jsonl').read_text().splitlines():
     obj = json.loads(raw)
     if 'Test' not in obj: continue
-    ident = obj.get('Package', '') + '/' + obj['Test']
-    if obj.get('Action') == 'run': run.append(ident)
-    elif obj.get('Action') == 'pass': passed.append(ident)
-    elif obj.get('Action') == 'skip': skipped.append(ident)
-    elif obj.get('Action') == 'fail': failed.append(ident)
-dup = [k for k, v in Counter(run).items() if v > 1]
-print('RUN=%d PASS=%d SKIP=%d FAIL=%d DUPLICATE=%d PROC_EXIT_NONZERO=%d' % (
-    len(run), len(passed), len(skipped), len(failed), len(dup),
-    sum(1 for l in Path('/tmp/p2-t-status.tsv').read_text().splitlines() if l.split('\t')[2] != '0')))
+    ident = (obj.get('Package', ''), obj['Test'])
+    act = obj.get('Action')
+    if act == 'run':
+        run.add(ident); seen[ident] += 1
+    elif act == 'pass': passed.add(ident)
+    elif act == 'skip': skipped.add(ident)
+    elif act == 'fail': failed.add(ident)
+dup = {k: v for k, v in seen.items() if v > 1}
+nonzero = [l for l in Path('/tmp/p2-t-status.tsv').read_text().splitlines() if l.split('\t')[2] != '0']
+print('WANT=%d RUN=%d PASS=%d SKIP=%d FAIL=%d DUPLICATE=%d PROC_EXIT_NONZERO=%d' % (
+    len(want), len(run), len(passed), len(skipped), len(failed), len(dup), len(nonzero)))
+# 写成 assert（集合身份比较），失败即非零退出 —— 不是只 print 计数
+if run != want: fail('RUN_SET != WANT_SET missing=%s extra=%s' % (sorted(want - run), sorted(run - want)))
+if passed != want: fail('PASS_SET != WANT_SET pass_missing=%s' % sorted(want - passed))
+if skipped: fail('SKIP != 0 %s' % sorted(skipped))
+if failed: fail('FAIL != 0 %s' % sorted(failed))
+if dup: fail('DUPLICATE %s' % sorted(dup))
+if nonzero: fail('TEST_EXIT_NONZERO %s' % nonzero)
+for ident in want:
+    if ident not in run: fail('NO_RUN_ACTION_FOR %s' % (ident,))
+print('VERDICT=✅ RUN_SET==WANT_SET (%d identities) / PASS_SET==WANT_SET / SKIP+FAIL+DUPLICATE=0' % len(want))
 P2PY
 ```
 
-判定：`RUN` 覆盖 `/tmp/p2-t-expected.tsv` 展开的 91 个身份、无额外 `run` 身份、`PASS` 与期望集合一致、
-`SKIP=0`、`FAIL=0`、`DUPLICATE=0`、所有 `TEST_EXIT=0`，且每个 `-run` 日志含目标身份的 `Action="run"`；
-缺文件 / 空输出 / `ok` 冒充覆盖 / 正则未命中 / 错测试 / 额外身份任一命中 ⇒ ❌。
+判定：脚本输出 `VERDICT=✅` 且 `RUN` / `PASS` 两个**身份集合**与 `/tmp/p2-t-expected-resolved.tsv` 展开的 91 个
+`(importPath, TestXxx[/sub])` **逐元素相等**（`assert run == want`、`assert passed == want`），`SKIP=0`、`FAIL=0`、
+`DUPLICATE=0`、所有 `TEST_EXIT=0`、每个期望身份都出现 `Action="run"`；缺文件 / 空输出 / `ok` 冒充覆盖 /
+正则未命中 / 错测试 / 漏一个 / 多一个 / 重复身份任一命中 ⇒ 脚本非零退出并打 `VERDICT=❌`。
+**判据不再只比计数**：`want` 与 `run` / `passed` 都建成 `{(package, 名称)}` 集合后真比较，
+**数量相同但身份不同也会红**（四个坏样本的正负对照见 §9.4）。
 
 前端与 P6 单独取证（不混入 91 个 Go 身份）：
 
 ```bash
 ( cd /Users/zmb/study/RSIPlateform/web && npm run build > /tmp/p2-web-build.log 2>&1 ); WEB_BUILD_EXIT=$?
 ( cd /Users/zmb/study/RSIPlateform/web && npm run test:evolution-admission > /tmp/p2-t/T19.log 2>&1 ); FE_EXIT=$?
-DECLARED=$(grep -cE '^[[:space:]]*(test|it)\(' web/tests/evolutionAdmission.test.ts || true)
-ACTUAL=$(grep -cE '^\[SUMMARY\] RUN=' /tmp/p2-t/T19.log || true)
-printf 'WEB_BUILD_EXIT=%s FE_EXIT=%s DECLARED=%s ACTUAL=%s\n' "$WEB_BUILD_EXIT" "$FE_EXIT" "$DECLARED" "$ACTUAL"
-test "$DECLARED" = "$ACTUAL" || { echo 'FRONTEND_IDENTITY_MISMATCH'; exit 1; }
+# B3b（R7-Q3）：期望数现场从 test 清单点数（不写死）；ACTUAL 取 [SUMMARY] RUN= 的【数值】，不是行数。
+EXPECTED_FE=$(grep -cE '^[[:space:]]*(test|it)\(' web/tests/evolutionAdmission.test.ts || true)
+ACTUAL=$(sed -nE 's/^\[SUMMARY\] RUN=([0-9]+).*/\1/p' /tmp/p2-t/T19.log || true)
+printf 'WEB_BUILD_EXIT=%s FE_EXIT=%s EXPECTED_FE=%s ACTUAL=%s\n' "$WEB_BUILD_EXIT" "$FE_EXIT" "$EXPECTED_FE" "$ACTUAL"
+test -n "$ACTUAL" || { echo 'FRONTEND_RUN_MISSING'; exit 1; }
+test "$EXPECTED_FE" = "$ACTUAL" || { echo 'FRONTEND_IDENTITY_MISMATCH'; exit 1; }
 ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./tests -count=1 -v > /tmp/p2-tests-full.log 2>&1 ); TESTS_FULL_EXIT=$?
 P6_SKIPS=$(grep -c '^--- SKIP:' /tmp/p2-tests-full.log || true)
 printf 'TESTS_FULL_EXIT=%s P6_SKIPS=%s\n' "$TESTS_FULL_EXIT" "$P6_SKIPS"
@@ -2040,27 +2085,39 @@ printf '已跳过 %s 个，未计入本批 T1–T37 身份。\n' "$P6_SKIPS"
 grep -rnE 't\.Skipf?\(' tests/ | wc -l
 ```
 
-原始输出中的 `DECLARED` / `ACTUAL` / `P6_SKIPS` / `已跳过 N 个` 必须贴验收时实跑值；
+**前端量纲修复说明（B3b / Q3）**：旧写法把「`test(` 声明行数」与「`[SUMMARY] RUN=` **行数**」相比 ——
+仓库既有 runner 只打**一行** `[SUMMARY] RUN=n PASS=n FAIL=n`（`coreHygieneVerdict.test.ts:360` 同款），
+行数恒为 1 ⇒ 「18 = 1」必败。现改为 `ACTUAL` 取 `RUN=` 的**数值**，`EXPECTED_FE` 按 §7.2 T19 的四态 + 「未校验 / 未声明不得渲染成通过」用例**现场点数**（不写死）。
+原始输出中的 `EXPECTED_FE` / `ACTUAL` / `P6_SKIPS` / `已跳过 N 个` 必须贴验收时实跑值；
 `grep -rnE 't\.Skipf?\(' tests/ | wc -l` 是静态调用点数，现场复跑为 **38**，**不是运行时跳过用例数**。
 本批 P2 测试文件里的 `t.Skipf` / `t.Skip` 一律改 `t.Fatalf`；其他历史 P6 跳过单列，不计入本批。
 
 **判据 3 · 38 条正式 M 编号逐条被抓（§7.3 / §7.4 / §12.4 R4；R8/B2 加 `M-AK`，37→38）**
 
-`MUT_BASE_SHA` 从开工前 `/tmp/p2-base-sha.txt` 读取；worktree 用 `--detach` 创建后**每条命令显式 `cd` 到该 worktree**；
+**变异 worktree 的 base 用被验收提交 `MUT_SHA="$(git rev-parse HEAD)"`，不用开工前 `BASE`（B5b / R7-Q4）**：
+`git worktree add --detach "$WT" "$MUT_SHA"`。**只有判据 1 的 vet 基线用 `BASE`（`/tmp/p2-base-sha.txt`）**，
+变异 worktree 一律用 `MUT_SHA`。理由：开工前 `BASE` 是 P2 施工**之前**的树，其中 P2 新建文件
+（`internal/adapter/evolution.go`、`evolution_handler.go` 等）与全部 P2 测试都不存在 ⇒ 变异体「build 通过、tests 通过、
+无 `--- FAIL`」，38/38 全 `NO_EVIDENCE` 的假证据。worktree 用 `--detach` 创建后**每条命令显式 `cd` 到该 worktree**；
 每条变异只删 / 改一处，先 `go build ./...` 通过，再带 `-count=1` 跑测试；编译失败记 `[build failed]`，**不算活性证据**。
 `/tmp/p2-m-expected.txt` 与 `/tmp/p2-m-duplicates.txt` 的生成命令及 **38 行**原始输出见 9.0.1（R4 快照块为 37 行、R8 重跑块为 38 行，两段都是现场命令产出）。
 
 ```bash
-BASE="$(cat /tmp/p2-base-sha.txt)"
+# B5b：变异 worktree 用被验收提交，不用开工前 BASE（BASE 只给判据 1 的 vet 基线）
+MUT_SHA="$(git rev-parse HEAD)"
+# B5：包清单按 §9.0.1 的 tsv 动态生成，并断言含 ./internal/store（不硬编码、不漏 store 包）
+PKGS=$(cut -f2 /tmp/p2-t-expected.tsv | grep -v '^—$' | sort -u | paste -sd' ' -)
+printf 'MUT_SHA=%s\nPKGS=%s\n' "$MUT_SHA" "$PKGS"
+case " $PKGS " in *" ./internal/store "*) ;; *) echo 'STORE_PKG_MISSING'; exit 1;; esac
 mkdir -p /tmp/p2-mut
 : > /tmp/p2-mut-status.tsv
 while IFS= read -r MUT; do
   WT="/tmp/p2-mut-$MUT"
-  git worktree add --detach "$WT" "$BASE"
+  git worktree add --detach "$WT" "$MUT_SHA"
   # 施工夹具：按 §7.3 该 M 行的「可编译落点」只改一处，并写 /tmp/p2-mut/$MUT.patch.txt 供复核。
   ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go build ./... > "/tmp/p2-mut/$MUT-build.log" 2>&1 ); BUILD_EXIT=$?
   if [ "$BUILD_EXIT" -ne 0 ]; then printf '[build failed] %s\n' "$MUT"; continue; fi
-  ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/adapter/ ./internal/controlplane/ ./internal/agent/ ./internal/optimizer/ ./internal/worker/ ./tests -count=1 -v > "/tmp/p2-mut/$MUT.log" 2>&1 ); TEST_EXIT=$?
+  ( cd "$WT" && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test $PKGS -count=1 -v > "/tmp/p2-mut/$MUT.log" 2>&1 ); TEST_EXIT=$?
   printf '%s\t%s\t%s\n' "$MUT" "$BUILD_EXIT" "$TEST_EXIT" >> /tmp/p2-mut-status.tsv
   grep -nE '^--- FAIL:|^[[:space:]]+--- FAIL:' "/tmp/p2-mut/$MUT.log" > "/tmp/p2-mut/$MUT.fail.txt" || true
 done < /tmp/p2-m-expected.txt
@@ -2789,6 +2846,77 @@ awk '/^## §9 /{on=1} /^### 9\.3 /{on=0} on' docs/governance/p2-design.md | grep
 本环不 push、不改 `docs/development/global-development-plan.md`、不合并 #246、不标 ACCEPTED、不进 TDD；
 R5 负责 §8 / §0 / 标题与 17 项人工结果栏，R6 / R7 负责同一最终正文的架构师第 4 轮与 QA 第 4 轮复核。
 > 此为 R4 边界；R5 按 §12.4 Q7 / 计划同步要求处理（计划由主理人结项时统一同步）。
+
+### 9.4 判据 2 正负对照（四个坏样本必须红，R8/B4）
+
+判据 2 的身份比较从「只 print 计数」改成 `want` / `run` / `passed` 三个 `{(package, TestXxx[/sub])}` 集合真比较后，
+下面四个坏样本必须全部被抓住、好样本必须通过。命令与 §9.1 判据 2 的 verify 同一逻辑，样本在 `/tmp` 内联构造，**不碰生产文件**：
+
+```python
+from collections import Counter
+
+# 与 §9.1 判据 2 同一套 verify 逻辑（want / run 都是 {(pkg, name)} 集合，非计数）
+def verify(want, rows, exits):
+    run = {(p, n) for p, n, a in rows if a == 'run'}
+    passed = {(p, n) for p, n, a in rows if a == 'pass'}
+    skipped = {(p, n) for p, n, a in rows if a == 'skip'}
+    failed = {(p, n) for p, n, a in rows if a == 'fail'}
+    seen = Counter((p, n) for p, n, a in rows if a == 'run')
+    dup = {k: v for k, v in seen.items() if v > 1}
+    if run != want:
+        return '❌ RUN_SET!=WANT_SET missing=%s extra=%s' % (sorted(want - run), sorted(run - want))
+    if passed != want:
+        return '❌ PASS_SET!=WANT_SET'
+    if skipped:
+        return '❌ SKIP!=0'
+    if failed:
+        return '❌ FAIL!=0'
+    if dup:
+        return '❌ DUPLICATE %s' % sorted(dup)
+    if any(e != 0 for e in exits):
+        return '❌ TEST_EXIT_NONZERO'
+    return '✅ RUN_SET==WANT_SET (%d identities)' % len(want)
+
+want = {('pkgA', 'TestOne'), ('pkgA', 'TestOne/sub'), ('pkgB', 'TestTwo')}
+
+def mk(names):
+    rows = []
+    for p, n in names:
+        rows.append((p, n, 'run')); rows.append((p, n, 'pass'))
+    return rows
+
+cases = {
+    'good': (sorted(want), 0),
+    'bad_missing_identity': ([x for x in sorted(want) if x != ('pkgA', 'TestOne/sub')], 0),
+    'bad_extra_identity': (sorted(want) + [('pkgC', 'TestExtra')], 0),
+    'bad_duplicate_identity': (sorted(want) + [('pkgB', 'TestTwo')], 0),
+    'bad_swapped_identity': ([('pkgA', 'TestOne'), ('pkgA', 'TestWrong'), ('pkgB', 'TestTwo')], 0),
+}
+for name, (names, ex) in cases.items():
+    rows = mk(names)
+    if name == 'bad_duplicate_identity':
+        rows = rows + [('pkgB', 'TestTwo', 'run')]
+    print('%s: %s' % (name.upper(), verify(want, rows, [ex] * len(names))))
+print('COUNT_CHECK: want_run=%d bad_swapped_run=%d' % (len(want), 3))
+```
+
+原始输出（现场复跑，2026-12-09）：
+
+```text
+GOOD: ✅ RUN_SET==WANT_SET (3 identities)
+BAD_MISSING_IDENTITY: ❌ RUN_SET!=WANT_SET missing=[('pkgA', 'TestOne/sub')] extra=[]
+BAD_EXTRA_IDENTITY: ❌ RUN_SET!=WANT_SET missing=[] extra=[('pkgC', 'TestExtra')]
+BAD_DUPLICATE_IDENTITY: ❌ DUPLICATE [('pkgB', 'TestTwo')]
+BAD_SWAPPED_IDENTITY: ❌ RUN_SET!=WANT_SET missing=[('pkgA', 'TestOne/sub')] extra=[('pkgA', 'TestWrong')]
+COUNT_CHECK: want_run=3 bad_swapped_run=3
+```
+
+- **① 漏一个身份** ⇒ `BAD_MISSING_IDENTITY` 红，`missing` 精确指出缺的是 `TestOne/sub`。
+- **② 多一个身份** ⇒ `BAD_EXTRA_IDENTITY` 红，`extra` 指出 `pkgC/TestExtra`。
+- **③ 重复身份** ⇒ `BAD_DUPLICATE_IDENTITY` 红（`run` 集合相等但出现两次，`DUPLICATE` 抓住）。
+- **④ 数量相同但身份不同** ⇒ `want_run=3` / `bad_swapped_run=3` **计数完全相同仍红**，`missing` / `extra` 精确指出被换掉的身份 —— 这是「只比计数」永远抓不到、必须靠集合身份才抓得到的一类假绿（R6-B3 / B4 的核心）。
+
+四个坏样本任一被放行（输出 `✅`）即判据 2 不合格，按 §9.2 记 ❌、整批不 ACCEPTED。
 
 ---
 
