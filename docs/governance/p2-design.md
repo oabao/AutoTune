@@ -1352,18 +1352,53 @@ cd web && npm run build && npm run test:evolution-admission
 - **`t.Skipf` 一律改 `t.Fatalf`**：证据缺失（夹具没造出、事件没落库、命令没跑到）⇒ **红，不许静默绿**；
   跳过只允许出现在明确登记的人工确认项，不得出现在自动化判据里。
 - **`ok` 只说明「匹配到的都过了」**：每条必须贴 `=== RUN` 计数 **与期望数**，两者相等才算覆盖；
-  期望数按 §7.2 / §7.2.1 用例清单点数，统计命令须贴**完整原文**（含 `-c` 等 flag、输入文件）。
-- **`./tests` 全量含 `t.Skipf` 的 P6 用例要单独说明**：本批 T1–T28 的 `=== RUN` 期望数只统计本批用例，
+  期望数按 §7.2 / §7.2.1 / §7.2.2 用例清单点数，统计命令须贴**完整原文**（含 `-c` 等 flag、输入文件）。
+- **`./tests` 全量含 `t.Skipf` 的 P6 用例要单独说明**：本批 T 编号（见 §7.2 / §7.2.1 / §7.2.2）的 `=== RUN` 期望数只统计本批用例，
   P6 的 `t.Skipf` 用例**不纳入本批计数**，须在报告里单列「已跳过 N 个，未计入」，不许拿全量 `ok` 冒充全绿。
 
 ### 7.2 用例清单
+
+**R3 身份 / 事件 schema / 程序集合现场复跑（按章节标题定位，不沿用旧行号）**：
+
+```bash
+grep -nE '^func \(r \*Runner\) Run\(' internal/agent/agent.go
+grep -nE '^func \(r \*Runner\) run\(' internal/agent/agent.go; echo "lowercase run exit=$?"
+grep -nE '^### 3\.5 |^\{ stage, candidate_id, role_id, form_id, verdict, code, reason \}' docs/governance/p2-design.md
+sed -n '158,281p' internal/controlplane/programs.go | grep -cE 'ID:[[:space:]]*"[^"]*-demo"'
+sed -n '/^func Instances/,/^}/p' internal/adapter/bootstrap/bootstrap.go | grep -c "New("
+python3 - <<'PY'
+from pathlib import Path
+import re, json
+p = Path('internal/controlplane/programs.go').read_text()
+body = p.split('func builtinPrograms() []programDef {', 1)[1].split('\n}\n', 1)[0]
+ids = re.findall(r'\bID:\s*"([^"]+)"', body)
+for name in ('starrocks', 'pulsar'):
+    s = Path('internal/adapter/' + name + '/programs.go').read_text()
+    ids += re.findall(r'\bID:\s*"([^"]+)"', s)
+print('program_ids', json.dumps(sorted(ids)), 'total', len(ids), 'unique', len(set(ids)))
+PY
+```
+
+原始输出：
+
+```text
+286:func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Report, error) {
+lowercase run exit=1
+656:### 3.5 拒绝原因到用户
+666:{ stage, candidate_id, role_id, form_id, verdict, code, reason }
+9
+10
+program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo", "js-serve-demo", "php-demo", "pulsar", "py-demo", "rust-demo", "starrocks"] total 11 unique 11
+```
+
+`(*Runner).Run` 是真实符号（`internal/agent/agent.go:286`），**小写 `run` 零命中 exit 1**；T17 一律用接收者限定函数 `(*Runner).Run`，不再写旧口径字面。§3.5 事件是 **7 字段**且含 `form_id`。**11 个程序 / 10 个 Adapter 实例不同源**（`9` demo 字面量 + `2` 领域程序 = 11；`Instances()` 的 `New(` = 10），**不许机械把 10 换成 11**，T4 按 11 个 ID 集合身份断言。
 
 | # | 文件 | 用例 | 钉住什么 |
 |---|---|---|---|
 | T1 | `adapter/evolution_test.go` | `TestAdmitCandidateTable`（≥18 行） | 判定顺序与 code/reason；**每行断言 reason 带自己触发的数量**（如 `L2`/`L1` 与门条件互相印证），给 M-O 留可红落点（QA P0-7：v2 删了唯一带数字文案示例，见 T28） |
 | T2 | 同上 | `TestUndeclaredFallsBackToL1Conservative` | 未声明语义 |
 | T3 | 同上 | `TestDeclaredButIncompleteIsInvalid`（5 个残缺维度各一行） | 契约残缺拒绝 |
-| T4 | `controlplane/programs_test.go` | `TestEveryRegisteredProgramDeclaresContract`（**真实 Registry，含 `bootstrap.Programs()`**） | 10 个程序全部声明 |
+| T4 | `tests/program_declaration_identity_test.go`（新，**验收层**；Core `controlplane/*_test.go` 只用中性注入数据，**不得**新增 `bootstrap.Programs()` 依赖） | `TestEveryRegisteredProgramDeclaresContract` + 子用例 `id_set_identity` / `five_field_legality` / `legal_facts_pass`（真实 Registry ＋ `bootstrap.Programs()` 集成夹具） | **T4 三合一（R1 §4 Q7 / 实施裁定 1）**：① **ID 集合身份** —— §4 Q7 表的 **11 个 ID 精确齐备、`unique == 11`**，漏一个 / 多一个 / 重复一个都必须红（M-AB）；② **声明合法性** —— 逐程序按规则 4 的五项（`MaxLevel` / `AllowedChangeTypes` / `Scopes` / `VerificationByLevel` / `ApprovalLevel`）**全合法**，不能只钉 `Declared=true`（M-AC）；③ **合法候选能通过准入** —— 每组声明下构造一条合法 `AdmissionFacts` 断言 `PASS`，防止「全判 `DECLARATION_INVALID` 而测试全绿」（M-AD）。`UNVERIFIED` 只描述能力可实现性，**不得**当准入失败或已验证 |
 | T5 | 同上 | `TestGetEvolutionContractReturnsCopy` | 深拷贝 |
 | T6 | 同上 | `TestRaisingCeilingRequiresApprove` | 放宽需审批 |
 | T7 | `controlplane/programs_registry_test.go` | `TestRegistryContractRoundTrip` + **`TestSaveRegistryProgramUpdatesContract`（先插 A、再更新 B、读回必须 B）** | `DoUpdates` 漏字段（N13） |
@@ -1376,7 +1411,7 @@ cd web && npm run build && npm run test:evolution-admission
 | T14 | `worker/executor_evolution_test.go`（新） | `TestExecutorRejectsBeforeResolvingAdapter`（名沿用） | G3（F3）：worker 复校前已完成 claim ⇒ **不能断言 claim HTTP 为零**；改断言 `internal/worker/executor.go:181` 的 **adapter resolve 为零**（Q5，见 T24） |
 | T15 | 同上 | `TestExecutorDetectsTamperedContract/payload_binding_mismatch` / `TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` | 冻结事实与载荷绑定：M-N 删 `AdmissionFacts` / `PayloadBinding` 摘要或 `FrozenContract` 绑定后，断言 `code == "BINDING_MISMATCH"` / `PayloadHash` 不一致（**不**从 `Configuration` 猜 Kind） |
 | T16 | `agent/source_gate_test.go`（新） | `TestSourcePatchRejectedBeforeWrite` | **Q4 如实口径**（「G3（F5）零文件写入」是假话：`internal/agent/agent.go:1459` `CreateSourceWorktree` 在 `ApplyPatch`（`:1549`）之前就已创建 worktree 并复制测试资产；coding-agent 分支（`:1506`）**根本不调 `ApplyPatch`**；容器模式 `:1852` 把 worktree 放进原 WorkDir）：**G1 拒绝 ⇒ 不创建 worktree**；**终校拒绝 ⇒ 允许生成阶段写过隔离副本，但 Build/RunTests/评价次数为零、副本已清理、受保护原工程未被写入**。快照哈希相同只证明无净变化；**不许用 `ApplyPatch==0` 证明门禁有效** |
-| T17 | `controlplane/evolution_liveness_test.go`（新） | `TestAdmissionRoleIDIdentitiesAreComplete`（Q5 改名；§6 未引用 T17 名，允许改） | **身份 = 文件 + 接收者限定函数 + 角色 ID**，逐个核对、**每角色恰好一次**。旧口径按 `(文件,函数名)` 去重只剩 4 个身份（`agent.Runner.run` 挤 3 个、`Engine.Run` 挤 2 个），删 `agent.go:Run` 内两个 G1 调用时 M-A 不红、T17 恒绿。角色 ID **必须作为实参进入真实门禁调用并随结构化事件落库** `{stage, candidate_id, verdict, code, reason, role_id}`，**不得是注释或闲置常量**；清单从修订后实际边界生成、**数量实测**，恒定断言是「每角色恰好一次」**不是「总数恒定」**；**符号存在不等于行为有效** |
+| T17 | `controlplane/evolution_liveness_test.go`（新） | `TestAdmissionRoleIDIdentitiesAreComplete` + 子用例 `role_identities` / `event_schema_seven_fields`（Q5 改名；§6 未引用 T17 名，允许改） | **身份 = 文件 + 接收者限定函数 + 角色 ID**，按 §5 的 7 行角色表**逐项核对、每角色恰好一次**；真实符号是 **`(*Runner).Run`**（`internal/agent/agent.go:286`，现场 `grep -nE '^func \(r \*Runner\) Run\('` 命中、小写 `run` 零命中 exit 1），不是旧口径的未限定 `Run`。旧口径按 `(文件,函数名)` 去重只剩 4 个身份（同文件 `(*Runner).Run` 挤 3 个、`(*Engine).Run` 挤 2 个），删 `(*Runner).Run` 内两个 G1 调用时 M-A 不红、T17 恒绿 ⇒ 必须加角色 ID 分量。**事件 schema 为 §3.5 的 7 字段** `{stage, candidate_id, role_id, form_id, verdict, code, reason}`（缺 `form_id` 的 6 字段写法作废）；`role_id` **必须作为实参进入真实门禁调用** `admit(roleID, req)` 并随事件落库，**不得是注释或闲置常量**；M-W 删角色 ID 实参 ⇒ T27 / T17 `role_identities` 红，M-AE 删 `form_id` 落库 ⇒ T17 `event_schema_seven_fields` / T22 红。清单从修订后实际边界生成、**数量实测**，恒定断言是「每角色恰好一次」**不是「总数恒定」**；**符号存在不等于行为有效** |
 | T18 | 同上 | `TestAdmissionIsDeterministicUnderShuffle`（乱序输入 ⇒ 字节级相同 reason + 相同 Hash） | 确定性规则 1–5 |
 | T19 | `web/tests/evolutionAdmission.test.ts` | 四态 + 「未校验/未声明」不得渲染成通过 | 前端不给假通过 |
 | T20 | `tests/evolution_matrix_test.go`（新） | `TestOverCeilingRejectedInAllFiveExecutionForms`（**名字沿用 v2，语义按 Q2 修正为「按契约准入拒绝」**） | **Q2 如实口径**：**F1 固定 L1，没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 自然产生超天花板候选；五形态须分别报告「真实支线拒绝 / 完整四查 / 高层事实防御测试」三路证据；**不得用作用域拒绝代证天花板拒绝**；按 `form_id` 集合身份断言（见 7.4） |
@@ -1385,10 +1420,12 @@ cd web && npm run build && npm run test:evolution-admission
 
 > §6 已引用的用例名（T1 `TestAdmitCandidateTable`、T2 `TestUndeclaredFallsBackToL1Conservative`、T7、T9
 > `TestSyncProgramsBackfillsOnlyWhenMissing`、T10、T13 `TestRulePathRejectedBeforeCandidateCreated`、T15、
-> T18、T20 `TestOverCeilingRejectedInAllFiveExecutionForms`）一字未改；下表是本环新增 / 补强。
-> 新增用例一律走**生产入口**（§12.2 D 节 `Runner.run → execute` 里「已配 LLM ⇒ `agent.Runner.Run` /
-> 否则 ⇒ `optimizer.Engine.Run`」的 if/else 分叉语义定位，不钉行号——行号会漂），断言**副作用没发生**而非返回值。
-> 登记（**已由第 5 环扩展**）：新增 T21–T28 / M-Q 起后，§9-2「T1–T20」、§9-3「M-A ~ M-P」计数**已由第 5 环扩展**为 **T1–T28 / M-A ~ M-W**（见 §9-2 / §9-3 现行清单）；本处不再留 stale note。
+> T18、T20 `TestOverCeilingRejectedInAllFiveExecutionForms`）一字未改；下表是 v3 第 4 环新增 / 补强，R3 继续消费。
+> 新增用例一律走**生产入口**（§12.2 D 节「已配 LLM ⇒ `(*Runner).Run` / 否则 ⇒ `(*Engine).Run`」的
+> if/else 分叉语义定位，不钉行号——行号会漂），断言**副作用没发生**而非返回值。
+> **R3 当前状态**：R0 ✅ / R1 ✅ / R2 ✅ / R3 进行中；T1–T28 全部保留，T29+ 正式编号见 §7.2.2，
+> M-X 起的新增编号见 §7.3「新增变异」表。T 编号、Go 测试身份、子用例、前端用例是不同计数单位（裁定 3），
+> 最终清单由 §9（R4）/ §8（R5）消费，**不把 28 锁成返工后的测试数量**。
 
 | # | 文件 | 用例 | 钉住什么 |
 |---|---|---|---|
@@ -1454,6 +1491,10 @@ cd web && npm run build && npm run test:evolution-admission
 | M-AJ 删门禁拒绝事件 emit 落库（**可编译落点**：保留 `AdmitCandidate` 返回值，只删 `emitAdmissionEvent(...)` 一处调用；变异体 `go build ./...` 通过） | T25 `TestSkipRecordIdentity/rejection_events_candidate_ids` 独立观测对账 `--- FAIL`（§3.5 裁定 4：删 emit 必须直接破坏对账） |
 | M-Z 删 `nonEmptyConfigs` 过滤候选的**可查询记录写入**（**不删过滤本身**；可编译落点 = `internal/agent/agent.go:1350-1358` 分支内只删记录调用，保留过滤返回；只删这一处） | T29 `TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #5 / 裁定 2） |
 | M-AA 删 `enforceCandidateCount` 超量截断后的**可查询记录写入**（**不删截断本身**；可编译落点 = `internal/agent/agent.go:1286-1312` 截断分支内只删记录调用，保留截断返回；只删这一处） | T30 `TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #19 / 裁定 2） |
+| M-AB 从 `bootstrap.Programs()` 汇总中删掉 `starrocks` 的 `DefaultProgram()` 调用（**可编译落点**：`internal/adapter/bootstrap/programs.go` 汇总切片少一个元素，保留函数签名；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/id_set_identity` 的 `unique == 11` 与 11 个 ID 集合断言 `--- FAIL`（漏一个） |
+| M-AC 把规则 4 五项自校验缩成只查 `Declared == true`（**可编译落点**：`internal/adapter/evolution.go` 契约自校验分支只保留 `Declared`，删另四项检查；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/five_field_legality` 的五项合法性逐字段断言 `--- FAIL` |
+| M-AD 把 `go-demo` 的 `Scopes` 字面量置空（**可编译落点**：`internal/controlplane/programs.go` 的 `builtinPrograms()` 内一处 `S5` 改成空切片，其余声明不动） | T4 `.../five_field_legality` 与 `.../legal_facts_pass` 的 `PASS` 断言 `--- FAIL`（防「全判 `DECLARATION_INVALID` 而测试全绿」） |
+| M-AE 删结构化拒绝事件的 `form_id` 字段落库（**可编译落点**：§3.5 事件构造处只删 `form_id` 赋值，保留 6 字段字面量与调用签名；只删这一处） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` 与 T22 `TestFiveFormsPairedFixture/form_id_in_events` `--- FAIL` |
 
 **总则（AGENTS.md 规则 3 / 3b / 4，逐条硬约束）**：
 
