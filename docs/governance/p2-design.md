@@ -701,20 +701,50 @@ v2 那套「P3 必须回头改 P2 的 5 条」是把 P3 前移的错误边界，
 （真实支线拒绝 / 完整四查 / 高层事实防御测试），**不得用作用域拒绝
 （`SCOPE_NOT_ALLOWED`）代证天花板拒绝（`LEVEL_ABOVE_CEILING`）**——证据与结论不是同一个物。
 
-### Q5 — 执行前复校带什么？篡改面多大？（**v1 点错了生产者，v2 改**）
+### Q5 — 执行前复校带什么？篡改面多大？
 
-**结论：`JobSpec` 增加 `Evolution`（契约副本）+ `EvolutionFingerprint`；三个 JobSpec 生产者都要填：
-`agent.candidateJobSpec`（`agent.go:894`，LLM 路径**真正在用**的那个）、`controlplane.BuildJobSpecForRun`（`job_spec_source.go:216`）、
-`worker.NewJobSpecWithAdapter` 的适配器身份路径（`adapter_identity.go:151`）。**
+**结论：`JobSpec` 携带「冻结契约 + `AdmissionFacts` + `PayloadBinding` 摘要」三组字段**：
+`FrozenContract{Version, Hash, Body}`、`AdmissionFacts{Kind, Level, TouchedScopes, Targets}`、
+`PayloadBinding{ContractHash, FactsHash, PayloadHash, Writes}`（§3.2.0）。**按字段名集合身份验收，
+不按字段数计数**（§5 / §9 判据 8；防「删一个旧字段、补一个新字段仍凑出原数」的等量替换）。
+`Kind` **不再从 `Configuration` 猜、也不再从载荷推导**：由 G2 从实际候选 + 权威 schema 产出并冻结
+（§3.2.1），`JobSpec` 只搬运冻结事实；G3 做的是**完整复校 + 核对事实与实际载荷绑定**，不是只重推 `Kind`。
 
-**Kind 不从字段读，从载荷推导**（`SourceRef` 含补丁 ⇒ SOURCE；`Configuration` 非空且无源码 ⇒ CONFIG），
-「改候选」会被推导抓出来。指纹不符 ⇒ `INVALID`。**复校失败时 adapter 一次都不被解析**。
+**唯一基础构造 + 4 个包装入口**（与 §3.2.0 / §5 同一口径，**不许写「三个 JobSpec 生产者」**）：
+唯一基础构造函数 `worker.NewJobSpec`（`internal/worker/job.go:121`）；上层包装入口 **4 个**，
+**每个都要填齐上述三组字段**：
 
-**篡改面如实说明**：
-1. 同进程内存 —— 信任边界内，不设防；
-2. HTTP claim 响应体（`worker_handler.go:47`、`client.go:97-102`）—— **真实篡改面**，本次两个手段能抓「单侧篡改」；
-3. DB JSONB —— 候选落库在**执行之后**（`persist.go:218-232`），不构成执行前篡改面；
-4. **不可检测**：契约与载荷**同步**篡改且指纹重算一致（远端 worker 无信任锚）。信任锚不在 P2 范围，记遗留。
+| # | 包装入口 | 位置 |
+|---|---|---|
+| 1 | `agent.candidateJobSpec` | `internal/agent/agent.go:893`（转调 `worker.NewJobSpecWithAdapter`） |
+| 2 | `worker.NewJobSpecWithAdapter` | `internal/worker/adapter_identity.go:151` |
+| 3 | `RegistryJobSpecSource.BuildJobSpecForRun` | `internal/controlplane/job_spec_source.go:182`（`:218` **直接调**基础构造） |
+| 4 | `controlplane.remoteJobSpec` | `internal/controlplane/runner.go:814` |
+
+```bash
+git grep -n "func NewJobSpec" -- internal/worker/job.go                                   # → :121
+git grep -nE 'func \(r \*Runner\) candidateJobSpec|func \(s \*RegistryJobSpecSource\) BuildJobSpecForRun|func remoteJobSpec|func NewJobSpecWithAdapter' -- 'internal/**/*.go' ':!*_test.go'   # → :893 / :182 / :814 / :151（4 个包装入口）
+git grep -n "worker.NewJobSpec" -- internal/controlplane/job_spec_source.go              # → :218 直调基础构造
+```
+
+**G3 的正确断言**：worker 复校前 **claim 已完成**，**不得断言 claim HTTP 为零**；改断言
+`internal/worker/executor.go:181` 的 `e.resolve(spec.AdapterID)` **adapter resolve 次数为 0**
+（§3.4.4 / §5 / T24）。`git grep -n "e.resolve(spec.AdapterID)" -- internal/worker/executor.go` → `:181`。
+Run A 正向对照仍须含 claim HTTP > 0，证明夹具真走到生产路径；`BINDING_MISMATCH` 时携带
+实测数字，不得用「符号存在」自证。
+
+**篡改面如实说明（按 §3.4 / §5 现行表述）**：
+1. **同进程内存（F1 / F4）** —— 信任边界内，不设防；Q2 **不设装饰断言**，这两形态在 §3.4.2 矩阵里
+   没有 G3，不能靠补一个恒真检查凑数。
+2. **HTTP claim 响应体**（`worker_handler.go:47`、`client.go:97-102`）—— **真实篡改面**；
+   冻结事实 `FactsHash` + 载荷绑定 `PayloadHash`/`Writes` 能抓「单侧篡改」（改契约或改载荷之一）。
+   F5 的 `PayloadHash` 必须覆盖**生成后 worktree 的完整变更集**（新增 / 删除 / 其他文件），
+   不只覆盖契约文本或单文件 `sourceDiff`（`agent.go:1529`），见 §3.4.3。
+3. **DB JSONB** —— 候选落库在**执行之后**（`persist.go:218-232`），不构成执行前篡改面。
+4. **不可检测**：契约与载荷**同步**篡改且指纹重算一致（远端 worker 无信任锚），信任锚不在 P2 范围；
+   老 worker 用标准 `json` 解码静默忽略新字段（`client.go:63`/`:70` 无 `DisallowUnknownFields`）
+   属「门禁写好但不跑」，由 **P2 的带版本准入能力在 claim 时阻断**（§5「旧 worker 阻断并入 P2」），
+   不是靠 G3 复校补回来。
 
 ### Q6 — 拒绝原因到 UI 的范围（同 v1）
 
