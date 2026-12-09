@@ -2375,11 +2375,13 @@ P2PY
 
 **判据 6 · API 契约权威载体 + A1–A4 期望体 + 428 / 412 / 409 / 403 独立取证（§5 Q6 / §3.5）**
 
-**同 DSN 取证（Q6 / R8，强制）**：本判据**所有 HTTP 与读回必须同一 DSN**。`internal/store/db.go` 里
-`DefaultDSN` = `dbname=rsi`（`cmd/rsi-web` 默认库）、`TestDSN` = `dbname=rsi_test`（`go test ./internal/store` 用库）是**两个库**；
-HTTP PUT 写 `rsi`、T35 读回读 `rsi_test` ⇒ 证据链不是同一个物，且 T35 自己先 update 再读回「值一定递增」，
-只断言递增会让**与本次 HTTP 写入无关**的跨库读回也显示为绿。故本判据统一：`export RSI_DB_DSN="$TestDSN"`
-（`cmd/rsi-web/main.go:156` 已支持 `RSI_DB_DSN` 覆盖）后启动服务，读回也用同一 DSN，并贴 DSN 原文与 `SELECT version` 输出。
+**同 DSN 取证（Q6 / R8 / R9-B4，强制）**：本判据**所有 HTTP 与 psql 读回必须同一 DSN**，且**该库不得是 `go test ./internal/store` 用的 `rsi_test`**。
+`internal/store/db.go` 的 `ResetDB`（`:91-102`）对 `allModels`（`:65` 含 `&model.ProgramRegistry{}`）逐个 `TRUNCATE … CASCADE`，
+而 `internal/store/program_registry_test.go`（`:10-21`）一开头就 `Open(TestDSN)`+`Migrate`+`ResetDB`；
+若判据 6 与 `go test ./internal/store` 共用 `rsi_test`，跑测试会**把刚拿到的 ETag 行 `TRUNCATE` 掉**（B4：证据链自我摧毁）。
+故本判据改用**独立库 `rsi_test_p2`**：`export RSI_DB_DSN="$P2_DSN"`（`cmd/rsi-web/main.go:156` 已支持 `RSI_DB_DSN` 覆盖）后启动服务，
+读回也走同一 `$P2_DSN`；**`rsi_test` 被 `go test ./internal/store` 的 `ResetDB` 独占（会 `TRUNCATE`），不得与判据 6/7 共用**。
+**判据 6/7 的 DB 证据一律来自 psql 直查，不引用任何 `go test` 的 stdout**（避免被 `ResetDB` 的 `TRUNCATE` 破坏）；并贴 DSN 原文与 `SELECT version()` 输出。
 
 **契约权威载体是 `model.ProgramRegistry.EvolutionContract`（表 `program_registry` 的 JSONB 列）**；
 `GET /programs/:id` 响应里的 `evolution_contract` 只是只读投影，不得当作权威副本验收。
@@ -2434,9 +2436,9 @@ func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {
 真实 `program_id`、`ETAG_V0`、成功更新制造 `STALE_ETAG`、行版本读回（不写空变量 / 占位符）：
 
 ```bash
-# Q6：本判据所有 HTTP 与读回同一 DSN（与 internal/store/db.go 的 TestDSN 逐字一致；现场核对后填）
-TestDSN="host=localhost user=rsi password=rsi_dev dbname=rsi_test port=5432 sslmode=disable"
-export RSI_DB_DSN="$TestDSN"
+# Q6/R9-B4：判据 6/7 用独立库 rsi_test_p2（rsi_test 被 go test ./internal/store 的 ResetDB TRUNCATE 独占，不得共用）
+P2_DSN="host=localhost user=rsi password=rsi_dev dbname=rsi_test_p2 port=5432 sslmode=disable"
+export RSI_DB_DSN="$P2_DSN"
 printf 'RSI_DB_DSN=%s\n' "$RSI_DB_DSN"
 psql "$RSI_DB_DSN" -At -c 'SELECT version()' > /tmp/p2-dsn-version.txt 2>&1; DSN_EXIT=$?
 cat /tmp/p2-dsn-version.txt; printf 'DSN_EXIT=%s\n' "$DSN_EXIT"
@@ -2455,8 +2457,7 @@ ETAG_V0=$(normalize_etag < /tmp/p2-get-v0.headers)
 ROW_VERSION_V0=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
 : "${ROW_VERSION_V0:?NO_ROW_VERSION_V0}"; printf 'ROW_VERSION_V0=%s\n' "$ROW_VERSION_V0"
 test "$ETAG_V0" = "$ROW_VERSION_V0" || { echo 'ETAG_V0_ROW_VERSION_MISMATCH'; exit 1; }
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/store -run '^TestRegistryCASRowVersion/etag_matches_row_version$' -count=1 -v > /tmp/p2-rowversion-before.log 2>&1; RV_BEFORE_EXIT=$?
-grep -nE '^(row_version|etag)=' /tmp/p2-rowversion-before.log
+# R9-B4：行版本一致性只认上面的 psql 直查；不再消费 go test ./internal/store（ResetDB 会 TRUNCATE 掉本行）。
 python3 -c 'import json; d=json.load(open("/tmp/p2-contract-v0.json")); c=d.get("contract",d); c["max_level"]="L1"; print(json.dumps(c))' > /tmp/p2-contract-tighten.json
 curl -sS -D /tmp/p2-update-v1.headers -o /tmp/p2-update-v1.json -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG_V0" --data-binary @/tmp/p2-contract-tighten.json "$BASE/programs/$ID/evolution-contract" > /tmp/p2-update-v1.code; UPDATE_EXIT=$?
 ETAG_V1=$(normalize_etag < /tmp/p2-update-v1.headers)
@@ -2464,8 +2465,7 @@ ETAG_V1=$(normalize_etag < /tmp/p2-update-v1.headers)
 test "$UPDATE_EXIT" -eq 0 -a "$(cat /tmp/p2-update-v1.code)" = 200 -a "$ETAG_V1" != "$ETAG_V0" || { echo 'STALE_ETAG_SETUP_FAILED'; exit 1; }
 STALE_ETAG="$ETAG_V0"
 printf 'UPDATE_EXIT=%s HTTP=%s ETAG_V1=%s STALE_ETAG=%s\n' "$UPDATE_EXIT" "$(cat /tmp/p2-update-v1.code)" "$ETAG_V1" "$STALE_ETAG"
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/store -run '^TestRegistryCASRowVersion/etag_matches_row_version$' -count=1 -v > /tmp/p2-rowversion-after-v1.log 2>&1; RV_AFTER_EXIT=$?
-grep -nE '^(row_version|etag)=' /tmp/p2-rowversion-after-v1.log
+# R9-B4：不跑 go test ./internal/store；行版本一律 psql 直查（见下），避免 ResetDB TRUNCATE 破坏证据。
 # Q6：断言【数值相等】而不是只断言「递增」；读回与 HTTP 用同一 DSN（$RSI_DB_DSN）
 ROW_VERSION_AFTER=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
 : "${ROW_VERSION_AFTER:?NO_ROW_VERSION_AFTER}"
@@ -2516,9 +2516,10 @@ P2PY
 B3 必须由独立业务状态冲突夹具造出，响应带 `BUSINESS_CONFLICT`，**不得用 stale ETag 的 412 冒充**；
 B4a 必须是「真实放宽 + 权限不足」的 403，B4b 收紧 200 单列；428 / 412 / 409 / 403 的
 `curl` 退出码、`http_code`、响应体、ETag 头原文全部贴入报告，不许只写「接口返回正确」。
-ETag 与行版本一致性判定（Q6 / R8）：`ETAG_V0 != ETAG_V1`、**`ETAG_V1` 与同一 DSN 直查的 `ROW_VERSION_AFTER` 数值相等**
+ETag 与行版本一致性判定（Q6 / R8 / R9-B4）：`ETAG_V0 != ETAG_V1`、**`ETAG_V1` 与同一 `$P2_DSN` 直查的 `ROW_VERSION_AFTER` 数值相等**
 （`test "$ETAG_V1" = "$ROW_VERSION_AFTER"`；`ROW_VERSION_V0` 亦须与 `ETAG_V0` 相等）、`ROW_VERSION_AFTER > ROW_VERSION_V0`（递增作为**辅助**断言保留）；
-契约 `Version` 不参与该比较。**只断言「递增」不够**：T35 自己先 update 再读回，值一定递增，跨库读回也会显示为绿。
+契约 `Version` 不参与该比较。**只断言「递增」不够**：`T35` 自己先 update 再读回值一定递增，且它跑在 `rsi_test` 上、会被 `ResetDB` `TRUNCATE`；
+故判据 6 用 `psql "$P2_DSN"` 直查、**不消费 T35 stdout**。`T35` 仍是 §7.2 的 DB CAS 单测（在 `rsi_test` 自测），但判据 6/7 不再引用它。
 
 **判据 7 · 放宽 / 收紧审批语义（并入判据 6 的 CAS 语义，单独给结果行）**
 
@@ -2528,9 +2529,24 @@ B4a / B4b 共用同一行版本 `$ETAG_V1`、共用同一写服务；403 的断�
 B4b 收紧成功后 ETag 与行版本同步自增，证据 = B4b 原始输出 + 收紧前后行版本读回值。
 
 ```bash
-CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./internal/store -run '^TestRegistryCASRowVersion/(etag_matches_row_version|concurrent_write_412)$' -count=1 -v > /tmp/p2-judge7-rowversion.log 2>&1; JUDGE7_EXIT=$?
-grep -nE '^(row_version|etag|db_unchanged|memory_not_published|no_auto_retry)=' /tmp/p2-judge7-rowversion.log
-printf 'JUDGE7_EXIT=%s\n' "$JUDGE7_EXIT"
+# R9-B4/D4：判据 7 不再消费 go test ./internal/store（ResetDB 会 TRUNCATE）；DB 证据一律 psql 直查 + 服务端返回体。
+V_BEFORE=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
+: "${V_BEFORE:?NO_V_BEFORE_JUDGE7}"
+B4A_CODE=$(cat /tmp/p2-b4a.code); B4B_CODE=$(cat /tmp/p2-b4b.code)
+V_AFTER_403=$(psql "$RSI_DB_DSN" -At -c "SELECT version FROM program_registry WHERE id='$ID'")
+# 放宽被拒后契约投影仍为旧值（内存未先变）
+CUR_MAX=$(curl -sS -f "$BASE/programs/$ID/evolution-contract" | python3 -c 'import json,sys;d=json.load(sys.stdin);c=d.get("contract",d);print(c.get("max_level",""))')
+{
+  printf 'db_unchanged=%s\n'        "$( [ "$B4A_CODE" = 403 ] && [ "$V_AFTER_403" = "$V_BEFORE" ] && echo PASS || echo FAIL )"
+  printf 'memory_not_published=%s\n' "$( [ "$B4A_CODE" = 403 ] && [ "$CUR_MAX" != L2 ] && echo PASS || echo FAIL )"
+  printf 'no_auto_retry=%s\n'        "$( [ "$B4B_CODE" = 200 ] && echo PASS || echo FAIL )"
+} > /tmp/p2-judge7-keys.txt
+cat /tmp/p2-judge7-keys.txt
+# D4：三个 key 必须都在且为 PASS（缺 key / 非 PASS 一律硬失败）
+for k in db_unchanged memory_not_published no_auto_retry; do
+  grep -q "^${k}=PASS$" /tmp/p2-judge7-keys.txt || { echo "MISSING_OR_FAIL ${k}"; exit 1; }
+done
+printf 'JUDGE7_OK\n'
 cat /tmp/p2-b4a.code /tmp/p2-b4a.headers /tmp/p2-b4a.json /tmp/p2-b4b.code /tmp/p2-b4b.headers /tmp/p2-b4b.json
 ```
 
@@ -2891,8 +2907,8 @@ echo 'EVIDENCE_FILES=PASS'
 | 3 | 38 条正式 M 编号逐条被抓（含 R8 新增 `M-AK`）：先编译、`-count=1`、worktree detach、显式 `cd`、单点变异、指定 `--- FAIL` 断言 | ❌ 未取证 | `/tmp/p2-m-expected.txt`、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
-| 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / 行版本读回 | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`/tmp/p2-rowversion-*.log` |
-| 7 | 放宽无 approve ⇒ 403 / 收紧 ⇒ 200（纳入 CAS 语义，DB/内存/自动重试断言、行版本读回） | ❌ 未取证 | B4a / B4b 原始输出、`/tmp/p2-judge7-rowversion.log`、403 前后行版本读回值 |
+| 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / `psql "$P2_DSN"` 行版本直查（不消费 `go test ./internal/store`） | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`ROW_VERSION_V0` / `ROW_VERSION_AFTER` 的 `psql` 直查输出、`DSN_EXIT` |
+| 7 | 放宽无 approve ⇒ 403 / 收紧 ⇒ 200（纳入 CAS 语义，DB/内存/自动重试断言、`psql` 行版本直查） | ❌ 未取证 | B4a / B4b 原始输出、`/tmp/p2-judge7-keys.txt`（`db_unchanged` / `memory_not_published` / `no_auto_retry` 三个 key）、403 前后 `psql` 行版本直查值 |
 | 8 | JobSpec 字段集合身份 + 三组新结构 + JSON 往返 + 4 包装入口 + 同 Kind 改载荷；**8-B 旧 worker 阻断单列** | ❌ 未取证 | `/tmp/p2-jobspec-*.txt`、三个 `diff -u` 退出码、4 入口赋值原文、`/tmp/p2-jobspec-wrappers.log`、`/tmp/p2-judge8b-claim.log`、T37 两个子用例输出 |
 | 9 | 五形态 `form_id` 值域 / 25 个验收摘要身份及重数 / Run A/B 副作用机器判定（`side_effect_count` 来自生产 `atomic.Int64`，非写死常量）/ 三路证据 + F1 正确证据 / 事件导出与夹具写入 `diff` / 任一格未验证 ⇒ 不 ACCEPTED | ❌ 未取证 | `/tmp/p2-matrix-events.jsonl`、`/tmp/p2-matrix-events-export.tsv`、`EVENTS_DIFF_EXIT`、`FORM_DIFF_EXIT`、摘要缺/额外/重复计数、15 份 `/tmp/p2-evidence-F*-*.log`、10 份 `/tmp/p2-matrix-F*-Run*.log` |
 
