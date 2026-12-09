@@ -245,6 +245,18 @@ P2 自行建立冻结契约 + `AdmissionFacts` + 执行载荷绑定即可闭环�
 
 ### 3.1 能力契约（`internal/adapter/evolution.go`，Core，无产品名）
 
+> **文件状态**：`internal/adapter/evolution.go` 是 **P2 待新建的中性契约类型文件，当前不存在**
+> （`ls internal/adapter/evolution.go` → `No such file or directory`）；下方代码块是目标结构，不是现状代码。
+> **声明生产者分工（codex 第 4 轮 Q4 唯一结论）**：
+> - **Core `EvolutionContract`** 只放中性类型、合法性校验、规范化、深拷贝、指纹与准入算法，**不认识产品 ID**；
+> - **领域 Adapter** 生产自己程序的实际声明值（各自 `DefaultProgram()`）；
+> - **bootstrap** 只做汇总接线（`Programs()` 继续调用两个 `DefaultProgram()`）；
+> - **controlplane** 通过中性 `ProgramDecl` 搬运 / 持久化 / 消费，**不分产品写 switch**。
+>
+> 不把两个领域程序硬塞进一个 Core 文件，也不因 bootstrap 是 Composition Root 就把领域声明迁到
+> bootstrap；真实 Registry＋bootstrap 集成夹具放 `tests/` 验收层，Core 本地测试只用中性注入数据
+> （五项实际值与唯一落点见 §4 Q7）。规格描述 Core 包路径时不写产品名字面量。
+
 ```go
 type EvolutionLevel string // L1..L5，与 CapabilityLevel(L0..L4) 不同源
 
@@ -286,7 +298,7 @@ type EvolutionContract struct {
 | 原文 | 字段 | 说明 |
 |---|---|---|
 | 最高支持层 | `MaxLevel` | — |
-| 支持的作用域 | `Scopes` | 语义：变更**触碰**的作用域名集合必须 ⊆ 本集合；作用域名由程序声明，P2 不预设词表 |
+| 支持的作用域 | `Scopes` | 语义：变更**触碰**的作用域名集合必须 ⊆ 本集合；**scope 同源规则**：契约 `Scopes` 与 G2 派生的 `AdmissionFacts.TouchedScopes` 必须**同程序、同命名空间、同一冻结 schema 词表** `runtime`/`env`/`jvm`/`build`/`dynamic`（`internal/adapter/manifest.go:242`）；不预设第二套词表、不建立映射，否则 `TouchedScopes ⊆ Scopes` 无法复现（§0.2 / §3.3.1 / §14.2） |
 | 允许的变更类型 | `AllowedChangeTypes` | 取现有 5 个 `ChangeType`（`PARAMETER/CONFIG/RUNTIME/SOURCE/ARTIFACT`）。positioning 说「具体的 `CandidateChange` 子类型」——**子类型今天不存在**，是 P3 产物；本字段是字符串列表，P3 加子类型时**不用改结构**，但**必须改语义校验**（§4 Q4） |
 | 禁止修改的边界 | `ForbiddenTargets` | 四类 `TargetKind`：参数名 / 文件路径 / 模块 / 拓扑元素。v1 只有「参数名/路径前缀」两类，不够 |
 | 对应验证契约 | `VerificationByLevel` | **v1 是单值 ID，无法表达 L1→A、L3→B，属缺项** |
@@ -295,6 +307,10 @@ type EvolutionContract struct {
 **载体与权威顺序（§13 R-1 整改）**：
 
 - **唯一权威副本**：`model.ProgramRegistry.EvolutionContract`（JSONB 列，表 `program_registry`）。
+- **两种版本必须分开（与 §3.2.0 / §5 Q6 同一口径）**：契约 `Version`（`EvolutionContract.Version`，
+  随契约内容变更，只用于冻结副本一致性校验 §3.2 判定 ①）与 `program_registry` 的**独立行版本列**
+  （每次成功写入自增，供 CAS / `If-Match` / ETag）是不同来源、不同语义的两个量；
+  **契约 `Version` 不参与 CAS 比对**，二者不必相等、不得互相代用。
 - **代码声明只作种子/缺失回填**：内置程序写 `programDef.Evolution` / `adapter.ProgramDecl.Evolution`，
   启动同步时**仅在 DB 无该字段时回填**；DB 已有 ⇒ **不覆盖**（与既有 `EnsureRegistryProgram` 的 `DoNothing` 一致）。
 - **代码与 DB 不一致必须可见**：回填被跳过且内容不同 ⇒ 记 WARN 审计（不是静默）。
@@ -473,9 +489,11 @@ func ConservativeDefaultContract() EvolutionContract // Declared=false, MaxLevel
    ⑤（天花板）、⑥（允许类型）、④（事实完整性）仍照常执行；跳过的是「用空集合反证越界」，
    **不是**跳过准入判定本身。
 3. **已声明但残缺** ⇒ `DECLARATION_INVALID`，拒绝一切候选。
-4. **上线当天 10 个内置程序全部显式声明**（沿用 §4 Q7 的「8 条字面量 + 2 个领域产品」口径），
-   有测试钉住（§7 T4）；保守默认只服务将来新注册的程序。声明字面量的 5 项补全属 §4 Q7，
-   本环不改。
+4. **上线当天 11 个内置程序全部显式声明**（`builtinPrograms()` 函数体 **9** 个语言 demo 字面量 +
+   `bootstrap.Programs()` **2** 个领域程序；**10 个 Adapter 实例是另一个量、不同源**，见 §0.1 N3 补注）。
+   **五项实际值、合法词表、逐 ID 唯一落点与 T4 三合一断言已在 §4 Q7 逐项写定**
+   （① ID 集合身份 `unique == 11`；② 按 §3.2.3 规则 4 五项全合法；③ 合法候选能通过准入），
+   有测试钉住（§7 T4）；**不得只钉 `Declared=true`**。保守默认只服务将来新注册的程序。
 
 #### 3.3.3 能力可实现性：零值方向的纠正 A
 
