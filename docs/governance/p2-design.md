@@ -1579,47 +1579,84 @@ awk '/^## §12 /{on=1} /^## §14 /{on=0} on && /M-C([^0-9A-Z]|$)/{print NR": "$0
 
 ## §9 验收判据
 
-> **v3 定稿口径**：本节按已定稿的 §3.2/§3.3/§3.4、§5、§6、§7 与 §12.3 Q1–Q7、
-> §14.3 第 10/12 条整体重写，不复制 v2 任何一段。标题与头部状态行已由第 6 环改为 v3（见 `:1-22`）；
-> 本节只定义结项时必须逐条交付的证据形态，**不宣称 v3 已完成 / 已 ACCEPTED**。
-> **P2 当前未施工 ⇒ 结果栏只能由实测原始输出填入，不许预填 ✅**；任一判据缺原始输出 ⇒ 该条记 ❌ ⇒ 整批不 ACCEPTED。
-> 结果栏只接受 ✅/❌ + 原始输出；用四个字的结论代替原始输出 ⇒ 该条记 ❌。
+> **R4 定稿口径**：本节按 R0–R3 已冻结的 §3.2/§3.3/§3.4、§4、§5、§6、§7 与 §12.3 Q1–Q7、§12.4 R4 完成口径整体重写，
+> 只定义结项取证程序，不改变任何设计语义。**P2 当前未施工 ⇒ 9 条结果栏一律 `❌ 未取证`**；
+> 任一判据缺原始输出 ⇒ 该条记 ❌ ⇒ 整批不 ACCEPTED。结果栏只接受 ✅/❌ + 原始输出；
+> 用四字结论代替原始输出 ⇒ 该条记 ❌。所有命令按章节标题 / 文件路径定位，**不写漂移行号**；
+> 所有数字附完整命令原文（含 `-c` / `-E` / `-n` 等 flag）与原始输出块。
+> 取证程序必须保存被测进程退出码，不得只看 `tee` / 管道末端退出码：
+> `false | cat; echo PIPELINE_EXIT=$?` 实测 `PIPELINE_EXIT=0`（原始输出见 9.1 判据 1）。
 
 ### 9.0 数字口径与复跑命令（写数之前现场重跑，不按记忆）
 
 ```bash
-grep -nE "^## §9|^## §11" docs/governance/p2-design.md
+grep -nE '^## §9 |^## §10 ' docs/governance/p2-design.md
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{n++} END{print n}' docs/governance/p2-design.md
-awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | grep -oE 'Test[A-Z][A-Za-z0-9_]*' | sort -u | wc -l
+awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| T[0-9]+ \|/{print}' docs/governance/p2-design.md | sed -E 's/^\| (T[0-9]+).*/\1/' | sort -u | wc -l
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{n++} END{print n}' docs/governance/p2-design.md
 awk '/^## §7 /{on=1} /^## §8 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort -u | wc -l
-awk '/^## §9 /{on=1} /^## §10 /{on=0} on && /^\| T[0-9]+ \|/{split($0,a,"|"); gsub(/[[:space:]]/,"",a[3]); s+=a[3]} END{print s}' docs/governance/p2-design.md
-awk '/^## §6 /{on=1;next} /^## §7 /{on=0} on && /^\| [0-9]+ \|/{n++; if($0~/变强/)s++; else if($0~/不变/)e++} END{print n,s,e}' docs/governance/p2-design.md
+grep -oE 'M-[A-Z]+[0-9]*' docs/governance/p2-design.md | sort -u | wc -l
+awk '/^## §6 /{on=1;next} /^## §7 /{on=0} on && /^\| [0-9]+ \|/{n++; if($0~/变强/)s++; else if($0~/不变/)e++; else if($0~/变松/)l++} END{print n,s,e,l+0}' docs/governance/p2-design.md
+sed -n '158,281p' internal/controlplane/programs.go | grep -cE 'ID:[[:space:]]*"[^"]*-demo"'
+grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go
+sed -n '/^func Instances/,/^}/p' internal/adapter/bootstrap/bootstrap.go | grep -c "New("
+python3 - <<'PY'
+from pathlib import Path
+import re, json
+p = Path('internal/controlplane/programs.go').read_text()
+body = p.split('func builtinPrograms() []programDef {', 1)[1].split('\n}\n', 1)[0]
+ids = re.findall(r'\bID:\s*"([^"]+)"', body)
+for name in ('starrocks', 'pulsar'):
+    s = Path('internal/adapter/' + name + '/programs.go').read_text()
+    ids += re.findall(r'\bID:\s*"([^"]+)"', s)
+print('program_ids', json.dumps(sorted(ids)), 'total', len(ids), 'unique', len(set(ids)))
+PY
+awk '/^#### 3\.4\.1 /,/^#### 3\.4\.2 /' docs/governance/p2-design.md | grep -c '^| `G[123]-'
 awk '/^type JobSpec struct \{/,/^\}/' internal/worker/job.go | grep -cE '^[[:space:]]+[A-Z][A-Za-z]+[[:space:]]'
 git grep -n "func NewJobSpec" -- internal/worker/job.go
 git grep -nE 'func \(r \*Runner\) candidateJobSpec|func \(s \*RegistryJobSpecSource\) BuildJobSpecForRun|func remoteJobSpec|func NewJobSpecWithAdapter' -- 'internal/**/*.go' ':!*_test.go' | wc -l
-grep -cE '\{ID: "[a-z]+-demo"' internal/controlplane/programs.go
-awk '/^#### 3\.4\.1 /,/^#### 3\.4\.2 /' docs/governance/p2-design.md | grep -c '^| `G[123]-'
-git grep -n "type ProgramRegistry struct" -- internal/model/
-git grep -n "func .*SaveRegistryProgram" -- internal/store/repository.go
-sed -n '460,460p;783,783p' internal/store/repository.go
-sed -n '177,177p;184,184p;663,663p' internal/controlplane/program_handler.go
-sed -n '181,181p' internal/worker/executor.go
-sed -n '225,225p' internal/worker/worker.go
-sed -n '1459,1459p;1506,1506p;1549,1549p;1556,1556p;1573,1573p;1852,1852p' internal/agent/agent.go
 grep -n 'addr := ":8088"' cmd/rsi-web/main.go
 grep -n 'api := r.Group("/api/v1")' internal/controlplane/router.go
-sed -n '804,809p' docs/governance/p2-design.md
 sed -n '204,204p' internal/governance/corehygiene/cmd/corehygiene/main.go
+grep -nE '^func \(r \*Runner\) Run\(' internal/agent/agent.go
 ```
 
-现场实跑值：§7 的 T 行 **28**、唯一顶层 Go 用例名 **28**、变异行 **24**、唯一变异名 **24**、
-下面 9-2 期望数合计 **28**、§6 全表 `19 10 9`（**19 行 / 10 强 / 9 不变 / 0 松**）、
-`JobSpec` 原字段 **15**、`worker.NewJobSpec` 在 `job.go:121`、包装入口 **4**、
-内置 demo 字面量 **8**（+ 2 个领域产品 = **10** 个内置，§3.3.2 #4）、
-角色 ID 清单 **7**（当前边界实测行数，恒定断言是「每角色恰好一次」，不是总数恒定）、
-默认监听 `:8088`（`cmd/rsi-web/main.go:1468`）、API 前缀 `/api/v1`（`internal/controlplane/router.go:15`）、
-`status=` 输出落 `corehygiene/main.go:204`。**本节不新增任何未复跑的数字。**
+原始输出（第一条只用于按标题定位，行号随编辑漂移、不写入正文结论）：
+
+```text
+1580:## §9 验收判据
+1914:## §10 风险与诚实标注
+37
+37
+37
+37
+38
+19 12 7 0
+9
+8
+10
+program_ids ["cpp-demo", "csharp-demo", "go-demo", "java-demo", "js-demo", "js-serve-demo", "php-demo", "pulsar", "py-demo", "rust-demo", "starrocks"] total 11 unique 11
+7
+15
+internal/worker/job.go:121:func NewJobSpec(actx *adapter.Context, rs benchmark.RunSpec, wl benchmark.Workload, rounds int, req Requirements) JobSpec {
+4
+1468:	addr := ":8088"
+15:	api := r.Group("/api/v1")
+	fmt.Fprintf(w, "status=%s  违规 %d  依赖边 %d\n",
+286:func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Report, error) {
+```
+
+现场实跑值（**不沿用 §9 旧账**）：§7 的 T 行 **37**、唯一 T 编号 **37**（T1–T37）；§7 的 M 行 **37**、唯一 M 编号 **37**（§7 表格正式编号）；
+全文 token 口径 `38` 比 37 多 1，多出的是 §7.2.2 已说明的**拆分前历史旧合称**（只存于 §12.2 / §13 历史原文与 §7.2.2 口径说明），
+不在 §7 表格、不构成现行编号、不影响 §11 的 `comm -23`；**不许拿 38 改 37，也不静默删历史原文**。
+§6 全表 `19 12 7 0` = **19 行 / 12 强 / 7 不变 / 0 变松**。
+内置 demo 字面量 **9**（`sed -n '158,281p' … | grep -cE` 口径；窄 `grep -cE '\{ID: "[a-z]+-demo"'` 只到 **8**，漏多行 `js-serve-demo`，**不得再用**），
++ 2 个领域程序 = **11 个程序 ID `unique 11`**；`Instances()` 的 `New(` = **10 个 Adapter 实例**，三者不同源，**不许机械把 10 换成 11**。
+角色 ID 清单 **7**（恒定断言「每角色恰好一次」，不是总数恒定）；`JobSpec` 原字段 **15**、`worker.NewJobSpec` 在 `job.go:121`、包装入口 **4**；
+默认监听 `:8088`（`cmd/rsi-web/main.go:1468`）、API 前缀 `/api/v1`（`router.go:15`）、`status=` 落 `corehygiene/main.go:204`、
+`(*Runner).Run` 在 `agent.go:286`（小写 `run` 零命中）。
+**§9 判据 2 期望数合计按最终 T1–T37 表逐行点数 = 37**（T7/T13/T15 各 2、T19/T24/T28 各 0、T29–T37 各 1 ⇒ 37 行合计仍 37；
+复跑命令与原始输出见 9.1 判据 2 表下，步骤 8 守卫再复跑一次）。**本节不新增任何未复跑的数字。**
 
 ### 9.1 九条判据（逐条证据要求）
 
