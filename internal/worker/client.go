@@ -93,7 +93,7 @@ func (c *Client) Heartbeat(workerID string, res *Resources) (*HeartbeatResponse,
 	return &out, nil
 }
 
-// Claim 拉取领取一个可调度任务（空响应 assigned=false 表示当前无任务）。
+// Claim 拉取一个可调度任务。队列为空时返回 assigned=false，协议不兼容的分配返回错误。
 func (c *Client) Claim(workerID string) (*ClaimResponse, error) {
 	var out ClaimResponse
 	if err := c.do(http.MethodPost, fmt.Sprintf("/api/v1/workers/%s/claim", workerID), nil, &out); err != nil {

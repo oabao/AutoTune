@@ -109,6 +109,9 @@ func selectWorker(mgr *worker.Manager, req worker.Requirements, affinity map[str
 		}
 
 		// 能力过滤
+		if w.CheckClaimProtocol() != nil {
+			continue
+		}
 		capOK := true
 		for _, want := range req.Capabilities {
 			if !hasCap(w.Capabilities, want) {

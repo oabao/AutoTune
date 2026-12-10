@@ -314,8 +314,12 @@ func remote(t *testing.T) (*worker.Dispatcher, *worker.Client, string) {
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
 	client := worker.NewClient(srv.URL, "")
-	_, err := client.Register(worker.RegisterRequest{WorkerID: "worker", Capabilities: []string{worker.CapRemoteExec},
-		Resources: worker.Resources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 4096, MemoryAvailableMB: 4096}})
+	_, err := client.Register(worker.RegisterRequest{
+		WorkerID:      "worker",
+		WorkerVersion: worker.CurrentWorkerVersion,
+		Capabilities:  worker.ExecutorCapabilities(worker.CapRemoteExec),
+		Resources:     worker.Resources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 4096, MemoryAvailableMB: 4096},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

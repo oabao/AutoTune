@@ -47,8 +47,9 @@ func (m *Manager) snapshotWorker(rec *model.WorkerRecord) {
 func workerToRecord(w *Worker) *model.WorkerRecord {
 	now := time.Now()
 	return &model.WorkerRecord{
-		ID:     w.ID,
-		Status: string(w.Status),
+		ID:            w.ID,
+		WorkerVersion: w.WorkerVersion,
+		Status:        string(w.Status),
 		Resources: model.WorkerResources{
 			CPUTotal:          w.Resources.CPUTotal,
 			CPUAvailable:      w.Resources.CPUAvailable,
@@ -67,8 +68,9 @@ func workerToRecord(w *Worker) *model.WorkerRecord {
 // 兜底强制 OFFLINE（重启后在线性失效），保留 id/能力/标签/资源/最后心跳。
 func workerFromRecord(row model.WorkerRecord) *Worker {
 	return &Worker{
-		ID:     row.ID,
-		Status: StatusOffline,
+		ID:            row.ID,
+		WorkerVersion: row.WorkerVersion,
+		Status:        StatusOffline,
 		Resources: Resources{
 			CPUTotal:          row.Resources.CPUTotal,
 			CPUAvailable:      row.Resources.CPUAvailable,

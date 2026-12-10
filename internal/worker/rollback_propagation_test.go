@@ -131,7 +131,7 @@ func TestDispatcherKeepsSucceededWhenNoRollbackNeeded(t *testing.T) {
 func newDispatcherWithLeasedJob(t *testing.T, workerID string) (*Dispatcher, string, string) {
 	t.Helper()
 	mgr := NewManager(30 * time.Second)
-	if err := mgr.Register(&Worker{ID: workerID, Status: StatusReady}); err != nil {
+	if err := mgr.Register(testWorker(workerID)); err != nil {
 		t.Fatalf("注册 worker: %v", err)
 	}
 	d := NewDispatcher(mgr)
@@ -277,7 +277,7 @@ func newRepoWithWorker(t *testing.T, workerID string) (*store.Repository, *Manag
 	}
 	repo := store.NewRepository(db)
 	mgr := NewManager(30*time.Second, repo)
-	if err := mgr.Register(&Worker{ID: workerID, Status: StatusReady}); err != nil {
+	if err := mgr.Register(testWorker(workerID)); err != nil {
 		t.Fatalf("注册 worker: %v", err)
 	}
 	return repo, mgr

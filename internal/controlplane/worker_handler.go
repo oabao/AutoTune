@@ -91,19 +91,21 @@ func (h *WorkerHandler) register(c *gin.Context) {
 		return
 	}
 	w := &worker.Worker{
-		ID:           req.WorkerID,
-		Resources:    req.Resources,
-		Capabilities: req.Capabilities,
-		Labels:       req.Labels,
+		ID:            req.WorkerID,
+		WorkerVersion: req.WorkerVersion,
+		Resources:     req.Resources,
+		Capabilities:  req.Capabilities,
+		Labels:        req.Labels,
 	}
 	if err := h.mgr.Register(w); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, worker.RegisterResponse{
-		Status:          "OK",
-		WorkerID:        req.WorkerID,
-		LeaseTTLSeconds: h.mgr.LeaseTTLSeconds(),
+		Status:           "OK",
+		WorkerID:         req.WorkerID,
+		LeaseTTLSeconds:  h.mgr.LeaseTTLSeconds(),
+		MinWorkerVersion: worker.MinWorkerVersion,
 	})
 }
 

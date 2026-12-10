@@ -90,6 +90,7 @@ func TestWorkerUpsertAndMarkOffline(t *testing.T) {
 	repo := newTestRepo(t)
 	w1 := &model.WorkerRecord{
 		ID:            "w1",
+		WorkerVersion: 2,
 		Status:        "READY",
 		Resources:     model.WorkerResources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 8192, MemoryAvailableMB: 8192},
 		Capabilities:  []string{"go", "cpp"},
@@ -112,6 +113,7 @@ func TestWorkerUpsertAndMarkOffline(t *testing.T) {
 	}
 	// 更新 w1 快照（模拟心跳）。
 	w1.Status = "BUSY"
+	w1.WorkerVersion = 0 // A legacy process re-registered with the same ID.
 	w1.Resources.CPUAvailable = 2
 	w1.LastHeartbeat = time.Now()
 	if err := repo.UpsertWorker(w1); err != nil {
@@ -130,6 +132,9 @@ func TestWorkerUpsertAndMarkOffline(t *testing.T) {
 		t.Fatalf("应有 2 个 worker，实际 %d", len(list))
 	}
 	for _, w := range list {
+		if w.ID == w1.ID && w.WorkerVersion != w1.WorkerVersion {
+			t.Errorf("worker %s retained version %d after legacy registration", w.ID, w.WorkerVersion)
+		}
 		if w.Status != "OFFLINE" {
 			t.Errorf("worker %s 应为 OFFLINE，实际 %s", w.ID, w.Status)
 		}

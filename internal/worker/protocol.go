@@ -5,19 +5,37 @@
 // Dispatcher 的直接输入输出。
 package worker
 
+const (
+	CurrentWorkerVersion = 2 // Protocol revision implemented by this executor.
+	MinWorkerVersion     = 2 // First worker protocol revision with the G3 precheck.
+	prerecheckCapability = "execution_prerecheck.v1"
+)
+
+// ExecutorCapabilities advertises the built-in execution precheck alongside
+// configured capabilities. Only the executor adds it, never the registrar.
+func ExecutorCapabilities(configured ...string) []string {
+	caps := append([]string(nil), configured...)
+	if !hasCapability(caps, prerecheckCapability) {
+		caps = append(caps, prerecheckCapability)
+	}
+	return caps
+}
+
 // RegisterRequest 是 POST /api/v1/workers/register 的请求体。
 type RegisterRequest struct {
-	WorkerID     string            `json:"worker_id"`
-	Resources    Resources         `json:"resources"`
-	Capabilities []string          `json:"capabilities"`
-	Labels       map[string]string `json:"labels"`
+	WorkerID      string            `json:"worker_id"`
+	WorkerVersion int               `json:"worker_version,omitempty"`
+	Resources     Resources         `json:"resources"`
+	Capabilities  []string          `json:"capabilities"`
+	Labels        map[string]string `json:"labels"`
 }
 
 // RegisterResponse 是 register 端点的响应。
 type RegisterResponse struct {
-	Status          string `json:"status"`
-	WorkerID        string `json:"worker_id"`
-	LeaseTTLSeconds int    `json:"lease_ttl_seconds"`
+	Status           string `json:"status"`
+	WorkerID         string `json:"worker_id"`
+	LeaseTTLSeconds  int    `json:"lease_ttl_seconds"`
+	MinWorkerVersion int    `json:"min_worker_version"`
 }
 
 // HeartbeatRequest 是 POST /api/v1/workers/{worker_id}/heartbeat 的请求体。

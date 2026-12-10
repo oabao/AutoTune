@@ -37,6 +37,7 @@ type Resources struct {
 // Worker 是实际执行实验的计算节点（D04 §5.1）。
 type Worker struct {
 	ID            string            `json:"worker_id"`
+	WorkerVersion int               `json:"worker_version,omitempty"`
 	Status        WorkerStatus      `json:"status"`
 	Resources     Resources         `json:"resources"`
 	Capabilities  []string          `json:"capabilities"`
@@ -71,6 +72,7 @@ var (
 	ErrResourceInsufficient = errors.New("worker resource insufficient")
 	ErrWorkerUnavailable    = errors.New("worker unavailable")
 	ErrLeaseNotFound        = errors.New("lease not found")
+	errClaimProtocol        = fmt.Errorf("%w: incompatible worker protocol", ErrCapabilityMismatch)
 )
 
 // Manager 管理 Worker 注册表与 Lease。
@@ -210,6 +212,19 @@ func (m *Manager) DetectFailures() []string {
 	return offline
 }
 
+// CheckClaimProtocol checks the registered executor independently of any
+// job-specific capabilities. Missing worker_version decodes to zero.
+func (w *Worker) CheckClaimProtocol() error {
+	if w.WorkerVersion < MinWorkerVersion {
+		return fmt.Errorf("%w: worker_version=%d min_worker_version=%d", errClaimProtocol, w.WorkerVersion, MinWorkerVersion)
+	}
+	required := prerecheckCapability
+	if !hasCapability(w.Capabilities, required) {
+		return fmt.Errorf("%w: worker_version=%d 声明了 %d 项能力，缺少 %s", errClaimProtocol, w.WorkerVersion, len(w.Capabilities), required)
+	}
+	return nil
+}
+
 // Assign 将任务分配给满足能力与资源需求的 Worker，返回租约。
 func (m *Manager) Assign(workerID, jobID string, req Requirements) (*Lease, error) {
 	m.mu.Lock()
@@ -221,6 +236,9 @@ func (m *Manager) Assign(workerID, jobID string, req Requirements) (*Lease, erro
 	}
 	if w.Status == StatusOffline {
 		return nil, ErrWorkerUnavailable
+	}
+	if err := w.CheckClaimProtocol(); err != nil {
+		return nil, err
 	}
 	for _, cap := range req.Capabilities {
 		if !hasCapability(w.Capabilities, cap) {

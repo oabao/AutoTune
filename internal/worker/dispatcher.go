@@ -156,7 +156,7 @@ func (d *Dispatcher) EnqueueBatch(specs []JobSpec) ([]*Job, error) {
 
 // Claim 为指定 worker 领取一个可调度 Job（FIFO + 能力/资源匹配）。
 //
-// 按队列顺序尝试 Assign；能力/资源不匹配或 worker 不可用时跳过该 Job（留给其它
+// 按队列顺序尝试 Assign；协议不兼容直接返回错误，任务能力/资源不匹配时跳过该 Job（留给其它
 // worker），继续尝试下一个，直到找到可调度 Job 或队列耗尽。返回 assigned=false
 // 表示当前无该 worker 可认领的任务（不是错误）。
 func (d *Dispatcher) Claim(workerID string) (*JobSpec, *Lease, bool, error) {
@@ -184,6 +184,9 @@ func (d *Dispatcher) Claim(workerID string) (*JobSpec, *Lease, bool, error) {
 		lease, err := d.mgr.Assign(workerID, jobID, job.Spec.Requirements)
 		if err != nil {
 			switch {
+			case errors.Is(err, errClaimProtocol):
+				// Changing jobs cannot make an incompatible executor eligible.
+				return nil, nil, false, err
 			case errors.Is(err, ErrCapabilityMismatch),
 				errors.Is(err, ErrResourceInsufficient),
 				errors.Is(err, ErrWorkerUnavailable),
@@ -402,7 +405,7 @@ func (d *Dispatcher) CanDispatch(req Requirements) bool {
 		if w.Status == StatusOffline || !hasCapability(w.Capabilities, CapRemoteExec) {
 			continue
 		}
-		if !hasAllCapabilities(w.Capabilities, req.Capabilities) {
+		if w.CheckClaimProtocol() != nil || !hasAllCapabilities(w.Capabilities, req.Capabilities) {
 			continue
 		}
 		if w.Resources.CPUAvailable < req.CPU || w.Resources.MemoryAvailableMB < req.MemoryMB {

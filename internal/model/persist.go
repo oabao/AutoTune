@@ -68,6 +68,7 @@ func (ArtifactRecord) TableName() string { return "artifact_index" }
 // 只存注册信息 + 最后心跳 + 状态快照，不持久化 lease（活体概念）。
 type WorkerRecord struct {
 	ID            string            `gorm:"primaryKey" json:"id"`
+	WorkerVersion int               `gorm:"not null;default:0" json:"worker_version,omitempty"`
 	Status        string            `gorm:"size:32;not null;default:OFFLINE;index" json:"status"`
 	Resources     WorkerResources   `gorm:"type:jsonb;serializer:json" json:"resources"`
 	Capabilities  []string          `gorm:"type:jsonb;serializer:json" json:"capabilities"`

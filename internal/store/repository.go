@@ -712,12 +712,12 @@ func (r *Repository) ListArtifactRecords() ([]model.ArtifactRecord, error) {
 // ---- Worker（P0：注册信息落库，DB 为尽力快照）----
 
 // UpsertWorker 幂等 upsert Worker 注册信息快照。
-// 冲突(id)时更新 status/resources/capabilities/labels/last_heartbeat/updated_at。
+// 重注册时覆盖协议版本、能力与资源快照，包括旧 worker 的零版本。
 func (r *Repository) UpsertWorker(row *model.WorkerRecord) error {
 	return r.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"status", "resources", "capabilities", "labels", "last_heartbeat", "updated_at",
+			"status", "worker_version", "resources", "capabilities", "labels", "last_heartbeat", "updated_at",
 		}),
 	}).Create(row).Error
 }

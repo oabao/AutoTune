@@ -121,9 +121,9 @@ func TestRemoteWorkerCanDispatchEveryLanguage(t *testing.T) {
 
 	mgr := worker.NewManager(30e9)
 	if err := mgr.Register(&worker.Worker{
-		ID: "remote-1", Status: worker.StatusReady,
+		ID: "remote-1", Status: worker.StatusReady, WorkerVersion: worker.CurrentWorkerVersion,
 		Resources:    worker.Resources{CPUTotal: 8, CPUAvailable: 8, MemoryTotalMB: 16384, MemoryAvailableMB: 16384},
-		Capabilities: caps,
+		Capabilities: worker.ExecutorCapabilities(caps...),
 	}); err != nil {
 		t.Fatalf("注册 worker: %v", err)
 	}
@@ -149,9 +149,9 @@ func TestRemoteWorkerCanDispatchEveryLanguage(t *testing.T) {
 func TestLocalWorkerIsNotDispatchTarget(t *testing.T) {
 	mgr := worker.NewManager(30e9)
 	if err := mgr.Register(&worker.Worker{
-		ID: "local-worker", Status: worker.StatusReady,
+		ID: "local-worker", Status: worker.StatusReady, WorkerVersion: worker.CurrentWorkerVersion,
 		Resources:    worker.Resources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 8192, MemoryAvailableMB: 8192},
-		Capabilities: []string{"go", "cpp", "java"}, // 生产声明，无 remote_exec
+		Capabilities: worker.ExecutorCapabilities("go", "cpp", "java"), // 生产声明，无 remote_exec
 	}); err != nil {
 		t.Fatalf("注册 worker: %v", err)
 	}

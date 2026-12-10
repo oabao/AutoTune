@@ -12,6 +12,7 @@ import (
 func TestWorkerRecordRoundTrip(t *testing.T) {
 	w := &Worker{
 		ID:            "w1",
+		WorkerVersion: CurrentWorkerVersion,
 		Status:        StatusBusy,
 		Resources:     Resources{CPUTotal: 4, CPUAvailable: 2, MemoryTotalMB: 8192, MemoryAvailableMB: 4096},
 		Capabilities:  []string{"go", "cpp"},
@@ -19,7 +20,7 @@ func TestWorkerRecordRoundTrip(t *testing.T) {
 		LastHeartbeat: time.Now(),
 	}
 	rec := workerToRecord(w)
-	if rec.ID != w.ID || rec.Status != string(StatusBusy) {
+	if rec.ID != w.ID || rec.WorkerVersion != w.WorkerVersion || rec.Status != string(StatusBusy) {
 		t.Errorf("workerToRecord 标量字段不一致: %+v", rec)
 	}
 	if rec.Resources.CPUTotal != 4 || rec.Resources.CPUAvailable != 2 {
@@ -33,17 +34,18 @@ func TestWorkerRecordRoundTrip(t *testing.T) {
 // TestWorkerFromRecordForcesOffline 验证还原时兜底强制 OFFLINE，字段保留。
 func TestWorkerFromRecordForcesOffline(t *testing.T) {
 	row := model.WorkerRecord{
-		ID:           "w1",
-		Status:       "READY", // DB 快照里是 READY，还原后必须 OFFLINE
-		Resources:    model.WorkerResources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 8192, MemoryAvailableMB: 8192},
-		Capabilities: []string{"go"},
-		Labels:       map[string]string{"host": "local"},
+		ID:            "w1",
+		WorkerVersion: CurrentWorkerVersion,
+		Status:        "READY", // DB 快照里是 READY，还原后必须 OFFLINE
+		Resources:     model.WorkerResources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 8192, MemoryAvailableMB: 8192},
+		Capabilities:  []string{"go"},
+		Labels:        map[string]string{"host": "local"},
 	}
 	w := workerFromRecord(row)
 	if w.Status != StatusOffline {
 		t.Errorf("还原后应强制 OFFLINE，实际 %s", w.Status)
 	}
-	if w.Resources.CPUTotal != 4 || w.Capabilities[0] != "go" || w.Labels["host"] != "local" {
+	if w.WorkerVersion != row.WorkerVersion || w.Resources.CPUTotal != 4 || w.Capabilities[0] != "go" || w.Labels["host"] != "local" {
 		t.Errorf("还原后字段应保留: %+v", w)
 	}
 }

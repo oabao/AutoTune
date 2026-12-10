@@ -171,8 +171,12 @@ func checkDispatchedJob(t *testing.T, resolver llm.Resolver, body adapter.Evolut
 	runner := controlplane.NewRunner(reg, resolver, nil, nil)
 	mgr := worker.NewManager(time.Minute)
 	const id = "wrapper-worker"
-	if err := mgr.Register(&worker.Worker{ID: id, Capabilities: []string{worker.CapRemoteExec},
-		Resources: worker.Resources{CPUTotal: 1, CPUAvailable: 1, MemoryTotalMB: 512, MemoryAvailableMB: 512}}); err != nil {
+	if err := mgr.Register(&worker.Worker{
+		ID:            id,
+		WorkerVersion: worker.CurrentWorkerVersion,
+		Capabilities:  worker.ExecutorCapabilities(worker.CapRemoteExec),
+		Resources:     worker.Resources{CPUTotal: 1, CPUAvailable: 1, MemoryTotalMB: 512, MemoryAvailableMB: 512},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	d := worker.NewDispatcher(mgr)

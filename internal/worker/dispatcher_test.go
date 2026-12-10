@@ -12,7 +12,7 @@ import (
 // remoteWorker 返回声明 go + remote_exec 能力的远端 worker。
 func remoteWorker(id string) *Worker {
 	w := testWorker(id)
-	w.Capabilities = []string{"go", CapRemoteExec}
+	w.Capabilities = ExecutorCapabilities("go", CapRemoteExec)
 	return w
 }
 
@@ -90,7 +90,7 @@ func TestClaimSkipsCapabilityMismatch(t *testing.T) {
 	m := NewManager(time.Minute)
 	d := NewDispatcher(m)
 	w := testWorker("w-cpp")
-	w.Capabilities = []string{"cpp", CapRemoteExec}
+	w.Capabilities = ExecutorCapabilities("cpp", CapRemoteExec)
 	_ = m.Register(w)
 
 	goJob := goJobSpec("j-go")
@@ -333,7 +333,7 @@ func TestCanDispatch(t *testing.T) {
 	d := NewDispatcher(m)
 
 	cpp := testWorker("w-cpp")
-	cpp.Capabilities = []string{"cpp", CapRemoteExec}
+	cpp.Capabilities = ExecutorCapabilities("cpp", CapRemoteExec)
 	_ = m.Register(cpp)
 
 	if d.CanDispatch(Requirements{CPU: 1, MemoryMB: 512, Capabilities: []string{"go"}}) {
