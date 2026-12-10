@@ -8,15 +8,20 @@ import type {
   AccessPlanResponse,
   AdapterFilter,
   AdapterInfo,
+  AdmissionResult,
   AgentEvent,
   ArtifactInfo,
   AuditLog,
   BuildSpec,
+  CandidateAdmissionRequest,
+  CandidateVisibility,
   ComponentOpResult,
   CoreHygieneReport,
   CreateTaskRequest,
   DiscoveryReport,
   EvolutionBudgetPlan,
+  EvolutionContract,
+  EvolutionContractResponse,
   EvolutionPlanResponse,
   FinalCandidate,
   KnowledgeItem,
@@ -142,11 +147,7 @@ export interface RequestOptions {
   acceptErrorBody?: boolean;
 }
 
-async function request<T>(
-  path: string,
-  init?: RequestInit,
-  opts?: RequestOptions,
-): Promise<T> {
+async function authenticatedFetch(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -160,6 +161,15 @@ async function request<T>(
     handleUnauthorized();
     throw await responseError(res);
   }
+  return res;
+}
+
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  opts?: RequestOptions,
+): Promise<T> {
+  const res = await authenticatedFetch(path, init);
   if (!res.ok) {
     if (opts?.acceptErrorBody) {
       const body = (await res.json().catch(() => null)) as { status?: unknown } | null;
@@ -176,6 +186,24 @@ async function request<T>(
     throw await responseError(res);
   }
   return res.json() as Promise<T>;
+}
+
+async function requestEvolutionContract(id: string, init?: RequestInit): Promise<EvolutionContractResponse> {
+  const res = await authenticatedFetch(`/programs/${encodeURIComponent(id)}/evolution-contract`, init);
+  if (!res.ok) throw await responseError(res);
+  const body = await res.json() as Omit<EvolutionContractResponse, 'etag'>;
+  if (typeof body?.declared !== 'boolean' || typeof body.contract?.declared !== 'boolean') {
+    throw new Error('契约响应缺少声明状态');
+  }
+  return { ...body, etag: res.headers.get('ETag') };
+}
+
+function isAdmissionResult(body: unknown): body is AdmissionResult {
+  const result = body as Partial<AdmissionResult> | null;
+  return !!result && (result.verdict === 'PASS' || result.verdict === 'REJECTED' || result.verdict === 'INVALID')
+    && typeof result.code === 'string' && typeof result.reason === 'string'
+    && typeof result.effective_level === 'string' && typeof result.declared === 'boolean'
+    && result.contract?.declared === result.declared;
 }
 
 /**
@@ -278,6 +306,34 @@ export const api = {
 
   /** 单个程序详情（含 environments / build_spec），编辑抽屉回填用。 */
   getProgram: (id: string) => request<Program>(`/programs/${encodeURIComponent(id)}`),
+
+  getEvolutionContract: (id: string) => requestEvolutionContract(id),
+
+  updateEvolutionContract: (id: string, patch: Partial<EvolutionContract>, etag: string) =>
+    requestEvolutionContract(id, {
+      method: 'PUT',
+      headers: { 'If-Match': etag },
+      body: JSON.stringify(patch),
+    }),
+
+  checkCandidateAdmission: async (id: string, body: CandidateAdmissionRequest): Promise<AdmissionResult> => {
+    const res = await authenticatedFetch(`/programs/${encodeURIComponent(id)}/candidate-admission`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const error = await responseError(res);
+      if (res.status === 400 && isAdmissionResult(error.body) && error.body.verdict === 'INVALID') {
+        return error.body;
+      }
+      throw error;
+    }
+    const result: unknown = await res.json();
+    if (!isAdmissionResult(result) || result.verdict === 'INVALID') {
+      throw new Error('候选准入响应缺少有效判定');
+    }
+    return result;
+  },
 
   /** 新增程序（接入自有程序） */
   createProgram: (body: UpsertProgramRequest) =>
@@ -641,6 +697,13 @@ function toAgentEvent(record: Record<string, unknown>): AgentEvent {
   if (typeof stage === 'string' && stage) event.stage = stage;
   const round = record['round'];
   if (typeof round === 'number') event.round = round;
+  const visibility = record['candidate_visibility'] as Partial<CandidateVisibility> | undefined;
+  if (visibility && typeof visibility.candidate_id === 'string' && typeof visibility.count === 'number'
+    && (visibility.stage === 'FILTERED' || visibility.stage === 'TRUNCATED')) {
+    event.candidate_visibility = {
+      candidate_id: visibility.candidate_id, stage: visibility.stage, count: visibility.count,
+    };
+  }
   return event;
 }
 
