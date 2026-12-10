@@ -51,6 +51,25 @@ type JobSpec struct {
 	Requirements   Requirements           `json:"requirements"`
 }
 
+// JobAdmission names the prescreened evidence forwarded at a JobSpec boundary.
+type JobAdmission struct {
+	FrozenContract adapter.FrozenContract
+	AdmissionFacts adapter.AdmissionFacts
+	PayloadBinding adapter.PayloadBinding
+}
+
+// SplitJobCandidate separates the G2 payload from the context used to assemble
+// the base job. The outermost wrapper binds the payload once, after resolving
+// the adapter that will execute it.
+func SplitJobCandidate(ctx *adapter.Context) (*adapter.Context, *adapter.CandidatePayload) {
+	if ctx == nil || ctx.Candidate == nil {
+		return ctx, nil
+	}
+	jobCtx := *ctx
+	jobCtx.Candidate = nil
+	return &jobCtx, ctx.Candidate
+}
+
 // Job 是控制面内存态 Job（队列元素）。done 通道用于等待终端态，不序列化。
 type Job struct {
 	Rejection      *adapter.AdmissionRejection `json:"admission_rejection,omitempty"`
@@ -177,15 +196,26 @@ func (s JobSpec) snapshot() JobSpec {
 
 // BindCandidate transfers the prescreened writes and their frozen evidence as one unit.
 func (spec *JobSpec) BindCandidate(p *adapter.CandidatePayload) {
-	spec.CandidateID = p.ID
-	spec.ProgramID = p.Execution.ProgramID
 	spec.AdapterID = p.Execution.AdapterID
 	spec.AdapterVersion = p.Execution.AdapterVersion
+	spec.BindCandidateExecution(p, JobAdmission{
+		FrozenContract: p.Request.Contract,
+		AdmissionFacts: p.Request.Facts,
+		PayloadBinding: p.Request.Binding,
+	})
+}
+
+// BindCandidateExecution snapshots the candidate's execution inputs and the
+// evidence supplied by the wrapper. AdapterID and AdapterVersion already name
+// the resolved adapter; G3 compares them with the original payload digest.
+func (spec *JobSpec) BindCandidateExecution(p *adapter.CandidatePayload, admission JobAdmission) {
+	spec.CandidateID = p.ID
+	spec.ProgramID = p.Execution.ProgramID
 	spec.Configuration = adapter.CloneConfiguration(p.Execution.Configuration)
 	spec.Source.WorkDir = p.Execution.WorkDir
 	spec.Source.Command = p.Execution.Command
 	spec.Source.Baseline = adapter.CloneConfiguration(p.Execution.Baseline)
-	spec.FrozenContract = p.Request.Contract.Clone()
-	spec.AdmissionFacts = p.Request.Facts.Clone()
-	spec.PayloadBinding = p.Request.Binding.Clone()
+	spec.FrozenContract = admission.FrozenContract.Clone()
+	spec.AdmissionFacts = admission.AdmissionFacts.Clone()
+	spec.PayloadBinding = admission.PayloadBinding.Clone()
 }

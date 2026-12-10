@@ -147,8 +147,16 @@ func NewJobSpecWithAdapter(
 	actx *adapter.Context, rs benchmark.RunSpec, wl benchmark.Workload,
 	rounds int, req Requirements, a adapter.Adapter,
 ) JobSpec {
-	spec := NewJobSpec(actx, rs, wl, rounds, req)
+	jobCtx, candidate := SplitJobCandidate(actx)
+	spec := NewJobSpec(jobCtx, rs, wl, rounds, req)
 	ApplyAdapterIdentity(&spec, ResolveAdapterIdentity(a, rs.AdapterID, rs.AdapterVersion))
+	if candidate != nil {
+		spec.BindCandidateExecution(candidate, JobAdmission{
+			FrozenContract: candidate.Request.Contract,
+			AdmissionFacts: candidate.Request.Facts,
+			PayloadBinding: candidate.Request.Binding,
+		})
+	}
 	return spec
 }
 

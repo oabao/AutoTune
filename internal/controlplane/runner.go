@@ -823,9 +823,8 @@ func (r *Runner) distributedBenchRunner(taskID string, a adapter.Adapter, be *be
 
 // remoteJobSpec 组装远程分发的 JobSpec（③ Runner 场景）。
 //
-// 本函数**只做委托**：JobSpec 的构造规则唯一实现在
-// RegistryJobSpecSource.BuildJobSpecForRun（与 ④ 的 BuildJobSpec 共用同一套
-// 「AdapterID / AdapterVersion / Capabilities」口径，见 N26）。
+// RegistryJobSpecSource.BuildJobSpecForRun 装配基础任务并解析适配器身份；
+// 本入口把 G2 冻结的候选执行输入与准入证据一起交给该任务。
 //
 // 保留这一层而不是在调用点直接构造 source，是为了把两件 Runner 特有的事固定在
 // 一处：资源需求用 defaultRunRequirements()，AdapterID 的兜底来自本 Runner 的注册表。
@@ -833,8 +832,20 @@ func (r *Runner) distributedBenchRunner(taskID string, a adapter.Adapter, be *be
 // 注意 AdapterID 的取值顺序：真实适配器 Describe() 优先（调用方手里的实例比
 // 注册表声明更权威），取不到才回落到 RunSpec / 注册表声明。
 func remoteJobSpec(reg *Registry, actx *adapter.Context, spec benchmark.RunSpec, wl benchmark.Workload, rounds int, a adapter.Adapter) (worker.JobSpec, error) {
+	jobCtx, candidate := worker.SplitJobCandidate(actx)
 	src := &RegistryJobSpecSource{Registry: reg}
-	return src.BuildJobSpecForRun(actx, spec, wl, rounds, defaultRunRequirements(), a)
+	job, err := src.BuildJobSpecForRun(jobCtx, spec, wl, rounds, defaultRunRequirements(), a)
+	if err != nil {
+		return job, err
+	}
+	if candidate != nil {
+		job.BindCandidateExecution(candidate, worker.JobAdmission{
+			FrozenContract: candidate.Request.Contract,
+			AdmissionFacts: candidate.Request.Facts,
+			PayloadBinding: candidate.Request.Binding,
+		})
+	}
+	return job, nil
 }
 
 // persistKnowledgeAndArtifacts 在任务完成后沉淀知识并落盘候选 metrics 产物（可选，不阻断主流程）。

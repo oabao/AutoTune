@@ -208,15 +208,18 @@ func (s *RegistryJobSpecSource) BuildJobSpecForRun(
 			"程序 %s 缺 AdapterID：Worker 侧按 ID 解析适配器，不能留空", rs.ProgramID)
 	}
 
-	// spec 的 ExperimentID/CandidateID/AdapterID/AdapterVersion/WorkDir 由
-	// NewJobSpec 从 rs 与 actx 填好，身份的最终值由 ApplyAdapterIdentity 覆盖 ——
-	// 任何一层都**不再重复赋值**（重复赋值是两条赋值路径，下次有人改
-	// NewJobSpec 时旧赋值会静默把结果覆盖回去）。
-	//
-	// 这里不能直接用 worker.NewJobSpecWithAdapter：它会把注册表兜底这一步
-	// 挤到构造之后，等于又出现「先造 spec 再改 spec」的第二条路径。
-	spec := worker.NewJobSpec(actx, rs, wl, rounds, req)
+	// 先装配基础任务并应用含注册表兜底的适配器身份，再绑定本入口收到的 G2 快照。
+	// 执行端需要用最终适配器身份与快照里的摘要做复校。
+	jobCtx, candidate := worker.SplitJobCandidate(actx)
+	spec := worker.NewJobSpec(jobCtx, rs, wl, rounds, req)
 	worker.ApplyAdapterIdentity(&spec, ident)
+	if candidate != nil {
+		spec.BindCandidateExecution(candidate, worker.JobAdmission{
+			FrozenContract: candidate.Request.Contract,
+			AdmissionFacts: candidate.Request.Facts,
+			PayloadBinding: candidate.Request.Binding,
+		})
+	}
 	return spec, nil
 }
 

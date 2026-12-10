@@ -918,6 +918,13 @@ func (r *Runner) runCandidate(actx *adapter.Context, jobID string) (*benchmark.B
 	return res, nil
 }
 
+func (r *Runner) configForm(actx *adapter.Context, mode benchmark.EvalMode) string {
+	if mode != benchmark.EvalModeServe && r.dispatcher != nil && r.dispatcher.CanDispatch(r.candidateJobSpec(actx).Requirements) {
+		return "F2"
+	}
+	return "F4"
+}
+
 // candidateJobSpec 组装候选评价的 JobSpec（agent 侧的**唯一**构造入口）。
 //
 // # 为什么不再自己拼（N27）
@@ -928,21 +935,22 @@ func (r *Runner) runCandidate(actx *adapter.Context, jobID string) (*benchmark.B
 // 本 Runner 传入的 Requirements 恰好没有初始 Capabilities 才看起来等价 ——
 // 那种「恰好等价」是静默分叉的温床。
 //
-// 现在身份解析交给 worker（唯一权威实现），本函数只剩三件事：
-// 把 Runner 的字段接上、用共享的资源需求默认值、不猜轮数。
+// worker 负责解析适配器身份与默认资源需求，本入口绑定 G2 已冻结的候选及其准入证据。
 //
 // 轮数用 r.bench.Rounds()（nil-safe，缺省 3），不是 r.rounds ——
 // 后者是**优化迭代轮数**，与单次压测的采样轮数是不同的东西（见 SetRounds）。
-func (r *Runner) configForm(actx *adapter.Context, mode benchmark.EvalMode) string {
-	if mode != benchmark.EvalModeServe && r.dispatcher != nil && r.dispatcher.CanDispatch(r.candidateJobSpec(actx).Requirements) {
-		return "F2"
-	}
-	return "F4"
-}
-
 func (r *Runner) candidateJobSpec(actx *adapter.Context) worker.JobSpec {
-	return worker.NewJobSpecWithAdapter(
-		actx, r.spec, r.workload, r.bench.Rounds(), worker.DefaultRunRequirements(), r.adapter)
+	jobCtx, candidate := worker.SplitJobCandidate(actx)
+	spec := worker.NewJobSpecWithAdapter(
+		jobCtx, r.spec, r.workload, r.bench.Rounds(), worker.DefaultRunRequirements(), r.adapter)
+	if candidate != nil {
+		spec.BindCandidateExecution(candidate, worker.JobAdmission{
+			FrozenContract: candidate.Request.Contract,
+			AdmissionFacts: candidate.Request.Facts,
+			PayloadBinding: candidate.Request.Binding,
+		})
+	}
+	return spec
 }
 
 func containsStr(list []string, target string) bool {
