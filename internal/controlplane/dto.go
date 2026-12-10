@@ -455,6 +455,8 @@ type AgentEvent struct {
 	Stage   string `json:"stage,omitempty"`
 	Message string `json:"message"`
 	At      string `json:"at"`
+
+	Visibility *model.CandidateVisibility `json:"candidate_visibility,omitempty"`
 }
 
 // Task 是优化任务的完整状态。

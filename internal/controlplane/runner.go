@@ -496,6 +496,7 @@ func (r *Runner) persistEvent(taskID string, e AgentEvent) {
 		return
 	}
 	row := model.NewTaskEvent(taskID, e.Seq, e.Round, e.Role, e.Type, e.Stage, e.Message, e.At)
+	row.Visibility = e.Visibility
 	if err := r.eventStore.CreateTaskEvent(row); err != nil {
 		// 绝不因事件丢失而让优化任务失败：仅记日志，继续推 SSE。
 		log.Printf("警告：任务 %s 事件 seq=%d 落库失败（不影响优化主流程）: %v", taskID, e.Seq, err)
@@ -518,7 +519,10 @@ func (r *Runner) EventHistory(taskID string) ([]AgentEvent, bool) {
 // observer 把引擎事件桥接到 Runner 事件通道（Round 透传，0 表示非轮次阶段）。
 func (r *Runner) observer(taskID string) optimizer.Observer {
 	return func(ev optimizer.Event) {
-		r.emit(taskID, AgentEvent{Role: ev.Role, Type: ev.Type, Stage: ev.Stage, Round: ev.Round, Message: ev.Message})
+		r.emit(taskID, AgentEvent{
+			Role: ev.Role, Type: ev.Type, Stage: ev.Stage, Round: ev.Round, Message: ev.Message,
+			Visibility: (*model.CandidateVisibility)(ev.Visibility),
+		})
 	}
 }
 

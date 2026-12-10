@@ -1026,6 +1026,35 @@ type hypothesesResult struct {
 
 type proposalsResult struct {
 	Candidates []candidateProposal `json:"candidates"`
+	batch      *proposalBatch
+}
+
+// positions carries the original one-based response positions through empty-config filtering.
+// The batch ID distinguishes responses even when a task resumes the same round.
+type proposalBatch struct {
+	id        string
+	source    string
+	round     int
+	observer  optimizer.Observer
+	positions []int
+}
+
+func (b *proposalBatch) record(stage string, position int) {
+	if b == nil || b.observer == nil {
+		return
+	}
+	id := fmt.Sprintf("%s/%s/%d", b.id, b.source, position)
+	b.observer(optimizer.Event{
+		Role: "optimizer", Type: "status", Round: b.round,
+		Message:    fmt.Sprintf("%s：跳过 1 个候选（%s）", stage, id),
+		Visibility: &optimizer.CandidateVisibility{CandidateID: id, Stage: stage, Count: 1},
+	})
+}
+
+func (b *proposalBatch) recordTruncated(keep int) {
+	for _, position := range b.positions[keep:] {
+		b.record("TRUNCATED", position)
+	}
 }
 
 type sourcePatchProposal struct {
@@ -1284,40 +1313,38 @@ func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optim
 		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), formatSpace(space), formatHypotheses(hyps), formatEvals(evals), n, lim.CandidateFloor(n))
 	workDir := workDirForAgent(actx)
 
-	var out proposalsResult
+	batch := proposalBatch{id: adapter.AdmissionCandidateID(actx.ProgramID), source: "agent", round: round, observer: r.observer}
+	out := proposalsResult{batch: &batch}
+	var cfgs []map[string]interface{}
 	agentErr := r.tryAgentStage(ctx, workDir, agentStage{
 		Name: "optimizer", Role: optimizerRole, Shape: optimizerJSONShape,
 		Guidance: optimizerConfigRule + "\n\n" + optimizerPartialGuidance,
 		Context:  user,
 	}, &out, func() error {
-		if len(nonEmptyConfigs(out)) == 0 {
+		cfgs = nonEmptyConfigs(out)
+		if len(cfgs) == 0 {
 			return fmt.Errorf("agent 输出的 candidates 里没有有效 config")
 		}
 		return nil
 	})
 	r.emitAgentOutcome("optimizer", "OPTIMIZING", "参数候选生成", "optimizer", agentErr)
 
-	var cfgs []map[string]interface{}
 	vehicle := "agent 本地诊断"
-	if agentErr == nil {
-		cfgs = nonEmptyConfigs(out)
-	} else {
+	if agentErr != nil {
 		cl := r.clientFor(llm.RoleOptimizerParam)
 		if cl == nil {
 			return nil, fmt.Errorf("optimizer_param 角色未配置模型（且 agent 不可用：%v）", agentErr)
 		}
-		out = proposalsResult{}
+		batch.source = "model"
+		out = proposalsResult{batch: &batch}
 		r.Admission.Model.Add(1)
 		if err := cl.CompleteJSON(ctx, r.optimizerPrompt(), user, &out); err != nil {
 			return nil, err
 		}
 		cfgs = nonEmptyConfigs(out)
-		if len(cfgs) == 0 {
-			return nil, fmt.Errorf("模型未返回有效候选")
-		}
 		vehicle = "模型直连"
 	}
-	return r.enforceCandidateCount(space, cfgs, n, round, vehicle, lim, evals), nil
+	return r.enforceCandidateCount(space, cfgs, n, round, vehicle, lim, evals, &batch), nil
 }
 
 // enforceCandidateCount 事后校验本轮候选数量：超量截断、少于下限补足，并 emit 处理过程。
@@ -1337,7 +1364,7 @@ func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optim
 //
 // 上限截断同样必要：循环内不再检查剩余预算，模型一次返回 50 个候选就会把本轮预算顶穿，
 // 让「最多跑 N 次实验」这条承诺失效。
-func (r *Runner) enforceCandidateCount(space *optimizer.SearchSpace, cfgs []map[string]interface{}, n, round int, vehicle string, lim optimizer.GenerationLimits, evals []*optimizer.EvaluatedCandidate) []map[string]interface{} {
+func (r *Runner) enforceCandidateCount(space *optimizer.SearchSpace, cfgs []map[string]interface{}, n, round int, vehicle string, lim optimizer.GenerationLimits, evals []*optimizer.EvaluatedCandidate, batch *proposalBatch) []map[string]interface{} {
 	if n < 1 { // 防御：n 由上游保证 >=1，这里只是不让截断变成全丢
 		n = 1
 	}
@@ -1346,23 +1373,28 @@ func (r *Runner) enforceCandidateCount(space *optimizer.SearchSpace, cfgs []map[
 			"候选数超过本轮应测数：%s 返回 %d 个，本轮按预算只测 %d 个，已截断（多出的 %d 个不进入实验，避免顶穿实验预算）",
 			vehicle, len(cfgs), n, len(cfgs)-n))
 		cfgs = cfgs[:n]
+		batch.recordTruncated(n)
 	}
 
 	floor := lim.CandidateFloor(n)
-	if len(cfgs) >= floor {
-		return cfgs
-	}
-	given := len(cfgs)
-	filled := r.fillCandidates(space, cfgs, floor, evals)
-	r.emit("optimizer", "error", "OPTIMIZING", round, fmt.Sprintf(
-		"模型偷懒：%s 只给出 %d 个候选，低于本轮下限 %d 个；已用规则采样（%s）补足到 %d 个 —— 补足的候选与模型候选走同样的实验与评价，不会被直接采纳",
-		vehicle, given, floor, r.effectiveSearchAlgorithm(), len(filled)))
-	if len(filled) < floor {
+	if len(cfgs) < floor {
+		given := len(cfgs)
+		if given == 0 {
+			// An empty model response previously fell back to a full round of rule sampling.
+			cfgs = r.ruleFallback(space, n)
+		} else {
+			cfgs = r.fillCandidates(space, cfgs, floor, evals)
+		}
 		r.emit("optimizer", "error", "OPTIMIZING", round, fmt.Sprintf(
-			"规则采样只能补到 %d 个候选（其余采样点与已测/已有配置重复），仍低于下限 %d 个：本轮实验数会少于预期",
-			len(filled), floor))
+			"模型偷懒：%s 只给出 %d 个候选，低于本轮下限 %d 个；已用规则采样（%s）补足到 %d 个 —— 补足的候选与模型候选走同样的实验与评价，不会被直接采纳",
+			vehicle, given, floor, r.effectiveSearchAlgorithm(), len(cfgs)))
+		if len(cfgs) < floor {
+			r.emit("optimizer", "error", "OPTIMIZING", round, fmt.Sprintf(
+				"规则采样只能补到 %d 个候选（其余采样点与已测/已有配置重复），仍低于下限 %d 个：本轮实验数会少于预期",
+				len(cfgs), floor))
+		}
 	}
-	return filled
+	return cfgs
 }
 
 // fillCandidates 用规则采样把候选补到 floor 个，跳过与「已测配置 / 本轮已有候选」重复的点。
@@ -1403,9 +1435,14 @@ func (r *Runner) fillCandidates(space *optimizer.SearchSpace, cfgs []map[string]
 // nonEmptyConfigs 过滤掉空 config 的候选（空 config 等于「什么都不改」，不是候选）。
 func nonEmptyConfigs(out proposalsResult) []map[string]interface{} {
 	cfgs := make([]map[string]interface{}, 0, len(out.Candidates))
-	for _, cand := range out.Candidates {
-		if len(cand.Config) > 0 {
-			cfgs = append(cfgs, cand.Config)
+	for i, cand := range out.Candidates {
+		if len(cand.Config) == 0 {
+			out.batch.record("FILTERED", i+1)
+			continue
+		}
+		cfgs = append(cfgs, cand.Config)
+		if out.batch != nil {
+			out.batch.positions = append(out.batch.positions, i+1)
 		}
 	}
 	return cfgs

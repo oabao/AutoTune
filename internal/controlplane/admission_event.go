@@ -19,8 +19,8 @@ func AdmissionEventSink(repo *store.Repository) adapter.AdmissionSink {
 	}
 }
 
-func emitAdmissionEvent(repo *store.Repository, e adapter.AdmissionRejection) error {
-	return repo.DB().Create(&model.AdmissionEvent{
+func emitAdmissionEvent(repo *store.Repository, e adapter.AdmissionRejection) (err error) {
+	err = repo.DB().Create(&model.AdmissionEvent{
 		Stage:        e.Stage,
 		CandidateID:  e.CandidateID,
 		RoleID:       e.RoleID,
@@ -30,6 +30,7 @@ func emitAdmissionEvent(repo *store.Repository, e adapter.AdmissionRejection) er
 		Reason:       e.Reason,
 		CounterValue: e.CounterValue,
 	}).Error
+	return err
 }
 
 func (h *ProgramHandler) AdmissionEvents(c *gin.Context) {

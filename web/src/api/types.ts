@@ -259,6 +259,7 @@ export interface Report {
 }
 
 export interface AgentEvent {
+  candidate_visibility?: { candidate_id: string; stage: 'FILTERED' | 'TRUNCATED'; count: number };
   seq: number;
   role: string;
   type: 'status' | 'finding' | 'hypothesis' | 'candidate' | 'experiment' | 'evaluation';

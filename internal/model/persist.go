@@ -80,6 +80,13 @@ type WorkerRecord struct {
 // TableName 固定表名为 worker_registry。
 func (WorkerRecord) TableName() string { return "worker_registry" }
 
+// CandidateVisibility mirrors the optimizer's proposal record in task event history.
+type CandidateVisibility struct {
+	CandidateID string `json:"candidate_id"`
+	Stage       string `json:"stage"`
+	Count       int    `json:"count"`
+}
+
 // TaskEvent 是任务 Agent 事件的持久化实体（表 task_events）。
 //
 // 语义与 controlplane.AgentEvent 一一对应：一次优化任务产生的全部事件按 Seq 升序
@@ -98,6 +105,8 @@ type TaskEvent struct {
 	Stage   string `gorm:"size:64" json:"stage,omitempty"`
 	Message string `gorm:"type:text" json:"message"`
 	At      string `gorm:"size:64" json:"at"`
+
+	Visibility *CandidateVisibility `gorm:"column:candidate_visibility;type:jsonb;serializer:json" json:"candidate_visibility,omitempty"`
 }
 
 // TableName 固定表名为 task_events。
