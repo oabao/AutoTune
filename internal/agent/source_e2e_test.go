@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
+	"rsi-platform/tests/admissioninput"
 )
 
 // 本文件是「源码优化整链路」在**不依赖 docker、不依赖真实模型**条件下的端到端用例。
@@ -47,6 +49,7 @@ type sourceE2EAdapter struct {
 	startCalls  int
 	stopCalls   int
 	locateCalls int
+	locatedIn   string
 	benchCalls  int
 	handle      *adapter.ServeHandle
 }
@@ -69,7 +72,8 @@ func (a *sourceE2EAdapter) AnalyzeSource(ctx *adapter.Context) (*adapter.Result,
 	return a.ParseSource(ctx)
 }
 
-func (a *sourceE2EAdapter) LocateHotspots(*adapter.Context) (*adapter.Result, error) {
+func (a *sourceE2EAdapter) LocateHotspots(ctx *adapter.Context) (*adapter.Result, error) {
+	a.locatedIn = ctx.WorkDir
 	a.locateCalls++
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
@@ -77,9 +81,19 @@ func (a *sourceE2EAdapter) LocateHotspots(*adapter.Context) (*adapter.Result, er
 	}, nil
 }
 
-func (a *sourceE2EAdapter) ApplyPatch(*adapter.Context, map[string]interface{}) (*adapter.Result, error) {
+func (a *sourceE2EAdapter) ApplyPatch(ctx *adapter.Context, patch map[string]interface{}) (*adapter.Result, error) {
 	a.patchCalls++
-	return adapter.NewSuccessResult(), nil
+	code, ok := patch["code"].(string)
+	if !ok || patch["function"] != "foo" {
+		return adapter.NewFailedResult("expected a foo replacement"), nil
+	}
+	path := filepath.Join(ctx.WorkDir, a.file)
+	input, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	updated := strings.Replace(string(input), "function foo() { return 0; }", code, 1)
+	return adapter.NewSuccessResult(), os.WriteFile(path, []byte(updated), 0644)
 }
 
 func (a *sourceE2EAdapter) Build(*adapter.Context) (*adapter.Result, error) {
@@ -179,9 +193,51 @@ func newSourceE2E(t *testing.T) (*Runner, *sourceE2EAdapter, string) {
 
 	ad := &sourceE2EAdapter{file: "index.js", src: src}
 	r := New(resolver, ad, benchmark.NewEngineWithRounds(1), benchmark.Workload{},
-		benchmark.RunSpec{TaskID: "task-source-e2e"})
+		benchmark.RunSpec{TaskID: "task-source-e2e"}, admissioninput.SourceContract())
 	r.SetTaskID("task-source-e2e")
 	return r, ad, work
+}
+
+// CheckCodingAgentSourceAdmission drives the coding-agent case of T16.
+func CheckCodingAgentSourceAdmission(t *testing.T) {
+	r, ad, work := newSourceE2E(t)
+	body := r.contract.Body
+	body.ForbiddenTargets = []adapter.ForbiddenTarget{{Kind: adapter.TargetPath, Value: ad.file}}
+	body.Hash = ""
+	r.contract = adapter.FreezeContract(body)
+	r.SetCodingAgent(fakeCodingAgent(t))
+	original := filepath.Join(work, ad.file)
+	t.Setenv("RSI_FAKE_MODE", "patch")
+	t.Setenv("RSI_FAKE_PROTECTED", original)
+	t.Setenv("RSI_FAKE_TOUCH", ad.file)
+
+	var evals []*optimizer.EvaluatedCandidate
+	var events []adapter.AdmissionRejection
+	r.Admission.Sink = func(ev adapter.AdmissionRejection) error {
+		events = append(events, ev)
+		return nil
+	}
+	err := r.RunSourceOptimization(context.Background(), &optimizer.Goal{MaxExperiments: 1},
+		nil, nil, nil, &adapter.Context{ProgramID: "fixture", WorkDir: work},
+		optimizer.NewCandidateManager(), &evals, benchmark.EvalModeOnce)
+	if ad.buildCalls != 0 || ad.testCalls != 0 || ad.benchCalls != 0 || len(evals) != 0 {
+		t.Fatalf("after terminal refusal: builds=%d tests=%d benchmarks=%d evaluations=%d",
+			ad.buildCalls, ad.testCalls, ad.benchCalls, len(evals))
+	}
+	var rejection *adapter.AdmissionRejection
+	if !errors.As(err, &rejection) || rejection.Code != adapter.CodeForbiddenTarget ||
+		len(events) != 1 || events[0].RoleID != "G3-source-final" || events[0].CandidateID != rejection.CandidateID {
+		t.Fatalf("terminal refusal=%v events=%+v", err, events)
+	}
+	if ad.locatedIn == "" || ad.locatedIn == work {
+		t.Fatalf("expected generator copy, got %q", ad.locatedIn)
+	}
+	if _, err := os.Stat(ad.locatedIn); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected copy %q: %v", ad.locatedIn, err)
+	}
+	if data, err := os.ReadFile(original); err != nil || string(data) != ad.src {
+		t.Fatalf("protected source %q: %v", data, err)
+	}
 }
 
 // TestRunSourceOptimizationUsesServeEvaluationInServeMode 是本文件的核心用例：

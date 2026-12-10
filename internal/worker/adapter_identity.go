@@ -89,12 +89,7 @@ func ResolveAdapterIdentity(a adapter.Adapter, fallbackID, fallbackVersion strin
 		return ident
 	}
 
-	if m.AdapterID != "" {
-		ident.AdapterID = m.AdapterID
-	}
-	if m.Version != "" {
-		ident.AdapterVersion = m.Version
-	}
+	ident.AdapterID, ident.AdapterVersion = m.ExecutionIdentity(fallbackID, fallbackVersion)
 	for _, l := range m.SupportedLanguages {
 		if c := adapter.CanonicalLanguage(l); c != "" {
 			ident.Capabilities = append(ident.Capabilities, c)

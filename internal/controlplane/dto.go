@@ -491,6 +491,7 @@ type Task struct {
 
 // CreateTaskRequest 是创建任务的请求体。
 type CreateTaskRequest struct {
+	frozenContract adapter.FrozenContract
 	ProgramID      string `json:"program_id"`
 	Goal           Goal   `json:"goal"`
 	SearchStrategy string `json:"search_strategy"` // grid / random / auto（空 = auto）

@@ -14,6 +14,7 @@ import (
 
 	"log"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/model"
 )
@@ -45,6 +46,7 @@ const DefaultDispatchTimeout = 30 * time.Second
 // 读代码时若看到「Dispatcher」而不确定是哪一个，先看它有没有 jobs map ——
 // 有的就是本类型。
 type Dispatcher struct {
+	AdmissionSink   adapter.AdmissionSink
 	mgr             *Manager
 	mu              sync.Mutex
 	jobs            map[string]*Job
@@ -113,10 +115,13 @@ func (d *Dispatcher) enqueueLocked(spec JobSpec) (*Job, error) {
 	if _, ok := d.jobs[spec.JobID]; ok {
 		return nil, fmt.Errorf("job %s 已存在", spec.JobID)
 	}
+	if spec.CandidateID == "" {
+		spec.CandidateID = adapter.AdmissionCandidateID(spec.ProgramID)
+	}
 	spec.Attempt = 1
 	spec.IdempotencyKey = fmt.Sprintf("%s-attempt-1", spec.JobID)
 	job := &Job{
-		Spec:           spec,
+		Spec:           spec.snapshot(),
 		Status:         JobPending,
 		Attempt:        1,
 		IdempotencyKey: spec.IdempotencyKey,
@@ -192,7 +197,7 @@ func (d *Dispatcher) Claim(workerID string) (*JobSpec, *Lease, bool, error) {
 		job.WorkerID = workerID
 		job.LeaseID = lease.LeaseID
 		_ = d.mgr.SetStatus(workerID, StatusBusy)
-		spec := job.Spec
+		spec := job.Spec.snapshot()
 		d.queue = append(d.queue[:i], d.queue[i+1:]...)
 		return &spec, lease, true, nil
 	}
@@ -214,6 +219,19 @@ func (d *Dispatcher) Complete(rep ResultReport) (ResultAck, error) {
 	// 校验 lease 归属（worker + lease 双重对账）。
 	if job.LeaseID == "" || rep.LeaseID != job.LeaseID || rep.WorkerID != job.WorkerID {
 		return ResultAck{Acknowledged: false, StaleLease: true}, nil
+	}
+	if rep.Rejection != nil {
+		// Attribute the remote observation to the leased job, including when
+		// the claim payload was damaged in transit.
+		event := *rep.Rejection
+		event.CandidateID = job.Spec.CandidateID
+		if d.AdmissionSink != nil {
+			if err := d.AdmissionSink(event); err != nil {
+				return ResultAck{}, err
+			}
+		}
+		job.Rejection = &event
+		rep.Error = event.Error()
 	}
 	switch {
 	case rep.Error != "":
@@ -409,6 +427,7 @@ func (d *Dispatcher) ListJobs(workerID string, status JobStatus) []*Job {
 			continue
 		}
 		copyJob := *j
+		copyJob.Spec = j.Spec.snapshot()
 		out = append(out, &copyJob)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Spec.JobID < out[j].Spec.JobID })
@@ -451,6 +470,9 @@ func (d *Dispatcher) DispatchAndWait(ctx context.Context, spec JobSpec) (*benchm
 		// 于是 optimizer.Classify*Skip 一行不改就能在跨进程场景下拿到码。
 		//
 		// 只加字段不修这一处，协议上的 Facts 永远用不上：控制面在这里就把它丢了。
+		if job.Rejection != nil {
+			return nil, job.Rejection
+		}
 		return nil, NewRemoteFailure(job.Spec.JobID, job.Err, job.Facts)
 	default:
 		return nil, fmt.Errorf("远端执行未完成（状态 %s）", job.Status)

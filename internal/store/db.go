@@ -63,6 +63,7 @@ var allModels = []interface{}{
 	&model.WorkerRecord{},
 	&model.TaskEvent{},
 	&model.ProgramRegistry{},
+	&model.AdmissionEvent{},
 	&model.MetaIteration{},
 	&model.TaskCheckpoint{},
 	&model.EvolutionGroupApplication{},

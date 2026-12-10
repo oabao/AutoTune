@@ -29,7 +29,8 @@ type TaskCheckpoint struct {
 	// Tested 是已测过的配置 key 列表（JSON 数组），续跑时用于跳过重复实验。
 	Tested []byte `gorm:"type:jsonb" json:"tested"`
 	// Baseline 是基线指标快照（JSON 对象），续跑时免去重新采集基线。
-	Baseline []byte `gorm:"type:jsonb" json:"baseline"`
+	Baseline       []byte `gorm:"type:jsonb" json:"baseline"`
+	FrozenContract []byte `gorm:"type:jsonb" json:"frozen_contract,omitempty"`
 	// GoalHash 是目标快照哈希（续跑时校验目标没变）。
 	GoalHash  string    `gorm:"size:128;index" json:"goal_hash"`
 	CreatedAt time.Time `json:"created_at"`

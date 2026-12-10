@@ -37,6 +37,9 @@ import (
 
 // Runner 是 LLM 驱动的优化 Agent 编排器。
 type Runner struct {
+	sourceID    string
+	contract    adapter.FrozenContract
+	Admission   *adapter.AdmissionMonitor
 	resolver    llm.Resolver
 	adapter     adapter.Adapter
 	bench       *benchmark.Engine
@@ -102,8 +105,12 @@ type Runner struct {
 const agentMaxCandidateNotes = 5
 
 // New 创建 Agent Runner。resolver 为 nil 或未启用时不可用（上层应回退规则化搜索）。
-func New(resolver llm.Resolver, a adapter.Adapter, be *benchmark.Engine, wl benchmark.Workload, spec benchmark.RunSpec) *Runner {
-	return &Runner{resolver: resolver, adapter: a, bench: be, workload: wl, spec: spec, rounds: 3}
+func New(resolver llm.Resolver, a adapter.Adapter, be *benchmark.Engine, wl benchmark.Workload, spec benchmark.RunSpec, frozen ...adapter.FrozenContract) *Runner {
+	return &Runner{resolver: resolver, adapter: a, bench: be, workload: wl, spec: spec, rounds: 3, contract: adapter.TaskContract(frozen), Admission: &adapter.AdmissionMonitor{}}
+}
+
+func (r *Runner) admit(role string, req adapter.GateRequest) *adapter.AdmissionRejection {
+	return r.Admission.Check(role, req)
 }
 
 // SetObserver 注入进度事件观察者。
@@ -316,6 +323,8 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 没有这份快照，第二候选就是在第一候选改过的 map 上继续合并，源码优化也会继承
 	// 最后一个候选的值，于是「收益」里混进了配置差异。
 	baselineConfig := adapter.CloneConfiguration(actx.Configuration)
+	actx.Candidate = nil
+	defer func() { actx.Candidate = nil }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), agentRunTimeout())
 	defer cancel()
@@ -428,6 +437,11 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 
 	// 3. Analyst：读基线指标，输出带证据的 Finding（D02 §5.2.2）。
 	r.emit("analyst", "status", "ANALYZING", 0, "AI 分析基线指标，定位性能瓶颈…")
+	scopes := adapter.ParameterScopes(program.Parameters)
+	req := adapter.BranchRequest(r.contract, adapter.ChangeParameter, "F2", adapter.AdmissionCandidateID(actx.ProgramID))
+	if denied := r.admit("G1-config-branch", req); denied != nil {
+		return nil, denied
+	}
 	findings, err := r.analyze(ctx, actx, goal, baseline, space)
 	if err != nil {
 		return nil, fmt.Errorf("Analyst 分析失败: %w", err)
@@ -571,17 +585,34 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			proposals = r.ruleFallback(space, n)
 		}
 
-		for _, cfg := range proposals {
-			cfg = normalizeConfig(cfg, space)
+		for _, proposal := range proposals {
+			cfg := normalizeConfig(proposal, space)
+			// Preserve unmatched proposed keys until prescreen can report the incomplete fact.
+			for k, v := range proposal {
+				if _, known := scopes[k]; !known {
+					cfg[k] = v
+				}
+			}
 			key := configKey(cfg)
 			if memo.IsTested(cfg) {
 				continue
 			}
+			execution := adapter.ParameterInputs(actx.ProgramID, actx.WorkDir, baselineConfig, cfg)
+			execution.AdapterID, execution.AdapterVersion = r.adapter.Describe().ExecutionIdentity(r.spec.AdapterID, r.spec.AdapterVersion)
+			payload := adapter.FreezeParameters(adapter.AdmissionCandidateID(actx.ProgramID), r.contract, scopes, execution)
+			req := adapter.GateRequest{AdmissionRequest: payload.Request, CandidateID: payload.ID, FormID: r.configForm(actx, mode)}
+			if denied := r.admit("G2-candidate-loop", req); denied != nil {
+				skips = append(skips, optimizer.AdmissionSkip(denied, cfg))
+				r.emit("optimizer", "status", stage, round, denied.Error())
+				continue
+			}
+			actx.Candidate = &payload
 			memo.MarkTested(cfg)
 
 			// 实验前预占一次预算额度。拿不到 = 额度耗尽，停止本趟搜索。
 			// 放在应用配置之前：应用配置本身就要动工程文件、消耗资源，
 			// 若在应用后才预占，一个预算已满的任务仍会先改一次工程。
+			r.Admission.Attempt.Add(1)
 			attemptID := gate.beginAttempt(key)
 			if attemptID == "" {
 				r.emit("optimizer", "error", "OPTIMIZING", round,
@@ -593,7 +624,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			// ★ 候选先登记再应用（N45 前移，与 optimizer.Engine 同）：应用失败正是
 			// **最需要**候选 ID 的一类跳过 —— 用户要能拿报告里的 candidate_id 去
 			// 事件流里找到那一条。前移之前 apply 失败分支根本没有候选可引用。
-			c := cm.Add(cfg, "")
+			c := cm.AddWithID(payload.ID, cfg, "")
 			if aerr != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 				// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
 				// 但这里的回滚失败要中止 —— 工程脏了，后面每个候选都会测出假数据。
@@ -792,11 +823,23 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 5.5 Source 优化（L3：adapter 支持源码优化且 optimizer_source 已配置时）。
 	// 源码候选与参数候选必须用同一份带阈值的目标：否则「源码改动」这条路径会退回
 	// 平台缺省门槛，而报告里两条路径的 REGRESSION 看起来同样权威 —— 静默降级。
-	if err := r.RunSourceOptimization(ctx, evalGoal, baseline, baselineStats, baselineConfig, actx, cm, &evals, mode, &skips); err != nil {
-		routeSourceOutcome(err, &skips, func(msg string) {
-			r.emit("optimizer", "status", "OPTIMIZING", 0, msg)
-		})
+	var sourceErr error
+	if _, supported := r.adapter.(adapter.SourceOptimizationAdapter); supported && r.clientFor(llm.RoleOptimizerSource) != nil {
+		sourceID := adapter.AdmissionCandidateID(actx.ProgramID)
+		req := adapter.BranchRequest(r.contract, adapter.ChangeSource, "F5", sourceID)
+		if denied := r.admit("G1-source-branch", req); denied != nil {
+			skips = append(skips, optimizer.AdmissionSkip(denied, nil))
+			sourceErr = denied
+		}
+		r.sourceID = sourceID
 	}
+	if sourceErr == nil {
+		sourceErr = r.RunSourceOptimization(ctx, evalGoal, baseline, baselineStats, baselineConfig, actx, cm, &evals, mode, &skips)
+	}
+	r.sourceID = ""
+	routeSourceOutcome(sourceErr, &skips, func(msg string) {
+		r.emit("optimizer", "status", "OPTIMIZING", 0, msg)
+	})
 
 	// 6. Pareto 排序（Evaluator 层）。
 	//
@@ -890,6 +933,13 @@ func (r *Runner) runCandidate(actx *adapter.Context, jobID string) (*benchmark.B
 //
 // 轮数用 r.bench.Rounds()（nil-safe，缺省 3），不是 r.rounds ——
 // 后者是**优化迭代轮数**，与单次压测的采样轮数是不同的东西（见 SetRounds）。
+func (r *Runner) configForm(actx *adapter.Context, mode benchmark.EvalMode) string {
+	if mode != benchmark.EvalModeServe && r.dispatcher != nil && r.dispatcher.CanDispatch(r.candidateJobSpec(actx).Requirements) {
+		return "F2"
+	}
+	return "F4"
+}
+
 func (r *Runner) candidateJobSpec(actx *adapter.Context) worker.JobSpec {
 	return worker.NewJobSpecWithAdapter(
 		actx, r.spec, r.workload, r.bench.Rounds(), worker.DefaultRunRequirements(), r.adapter)
@@ -1079,6 +1129,7 @@ func (r *Runner) analyze(ctx context.Context, actx *adapter.Context, goal *optim
 		return nil, fmt.Errorf("analyst 角色未配置模型（且 agent 不可用：%v）", agentErr)
 	}
 	out = findingsResult{}
+	r.Admission.Model.Add(1)
 	if err := c.CompleteJSON(ctx, analystSystem, user, &out); err != nil {
 		return nil, err
 	}
@@ -1117,6 +1168,7 @@ func (r *Runner) hypothesize(ctx context.Context, actx *adapter.Context, goal *o
 			return nil, fmt.Errorf("hypothesis 角色未配置模型（且 agent 不可用：%v）", agentErr)
 		}
 		out = hypothesesResult{}
+		r.Admission.Model.Add(1)
 		if err := c.CompleteJSON(ctx, hypothesisSystem, user, &out); err != nil {
 			return nil, err
 		}
@@ -1183,6 +1235,7 @@ func (r *Runner) enforceHypothesisCount(ctx context.Context, goal *optimizer.Goa
 
 	var retry hypothesesResult
 	retryUser := r.hypothesisRequest(goal, space, findings, lim, len(got))
+	r.Admission.Model.Add(1)
 	if err := c.CompleteJSON(ctx, hypothesisSystem, retryUser, &retry); err != nil {
 		r.emit("hypothesis", "error", "ANALYZING", 0, fmt.Sprintf(
 			"重试失败（%v）。按实际 %d 条假设继续（下限 %d 条未达成）", err, len(got), lim.HypothesesMin))
@@ -1254,6 +1307,7 @@ func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optim
 			return nil, fmt.Errorf("optimizer_param 角色未配置模型（且 agent 不可用：%v）", agentErr)
 		}
 		out = proposalsResult{}
+		r.Admission.Model.Add(1)
 		if err := cl.CompleteJSON(ctx, r.optimizerPrompt(), user, &out); err != nil {
 			return nil, err
 		}
@@ -1456,6 +1510,7 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	}
 
 	// 创建独立 worktree：后续热点定位/应用 Patch/构建/测试/Benchmark 均在副本上，原文件只读。
+	r.Admission.Worktree.Add(1)
 	root, cleanup, wtCtx, werr := r.CreateSourceWorktree(actx, parse.Data, file, baselineConfig)
 	if werr != nil {
 		// 工作树创建失败是执行面（磁盘/权限/git），不是候选的问题 —— 归环境、可重试。
@@ -1495,6 +1550,14 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	//
 	// candidateLabel 是候选标签（写进配置与事件），不再复用「热点函数名拼接」：
 	// 热点可能为空（profile 没命中业务代码），拼出来会是空串，候选名变成 "source-"。
+	before, err := snapshotSource(root)
+	if err != nil {
+		return err
+	}
+	original, err := os.ReadFile(filepath.Join(root, file))
+	if err != nil {
+		return err
+	}
 	candidateLabel := ""
 	var agentSummary, sourceDiff string
 	if r.codingAgent != nil {
@@ -1546,6 +1609,7 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 			return newSourceStageFailure(srcStagePropose, "源码候选在「生成函数级 Patch」阶段失败，未进入构建", perr)
 		}
 		r.emit("optimizer", "hypothesis", "OPTIMIZING", 0, fmt.Sprintf("生成源码 Patch：%s（%s）", patch.Function, patch.Rationale))
+		r.Admission.Patch.Add(1)
 		if ares, aerr := sa.ApplyPatch(&wtCtx, map[string]interface{}{"function": patch.Function, "code": patch.Code}); aerr != nil || ares == nil || ares.Status != adapter.StatusSuccess {
 			// 候选给的代码写不进去（函数名不存在 / 边界不匹配）⇒ 候选缺陷。
 			return newSourceStageFailure(srcStageApplyPatch, "源码候选在「应用 Patch」阶段失败，未进入构建", sourceStageDetail(ares, aerr))
@@ -1553,6 +1617,18 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		candidateLabel = patch.Function
 	}
 
+	sourceID := r.sourceID
+	if sourceID == "" {
+		sourceID = adapter.AdmissionCandidateID(actx.ProgramID)
+	}
+	req, err := r.sourceRequest(root, file, string(original), sourceID, before)
+	if err != nil {
+		return err
+	}
+	if denied := r.admit("G3-source-final", req); denied != nil {
+		recordSkip(optimizer.AdmissionSkip(denied, map[string]interface{}{"source_patch": candidateLabel}))
+		return denied
+	}
 	buildRes, err := sa.Build(&wtCtx)
 	if err != nil || buildRes.Status != adapter.StatusSuccess {
 		// 候选代码编译不过 ⇒ 候选缺陷（确定性失败，重试无意义）。
@@ -1627,7 +1703,7 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	if agentSummary != "" {
 		cfg["summary"] = agentSummary
 	}
-	c := cm.Add(cfg, "")
+	c := cm.AddWithID(req.CandidateID, cfg, "")
 	// 归档构建制品/日志/源码 patch（D03 §6.2 Step 10 归档和清理）。
 	r.archiveBuildArtifacts(c.ID, br, sourceDiff)
 	evaluation := optimizer.EvaluateWithBaselineStats(run.result, baseline, baselineStats, goal)
@@ -1686,6 +1762,7 @@ func (r *Runner) CreateSourceWorktree(actx *adapter.Context, parseData map[strin
 	//   - 非压平：base 是 WorkDir、root 镜像 WorkDir 结构，测试仍落在原来那层子目录。
 	// 超限时如实记录数量，不假装覆盖完整（否则「没发现改动」会变成假结论）。
 	if copied, skipped, cerr := sourceutil.CopyMatchingFiles(base, root, isTestPath, sourceutil.DefaultCopyExtraLimits); cerr != nil {
+		cleanup()
 		return "", nil, adapter.Context{}, fmt.Errorf("复制测试资产到 worktree 失败: %w", cerr)
 	} else if copied > 0 || skipped > 0 {
 		r.emit("optimizer", "status", "OPTIMIZING", 0, fmt.Sprintf(
@@ -1879,6 +1956,7 @@ var worktreeDirName = filepath.Join(".rsi", "worktrees")
 // 尤其 config 覆盖语义（必须用任务开始时的原始配置）—— 复刻会分叉。
 func CloneContext(actx *adapter.Context, workDir string, clearSourceDir bool, config map[string]interface{}) adapter.Context {
 	wt := *actx
+	wt.Candidate = nil
 	wt.WorkDir = workDir
 	src := actx.Configuration
 	if config != nil {

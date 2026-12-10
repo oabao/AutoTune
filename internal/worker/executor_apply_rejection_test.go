@@ -31,7 +31,7 @@ func TestExecuteFailsWhenApplyResultIsFailedAndNamesParameter(t *testing.T) {
 	ad := &rejectedApplyAdapter{fakeAdapter: base, reason: reason}
 
 	ex := NewExecutor(func(string) (adapter.Adapter, error) { return ad, nil })
-	res := ex.Execute(JobSpec{ExperimentID: "exp-n46", AdapterID: "py-adapter"})
+	res := ex.Execute(admittedJob(JobSpec{ExperimentID: "exp-n46", AdapterID: "py-adapter"}))
 
 	if res.Err() == nil {
 		t.Fatal("apply 返回 Status=FAILED 时执行必须失败（否则会在默认配置上跑出「等于基线」的假指标）")

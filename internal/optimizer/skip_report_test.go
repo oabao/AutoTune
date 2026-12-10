@@ -286,6 +286,12 @@ type codedApplyFailAdapter struct {
 	reason string
 }
 
+func (a *codedApplyFailAdapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, error) {
+	result, err := a.fakeAdapter.DiscoverParameters(ctx)
+	result.Parameters = append(result.Parameters, adapter.ParameterSchema{Name: "fail", Type: "boolean", Scope: "runtime"})
+	return result, err
+}
+
 func (a *codedApplyFailAdapter) ApplyConfiguration(_ *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
 	// 只对带 "fail" 标记的配置失败：本文件的用例需要一个**混合**场景
 	// （部分跳过 + 部分测成），因为「全部跳过」自 N45-c 起会中止、不产报告。

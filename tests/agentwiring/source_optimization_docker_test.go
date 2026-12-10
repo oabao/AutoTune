@@ -16,6 +16,7 @@ import (
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
+	"rsi-platform/tests/admissioninput"
 )
 
 // 本文件是「源码优化阶段容器执行」的真实端到端用例（默认跳过，需本机 docker + 本地 rust 镜像）。
@@ -64,7 +65,7 @@ func TestRealDocker_RunSourceOptimization(t *testing.T) {
 	be := benchmark.NewEngineWithRounds(1)
 	runner := agent.New(resolver, a, be, benchmark.Workload{ID: "source-wl"}, benchmark.RunSpec{
 		ExperimentID: "exp-stub", TaskID: "task-stub", ProgramID: "rust-demo", AdapterID: "rust-adapter",
-	})
+	}, admissioninput.SourceContract())
 
 	var events []string
 	runner.SetObserver(func(e optimizer.Event) {
@@ -222,7 +223,7 @@ func TestLocalSourceWorktreeStaysOutOfProject(t *testing.T) {
 	}
 
 	runner := agent.New(resolver, rustadapter.New(), benchmark.NewEngineWithRounds(1),
-		benchmark.Workload{ID: "source-wl"}, benchmark.RunSpec{TaskID: "task-local", ProgramID: "rust-demo", AdapterID: "rust-adapter"})
+		benchmark.Workload{ID: "source-wl"}, benchmark.RunSpec{TaskID: "task-local", ProgramID: "rust-demo", AdapterID: "rust-adapter"}, admissioninput.SourceContract())
 	goal := &optimizer.Goal{Minimize: []string{"cpu_seconds"}, MaxExperiments: 1}
 	cm := optimizer.NewCandidateManager()
 	var evals []*optimizer.EvaluatedCandidate

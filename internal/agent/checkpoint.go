@@ -41,11 +41,12 @@ var ErrNilCheckpoint = errors.New("检查点为空")
 //
 // Round 是「已完成到第几轮」，续跑从 Round+1 开始；GoalHash 用于校验目标没变。
 type Checkpoint struct {
-	TaskID   string                          `json:"task_id"`
-	Round    int                             `json:"round"`
-	Evals    []*optimizer.EvaluatedCandidate `json:"evals"`
-	Tested   []string                        `json:"tested"`
-	Baseline map[string]float64              `json:"baseline"`
+	FrozenContract *adapter.FrozenContract         `json:"frozen_contract,omitempty"`
+	TaskID         string                          `json:"task_id"`
+	Round          int                             `json:"round"`
+	Evals          []*optimizer.EvaluatedCandidate `json:"evals"`
+	Tested         []string                        `json:"tested"`
+	Baseline       map[string]float64              `json:"baseline"`
 	// BaselineStats 是基线各指标的**采样分布**（均值之外的 Mean/StdDev/Values）。
 	//
 	// 为什么必须持久化：统计显著判定（D02 §9.4）是双样本检验，只有基线均值做不了 ——
@@ -198,6 +199,14 @@ func ValidateResumeGoal(ckpt *Checkpoint, goal *optimizer.Goal) error {
 	return validateGoalHash(ckpt.GoalHash, goal)
 }
 
+// ContractSnapshot restores historical checkpoints under the undeclared L1 ceiling.
+func (ckpt *Checkpoint) ContractSnapshot() adapter.FrozenContract {
+	if ckpt.FrozenContract == nil {
+		return adapter.TaskContract(nil)
+	}
+	return ckpt.FrozenContract.Clone()
+}
+
 // SetCheckpointStore 注入检查点存储（nil = 不启用检查点与续跑，行为与未引入检查点时一致）。
 func (r *Runner) SetCheckpointStore(store CheckpointStore) { r.ckptStore = store }
 
@@ -265,6 +274,7 @@ func (r *Runner) ResumeFrom(ckpt *Checkpoint, goal ...*optimizer.Goal) error {
 		tested[configKey(ev.Candidate.Config)] = true
 	}
 
+	r.contract = ckpt.ContractSnapshot()
 	r.resume = &resumeState{
 		round:         ckpt.Round,
 		goalHash:      ckpt.GoalHash,
@@ -315,14 +325,16 @@ func (r *Runner) saveCheckpoint(goal *optimizer.Goal, round int, evals []*optimi
 	}
 	sort.Strings(keys)
 
+	frozen := r.contract.Clone()
 	ckpt := &Checkpoint{
-		TaskID:        taskID,
-		Round:         round,
-		Evals:         append([]*optimizer.EvaluatedCandidate(nil), evals...),
-		Tested:        keys,
-		Baseline:      cloneMetrics(baseline),
-		BaselineStats: cloneMetricStats(baselineStats),
-		GoalHash:      GoalHash(goal),
+		FrozenContract: &frozen,
+		TaskID:         taskID,
+		Round:          round,
+		Evals:          append([]*optimizer.EvaluatedCandidate(nil), evals...),
+		Tested:         keys,
+		Baseline:       cloneMetrics(baseline),
+		BaselineStats:  cloneMetricStats(baselineStats),
+		GoalHash:       GoalHash(goal),
 		// 记录「测出这个 Baseline 时程序是什么配置」：续跑时据此拒绝配置已变的复用。
 		ConfigHash: ConfigHash(baselineConfig),
 	}

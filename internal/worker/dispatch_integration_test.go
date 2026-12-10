@@ -1,6 +1,8 @@
 package worker_test
 
 import (
+	"rsi-platform/tests/admissioninput/jobfixture"
+
 	"bytes"
 	"fmt"
 	"net/http/httptest"
@@ -36,7 +38,7 @@ func startMaintenance(mgr *worker.Manager, d *worker.Dispatcher) func() {
 
 // slowJobSpec 构造一个执行慢速 go-demo 兼容程序的 JobSpec。
 func slowJobSpec(jobID, cmd, candidateID string) worker.JobSpec {
-	return worker.JobSpec{
+	return jobfixture.WithAdmission(worker.JobSpec{
 		JobID:          jobID,
 		ExperimentID:   "task-1-exp",
 		CandidateID:    candidateID,
@@ -50,7 +52,7 @@ func slowJobSpec(jobID, cmd, candidateID string) worker.JobSpec {
 		SandboxLimits:  sandbox.Limits{TimeoutSeconds: 60},
 		Source:         worker.SourceRef{Type: "local", WorkDir: os.TempDir(), Command: cmd},
 		Requirements:   worker.Requirements{CPU: 1, MemoryMB: 512, Capabilities: []string{"go"}},
-	}
+	})
 }
 
 // startWorker 启动一个真实 rsi-worker OS 进程。

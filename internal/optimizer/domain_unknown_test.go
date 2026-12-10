@@ -37,9 +37,9 @@ import (
 // 有名字、有类型、有当前值（Default），**没有 Minimum / Maximum**，且全是数值。
 func numericDomainlessSchemas() []adapter.ParameterSchema {
 	return []adapter.ParameterSchema{
-		{Name: "compaction_threads", Type: "integer", Default: "8", Description: "BE 配置", Scope: "be"},
-		{Name: "storage_page_cache_limit", Type: "integer", Default: "4294967296", Description: "BE 配置", Scope: "be"},
-		{Name: "max_connection_scheduler_threads_num", Type: "integer", Default: "4096", Description: "FE 配置", Scope: "fe"},
+		{Name: "compaction_threads", Type: "integer", Default: "8", Description: "BE 配置", Scope: "runtime"},
+		{Name: "storage_page_cache_limit", Type: "integer", Default: "4294967296", Description: "BE 配置", Scope: "runtime"},
+		{Name: "max_connection_scheduler_threads_num", Type: "integer", Default: "4096", Description: "FE 配置", Scope: "runtime"},
 	}
 }
 
@@ -49,7 +49,7 @@ func numericDomainlessSchemas() []adapter.ParameterSchema {
 // 不该被「取值域未知」的判定连坐关掉（否则这类目标会从「写错值」变成「什么都不能调」）。
 func domainlessSchemas() []adapter.ParameterSchema {
 	return append(numericDomainlessSchemas(), adapter.ParameterSchema{
-		Name: "enable_something", Type: "boolean", Default: "true", Description: "BE 配置", Scope: "be",
+		Name: "enable_something", Type: "boolean", Default: "true", Description: "BE 配置", Scope: "runtime",
 	})
 }
 

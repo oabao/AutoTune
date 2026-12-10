@@ -23,8 +23,8 @@ import (
 // TestSkipCauseCompleteness 断言枚举完备性与唯一性。
 func TestSkipCauseCompleteness(t *testing.T) {
 	all := AllSkipCauses()
-	if len(all) != 12 {
-		t.Fatalf("登记的原因码应为 12 个（零值之外的 12 类），实际 %d 个：%v", len(all), all)
+	if len(all) != 13 {
+		t.Fatalf("登记的原因码应为 13 个，实际 %d 个：%v", len(all), all)
 	}
 	seen := make(map[SkipCause]bool, len(all))
 	for _, c := range all {
@@ -63,6 +63,8 @@ func TestSkipCausePredicateTable(t *testing.T) {
 		needsAudit  bool
 		whyItMatter string
 	}{
+		{SkipCauseAdmissionDenied, false, false, false,
+			"按冻结契约拒绝；具体原因由准入事件记录"},
 		{SkipCauseCandidateParamRejected, false, true, false,
 			"确定性失败：重试一万次都是同一个结果；是候选给的参数被拒"},
 		{SkipCauseCandidateDefect, false, true, false,

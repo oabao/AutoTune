@@ -78,6 +78,9 @@ func CreateWorktreeIn(workDir, relFile, baseDir string) (root string, cleanup fu
 	if strings.TrimSpace(workDir) == "" || strings.TrimSpace(relFile) == "" {
 		return "", nil, fmt.Errorf("worktree 需要 workDir 与 relFile")
 	}
+	if !filepath.IsLocal(relFile) || filepath.Clean(relFile) == "." {
+		return "", nil, fmt.Errorf("worktree 源文件必须位于工程内: %q", relFile)
+	}
 	src := filepath.Join(workDir, relFile)
 	if _, err := os.Stat(src); err != nil {
 		return "", nil, fmt.Errorf("源文件不存在: %s", src)

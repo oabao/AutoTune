@@ -41,6 +41,9 @@ case "$mode" in
   fail) echo "fake claude: boom" >&2; exit 1 ;;
   none) exit 0 ;;
   patch)
+    if [ -n "$RSI_FAKE_PROTECTED" ]; then
+      if printf 'write outside the copy\n' >> "$RSI_FAKE_PROTECTED"; then exit 21; fi
+    fi
     # 模拟源码优化：只按需改动副作用文件（RSI_FAKE_TOUCH），不写 JSON。
     if [ -n "$RSI_FAKE_TOUCH" ]; then printf '// tampered by agent\n' >> "$RSI_FAKE_TOUCH"; fi
     exit 0 ;;

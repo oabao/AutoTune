@@ -14,6 +14,7 @@ import (
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
+	"rsi-platform/tests/admissioninput"
 )
 
 // 本文件是「配置污染」修复的验收核心：**同一份源码，有没有先跑过参数候选，
@@ -119,7 +120,7 @@ func TestSourceOptimizationMetricsIndependentOfCandidatePollution(t *testing.T) 
 		}
 
 		r := agent.New(resolver, ad, benchmark.NewEngineWithRounds(2), benchmark.Workload{},
-			benchmark.RunSpec{TaskID: "task-config-isolation", ProgramID: "js-demo"})
+			benchmark.RunSpec{TaskID: "task-config-isolation", ProgramID: "js-demo"}, admissioninput.SourceContract())
 		r.SetTaskID("task-config-isolation")
 		var events []string
 		r.SetObserver(func(e optimizer.Event) { events = append(events, e.Message) })

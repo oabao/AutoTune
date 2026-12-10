@@ -52,6 +52,7 @@ func (s *agentTestServer) handler() http.Handler {
 				Source:        SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/true"},
 				Requirements:  Requirements{CPU: 1, MemoryMB: 512, Capabilities: []string{"go"}},
 			}
+			spec = admittedJob(spec)
 			writeJSON(w, ClaimResponse{Assigned: true, Spec: &spec, Lease: &Lease{LeaseID: "lease-1", JobID: "job-1", WorkerID: "w-1"}})
 			return
 		}

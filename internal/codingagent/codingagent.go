@@ -123,7 +123,7 @@ func (c *Client) Timeout() time.Duration {
 func (c *Client) OptimizeSource(ctx context.Context, workDir, task string) (string, error) {
 	// 源码优化会附带代码索引上下文（有索引时），帮助 agent 跨文件理解调用关系；
 	// 无索引时 withIndexContext 原样返回，行为不变。
-	return c.run(ctx, workDir, c.withIndexContext(task))
+	return c.run(ctx, workDir, c.withIndexContext(task), true)
 }
 
 // RunTask 在 workDir 上执行一个**通用**任务，返回 agent 的文本输出。
@@ -144,11 +144,11 @@ func (c *Client) OptimizeSource(ctx context.Context, workDir, task string) (stri
 // 与 OptimizeSource 的唯一差别：不附带代码索引上下文（这三个环节要判断的是运行表现，
 // 不是跨文件调用关系；把索引塞进去只会挤占上下文，且与「不预设查什么」冲突）。
 func (c *Client) RunTask(ctx context.Context, workDir, task string) (string, error) {
-	return c.run(ctx, workDir, task)
+	return c.run(ctx, workDir, task, false)
 }
 
 // run 是两条对外入口（OptimizeSource / RunTask）共用的执行体。
-func (c *Client) run(ctx context.Context, workDir, task string) (string, error) {
+func (c *Client) run(ctx context.Context, workDir, task string, isolated bool) (string, error) {
 	if c == nil || c.bin == "" {
 		return "", fmt.Errorf("coding agent 不可用")
 	}
@@ -162,12 +162,22 @@ func (c *Client) run(ctx context.Context, workDir, task string) (string, error) 
 	}
 	args := []string{"-p", task, "--dangerously-skip-permissions", "--output-format", "text"}
 	cmd := exec.CommandContext(ctx, c.bin, args...)
+	if isolated {
+		var cleanup func()
+		var err error
+		cmd, cleanup, err = isolatedSourceCommand(ctx, workDir, c.bin, args)
+		if err != nil {
+			return "", err
+		}
+		defer cleanup()
+	}
 	// ★ 工作目录决定 agent 能看到什么：workDir 是程序的工作目录，agent 在这里可以
 	// 读源码、跑命令、执行目标程序，自行决定需要哪些事实。
 	cmd.Dir = workDir
-	if len(c.env) > 0 {
-		cmd.Env = append(os.Environ(), c.env...)
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
 	}
+	cmd.Env = append(cmd.Env, c.env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

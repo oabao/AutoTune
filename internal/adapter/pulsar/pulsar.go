@@ -130,7 +130,7 @@ func (a *Adapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, err
 			Description: "Broker 动态可变更配置",
 			Default:     v,
 			Risk:        "medium",
-			Scope:       "broker",
+			Scope:       "dynamic",
 		})
 	}
 	if len(params) == 0 {

@@ -46,8 +46,13 @@ func NewCandidateManager() *CandidateManager {
 
 // Add 创建候选并记录父子关系。
 func (m *CandidateManager) Add(config map[string]interface{}, parentID string) *Candidate {
+	return m.AddWithID(newID("cand-"), config, parentID)
+}
+
+// AddWithID registers a candidate under the identity assigned before prescreen.
+func (m *CandidateManager) AddWithID(id string, config map[string]interface{}, parentID string) *Candidate {
 	c := &Candidate{
-		ID:       newID("cand-"),
+		ID:       id,
 		Config:   config,
 		ParentID: parentID,
 	}

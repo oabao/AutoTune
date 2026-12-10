@@ -23,13 +23,17 @@ const (
 // SourceRef 描述目标程序如何到达 worker。P0 恒为 "local"（本机共享文件系统），
 // P1 增 "bundle"（制品跨机传输）。
 type SourceRef struct {
-	Type    string `json:"type"`
-	WorkDir string `json:"work_dir"`
-	Command string `json:"command"`
+	Baseline map[string]interface{} `json:"baseline,omitempty"`
+	Type     string                 `json:"type"`
+	WorkDir  string                 `json:"work_dir"`
+	Command  string                 `json:"command"`
 }
 
 // JobSpec 是分发单元：包含执行一个候选 benchmark 所需的全部上下文。
 type JobSpec struct {
+	FrozenContract adapter.FrozenContract `json:"frozen_contract"`
+	AdmissionFacts adapter.AdmissionFacts `json:"admission_facts"`
+	PayloadBinding adapter.PayloadBinding `json:"payload_binding"`
 	JobID          string                 `json:"job_id,omitempty"`
 	IdempotencyKey string                 `json:"idempotency_key,omitempty"`
 	Attempt        int                    `json:"attempt,omitempty"`
@@ -49,14 +53,15 @@ type JobSpec struct {
 
 // Job 是控制面内存态 Job（队列元素）。done 通道用于等待终端态，不序列化。
 type Job struct {
-	Spec           JobSpec                    `json:"spec"`
-	Status         JobStatus                  `json:"status"`
-	WorkerID       string                     `json:"worker_id,omitempty"`
-	LeaseID        string                     `json:"lease_id,omitempty"`
-	Attempt        int                        `json:"attempt"`
-	IdempotencyKey string                     `json:"idempotency_key"`
-	Result         *benchmark.BenchmarkResult `json:"result,omitempty"`
-	Err            string                     `json:"error,omitempty"`
+	Rejection      *adapter.AdmissionRejection `json:"admission_rejection,omitempty"`
+	Spec           JobSpec                     `json:"spec"`
+	Status         JobStatus                   `json:"status"`
+	WorkerID       string                      `json:"worker_id,omitempty"`
+	LeaseID        string                      `json:"lease_id,omitempty"`
+	Attempt        int                         `json:"attempt"`
+	IdempotencyKey string                      `json:"idempotency_key"`
+	Result         *benchmark.BenchmarkResult  `json:"result,omitempty"`
+	Err            string                      `json:"error,omitempty"`
 	// Facts 是失败的结构化事实（N36）。零值 = 旧 worker。
 	//
 	// 只活在内存态与 `DispatchAndWait` 之间：**不落库**（N36 §7-4，那要迁移，
@@ -77,13 +82,14 @@ type ClaimResponse struct {
 
 // ResultReport 是 worker 回传的执行结果。
 type ResultReport struct {
-	WorkerID       string                     `json:"worker_id"`
-	JobID          string                     `json:"job_id"`
-	LeaseID        string                     `json:"lease_id"`
-	Attempt        int                        `json:"attempt"`
-	IdempotencyKey string                     `json:"idempotency_key,omitempty"`
-	Result         *benchmark.BenchmarkResult `json:"result,omitempty"`
-	Error          string                     `json:"error,omitempty"` // 执行基础设施失败（**人读原文，保留**）
+	Rejection      *adapter.AdmissionRejection `json:"admission_rejection,omitempty"`
+	WorkerID       string                      `json:"worker_id"`
+	JobID          string                      `json:"job_id"`
+	LeaseID        string                      `json:"lease_id"`
+	Attempt        int                         `json:"attempt"`
+	IdempotencyKey string                      `json:"idempotency_key,omitempty"`
+	Result         *benchmark.BenchmarkResult  `json:"result,omitempty"`
+	Error          string                      `json:"error,omitempty"` // 执行基础设施失败（**人读原文，保留**）
 
 	// Facts 是 Error 的**结构化对应物**（N36）。
 	//
@@ -148,5 +154,38 @@ func NewJobSpec(actx *adapter.Context, rs benchmark.RunSpec, wl benchmark.Worklo
 			spec.Configuration = cfg
 		}
 	}
+	if actx != nil && actx.Candidate != nil {
+		spec.BindCandidate(actx.Candidate)
+	}
 	return spec
+}
+
+// snapshot detaches the queued evidence from both the producer and the claimer.
+func (s JobSpec) snapshot() JobSpec {
+	if s.Source.Baseline != nil {
+		s.Source.Baseline = adapter.CloneConfiguration(s.Source.Baseline)
+	}
+	if s.Configuration != nil {
+		s.Configuration = adapter.CloneConfiguration(s.Configuration)
+	}
+	s.Requirements.Capabilities = append([]string(nil), s.Requirements.Capabilities...)
+	s.FrozenContract = s.FrozenContract.Clone()
+	s.AdmissionFacts = s.AdmissionFacts.Clone()
+	s.PayloadBinding = s.PayloadBinding.Clone()
+	return s
+}
+
+// BindCandidate transfers the prescreened writes and their frozen evidence as one unit.
+func (spec *JobSpec) BindCandidate(p *adapter.CandidatePayload) {
+	spec.CandidateID = p.ID
+	spec.ProgramID = p.Execution.ProgramID
+	spec.AdapterID = p.Execution.AdapterID
+	spec.AdapterVersion = p.Execution.AdapterVersion
+	spec.Configuration = adapter.CloneConfiguration(p.Execution.Configuration)
+	spec.Source.WorkDir = p.Execution.WorkDir
+	spec.Source.Command = p.Execution.Command
+	spec.Source.Baseline = adapter.CloneConfiguration(p.Execution.Baseline)
+	spec.FrozenContract = p.Request.Contract.Clone()
+	spec.AdmissionFacts = p.Request.Facts.Clone()
+	spec.PayloadBinding = p.Request.Binding.Clone()
 }

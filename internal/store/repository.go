@@ -888,7 +888,7 @@ func (r *Repository) SaveTaskCheckpoint(row *model.TaskCheckpoint) error {
 	return r.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"evals", "tested", "baseline", "goal_hash",
+			"evals", "tested", "baseline", "goal_hash", "frozen_contract",
 		}),
 	}).Create(row).Error
 }

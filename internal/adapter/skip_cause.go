@@ -49,6 +49,10 @@ const (
 	// 处置：看 Reason 原文。
 	SkipCauseUnclassified SkipCause = ""
 
+	// The frozen evolution contract blocked execution. The event carries
+	// the precise verdict, including invalid declarations and bindings.
+	SkipCauseAdmissionDenied SkipCause = "ADMISSION_DENIED"
+
 	// SkipCauseCandidateParamRejected 表示候选给的参数被 ParamValidator 拒绝。
 	//
 	// 判据唯一来源：adapter.ParamValidator 的拒绝（未声明参数 / 类型不符 / 越界 /
@@ -199,6 +203,7 @@ const (
 // 新增取值必须同时加进本函数：漏了会让「完备性」断言在无人察觉的情况下失去意义。
 func AllSkipCauses() []SkipCause {
 	return []SkipCause{
+		SkipCauseAdmissionDenied,
 		SkipCauseCandidateParamRejected,
 		SkipCauseCandidateDefect,
 		SkipCauseSnapshotUnavailable,
@@ -212,6 +217,11 @@ func AllSkipCauses() []SkipCause {
 		SkipCauseParamNotInChangeableSet,
 		SkipCauseParamAcceptedButIgnored,
 	}
+}
+
+// IsAdmissionDenied 报告候选是否因准入门禁拒绝而跳过。
+func (c SkipCause) IsAdmissionDenied() bool {
+	return c == SkipCauseAdmissionDenied
 }
 
 // Known 报告本取值是否是登记过的原因码（零值**不**算已知）。

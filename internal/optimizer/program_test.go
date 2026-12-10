@@ -25,7 +25,7 @@ func (f *fakeAdapter) Inspect(ctx *adapter.Context) (*adapter.Result, error) {
 }
 func (f *fakeAdapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Result, error) {
 	return &adapter.Result{Status: adapter.StatusSuccess, Parameters: []adapter.ParameterSchema{
-		{Name: "workers", Type: "integer", Minimum: 1, Maximum: 64},
+		{Name: "workers", Type: "integer", Scope: "runtime", Minimum: 1, Maximum: 64},
 	}}, nil
 }
 func (f *fakeAdapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {

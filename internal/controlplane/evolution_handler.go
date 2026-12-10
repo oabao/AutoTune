@@ -24,6 +24,7 @@ var (
 // RegisterEvolutionRoutes mounts the contract and admission API on the authenticated group.
 func (h *ProgramHandler) RegisterEvolutionRoutes(r gin.IRoutes) {
 	r.GET("/programs/:id/evolution-contract", h.GetEvolutionContract)
+	r.GET("/programs/:id/admission-events", h.AdmissionEvents)
 	r.PUT("/programs/:id/evolution-contract", RequirePermission(rbac.ActionCreateProgram), h.PutEvolutionContract)
 	r.POST("/programs/:id/candidate-admission", h.CandidateAdmission)
 }

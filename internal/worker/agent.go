@@ -131,6 +131,7 @@ func buildResultReport(workerID string, spec *JobSpec, lease *Lease, result Exec
 		Attempt:        spec.Attempt,
 		IdempotencyKey: spec.IdempotencyKey,
 		Rollback:       result.Rollback,
+		Rejection:      result.Rejection,
 	}
 	if lease != nil {
 		rep.LeaseID = lease.LeaseID

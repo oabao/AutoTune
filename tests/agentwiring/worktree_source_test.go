@@ -14,6 +14,7 @@ import (
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
+	"rsi-platform/tests/admissioninput"
 )
 
 // 本文件是「多目录工程（BuildSpec.SourceDir 非空）」下创建 worktree 的真机回归用例。
@@ -238,7 +239,7 @@ func TestRunSourceOptimizationOnSourceDirProject(t *testing.T) {
 	}})
 
 	r := agent.New(resolver, jsadapter.New(), benchmark.NewEngineWithRounds(1), benchmark.Workload{},
-		benchmark.RunSpec{TaskID: "task-sourcedir-e2e", ProgramID: "js-demo-copy"})
+		benchmark.RunSpec{TaskID: "task-sourcedir-e2e", ProgramID: "js-demo-copy"}, admissioninput.SourceContract())
 	r.SetTaskID("task-sourcedir-e2e")
 
 	var events []string
