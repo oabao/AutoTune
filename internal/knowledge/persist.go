@@ -11,6 +11,8 @@ func (s *Store) Hydrate() error {
 	if s.repo == nil {
 		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	rows, err := s.repo.ListKnowledge()
 	if err != nil {
 		return err
@@ -19,21 +21,23 @@ func (s *Store) Hydrate() error {
 	for _, row := range rows {
 		items[row.ID] = knowledgeFromModel(row)
 	}
-	s.mu.Lock()
 	s.items = items
-	s.mu.Unlock()
 	return nil
 }
 
 // knowledgeToModel 将领域 Knowledge 转为持久化实体。
 func knowledgeToModel(k *Knowledge) *model.Knowledge {
 	return &model.Knowledge{
+		Source:          string(k.Source),
+		Hypothesis:      k.Hypothesis,
+		ExpectedDelta:   k.ExpectedDelta,
+		Validity:        k.Validity,
 		ID:              k.ID,
 		KnowledgeType:   string(k.Type),
 		Title:           k.Title,
 		Description:     k.Description,
-		Scope:           model.KnowledgeScope{Language: k.Scope.Language, Domain: k.Scope.Domain, Runtime: k.Scope.Runtime},
-		Evidence:        model.KnowledgeEvidence{SourceExperimentIDs: k.Evidence.SourceExperimentIDs, ArtifactIDs: k.Evidence.ArtifactIDs},
+		Scope:           k.Scope,
+		Evidence:        model.KnowledgeEvidence{SourceTaskID: k.Evidence.SourceTaskID, SourceExperimentIDs: k.Evidence.SourceExperimentIDs, ArtifactIDs: k.Evidence.ArtifactIDs},
 		ConfidenceLevel: string(k.Confidence.Level),
 		ConfidenceScore: k.Confidence.Score,
 		Status:          string(k.Status),
@@ -44,14 +48,18 @@ func knowledgeToModel(k *Knowledge) *model.Knowledge {
 // knowledgeFromModel 将持久化实体还原为领域 Knowledge。
 func knowledgeFromModel(row model.Knowledge) *Knowledge {
 	return &Knowledge{
-		ID:          row.ID,
-		Type:        KnowledgeType(row.KnowledgeType),
-		Title:       row.Title,
-		Description: row.Description,
-		Scope:       Scope{Language: row.Scope.Language, Domain: row.Scope.Domain, Runtime: row.Scope.Runtime},
-		Evidence:    Evidence{SourceExperimentIDs: row.Evidence.SourceExperimentIDs, ArtifactIDs: row.Evidence.ArtifactIDs},
-		Confidence:  Confidence{Level: ConfidenceLevel(row.ConfidenceLevel), Score: row.ConfidenceScore},
-		Status:      KnowledgeStatus(row.Status),
-		CreatedAt:   row.CreatedAt,
+		Source:        Source(row.Source),
+		Hypothesis:    row.Hypothesis,
+		ExpectedDelta: row.ExpectedDelta,
+		Validity:      row.Validity,
+		ID:            row.ID,
+		Type:          KnowledgeType(row.KnowledgeType),
+		Title:         row.Title,
+		Description:   row.Description,
+		Scope:         row.Scope,
+		Evidence:      Evidence{SourceTaskID: row.Evidence.SourceTaskID, SourceExperimentIDs: row.Evidence.SourceExperimentIDs, ArtifactIDs: row.Evidence.ArtifactIDs},
+		Confidence:    Confidence{Level: ConfidenceLevel(row.ConfidenceLevel), Score: row.ConfidenceScore},
+		Status:        KnowledgeStatus(row.Status),
+		CreatedAt:     row.CreatedAt,
 	}
 }

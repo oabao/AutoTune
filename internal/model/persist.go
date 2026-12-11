@@ -10,13 +10,22 @@ import "time"
 
 // KnowledgeScope 镜像 knowledge.Scope（语言/领域/运行时适用范围）。
 type KnowledgeScope struct {
-	Language []string `json:"language,omitempty"`
-	Domain   []string `json:"domain,omitempty"`
-	Runtime  []string `json:"runtime,omitempty"`
+	ProgramID string   `json:"program_id,omitempty"`
+	Language  []string `json:"language,omitempty"`
+	Domain    []string `json:"domain,omitempty"`
+	Runtime   []string `json:"runtime,omitempty"`
+}
+
+// KnowledgeValidity stores exact version lists and the parameter-removal rule.
+type KnowledgeValidity struct {
+	VerifiedVersions           []string `json:"verified_versions,omitempty"`
+	UnverifiedVersions         []string `json:"unverified_versions,omitempty"`
+	InvalidIfMissingParameters []string `json:"invalid_if_missing_parameters,omitempty"`
 }
 
 // KnowledgeEvidence 镜像 knowledge.Evidence（证据来源）。
 type KnowledgeEvidence struct {
+	SourceTaskID        string   `json:"source_task_id,omitempty"`
 	SourceExperimentIDs []string `json:"source_experiment_ids,omitempty"`
 	ArtifactIDs         []string `json:"artifact_ids,omitempty"`
 }
@@ -32,16 +41,20 @@ type WorkerResources struct {
 // Knowledge 是知识库条目的持久化实体（表 knowledge_items）。
 // Confidence 拆为 confidence_level / confidence_score 两个标量列。
 type Knowledge struct {
-	ID              string            `gorm:"primaryKey" json:"id"`
-	KnowledgeType   string            `gorm:"size:64;not null;index" json:"knowledge_type"`
-	Title           string            `gorm:"size:512;not null" json:"title"`
-	Description     string            `gorm:"type:text" json:"description"`
-	Scope           KnowledgeScope    `gorm:"type:jsonb;serializer:json" json:"scope"`
-	Evidence        KnowledgeEvidence `gorm:"type:jsonb;serializer:json" json:"evidence"`
-	ConfidenceLevel string            `gorm:"size:32;not null" json:"confidence_level"`
-	ConfidenceScore float64           `json:"confidence_score"`
-	Status          string            `gorm:"size:32;not null;default:ACTIVE;index" json:"status"`
-	CreatedAt       time.Time         `json:"created_at"`
+	Source          string             `gorm:"size:32" json:"source,omitempty"`
+	Hypothesis      string             `gorm:"type:text" json:"hypothesis,omitempty"`
+	ExpectedDelta   map[string]float64 `gorm:"type:jsonb;serializer:json" json:"expected_delta,omitempty"`
+	Validity        *KnowledgeValidity `gorm:"type:jsonb;serializer:json" json:"validity,omitempty"`
+	ID              string             `gorm:"primaryKey" json:"id"`
+	KnowledgeType   string             `gorm:"size:64;not null;index" json:"knowledge_type"`
+	Title           string             `gorm:"size:512;not null" json:"title"`
+	Description     string             `gorm:"type:text" json:"description"`
+	Scope           KnowledgeScope     `gorm:"type:jsonb;serializer:json" json:"scope"`
+	Evidence        KnowledgeEvidence  `gorm:"type:jsonb;serializer:json" json:"evidence"`
+	ConfidenceLevel string             `gorm:"size:32;not null" json:"confidence_level"`
+	ConfidenceScore float64            `json:"confidence_score"`
+	Status          string             `gorm:"size:32;not null;default:ACTIVE;index" json:"status"`
+	CreatedAt       time.Time          `json:"created_at"`
 }
 
 // TableName 固定表名为 knowledge_items。

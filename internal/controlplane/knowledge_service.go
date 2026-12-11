@@ -1,6 +1,11 @@
 package controlplane
 
 import (
+	"log"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
 	"rsi-platform/internal/knowledge"
 	"rsi-platform/internal/optimizer"
 	"rsi-platform/internal/store"
@@ -32,18 +37,44 @@ func (s *KnowledgeService) PersistTaskKnowledge(taskID, language string, report 
 		if ec == nil || ec.Candidate == nil || ec.Evaluation == nil {
 			continue
 		}
-		out := knowledge.ExperimentOutcome{
-			ExperimentID:   taskID,
-			CandidateID:    ec.Candidate.ID,
-			Classification: ec.Evaluation.Classification,
-			Config:         ec.Candidate.Config,
-			Metrics:        ec.Evaluation.Metrics,
-			Language:       language,
-		}
-		for _, k := range knowledge.ExtractKnowledge(out) {
-			_ = s.store.Create(k)
+		s.persistCandidate(taskID, report.ExperimentID, language, report, ec, nil)
+	}
+}
+
+func (s *KnowledgeService) persistCandidate(taskID, experimentID, language string, report *optimizer.Report, ec *optimizer.EvaluatedCandidate, artifacts []string) {
+	if !ec.Qualified() {
+		return
+	}
+	_, sourcePatch := ec.Candidate.Config["source_patch"]
+	out := knowledge.ExperimentOutcome{
+		TaskID:         taskID,
+		ExperimentID:   experimentID,
+		CandidateID:    ec.Candidate.ID,
+		Classification: ec.Evaluation.Classification,
+		Correctness:    ec.Evaluation.Correctness && !sourcePatch,
+		Config:         ec.Candidate.Config,
+		Metrics:        ec.Evaluation.Metrics,
+		Baseline:       report.Baseline,
+		Context:        report.PriorContext,
+		Language:       language,
+		ArtifactIDs:    artifacts,
+	}
+	for _, k := range knowledge.ExtractKnowledge(out) {
+		if err := s.store.Create(k); err != nil && err != knowledge.ErrKnowledgeExists {
+			log.Printf("知识 %s 写入失败: %v", k.ID, err)
 		}
 	}
+}
+
+// Import loads adapter declarations at startup. Existing rows retain their
+// history and deprecation state even across concurrent starts.
+func (s *KnowledgeService) Import(items []*knowledge.Knowledge) error {
+	for _, item := range items {
+		if err := s.store.Import(item); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ListByType 按知识类型返回知识。
@@ -54,4 +85,21 @@ func (s *KnowledgeService) ListByType(t knowledge.KnowledgeType) []*knowledge.Kn
 // ListAll 返回全部知识。
 func (s *KnowledgeService) ListAll() []*knowledge.Knowledge {
 	return s.store.List()
+}
+
+// ListHTTP serves the historical catalog. Candidate generation uses VerifiedPriors.
+func (s *KnowledgeService) ListHTTP(c *gin.Context) {
+	var items []*knowledge.Knowledge
+	switch c.Query("type") {
+	case "pattern":
+		items = s.ListByType(knowledge.TypeValidatedPattern)
+	case "issue":
+		items = s.ListByType(knowledge.TypeStructuredFact)
+	default:
+		items = s.ListAll()
+	}
+	if items == nil {
+		items = []*knowledge.Knowledge{}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
 }

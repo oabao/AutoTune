@@ -71,3 +71,44 @@ func TestAnalyzeProgram(t *testing.T) {
 		t.Errorf("参数发现错误: %+v", info.Parameters)
 	}
 }
+
+type discoveredVersionAdapter struct {
+	fakeAdapter
+	version string
+}
+
+func (a *discoveredVersionAdapter) Discover(ctx *adapter.Context) (*adapter.Result, error) {
+	result, err := a.fakeAdapter.Discover(ctx)
+	result.Data["version"] = a.version
+	return result, err
+}
+
+func TestDiscoveredPriorContext(t *testing.T) {
+	for _, tc := range []struct {
+		name, declared, discovered, want string
+	}{
+		{"target_version", "r1", "", "r1"},
+		{"discovered_version", "", "r2", "r2"},
+		{"agree", "r1", "r1", "r1"},
+		{"conflict", "r1", "r2", ""},
+		{"no_version", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &adapter.Context{ProgramID: "target", ProgramVersion: tc.declared,
+				Environments: &adapter.ProgramEnvironments{Runtime: &adapter.Environment{Kind: adapter.EnvDocker}}}
+			program, err := AnalyzeProgram(&discoveredVersionAdapter{version: tc.discovered}, ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			space, err := BuildSpace(program.Parameters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := program.PriorContext(ctx, space)
+			if got.Version != tc.want || got.ProgramID != ctx.ProgramID || got.Runtime != string(adapter.EnvDocker) ||
+				got.Language != "go" || len(got.Parameters) != 1 || got.Parameters[0] != "workers" {
+				t.Fatalf("prior context %+v", got)
+			}
+		})
+	}
+}

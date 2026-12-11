@@ -276,13 +276,15 @@ func (p *Persister) SaveOutcome(taskID string, report *optimizer.Report) error {
 	return nil
 }
 
+func candidateExperimentID(candidateID string) string { return "exp_" + candidateID }
+
 // experimentFromEvaluation 由「候选 + 评价」构造一次实验记录（一个候选 → 一次实验）。
 //
 // 运行期 runner 只拿到最终 report（observer 事件是纯文本，不含结构化候选），
 // 故实验行的 started_at/completed_at 都以任务完成时刻为准，execution_summary 存指标摘要。
 func experimentFromEvaluation(taskID string, ec *optimizer.EvaluatedCandidate) *model.Experiment {
 	exp := model.NewExperiment(taskID, ec.Candidate.ID, nil, nil)
-	exp.ID = "exp_" + ec.Candidate.ID
+	exp.ID = candidateExperimentID(ec.Candidate.ID)
 	exp.Status = ec.Evaluation.Classification
 	now := time.Now().UTC()
 	exp.StartedAt = &now

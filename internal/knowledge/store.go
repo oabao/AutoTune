@@ -48,6 +48,8 @@ func (s *Store) Create(k *Knowledge) error {
 	if k == nil {
 		return errors.New("knowledge 不能为空")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := k.Validate(); err != nil {
 		return err
 	}
@@ -63,16 +65,43 @@ func (s *Store) Create(k *Knowledge) error {
 			return err
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.repo == nil {
 		if _, exists := s.items[k.ID]; exists {
 			return ErrKnowledgeExists
 		}
 	}
 	// 复制避免外部修改。
-	cp := *k
-	s.items[k.ID] = &cp
+	s.items[k.ID] = k.clone()
+	return nil
+}
+
+// Import is insert-only. Adapter content always receives the import ceiling.
+func (s *Store) Import(item *Knowledge) error {
+	if item == nil {
+		return errors.New("导入条目不能为空")
+	}
+	k := item.clone()
+	k.Source = SourceAdapterImport
+	if err := k.Validate(); err != nil {
+		return err
+	}
+	if k.Status == "" {
+		k.Status = StatusActive
+	}
+	if k.CreatedAt.IsZero() {
+		k.CreatedAt = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.repo != nil {
+		row, err := s.repo.ImportKnowledge(knowledgeToModel(k))
+		if err != nil {
+			return err
+		}
+		s.items[k.ID] = knowledgeFromModel(*row)
+	} else if _, exists := s.items[k.ID]; !exists {
+		s.items[k.ID] = k
+	}
 	return nil
 }
 
@@ -84,8 +113,7 @@ func (s *Store) Get(id string) (*Knowledge, error) {
 	if !ok {
 		return nil, ErrKnowledgeNotFound
 	}
-	cp := *k
-	return &cp, nil
+	return k.clone(), nil
 }
 
 // List 返回所有知识（按 ID 排序）。
@@ -114,8 +142,7 @@ func (s *Store) Query(f Filter) []*Knowledge {
 		if f.Domain != "" && !contains(k.Scope.Domain, f.Domain) {
 			continue
 		}
-		cp := *k
-		out = append(out, &cp)
+		out = append(out, k.clone())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -125,9 +152,9 @@ func (s *Store) Query(f Filter) []*Knowledge {
 //
 // repo!=nil 时为严格写穿：先落库 status，失败不翻内存。
 func (s *Store) Deprecate(id string) error {
-	s.mu.RLock()
-	_, ok := s.items[id]
-	s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, ok := s.items[id]
 	if !ok {
 		return ErrKnowledgeNotFound
 	}
@@ -135,12 +162,6 @@ func (s *Store) Deprecate(id string) error {
 		if err := s.repo.UpdateKnowledgeStatus(id, string(StatusDeprecated)); err != nil {
 			return err
 		}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k, ok := s.items[id]
-	if !ok {
-		return ErrKnowledgeNotFound
 	}
 	k.Status = StatusDeprecated
 	return nil

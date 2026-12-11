@@ -694,9 +694,23 @@ func (r *Repository) UpsertKnowledge(row *model.Knowledge) error {
 		Columns: []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"knowledge_type", "title", "description", "scope", "evidence",
+			"source", "hypothesis", "expected_delta", "validity",
 			"confidence_level", "confidence_score", "status",
 		}),
 	}).Create(row).Error
+}
+
+// ImportKnowledge preserves the existing row, including a deprecated or legacy
+// entry with the same ID. Return the authoritative row to the startup cache.
+func (r *Repository) ImportKnowledge(row *model.Knowledge) (*model.Knowledge, error) {
+	var saved model.Knowledge
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error; err != nil {
+			return err
+		}
+		return tx.First(&saved, "id = ?", row.ID).Error
+	})
+	return &saved, err
 }
 
 // ListKnowledge 返回全量知识条目（启动 Hydrate 用）。

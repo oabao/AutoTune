@@ -13,12 +13,15 @@ import (
 
 // Report 是优化报告（plan.md §9.4 MVP 验收输出）。
 type Report struct {
-	Goal                *Goal                 `json:"goal"`
-	Baseline            map[string]float64    `json:"baseline"`
-	Candidates          []*EvaluatedCandidate `json:"candidates"`
-	ParetoFront         []*EvaluatedCandidate `json:"pareto_front"`
-	Improvement         map[string]float64    `json:"improvement"` // 最优候选相对基线的改善率
-	ClassificationCount map[string]int        `json:"classification_count"`
+	// Knowledge extraction consumes the discovery and benchmark identities of this run.
+	PriorContext        knowledge.PriorContext `json:"-"`
+	ExperimentID        string                 `json:"-"`
+	Goal                *Goal                  `json:"goal"`
+	Baseline            map[string]float64     `json:"baseline"`
+	Candidates          []*EvaluatedCandidate  `json:"candidates"`
+	ParetoFront         []*EvaluatedCandidate  `json:"pareto_front"`
+	Improvement         map[string]float64     `json:"improvement"` // 最优候选相对基线的改善率
+	ClassificationCount map[string]int         `json:"classification_count"`
 
 	// PracticalEffects 是本次判定**实际生效**的指标门槛表（指标名 → 比例），
 	// 含回落到平台缺省的指标（由 (*Goal).EffectivePracticalEffects 解算）。
@@ -631,6 +634,8 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		return nil, err
 	}
 
+	priorContext := program.PriorContext(actx, space)
+
 	// 3. 采集基线（D02 §7.1 阶段一 Baseline）。
 	// 模式只解析一次：actx 在一次 Run 内不变，重复解析只会让事件文案漂移。
 	decision := e.resolveEvalMode(actx)
@@ -953,12 +958,15 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 				continue
 			}
 			for _, k := range knowledge.ExtractKnowledge(knowledge.ExperimentOutcome{
+				TaskID:         e.spec.TaskID,
 				ExperimentID:   e.spec.ExperimentID,
 				CandidateID:    ev.Candidate.ID,
 				Classification: ev.Evaluation.Classification,
 				Config:         ev.Candidate.Config,
 				Metrics:        ev.Evaluation.Metrics,
-				Language:       program.Language,
+				Context:        priorContext,
+				Baseline:       baseline,
+				Correctness:    ev.Evaluation.Correctness,
 			}) {
 				_ = e.store.Create(k)
 			}
@@ -970,6 +978,7 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// PracticalEffects 从**评价用的那份 goal**（evalGoal）解算：报告里的 Goal 是用户
 	// 原样提交的那份（不含阈值），只有 evalGoal 知道这次判定实际按什么门槛判的。
 	report := BuildReport(goal, baseline, evals, front)
+	report.PriorContext, report.ExperimentID = priorContext, e.spec.ExperimentID
 	report.PracticalEffects = evalGoal.EffectivePracticalEffects()
 	// 跳过记录的唯一写入口（N45）：明细/计数/总数一次落定。
 	// 与 report.PracticalEffects 同一做法 —— BuildReport 签名保持不变（既有调用点零改动）。

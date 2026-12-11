@@ -622,6 +622,16 @@ export interface KnowledgeConfidence {
 }
 
 export interface KnowledgeItem {
+  source?: 'EXPERIMENT' | 'ADAPTER_IMPORT' | 'MODEL_HYPOTHESIS';
+  hypothesis?: string;
+  expected_delta?: Record<string, number>;
+  scope?: { program_id?: string; language?: string[]; domain?: string[]; runtime?: string[] };
+  evidence?: { source_task_id?: string; source_experiment_ids?: string[]; artifact_ids?: string[] };
+  validity?: {
+    verified_versions?: string[];
+    unverified_versions?: string[];
+    invalid_if_missing_parameters?: string[];
+  };
   knowledge_id: string;
   knowledge_type: string;
   title: string;
