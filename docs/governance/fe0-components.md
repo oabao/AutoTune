@@ -78,4 +78,4 @@ Worker 池展开资源栏时，`<TickDial label="可用 CPU 快照" unit="核" m
 
 本期范围为组件、任务详情和 Worker 池的接线、鉴权陈列和 FE0-T 的第五组测试。StageRings 继续展示阶段节点数、接线状态和专用刻度，两个环共用系统动效偏好。3D 和星图改造、业务数据生产、后端/API 以及 A 阶段页面由各自阶段负责。
 
-测试入口为 `web/` 下的 `npm run test:components` 和 `npm test`。第五组复用已有 esbuild，在内存中打包后将退出码传给汇总入口。用例包含组件四态、渲染判定、减少动效、两侧行还原、消费方空串保留及首组/末组失败的调度对照。仓库计划记载的执行者为人工调用；本机已运行 `npm test`（95/95）、`npm run build`、25 项组件变异与 Chrome 三页验收（`/components`、`/resources/workers`、任务工作台；长读数/极值/原值三个样本以 `getBBox` 断言在 `[0,160]` 内），报告见 `docs/governance/fe0-components-acceptance.md`。
+测试入口为 `web/` 下的 `npm run test:components` 和 `npm test`。第五组复用已有 esbuild，在内存中打包后将退出码传给汇总入口。用例包含组件四态、渲染判定、减少动效、两侧行还原、消费方空串保留及首组/末组失败的调度对照。仓库计划记载的执行者为人工调用；本机已运行 `npm test`（96/96）、`npm run build`、27 项组件变异与 Chrome 三页验收（`/components`、`/resources/workers`、任务工作台）。生产 CSS 的中心文本几何由 `npm run verify:center-bounds`（`web/tests/centerBounds.cjs`，需 `PLAYWRIGHT_CORE`/`CHROME_PATH`/`BASE_URL`）对长读数、极值读数与 GlowRing 两层分别断言完整原文、`width>0`、`x>=0`、`x+width<=160`；仅撤回前景层适配时该入口必须失败。，报告见 `docs/governance/fe0-components-acceptance.md`。
