@@ -13,6 +13,7 @@ function test(name: string, run: () => void | Promise<void>) {
 
 const projection: EvolutionContractResponse = {
   declared: true, evolution_version: 23, etag: '"23"',
+  feasibility: { status: 'UNVERIFIED', reason: 'Rollback 未声明' },
   contract: {
     version: 4, hash: 'fixture', declared: true, max_level: 'L1',
     scopes: ['runtime'], allowed_change_types: ['PARAMETER', 'CONFIG'],
@@ -52,9 +53,32 @@ test('六项声明各显示一次，可实现性和候选都未校验', () => {
   for (const value of ['runtime', 'CONFIG', 'protected/', 'verification.l1.default', 'baseline', 'developer', 'create_program']) {
     assert.ok(text.includes(value), value);
   }
+  assert.ok(text.includes('Rollback 未声明'));
   assert.deepEqual(text.match(/未校验|UNVERIFIED/g)?.sort(), ['UNVERIFIED', '未校验', '未校验']);
   assert.doesNotMatch(text, /\bPASS\b|通过/);
   assert.doesNotMatch(html, /ant-tag-green/);
+});
+
+test('VERIFIED 显示 Adapter 的核验和原因，候选仍待校验', () => {
+  const verified = { status: 'VERIFIED', reason: 'Adapter 能力分级声明完整且一致' } as const;
+  for (const declared of [true, false]) {
+    const { html, text } = render({ ...projection, declared, feasibility: verified });
+    assert.match(html, /data-state="verified"/);
+    assert.ok(text.includes('Adapter 能力已校验（VERIFIED）'));
+    assert.ok(text.includes(verified.reason));
+    if (!declared) assert.ok(text.includes('未声明（按 L1 保守）'));
+    assert.doesNotMatch(text, /UNVERIFIED|\bPASS\b|通过/);
+    assert.doesNotMatch(html, /ant-tag-green/);
+  }
+});
+
+test('缺少能力结果或核验原因时，保持未校验', () => {
+  for (const feasibility of [undefined, { status: 'VERIFIED' as const, reason: '' }]) {
+    const { html, text } = render({ ...projection, feasibility });
+    assert.match(html, /data-state="unverified"/);
+    assert.match(text, /UNVERIFIED/);
+    assert.doesNotMatch(text, /\bPASS\b|通过/);
+  }
 });
 
 test('显式准入通过，可实现性仍未校验', () => {
@@ -126,12 +150,13 @@ test('契约 GET 和 PUT 使用 Bearer 凭证与独立行版本的原始 ETag', 
       if (method === 'PUT') {
         assert.equal(new Headers(init?.headers).get('If-Match'), etag);
         assert.deepEqual(JSON.parse(String(init?.body)), { max_level: 'L1' });
-        return Response.json({ ...body, evolution_version: 24 }, { headers: { ETag: '"24"' } });
+        return Response.json({ contract: body.contract, declared: body.declared, evolution_version: 24 }, { headers: { ETag: '"24"' } });
       }
       return Response.json(body, { headers: { ETag: etag! } });
     };
     const current = await api.getEvolutionContract('a/b');
     assert.equal(current.etag, '"23"');
+    assert.deepEqual(current.feasibility, projection.feasibility);
     const updated = await api.updateEvolutionContract('a/b', { max_level: 'L1' }, current.etag!);
     assert.equal(updated.etag, '"24"');
     assert.deepEqual(calls, ['GET', 'PUT']);

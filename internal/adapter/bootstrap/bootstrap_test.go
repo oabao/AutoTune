@@ -120,3 +120,54 @@ func TestBuiltinsLoadDimensionsSelfConsistent(t *testing.T) {
 		t.Fatalf("应有至少 9 个内置 Adapter 声明负载维度，实际 %d", withDims)
 	}
 }
+
+// These are the grades of the adapter's own benchmark path. Check the raw
+// required fields (an effective NONE would also match an omitted declaration).
+func TestBuiltinCapabilityProfiles(t *testing.T) {
+	want := map[string][10]string{
+		"go-adapter":        {"SOURCE", "ONE_SHOT", "DECLARED", "NONE", "WRITABLE", "INPUT_ARGS", "OUTPUT_COMPARE", "NONE", "NONE", "WARN_AND_CONTINUE"},
+		"python-adapter":    {"SOURCE", "ONE_SHOT", "DECLARED", "NONE", "WRITABLE", "INPUT_ARGS", "OUTPUT_COMPARE", "NONE", "NONE", "WARN_AND_CONTINUE"},
+		"cpp-adapter":       {"SOURCE", "ONE_SHOT", "NONE", "NONE", "WRITABLE", "INPUT_ARGS", "OUTPUT_COMPARE", "NONE", "NONE", "WARN_AND_CONTINUE"},
+		"java-adapter":      {"SOURCE", "ONE_SHOT", "NONE", "NONE", "WRITABLE", "INPUT_ARGS", "OUTPUT_COMPARE", "NONE", "NONE", "WARN_AND_CONTINUE"},
+		"js-adapter":        {"SOURCE", "ONE_SHOT", "DECLARED", "NONE", "WRITABLE", "INPUT_ARGS", "OUTPUT_COMPARE", "NONE", "NONE", "WARN_AND_CONTINUE"},
+		"csharp-adapter":    {"SOURCE", "ONE_SHOT", "DECLARED", "FILE", "WRITABLE", "INPUT_ARGS", "OUTPUT_COMPARE", "SNAPSHOT", "NONE", "WARN_AND_CONTINUE"},
+		"php-adapter":       {"SOURCE", "ONE_SHOT", "DECLARED", "NONE", "WRITABLE", "INPUT_ARGS", "OUTPUT_COMPARE", "SNAPSHOT", "NONE", "WARN_AND_CONTINUE"},
+		"rust-adapter":      {"SOURCE", "ONE_SHOT", "DECLARED", "FILE", "WRITABLE", "INPUT_ARGS", "OUTPUT_COMPARE", "SNAPSHOT", "NONE", "WARN_AND_CONTINUE"},
+		"starrocks-adapter": {"NONE", "LONG_RUNNING", "DISCOVERABLE", "API", "NONE", "REQUEST_STREAM", "OUTPUT_COMPARE", "SNAPSHOT", "NONE", "BLOCK_ON_NOT_READY"},
+		"pulsar-adapter":    {"NONE", "LONG_RUNNING", "DISCOVERABLE", "API", "NONE", "REQUEST_STREAM", "BEHAVIORAL", "SNAPSHOT", "NONE", "BLOCK_ON_NOT_READY"},
+	}
+	for _, a := range Instances() {
+		m := a.Describe()
+		if m == nil {
+			t.Fatalf("%T has no manifest", a)
+		}
+		t.Run(m.AdapterID, func(t *testing.T) {
+			p := m.CapabilityProfile
+			if p == nil {
+				t.Fatal("missing CapabilityProfile")
+			}
+			if err := p.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			if err := adapter.ValidateCapabilityProfile(m); err != nil {
+				t.Fatal(err)
+			}
+			// The built-in SNAPSHOT grades refer to configuration snapshots.
+			_, canRestoreConfig := a.(adapter.ConfigRollbacker)
+			if canRestoreConfig != (p.Rollback == adapter.RollbackModeSnapshot) {
+				t.Errorf("Rollback=%s, implements ConfigRollbacker=%t", p.Rollback, canRestoreConfig)
+			}
+			got := [10]string{
+				string(p.Build), string(p.Lifecycle), string(p.Params), string(p.Config), string(p.Source),
+				string(p.Workload), string(p.Correctness), string(p.Rollback), string(p.Reconciliation), string(p.EffectiveWarmupPolicy()),
+			}
+			if expected, exists := want[m.AdapterID]; !exists || got != expected {
+				t.Errorf("%s: got %v, want %v", m.AdapterID, got, expected)
+			}
+		})
+		delete(want, m.AdapterID)
+	}
+	for id := range want {
+		t.Errorf("missing adapter %s", id)
+	}
+}

@@ -101,6 +101,19 @@ func defaultManifest() *adapter.Manifest {
 		Type:            adapter.AdapterTypeLanguage,
 		Language:        "php",
 		CapabilityLevel: adapter.CapabilitySourceOptimization, // L3：源码分析/补丁/构建 + Profiling
+
+		CapabilityProfile: &adapter.CapabilityProfile{
+			Build:          adapter.BuildModeSource,
+			Lifecycle:      adapter.LifecycleModeOneShot,
+			Params:         adapter.ParamsModeDeclared,
+			Config:         adapter.ConfigModeNone,
+			Source:         adapter.SourceModeWritable,
+			Workload:       adapter.WorkloadModeInputArgs,
+			Correctness:    adapter.CorrectnessModeOutputCompare,
+			Rollback:       adapter.RollbackModeSnapshot,
+			Reconciliation: adapter.ReconciliationModeNone,
+			Warmup:         adapter.WarmupModeUnspecified,
+		},
 		Capabilities: []string{
 			adapter.CapProgramDiscovery,
 			adapter.CapParameterDiscovery,

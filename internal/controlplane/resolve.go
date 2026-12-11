@@ -71,3 +71,12 @@ func (r *Registry) Adapter(programID string) adapter.Adapter {
 	}
 	return res.Primary
 }
+
+// CapabilityFeasibility projects the primary adapter selected for this program.
+func (r *Registry) CapabilityFeasibility(programID string) adapter.CapabilityFeasibility {
+	res, err := r.Resolve(programID)
+	if err != nil {
+		return adapter.CapabilityFeasibility{Status: adapter.FeasibilityUnverified, Reason: "无法解析主 Adapter：" + err.Error()}
+	}
+	return adapter.CheckCapabilityFeasibility(res.Primary.Describe())
+}

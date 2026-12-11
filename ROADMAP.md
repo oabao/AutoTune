@@ -16,6 +16,8 @@
 | P8 | Multi-Program Global Optimizer | ACCEPTED | P7 |
 | P9 | Meta-Optimizer 与 RSI 自我进化 | ACCEPTED | P8 |
 
+治理计划 P2-fix1 位于治理阶段 P2 与 P3 之间，2026-12-11 ACCEPTED（commit `f7df1cf`）。10 个内置 Adapter 的十项分级与契约能力可实现性检查（VERIFIED/UNVERIFIED）已落地，契约 GET 新增 `feasibility.status` / `reason` 并接前端；11/11 内置程序 VERIFIED。[验收报告](docs/governance/p2-fix1-acceptance-report.md) · [治理任务看板](docs/development/global-development-plan.md)
+
 ## 深度补强（MVP 已跑通，但仍有欠深度项）
 
 > P0~P9 均已达成「MVP 可运行」的 ACCEPTED 标准（核心链路端到端跑通）。但下列项是「逻辑已齐、待做深/做真」，按 feature 分支逐个补齐（详见 `docs/development/branch-and-pr-workflow.md`）。

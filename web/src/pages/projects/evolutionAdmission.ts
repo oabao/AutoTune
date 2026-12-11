@@ -1,12 +1,15 @@
 import type { AdmissionResult, CandidateAdmissionRequest, EvolutionContractResponse, EvolutionTarget } from '../../api/types';
 
-export function contractBadges(declared: boolean) {
+export function contractBadges({ declared, feasibility }: EvolutionContractResponse) {
+  const reason = typeof feasibility?.reason === 'string' ? feasibility.reason : '';
+  const verified = feasibility?.status === 'VERIFIED' && reason.trim().length > 0;
   return {
     declaration: declared
       ? { state: 'declared', text: '已声明', color: 'blue' }
       : { state: 'undeclared', text: '未声明', color: 'gold' },
-    // 契约读接口没有返回能力可实现性证明。
-    feasibility: { state: 'unverified', text: '可实现性未校验（UNVERIFIED）', color: 'default' },
+    feasibility: verified
+      ? { state: 'verified', text: 'Adapter 能力已校验（VERIFIED）', color: 'blue', reason }
+      : { state: 'unverified', text: '可实现性未校验（UNVERIFIED）', color: 'default', reason },
   };
 }
 

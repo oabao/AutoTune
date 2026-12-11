@@ -74,6 +74,19 @@ func defaultManifest() *adapter.Manifest {
 		Type:            adapter.AdapterTypeLanguage,
 		Language:        "rust",
 		CapabilityLevel: adapter.CapabilitySourceOptimization, // L3：源码分析 + Patch + cargo 构建
+
+		CapabilityProfile: &adapter.CapabilityProfile{
+			Build:          adapter.BuildModeSource,
+			Lifecycle:      adapter.LifecycleModeOneShot,
+			Params:         adapter.ParamsModeDeclared,
+			Config:         adapter.ConfigModeFile,
+			Source:         adapter.SourceModeWritable,
+			Workload:       adapter.WorkloadModeInputArgs,
+			Correctness:    adapter.CorrectnessModeOutputCompare,
+			Rollback:       adapter.RollbackModeSnapshot,
+			Reconciliation: adapter.ReconciliationModeNone,
+			Warmup:         adapter.WarmupModeUnspecified,
+		},
 		Capabilities: []string{
 			adapter.CapProgramDiscovery,
 			adapter.CapParameterDiscovery,

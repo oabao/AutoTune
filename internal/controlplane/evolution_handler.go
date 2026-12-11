@@ -56,11 +56,15 @@ func effectiveEvolutionContract(contract adapter.EvolutionContract) adapter.Evol
 	return contract
 }
 
-func writeEvolutionContract(c *gin.Context, contract adapter.EvolutionContract, rowVersion int64) {
+func writeEvolutionContract(c *gin.Context, contract adapter.EvolutionContract, rowVersion int64, feasibility *adapter.CapabilityFeasibility) {
 	c.Header("ETag", strconv.Quote(strconv.FormatInt(rowVersion, 10)))
-	c.JSON(http.StatusOK, gin.H{
+	body := gin.H{
 		"contract": effectiveEvolutionContract(contract), "declared": contract.Declared, "evolution_version": rowVersion,
-	})
+	}
+	if feasibility != nil {
+		body["feasibility"] = feasibility
+	}
+	c.JSON(http.StatusOK, body)
 }
 
 func (h *ProgramHandler) GetEvolutionContract(c *gin.Context) {
@@ -73,7 +77,8 @@ func (h *ProgramHandler) GetEvolutionContract(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库不可用，无法读取契约行版本"})
 		return
 	}
-	writeEvolutionContract(c, contract, *version)
+	feasibility := h.reg.CapabilityFeasibility(c.Param("id"))
+	writeEvolutionContract(c, contract, *version, &feasibility)
 }
 
 func requireProgramWriteTag(tag string, required bool) error {
@@ -110,7 +115,7 @@ func (h *ProgramHandler) PutEvolutionContract(c *gin.Context) {
 		writeProgramError(c, err)
 		return
 	}
-	writeEvolutionContract(c, info.EvolutionContract, info.rowVersion)
+	writeEvolutionContract(c, info.EvolutionContract, info.rowVersion, nil)
 }
 
 // Contract updates accept partial objects. Row versions belong to the database,

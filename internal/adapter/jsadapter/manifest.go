@@ -46,6 +46,21 @@ func defaultManifest() *adapter.Manifest {
 		Type:            adapter.AdapterTypeLanguage,
 		Language:        "javascript",
 		CapabilityLevel: adapter.CapabilitySourceOptimization, // L3：源码分析/补丁/构建 + Profile
+
+		// Benchmark executes runModeBench. Serve evaluation selects Start and a
+		// load driver separately using the program environment.
+		CapabilityProfile: &adapter.CapabilityProfile{
+			Build:          adapter.BuildModeSource,
+			Lifecycle:      adapter.LifecycleModeOneShot,
+			Params:         adapter.ParamsModeDeclared,
+			Config:         adapter.ConfigModeNone,
+			Source:         adapter.SourceModeWritable,
+			Workload:       adapter.WorkloadModeInputArgs,
+			Correctness:    adapter.CorrectnessModeOutputCompare,
+			Rollback:       adapter.RollbackModeNone,
+			Reconciliation: adapter.ReconciliationModeNone,
+			Warmup:         adapter.WarmupModeUnspecified,
+		},
 		Capabilities: []string{
 			adapter.CapProgramDiscovery,
 			adapter.CapParameterDiscovery,

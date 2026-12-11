@@ -41,6 +41,19 @@ func (a *Adapter) Describe() *adapter.Manifest {
 		Type:            adapter.AdapterTypeLanguage,
 		Language:        "cpp",
 		CapabilityLevel: adapter.CapabilitySourceOptimization,
+
+		CapabilityProfile: &adapter.CapabilityProfile{
+			Build:          adapter.BuildModeSource,
+			Lifecycle:      adapter.LifecycleModeOneShot,
+			Params:         adapter.ParamsModeNone,
+			Config:         adapter.ConfigModeNone,
+			Source:         adapter.SourceModeWritable,
+			Workload:       adapter.WorkloadModeInputArgs,
+			Correctness:    adapter.CorrectnessModeOutputCompare,
+			Rollback:       adapter.RollbackModeNone,
+			Reconciliation: adapter.ReconciliationModeNone,
+			Warmup:         adapter.WarmupModeUnspecified,
+		},
 		Capabilities: []string{
 			adapter.CapProgramDiscovery, adapter.CapBenchmark,
 			adapter.CapCorrectnessValidation, adapter.CapSourceAnalysis,

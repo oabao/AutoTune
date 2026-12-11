@@ -463,6 +463,21 @@ func defaultManifest() *adapter.Manifest {
 		Type:            adapter.AdapterTypeDomain,
 		Language:        "java",
 		CapabilityLevel: adapter.CapabilityBenchmark, // L2
+
+		// Message integrity checks sequence IDs. Broker metrics do not supply
+		// all six counts for windowed producer/consumer reconciliation.
+		CapabilityProfile: &adapter.CapabilityProfile{
+			Build:          adapter.BuildModeNone,
+			Lifecycle:      adapter.LifecycleModeLongRunning,
+			Params:         adapter.ParamsModeDiscoverable,
+			Config:         adapter.ConfigModeAPI,
+			Source:         adapter.SourceModeNone,
+			Workload:       adapter.WorkloadModeRequestStream,
+			Correctness:    adapter.CorrectnessModeBehavioral,
+			Rollback:       adapter.RollbackModeSnapshot,
+			Reconciliation: adapter.ReconciliationModeNone,
+			Warmup:         adapter.WarmupModeUnspecified,
+		},
 		// Dependencies 声明本 Adapter 执行期自身连接的外部依赖（P1-3 期望侧）。
 		//
 		// ★ 两条**都必须声明**：未声明但观测到 ⇒ Unexpected ⇒ DRIFTED（剥夺）。

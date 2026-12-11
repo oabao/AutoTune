@@ -234,7 +234,7 @@ func (a *Adapter) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interf
 		return adapter.NewFailedResult("固化 runtimeconfig.json 失败: " + err.Error()), nil
 	} else if target != "" {
 		return &adapter.Result{
-			Status: adapter.StatusSuccess,
+			Status:   adapter.StatusSuccess,
 			Injected: adapter.ReportedInjection(injected),
 			Data: map[string]interface{}{
 				"runtime_config": target,
@@ -816,6 +816,19 @@ func defaultManifest() *adapter.Manifest {
 		Type:            adapter.AdapterTypeLanguage,
 		Language:        "csharp",
 		CapabilityLevel: adapter.CapabilitySourceOptimization, // L3：源码分析与 Patch + 构建
+
+		CapabilityProfile: &adapter.CapabilityProfile{
+			Build:          adapter.BuildModeSource,
+			Lifecycle:      adapter.LifecycleModeOneShot,
+			Params:         adapter.ParamsModeDeclared,
+			Config:         adapter.ConfigModeFile,
+			Source:         adapter.SourceModeWritable,
+			Workload:       adapter.WorkloadModeInputArgs,
+			Correctness:    adapter.CorrectnessModeOutputCompare,
+			Rollback:       adapter.RollbackModeSnapshot,
+			Reconciliation: adapter.ReconciliationModeNone,
+			Warmup:         adapter.WarmupModeUnspecified,
+		},
 		Capabilities: []string{
 			adapter.CapProgramDiscovery,
 			adapter.CapParameterDiscovery,
