@@ -1,4 +1,4 @@
-# P2 规格（v3）：Manifest 声明层级天花板 + 三处门禁（六环重写版 · 两路复核均判不可施工〔第 3 轮历史结论；第 4 轮 R6/R7 待做〕 · codex 第 4 轮定返工唯一执行序 R0–R7 · R0–R5 已完成；R6/R7 第 4 轮复核均提出阻塞（合并 13 条）；R8 已收口；第 6 轮两路复核判不可施工（合并 9 条）；第 8 轮两路复核仍判不可施工/有条件（合并 6 条），现处 R12 收口；R12 已把判据 2 改为「验证器自跑、不交接 log」、判据 3 补 39 个变异施加入口、判据 9 补正文去重与 counter_value 落点）；第 9 轮两路仍判不可施工/有条件（合并 8 条）；第 10 轮两路判「可施工（有条件）」——施工面无条件可施工、验收面不许发 ACCEPTED（判据 3 可只改 `_test.go` 过关、指定覆盖仅 76/92）；**R14 已焊死判据 3（A1 路径对账 / 禁 `_test.go` / A2 删除类 `added==0`）并把 designated 覆盖补到 92/92（M 39→55、token 40→56）**）
+# P2 规格（v3）：Manifest 声明层级天花板 + 三处门禁（六环重写版 · 两路复核均判不可施工〔第 3 轮历史结论；第 4 轮 R6/R7 待做〕 · codex 第 4 轮定返工唯一执行序 R0–R7 · R0–R5 已完成；R6/R7 第 4 轮复核均提出阻塞（合并 13 条）；R8 已收口；第 6 轮两路复核判不可施工（合并 9 条）；第 8 轮两路复核仍判不可施工/有条件（合并 6 条），现处 R12 收口；R12 已把判据 2 改为「验证器自跑、不交接 log」、判据 3 补 39 个变异施加入口、判据 9 补正文去重与 counter_value 落点）；第 9 轮两路仍判不可施工/有条件（合并 8 条）；第 10 轮两路判「可施工（有条件）」——施工面无条件可施工、验收面不许发 ACCEPTED（判据 3 可只改 `_test.go` 过关、指定覆盖仅 76/92）；**R14 已焊死判据 3（A1 路径对账 / 禁 `_test.go` / A2 删除类 `added==0`）并把 designated 覆盖补到 92/92（M 39→55、token 40→56）**；**R16（2026-12-10）已把 §9.1 身份集校正为 40 行 / 130 个、判据 3 改为 D/C hybrid，并新增 `M-BC`…`M-BJ` 8 条 ⇒ M 55→63、designated 599→621（177 身份）、覆盖 130/130**）
 
 > 状态（**v2 历史判定，保留为证据**）：**⛔ v2 两轮对抗式评审判定「不可施工」**（v1 = `21c4a6a`；v2 按架构师四条 P0 重写，逐条处置见 §13）。
 > 第二轮架构师 10 条 + QA 8 条 P0 见 §12 / §14；该判定针对 2026-12-08 的 v2 版本，**不得据此施工、不得标 ACCEPTED、不得合并 #246**。
@@ -1252,7 +1252,7 @@ git grep -n "type ProgramRegistry struct" -- internal/model/             # → p
 | `internal/adapter/pulsar/programs.go` | `DefaultProgram()` 填 Pulsar 五项声明（`MaxLevel=L1` / `T2` / `S5` / `V1` / `A`，见 §4 Q7 表 #11）；**领域声明落 Adapter、不落 Core** | Q7 |
 | `internal/adapter/bootstrap/programs.go` | `Programs()` 汇总接线：继续调用两个 `DefaultProgram()` + 语言 demo 声明，合计 **11 个程序**（9 demo + 2 领域）；T4 的 Registry＋bootstrap 集成夹具放 `tests/`，**不得在 `controlplane/*_test.go` 新增 bootstrap 依赖** | Q4 / Q7 |
 | `internal/controlplane/admin.go`（`:86`） | 代码声明与 DB 不一致的 WARN 落 `AdminService.Audit("system", …)` | Q6 |
-| `scripts/mut/<MUT>.sh`（**新，55 个**，非 Go 验收夹具） | 每条 §7.3 变异一个脚本：`set -euo pipefail` + 接收 worktree `$1` + 锚点恰好一次 + 只施加一处（按 §7.3「可编译落点」）+ 保留函数签名；示范全文见 §7.3「R12/S3 变异夹具」的 `M-A.sh`，其余 54 个同构；**每个脚本必须能独立 apply 且 `go build ./...` 通过** | R12/S3（§9.1 判据 3）；R14/A3 由 39 增至 55（`M-AM`…`M-BB` 16 条补 92/92 身份覆盖） |
+| `scripts/mut/<MUT>.sh`（**新，63 个**（R16 加 `M-BC`…`M-BJ` 8 个），非 Go 验收夹具） | 每条 §7.3 变异一个脚本：`set -euo pipefail` + 接收 worktree `$1` + 锚点恰好一次 + 只施加一处（按 §7.3「可编译落点」）+ 保留函数签名；示范全文见 §7.3「R12/S3 变异夹具」的 `M-A.sh`，其余 62 个同构；**每个脚本必须能独立 apply 且 `go build ./...` 通过** | R12/S3（§9.1 判据 3）；R14/A3 由 39 增至 55（`M-AM`…`M-BB` 16 条补 92/92 身份覆盖） |
 | `internal/model/admission_event.go`（**新**） | 结构化拒绝事件表 `admission_events`：**8 列** = §3.5 的 7 字段（`stage` / `candidate_id` / `role_id` / `form_id` / `verdict` / `code` / `reason`）+ **`counter_value`**（`atomic.Int64` 峰值快照，判据 9 对账用的**附加列**，不属 7 字段 schema）；`AutoMigrate` 建表 | §3.5 / §9 判据 9（R12/S5） |
 | `internal/controlplane/admission_event.go`（**新**） | `emitAdmissionEvent(...)` 宿主：三处门禁（G1/G2/G3）拒绝分支统一调用，写 `admission_events`（含 `counter_value`）；**M-AJ 的删除落点**（只删这一处 emit ⇒ T25 `rejection_events_candidate_ids` 红） | §3.5 / 判据 9（R12/S5） |
 | `internal/controlplane/evolution_handler.go`（新，续上表） | `GET /programs/:id/admission-events` 只读端点（判据 9 用同一 `RSI_DB_DSN` 直查 `admission_events`，端点供前端与人工核对；**不得**用它替代 psql 直查） | §3.5 / 判据 9（R12/S5） |
@@ -1619,66 +1619,74 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 
 | 变异 | 期望变红 | 文件路径 | 锚点字面量（`grep -c` 必须 == 1） | 类别（`delete` = 纯删行、`git diff --numstat` 新增行必须 == 0；`modify` = 改行） |
 |---|---|---|---|---|
-| M-A 删 G1（agent 配置支线，只删这一处） | T10 | `internal/agent/agent.go` | 锚点：`admit("G1-config-branch", req)`（整块删除该 if 准入块；新增·今日 0→施工后 1） | `delete` |
-| M-B 删 **G2（agent `:574`）**（只删这一处） | T12 + §6 第 8 行对应形态 Run B 副作用计数；**按 Q2 / §6 第 10 行如实口径改写**：v2「v1 的 M-B 指向一条构造不出超天花板候选的用例」表述作废——**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 能造超天花板候选；本变异破的是「按契约准入拒绝」的副作用计数（T20/T22），不是天花板 | `internal/agent/agent.go` | 锚点：`admit("G2-candidate-loop", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
-| M-C1 删 G1（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeCandidateCreated`（QA P1-4：v2 把 G1/G2 合成一次删，「只删 G2」不红，故拆两条） | `internal/optimizer/engine.go` | 锚点：`admit("G1-engine-pregen", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
-| M-C2 删 G2（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeBudget` | `internal/optimizer/engine.go` | 锚点：`admit("G2-engine-loop", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
-| M-D 删 G3（executor，只删这一处） | T14 | `internal/worker/executor.go` | 锚点：`admit("G3-worker-boundary", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
-| M-E **先在隔离 `git worktree` 固定解除上游 G1 遮挡**，再**单独删** `G3-source-final` 的实际拒绝效果（QA P0-7：不先绕过 G1 就删 G3 无可观测效果；coding-agent 分支本就不调 `ApplyPatch`） | T16 的「Build/RunTests/评价次数为零」断言红（不许用 `ApplyPatch==0` 当证据） | `internal/agent/agent.go` | 锚点：`admit("G3-source-final", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
-| M-F 比较方向 `LE`→`GE` | T1 中 `LEVEL_ABOVE_CEILING` 全行；**加注**：`LEVEL_ABOVE_CEILING` 是 **T1 表驱动纯函数防御测试**（可手搓 L2 契约 + L3 候选），**不是 F1 生产可达**；**不许拿它证明 F1 天花板判据** | `internal/adapter/evolution.go` | 锚点：`"LEVEL_ABOVE_CEILING"`（⑤ 的比较方向 `>` 改 `<=`；新增·今日 0→施工后 1） | `modify` |
-| M-G 返回内部切片（不拷贝） | T5 | `internal/controlplane/programs.go` | 锚点：`func (r *Registry) GetEvolutionContract(`（函数体改成直接返回内部契约、不 `Clone()`；新增·今日 0→施工后 1） | `modify` |
-| M-H 未声明改回「不限」 | T2 | `internal/adapter/evolution.go` | 锚点：`func ConservativeDefaultContract(`（未声明分支改成返回「不限」契约；新增·今日 0→施工后 1） | `modify` |
-| M-I 契约残缺改放行 | T3 | `internal/adapter/evolution.go` | 锚点：`"DECLARATION_INVALID"`（删契约自校验分支 ⇒ 残缺放行；新增·今日 0→施工后 1） | `delete` |
-| M-J 删「放宽需 approve」 | T6 | `internal/controlplane/evolution_handler.go` | 锚点：`ActionApprove`（删「放宽需 approve」检查分支；新增·今日 0→施工后 1） | `delete` |
-| M-K `DoUpdates` 去掉 `evolution_contract` 列 | T7 第二段（更新后读回）—— **只做「插入读回」抓不到** | `internal/store/repository.go` | 锚点：`"evolution_contract"`（从 `SaveRegistryProgram` 的 `DoUpdates` 列清单删该列；新增·今日 0→施工后 1） | `modify` |
-| M-L 通用 PUT 清零契约 | T8 | `internal/controlplane/program_handler.go` | 锚点：`func (h *ProgramHandler) Update(`（通用 PUT 零构造 `programDef` ⇒ 契约被静默清零；既有·今日 1） | `modify` |
-| M-M SyncPrograms 改成覆盖 DB | T9 | `internal/controlplane/program_handler.go` | 锚点：`func SyncPrograms(reg *Registry, repo *store.Repository) error {`（改成无条件覆盖 DB；既有·今日 1） | `modify` |
-| M-N 单点删掉 `JobSpec` 携带的冻结事实（`AdmissionFacts` / `PayloadBinding` 摘要）或 `FrozenContract` 绑定；**可编译落点** = `internal/worker/job.go` 的结构体字段与 `internal/worker/executor.go` 复校读取处同删，保留函数签名，`go build ./...` 通过（原 v2 幽灵字段引用已删：`git grep -n ChangeKind -- internal/worker/job.go` 零命中 exit 1；不得从 `Configuration` 猜 Kind） | T15 `TestExecutorDetectsTamperedContract/payload_binding_mismatch` 的 `code == "BINDING_MISMATCH"` 断言红、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` 红 | `internal/worker/job.go` + `internal/worker/executor.go` | 锚点：`AdmissionFacts`（结构体字段与复校读取处同删；`FrozenContract` / `PayloadBinding` 同法；新增·今日 0→施工后 1） | `delete` |
-| M-O reason 去掉数字 | T1 中「reason 含触发数量」的断言红（T28 / T1 已补该断言；QA P0-7 指出 v2 删了唯一带数字文案示例，本变异原无可红落点） | `internal/adapter/evolution.go` | 锚点：`超过天花板`（该 reason 文案里删掉两个层级值实参；新增·今日 0→施工后 1） | `modify` |
-| M-P 判定前不做集合排序 | T18 | `internal/adapter/evolution.go` | 锚点：`normalizeAdmissionSets(req)`（删判定前那一处排序/去重调用；新增·今日 0→施工后 1） | `delete` |
+| M-A 删 G1（agent 配置支线，只删这一处） | T10 **D[m]（P2 必红）**：`./internal/agent/TestConfigBranchRejectedBeforeModelCall`、`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`./tests/TestSideEffectIdentityPerForm/F2`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`admit("G1-config-branch", req)`（整块删除该 if 准入块；新增·今日 0→施工后 1） | `delete` |
+| M-B 删 **G2（agent `:574`）**（只删这一处） | T12 + §6 第 8 行对应形态 Run B 副作用计数；**按 Q2 / §6 第 10 行如实口径改写**：v2「v1 的 M-B 指向一条构造不出超天花板候选的用例」表述作废——**F1 固定 L1、没有合法的「低于 L1 天花板」夹具**，不得宣称 F1 能造超天花板候选；本变异破的是「按契约准入拒绝」的副作用计数（T20/T22），不是天花板 **D[m]（P2 必红）**：`./internal/agent/TestCandidateRejectedBeforeBudgetReserved`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`、`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./internal/optimizer/TestSkipRecordIdentity/all_rejected_no_measurement_message`、`./internal/optimizer/TestSkipRecordIdentity/budget_identity`、`./internal/optimizer/TestSkipRecordIdentity/independent_rejection_observation_matches_skip_record`、`./internal/optimizer/TestSkipRecordIdentity/rejection_events_candidate_ids`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F4`、`./tests/TestSideEffectIdentityPerForm/F4`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`admit("G2-candidate-loop", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
+| M-C1 删 G1（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeCandidateCreated`（QA P1-4：v2 把 G1/G2 合成一次删，「只删 G2」不红，故拆两条） **D[m]（P2 必红）**：`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./internal/optimizer/TestRulePathRejectedBeforeCandidateCreated`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestFiveFormsPairedFixture/F1/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F1`、`./tests/TestSideEffectIdentityPerForm/F1`<br>**C[m]（显式连带）**：— | `internal/optimizer/engine.go` | 锚点：`admit("G1-engine-pregen", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
+| M-C2 删 G2（Engine 规则路径，**只删这一处**） | T13 `TestRulePathRejectedBeforeBudget` **D[m]（P2 必红）**：`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./internal/optimizer/TestRulePathRejectedBeforeBudget`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F1`<br>**C[m]（显式连带）**：— | `internal/optimizer/engine.go` | 锚点：`admit("G2-engine-loop", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
+| M-D 删 G3（executor，只删这一处） | T14 **D[m]（P2 必红）**：`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields`、`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./internal/controlplane/TestAdmissionRoleIDPresentInEvents`、`./internal/worker/TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed`、`./internal/worker/TestExecutorDetectsTamperedContract/payload_binding_mismatch`、`./internal/worker/TestExecutorRejectsBeforeResolvingAdapter`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F3/RunA`、`./tests/TestFiveFormsPairedFixture/F3/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F3`、`./tests/TestSideEffectIdentityPerForm/F3`<br>**C[m]（显式连带）**：— | `internal/worker/executor.go` | 锚点：`admit("G3-worker-boundary", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
+| M-E **先在隔离 `git worktree` 固定解除上游 G1 遮挡**，再**单独删** `G3-source-final` 的实际拒绝效果（QA P0-7：不先绕过 G1 就删 G3 无可观测效果；coding-agent 分支本就不调 `ApplyPatch`） | T16 的「Build/RunTests/评价次数为零」断言红（不许用 `ApplyPatch==0` 当证据） **D[m]（P2 必红）**：`./internal/agent/TestSourcePatchRejectedBeforeWrite`、`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F5`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`admit("G3-source-final", req)`（整块删除；新增·今日 0→施工后 1） | `delete` |
+| M-F 比较方向 `LE`→`GE` | T1 中 `LEVEL_ABOVE_CEILING` 全行；**加注**：`LEVEL_ABOVE_CEILING` 是 **T1 表驱动纯函数防御测试**（可手搓 L2 契约 + L3 候选），**不是 F1 生产可达**；**不许拿它证明 F1 天花板判据** **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/binding_contract_hash_mismatch`、`./internal/adapter/TestAdmitCandidateTable/binding_facts_hash_mismatch`、`./internal/adapter/TestAdmitCandidateTable/binding_writes_mismatch`、`./internal/adapter/TestAdmitCandidateTable/forbidden_param`、`./internal/adapter/TestAdmitCandidateTable/forbidden_path_prefix`、`./internal/adapter/TestAdmitCandidateTable/g1_above_ceiling`、`./internal/adapter/TestAdmitCandidateTable/g1_branch_empty_facts_pass`、`./internal/adapter/TestAdmitCandidateTable/kind_not_allowed`、`./internal/adapter/TestAdmitCandidateTable/level_above_ceiling`、`./internal/adapter/TestAdmitCandidateTable/pass_g2`、`./internal/adapter/TestAdmitCandidateTable/pass_g3`、`./internal/adapter/TestAdmitCandidateTable/scope_not_allowed`、`./internal/adapter/TestAdmitCandidateTable/undeclared_scope_skip`、`./internal/adapter/TestUndeclaredFallsBackToL1Conservative/level_above_l1_rejected`、`./internal/adapter/TestUndeclaredFallsBackToL1Conservative/scope_checked`、`./internal/agent/TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates`、`./internal/agent/TestCandidateCountUpperBoundTruncation/over_budget_truncated`、`./internal/agent/TestCandidateRejectedBeforeBudgetReserved`、`./internal/agent/TestConfigBranchRejectedBeforeModelCall`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`、`./internal/agent/TestSourceBranchRejectedBeforeWorktree`、`./internal/agent/TestSourcePatchRejectedBeforeWrite`、`./internal/controlplane/TestCandidateAdmissionFrozenBinding`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200`、`./internal/optimizer/TestRollbackKeepsBasePerCandidate`、`./internal/optimizer/TestRulePathRejectedBeforeBudget`、`./internal/optimizer/TestRulePathRejectedBeforeCandidateCreated`、`./internal/optimizer/TestSkipRecordIdentity/all_rejected_no_measurement_message`、`./internal/optimizer/TestSkipRecordIdentity/budget_identity`、`./internal/optimizer/TestSkipRecordIdentity/independent_rejection_observation_matches_skip_record`、`./internal/optimizer/TestSkipRecordIdentity/rejection_events_candidate_ids`、`./internal/worker/TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed`、`./internal/worker/TestExecutorDetectsTamperedContract/payload_binding_mismatch`、`./internal/worker/TestExecutorRejectsBeforeResolvingAdapter`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestEveryRegisteredProgramDeclaresContract/legal_facts_pass`、`./tests/TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestFiveFormsPairedFixture/F1/RunB`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestFiveFormsPairedFixture/F3/RunA`、`./tests/TestFiveFormsPairedFixture/F3/RunB`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunB`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestFiveFormsPairedFixture/F5/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestJobSpecFourWrappers`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F1`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F3`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F4`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F5`、`./tests/TestSideEffectIdentityPerForm/F1`、`./tests/TestSideEffectIdentityPerForm/F2`、`./tests/TestSideEffectIdentityPerForm/F3`、`./tests/TestSideEffectIdentityPerForm/F4`、`./tests/TestSideEffectIdentityPerForm/F5`、`./tests/TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count`、`./internal/adapter/TestAdmissionIsDeterministicUnderShuffle/target_kind_rules`<br>**C[m]（显式连带）**：`?/TestAgentRunFullLoop`、`?/TestAllInvalidCandidatesStillProduceReport`、`?/TestApplyWarningsReachTheEventStream`、`?/TestBudgetCannotBeConsumedWarns`、`?/TestCandidateApplyFailureIsReportedAndRetryable`、`?/TestCandidateFloorIsCappedByRemainingBudget`、`?/TestDispatchIntegrationFailover`、`?/TestDispatchIntegrationTwoWorkers`、`?/TestEngineAbortsOnRollbackFailure`、`?/TestEngineEmitsApplyFailedEvent`、`?/TestEngineMeasureSkipWithoutCodeIsUnclassified`、`?/TestEngineOnceModeUnchanged/显式指定_once`、`?/TestEngineOnceModeUnchanged/自动判定为_once`、`?/TestEngineRecordsMeasureSkipCause`、`?/TestEngineRecordsSkipsEndToEnd`、`?/TestEngineRunFailsWhenSearcherProposesNothing`、`?/TestEngineServeAdvisoriesAreEmitted`、`?/TestEngineServeBaselineUsesSameMetricSet`、`?/TestEngineServeCorrectnessFailureIsScored`、`?/TestEngineServeInfraErrorSkipsCandidateOnly`、`?/TestEngineServeInsufficientWindowsSkipsCandidateOnly`、`?/TestEngineServeModeRoutesCandidatesToServeRunner`、`?/TestEngineServeModeTakesPrecedenceOverDistributed`、`?/TestEngineServeModeWithoutRunnerFallsBackToOnce`、`?/TestEngineServeSpecLiftsWorkloadAndEnv`、`?/TestExcessCandidatesAreTruncated`、`?/TestExcessHypothesesAreTruncated`、`?/TestExecuteFailsWhenApplyResultIsFailedAndNamesParameter`、`?/TestGenerationLimitSummaryIsEmitted`、`?/TestHypothesisPromptUsesConfiguredLimits`、`?/TestInfraFailureExitsCarryNoFacts`、`?/TestInjectionCheckIsNoOpWithoutSelfReport`、`?/TestInjectionGapSkipsCandidateInsteadOfMeasuringBaseline`、`?/TestLazyCandidatesAreFilledToFloorWithEvent`、`?/TestLazyHypothesesAreRetriedOnceThenReported`、`?/TestMeasureFailureIsRecordedAsMeasureStageSkip`、`?/TestNothingMeasuredAbortsInAgentPath`、`?/TestNothingMeasuredAbortsInsteadOfEmptyReport`、`?/TestNothingMeasuredMessageCarriesCauseBreakdownAndFirstReason`、`?/TestNothingMeasuredSharedWordingWithEngine`、`?/TestOutOfRangeValueIsSkippedAndNeverMeasured`、`?/TestPartialSkipsStillProduceReport`、`?/TestPrescreenFreezesActualWritesAndScopes`、`?/TestRemoteApplyRejectionCarriesItsCause`、`?/TestRemoteWarmupDefectSurvivesAsCandidateDefect`、`?/TestRollbackFailureAbortsRun`、`?/TestRollbackFailureDuringApplyFailureAlsoAborts`、`?/TestRunAcceptsResumeWhenConfigUnchanged`、`?/TestRunIterationFiltersDockerArtifacts`、`?/TestRunIterationPersistsReplayNotices`、`?/TestRunIterationSearchAlgorithmReplayPromote`、`?/TestRunIterationSurfacesReplayNotices`、`?/TestRunKeepsRollbackSemanticsAtTaskEnd`、`?/TestRunSourceOptimizationAcceptsUntamperedAgentPatch`、`?/TestRunSourceOptimizationOnceModeKeepsSelfMeasurement`、`?/TestRunSourceOptimizationThreadsBaselineDistribution`、`?/TestRunSourceOptimizationUsesServeEvaluationInServeMode`、`?/TestRunThreadsMetricPracticalEffectsIntoEvaluation/声明_200%_时同一份数据不判退化`、`?/TestRunThreadsMetricPracticalEffectsIntoEvaluation/对照：未声明阈值时_100%_的显著退化判_REGRESSION`、`?/TestSetRoundsControlsIterationCount/rounds=1_只迭代一轮`、`?/TestSetRoundsControlsIterationCount/rounds=2_迭代两轮`、`?/TestSkipSummaryLineReadsLikeTheDesignExample`、`?/TestUnverifiedRollbackYieldsCandidateQualification`、`./tests/TestP4EndToEndOptimization`、`./tests/TestP5KnowledgeExtraction`| `internal/adapter/evolution.go` | 锚点：`"LEVEL_ABOVE_CEILING"`（⑤ 的比较方向 `>` 改 `<=`；新增·今日 0→施工后 1） | `modify` |
+| M-G 返回内部切片（不拷贝） | T5 **D[m]（P2 必红）**：`./tests/TestGetEvolutionContractReturnsCopy`<br>**C[m]（显式连带）**：— | `internal/controlplane/programs.go` | 锚点：`func (r *Registry) GetEvolutionContract(`（函数体改成直接返回内部契约、不 `Clone()`；新增·今日 0→施工后 1） | `modify` |
+| M-H 未声明改回「不限」 | T2 **D[m]（P2 必红）**：`./internal/adapter/TestUndeclaredFallsBackToL1Conservative/level_above_l1_rejected`、`./internal/worker/TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F1`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F4`<br>**C[m]（显式连带）**：`?/TestCheckpointPreservesTaskContract` | `internal/adapter/evolution.go` | 锚点：`func ConservativeDefaultContract(`（未声明分支改成返回「不限」契约；新增·今日 0→施工后 1） | `modify` |
+| M-I 契约残缺改放行 | T3 **D[m]（P2 必红）**：`./internal/adapter/TestDeclaredButIncompleteIsInvalid/allowed_empty`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/allowed_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/approval_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/forbidden_kind_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/maxlevel_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/scopes_empty`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/scopes_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/verification_missing_maxlevel`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`"DECLARATION_INVALID"`（删契约自校验分支 ⇒ 残缺放行；新增·今日 0→施工后 1） | `delete` |
+| M-J 删「放宽需 approve」 | T6 **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPStatusMatrix/raise_without_approve_403`、`./internal/controlplane/TestGenericProgramUpdateContractPreconditions`、`./tests/TestRaisingCeilingRequiresApprove`<br>**C[m]（显式连带）**：— | `internal/controlplane/evolution_handler.go` | 锚点：`ActionApprove`（删「放宽需 approve」检查分支；新增·今日 0→施工后 1） | `delete` |
+| M-K `DoUpdates` 去掉 `evolution_contract` 列 | T7 第二段（更新后读回）—— **只做「插入读回」抓不到** **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPRowVersion/concurrent_write_412`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/raise_without_approve_403`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/stale_etag_412`、`./internal/controlplane/TestGenericProgramUpdateContractPreconditions`、`./internal/controlplane/TestGenericProgramUpdateKeepsContract`、`./internal/controlplane/TestSaveRegistryProgramUpdatesContract`、`./internal/controlplane/TestSyncProgramsBackfillsOnlyWhenMissing`、`./internal/store/TestRegistryCASRowVersion/do_updates_contract_and_version_columns`、`./internal/store/TestRegistryCASRowVersion/etag_matches_row_version`、`./internal/store/TestRegistryCASRowVersion/map_struct_roundtrip_precision`、`./tests/TestRaisingCeilingRequiresApprove`<br>**C[m]（显式连带）**：— | `internal/store/repository.go` | 锚点：`"evolution_contract"`（从 `SaveRegistryProgram` 的 `DoUpdates` 列清单删该列；新增·今日 0→施工后 1） | `modify` |
+| M-L 通用 PUT 清零契约 | T8 **D[m]（P2 必红）**：`./internal/controlplane/TestGenericProgramUpdateKeepsContract`<br>**C[m]（显式连带）**：— | `internal/controlplane/program_handler.go` | 锚点：`func (h *ProgramHandler) Update(`（通用 PUT 零构造 `programDef` ⇒ 契约被静默清零；既有·今日 1） | `modify` |
+| M-M SyncPrograms 改成覆盖 DB | T9 **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPRowVersion/concurrent_write_412`、`./internal/controlplane/TestSyncProgramsBackfillsOnlyWhenMissing`<br>**C[m]（显式连带）**：— | `internal/controlplane/program_handler.go` | 锚点：`func SyncPrograms(reg *Registry, repo *store.Repository) error {`（改成无条件覆盖 DB；既有·今日 1） | `modify` |
+| M-N 单点删掉 `JobSpec` 携带的冻结事实（`AdmissionFacts` / `PayloadBinding` 摘要）或 `FrozenContract` 绑定；**可编译落点** = `internal/worker/job.go` 的结构体字段与 `internal/worker/executor.go` 复校读取处同删，保留函数签名，`go build ./...` 通过（原 v2 幽灵字段引用已删：`git grep -n ChangeKind -- internal/worker/job.go` 零命中 exit 1；不得从 `Configuration` 猜 Kind） | T15 `TestExecutorDetectsTamperedContract/payload_binding_mismatch` 的 `code == "BINDING_MISMATCH"` 断言红、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` 红 **D[m]（P2 必红）**：`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestFiveFormsPairedFixture/F3/RunA`、`./tests/TestFiveFormsPairedFixture/F3/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun`、`./tests/TestJobSpecFourWrappers/agent_candidateJobSpec`、`./tests/TestJobSpecFourWrappers/controlplane_remoteJobSpec`、`./tests/TestJobSpecFourWrappers/json_roundtrip`、`./tests/TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F3`、`./tests/TestSideEffectIdentityPerForm/F2`、`./tests/TestSideEffectIdentityPerForm/F3`<br>**C[m]（显式连带）**：— | `internal/worker/job.go` + `internal/worker/executor.go` | 锚点：`AdmissionFacts`（结构体字段与复校读取处同删；`FrozenContract` / `PayloadBinding` 同法；新增·今日 0→施工后 1） | `delete` |
+| M-O reason 去掉数字 | T1 中「reason 含触发数量」的断言红（T28 / T1 已补该断言；QA P0-7 指出 v2 删了唯一带数字文案示例，本变异原无可红落点） **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/level_above_ceiling`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`超过天花板`（该 reason 文案里删掉两个层级值实参；新增·今日 0→施工后 1） | `modify` |
+| M-P 判定前不做集合排序 | T18 **D[m]（P2 必红）**：`./internal/adapter/TestAdmissionIsDeterministicUnderShuffle`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`normalizeAdmissionSets(req)`（删判定前那一处排序/去重调用；新增·今日 0→施工后 1） | `delete` |
 
 **新增变异（对应 §6 补列 5 行 + Q5 角色 ID，均一处一变异）**：
 
 | 变异 | 期望变红 | 文件路径 | 锚点字面量（`grep -c` 必须 == 1） | 类别（`delete` = 纯删行、`git diff --numstat` 新增行必须 == 0；`modify` = 改行） |
 |---|---|---|---|---|
-| M-Q 删 `SkipRecord{Cause, Stage: SkipStageAdmission}` 写入（只删这一处；保留函数签名 ⇒ 变异体 `go build ./...` 通过） | T25 `independent_rejection_observation_matches_skip_record` / `budget_identity` / `all_rejected_no_measurement_message` 三条子用例 `--- FAIL`（§6 #16；被拒数来自独立观测，不许恒等式反解） | `internal/agent/agent.go` | 锚点：`Stage: SkipStageAdmission`（只删这一处 `SkipRecord` 写入、保留签名；新增·今日 0→施工后 1） | `delete` |
-| M-R 把 G2 移到 `MarkTested` 之后（**只挪这一处**；变异体 `go build ./...` 通过） | T26 `TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized` 的「同一候选第二次仍应被重新评估」`--- FAIL`（§6 #15） | `internal/agent/agent.go` | 锚点：`MarkTested(`（把 G2 准入块挪到该调用之后；既有·今日 1） | `modify` |
-| M-S 把 G2 挪到 `attemptID := gate.beginAttempt(key)` 之后（**只挪这一处**；变异体 `go build ./...` 通过） | T26 `TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs` 的「第 N+1 个合法候选仍能测」`--- FAIL`（§6 #17） | `internal/agent/agent.go` | 锚点：`attemptID := gate.beginAttempt(key)`（把 G2 准入块挪到该行之后；既有·今日 1） | `modify` |
-| M-T 删 `ResetConfiguration`（`engine.go:692`，只删这一处；**可编译落点** = `internal/optimizer/engine.go` 候选循环内移除该调用、保留 `cm.Add` 与函数签名，`go build ./...` 通过） | T31 `TestRollbackKeepsBasePerCandidate` 的「上一候选不污染下一候选基座」断言 `--- FAIL`（§6 #18） | `internal/optimizer/engine.go` | 锚点：`adapter.ResetConfiguration(actx, baselineConfig)`（删该调用、保留函数签名；既有·今日 1） | `delete` |
-| M-U 删 `enforceCandidateCount` **下限补足**分支（只删这一处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除补足分支、保留函数返回，`go build ./...` 通过） | T32 `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` 的「低于下限应补足」断言 `--- FAIL`（§6 #19） | `internal/agent/agent.go` | 锚点：`floor := lim.CandidateFloor(n)`（删下限补足分支、保留返回；既有·今日 1） | `delete` |
-| M-V 删 `enforceCandidateCount` **超量截断**（只删这一处，与 M-U 拆两处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除截断分支、保留函数返回，`go build ./...` 通过） | T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated` 的「超量候选不顶穿预算」断言 `--- FAIL`（§6 #19） | `internal/agent/agent.go` | 锚点：`if len(cfgs) > n {`（删超量截断分支、保留返回；既有·今日 1） | `delete` |
-| M-W 删**角色 ID 实参**（只删这一处） | T27 结构化事件缺 `role_id` 红（Q5：ID 进真实调用 / 事件不是装饰） | `internal/controlplane/admission_event.go` | 锚点：`RoleID:`（删事件构造里的 role_id 实参，`emitAdmissionEvent` 形参保留；新增·今日 0→施工后 1） | `delete` |
-| M-X 删判定 ⑦ `TouchedScopes ⊆ Scopes` 的单点检查（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑦ 分支直接放行，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/SCOPE_NOT_ALLOWED` 的 `code == "SCOPE_NOT_ALLOWED"`（**只此一条**；T2 不列入——`Declared=false` 时按 §3.3.2 #2 跳过 ⑦，删 ⑦ 不会使 T2 红，旧写法不可达）（§6 row3） | `internal/adapter/evolution.go` | 锚点：`"SCOPE_NOT_ALLOWED"`（⑦ 分支直接放行、保留签名；新增·今日 0→施工后 1） | `delete` |
-| M-AK 删「`Declared == false` 时跳过 ⑦/⑧」的分支（**可编译落点**：`internal/adapter/evolution.go` 内未声明分支改为照常执行 ⑦/⑧，保留函数签名与调用参数；只删这一处，变异体 `go build ./...` 通过） | T2 `TestUndeclaredFallsBackToL1Conservative/scope_checked` 由「PASS」变 `--- FAIL`（未声明候选被 `SCOPE_NOT_ALLOWED` 误拒）；钉住「未声明保守语义」，与 M-X「已声明时 ⑦ 有效」互为两面（§6 row3 / §3.3.2 #2） | `internal/adapter/evolution.go` | 锚点：`req.Contract.Declared`（删「`Declared == false` 跳过 ⑦/⑧」分支；新增·今日 0→施工后 1） | `delete` |
-| M-AL **让 G1（`STAGE_BRANCH`）分支也执行 ④ 事实完整性检查**（**可编译落点**：`internal/adapter/evolution.go` 的 `AdmitCandidate` 分派里，把 ④ 的适用阶段从「仅 G2/G3」放宽到「含 STAGE_BRANCH」，保留函数签名与其余分支；只改这一处，变异体 `go build ./...` 通过） | T2 `TestUndeclaredFallsBackToL1Conservative/branch_stage_undeclared_not_incomplete` 由「PASS（`verdict != INVALID` 且 `code != FACTS_INCOMPLETE`）」变 `--- FAIL`（`Declared=false` + `STAGE_BRANCH` + 空事实被 ④ 误判 `FACTS_INCOMPLETE`）；钉住「§3.3.2 #2 与 §3.2.2 一致（④ 仅 G2/G3，G1 不执行）」（§6 row3 / §3.3.2 #2 / R9-R5-5） | `internal/adapter/evolution.go` | 锚点：`STAGE_BRANCH`（④ 的适用阶段放宽到含 `STAGE_BRANCH`；新增·今日 0→施工后 1） | `modify` |
-| M-Y 删判定 ⑧ `ForbiddenTargets` 四类 `TargetKind` 匹配（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑧ 匹配返回恒 `false`，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/FORBIDDEN_TARGET` 的 `code == "FORBIDDEN_TARGET"`、T18 `TestAdmissionIsDeterministicUnderShuffle/target_kind_rules`（§6 row4） | `internal/adapter/evolution.go` | 锚点：`"FORBIDDEN_TARGET"`（⑧ 四类 `TargetKind` 匹配恒 `false`；新增·今日 0→施工后 1） | `modify` |
-| M-AJ 删门禁拒绝事件 emit 落库（**可编译落点**：保留 `AdmitCandidate` 返回值，只删 `emitAdmissionEvent(...)` 一处调用；变异体 `go build ./...` 通过） | T25 `TestSkipRecordIdentity/rejection_events_candidate_ids` 独立观测对账 `--- FAIL`（§3.5 裁定 4：删 emit 必须直接破坏对账） | `internal/controlplane/admission_event.go` | 锚点：`func emitAdmissionEvent(`（宿主改成空实现 = 删 emit 落库的唯一入口，`AdmitCandidate` 返回值不变；新增·今日 0→施工后 1） | `delete` |
-| M-Z 删 `nonEmptyConfigs` 过滤候选的**可查询记录写入**（**不删过滤本身**；可编译落点 = `internal/agent/agent.go:1350-1358` 分支内只删记录调用，保留过滤返回；只删这一处） | T29 `TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #5 / 裁定 2） | `internal/agent/agent.go` | 锚点：`func nonEmptyConfigs(out proposalsResult) []map[string]interface{} {`（分支内只删可查询记录写入、保留过滤；既有·今日 1） | `delete` |
-| M-AA 删 `enforceCandidateCount` 超量截断后的**可查询记录写入**（**不删截断本身**；可编译落点 = `internal/agent/agent.go:1286-1312` 截断分支内只删记录调用，保留截断返回；只删这一处） | T30 `TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #19 / 裁定 2） | `internal/agent/agent.go` | 锚点：`cfgs = cfgs[:n]`（截断分支内只删记录写入、保留截断；既有·今日 1） | `delete` |
-| M-AB 从 `bootstrap.Programs()` 汇总中删掉 `starrocks` 的 `DefaultProgram()` 调用（**可编译落点**：`internal/adapter/bootstrap/programs.go` 汇总切片少一个元素，保留函数签名；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/id_set_identity` 的 `unique == 11` 与 11 个 ID 集合断言 `--- FAIL`（漏一个） | `internal/adapter/bootstrap/programs.go` | 锚点：`starrocks.DefaultProgram(),`（汇总切片删该元素、保留函数签名；既有·今日 1） | `delete` |
-| M-AC 把规则 4 五项自校验缩成只查 `Declared == true`（**可编译落点**：`internal/adapter/evolution.go` 契约自校验分支只保留 `Declared`，删另四项检查；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/five_field_legality` 的五项合法性逐字段断言 `--- FAIL` | `internal/adapter/evolution.go` | 锚点：`func validateDeclaration(`（缩成只查 `Declared == true`、删另四项；新增·今日 0→施工后 1） | `delete` |
-| M-AD 把 `go-demo` 的 `Scopes` 字面量置空（**可编译落点**：`internal/controlplane/programs.go` 的 `builtinPrograms()` 内一处 `S5` 改成空切片，其余声明不动） | T4 `.../five_field_legality` 与 `.../legal_facts_pass` 的 `PASS` 断言 `--- FAIL`（防「全判 `DECLARATION_INVALID` 而测试全绿」） | `internal/controlplane/programs.go` | 锚点：`ID: "go-demo", Name:`（该 `programDef` 的 `Evolution.Scopes` 字面量置空；既有·今日 1） | `modify` |
-| M-AE 删结构化拒绝事件的 `form_id` 字段落库（**可编译落点**：§3.5 事件构造处只删 `form_id` 赋值，保留 6 字段字面量与调用签名；只删这一处） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` 与 T22 `TestFiveFormsPairedFixture/form_id_in_events` `--- FAIL`；T22 夹具写出的 `/tmp/p2-matrix-events.jsonl` 随之中断 / 缺 `form_id`，判据 9 一并红（B6 生产者条款） | `internal/controlplane/admission_event.go` | 锚点：`FormID:`（删事件构造里的 form_id 赋值、保留 6 字段与签名；新增·今日 0→施工后 1） | `delete` |
-| M-AF 删 `If-Match` 前置条件检查（**可编译落点**：`internal/controlplane/evolution_handler.go` 只移除 428 前置分支、保留其余 handler 分支；只删这一处） | T34 `TestEvolutionHTTPStatusMatrix/missing_if_match_428` 的 `428` 断言 `--- FAIL` | `internal/controlplane/evolution_handler.go` | 锚点：`If-Match`（删 428 前置分支、保留其余 handler 分支；新增·今日 0→施工后 1） | `delete` |
-| M-AG 把 `SaveRegistryProgram` 的条件 UPDATE 改回无条件 upsert（**可编译落点**：`internal/store/repository.go:783` 去掉 `WHERE id=? AND version=?`、保留 upsert 调用；只删这一处） | T35 `TestRegistryCASRowVersion/concurrent_write_412` 与 `.../etag_matches_row_version` 的 `412` / ETag 断言 `--- FAIL` | `internal/store/repository.go` | 锚点：`func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {`（条件 UPDATE 改回无条件 upsert；既有·今日 1） | `modify` |
-| M-AH 只改 `controlplane.remoteJobSpec` **一处**漏填 `PayloadBinding` 摘要（**可编译落点**：`internal/controlplane/runner.go:814` 包装入口少赋一个字段，函数签名不变；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/controlplane_remoteJobSpec` 的字段名集合身份断言 `--- FAIL` | `internal/controlplane/runner.go` | 锚点：`func remoteJobSpec(`（只该入口少赋 `PayloadBinding` 摘要字段；既有·今日 1） | `delete` |
-| M-AI 删 claim 时 `min_worker_version` / 带版本准入能力检查（**可编译落点**：`internal/worker/worker.go:225` 分配循环内移除该检查、保留循环与返回值；只删这一处） | T37 `TestOldWorkerClaimRejected/below_min_worker_version` 与 `.../missing_prerecheck_capability` 的拒绝断言 `--- FAIL`（§9 判据 8-B） | `internal/worker/worker.go` | 锚点：`min_worker_version`（claim 分配循环内删版本准入检查、保留循环与返回；新增·今日 0→施工后 1） | `delete` |
-| M-AM 把 `G1-source-branch` 准入块**挪到**源码支线 worktree 创建之后（只挪这一处；保留函数签名与其余 6 个挂点，变异体 `go build ./...` 通过） | T11 `TestSourceBranchRejectedBeforeWorktree` 的「违规候选被拒时 worktree 目录**未被创建**」断言 `--- FAIL`（拒绝发生在 worktree 已建之后） | `internal/agent/agent.go` | 锚点：`"G1-source-branch"`（只把该准入块下移、不删；新增·今日 0→施工后 1） | `modify` |
-| M-AN 把 `G2-engine-loop` 挂点的 role 实参改成 `G1-engine-pregen`（同角色出现两次、`G2-engine-loop` 归零；门禁行为不变） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/role_identities` 的「7 个角色 ID 集合相等且每角色恰好一次」断言 `--- FAIL` | `internal/optimizer/engine.go` | 锚点：`"G2-engine-loop"`（只改该挂点实参；新增·今日 0→施工后 1） | `modify` |
-| M-AO 把「行版本不匹配 ⇒ 412」的比对改成恒通过（只留「缺 `If-Match` ⇒ 428」前置） | T34 `TestEvolutionHTTPStatusMatrix/stale_etag_412` 的「过期 ETag ⇒ 412」断言 `--- FAIL`（实际 200） | `internal/controlplane/evolution_handler.go` | 锚点：`http.StatusPreconditionFailed`（412 只此一处；新增·今日 0→施工后 1） | `modify` |
-| M-AP 把「独立业务状态冲突 ⇒ 409」改成 412（409/412 混用，§3.6 明禁） | T34 `TestEvolutionHTTPStatusMatrix/business_conflict_409` 的 `409` 断言 `--- FAIL`（实际 412；该子用例仍会在 `t.Fatalf` 前写出 `/tmp/p2-b3-fixture.json`） | `internal/controlplane/evolution_handler.go` | 锚点：`http.StatusConflict`（新增·今日 0→施工后 1） | `modify` |
-| M-AQ 删掉 403 响应体里的 `APPROVAL_REQUIRED` marker（状态码仍 403、业务检查仍在） | T34 `TestEvolutionHTTPStatusMatrix/raise_without_approve_403` 的「body 含 `APPROVAL_REQUIRED`」断言 `--- FAIL` | `internal/controlplane/evolution_handler.go` | 锚点：`APPROVAL_REQUIRED`（只此一处；新增·今日 0→施工后 1） | `modify` |
-| M-AR 把 `candidate-admission` 的 `REJECTED` 分支从 200 改成 400（把「判定为拒绝」当成请求错误，§3.5 明禁） | T34 `TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200` 的「`REJECTED` ⇒ 200」断言 `--- FAIL` | `internal/controlplane/evolution_handler.go` | 锚点：`"REJECTED"`（判定分派只此一处；新增·今日 0→施工后 1） | `modify` |
-| M-AS ETag 改由契约 JSON 的 `Hash` 生成（不由独立行版本列生成，§3.6 明禁） | T35 `TestRegistryCASRowVersion/etag_matches_row_version` 的「ETag == 当前行版本」断言 `--- FAIL` | `internal/controlplane/evolution_handler.go` | 锚点：`c.Header("ETag"`（响应头写出只此一处；新增·今日 0→施工后 1） | `modify` |
-| M-AT 从 `SaveRegistryProgram` 的 `DoUpdates` 列清单里**只删行版本列**（契约列保留 ⇒ T7 仍绿） | T35 `TestRegistryCASRowVersion/do_updates_contract_and_version_columns` 的「行版本列随写入更新」断言 `--- FAIL` | `internal/store/repository.go` | 锚点：`evolution_version`（行版本列名以 §5「数据库 CAS 写服务」实现为准，施工时按实现字面量替换、`MUT_ANCHOR_COUNT` 必须 == 1；新增·今日 0→施工后 1） | `modify` |
-| M-AU `evolutionContractFromMap` 用 `float64` 直接回推整型字段（不做显式整型转换） | T35 `TestRegistryCASRowVersion/map_struct_roundtrip_precision` 的 `FromMap(ToMap(x)) == x` 与 canonical `Hash` 不变断言 `--- FAIL` | `internal/adapter/evolution.go` | 锚点：`func evolutionContractFromMap(`（只改数字转换、保留签名；新增·今日 0→施工后 1） | `modify` |
-| M-AV 把「执行前复校能力」从 claim 的必需能力集合里去掉（`min_worker_version` 与通用能力检查**保留**） | T37 `TestOldWorkerClaimRejected/missing_prerecheck_capability` 的「缺该能力的 worker 不得领到任务」断言 `--- FAIL`；`below_min_worker_version` 子用例与既有能力不匹配用例（`internal/worker/worker_test.go:104`）必须仍绿 | `internal/worker/worker.go` | 锚点：`prerecheckCapability`（能力名以 §5「旧 worker 阻断并入 P2」实现为准，施工时按实现字面量替换、`MUT_ANCHOR_COUNT` 必须 == 1；新增·今日 0→施工后 1） | `delete` |
-| M-AW 把 F5 的 `G1-source-branch` 事件 `form_id` 实参写成 `F4`（角色与形态不再一一对应） | T21 `TestEachAdmissionRoleHasIndependentFixture` 的「7 个角色各自独立夹具（角色 ↔ 形态唯一）」断言 `--- FAIL` | `internal/agent/agent.go` | 锚点：`"F4"`（只改该挂点的 form 实参；新增·今日 0→施工后 1） | `modify` |
-| M-AX 把拒绝事件的 `counter_value` 峰值快照写成恒 0（不动 7 字段 schema） | T23 `TestSideEffectIdentityPerForm` 的「每形态 Run A 的 `side_effect_count` == 该形态生产事件 `max(counter_value)` 且 > 0」断言 `--- FAIL` | `internal/controlplane/admission_event.go` | 锚点：`counter_value`（落库处只此一处；新增·今日 0→施工后 1） | `modify` |
-| M-AY `agent.candidateJobSpec` 漏填 `PayloadBinding` 摘要（其余 3 个包装入口不动） | T36 `TestJobSpecFourWrappers/agent_candidateJobSpec` 的字段名集合身份断言 `--- FAIL` | `internal/agent/agent.go` | 锚点：`func (r *Runner) candidateJobSpec`（整行删掉摘要赋值、保留函数签名；既有·今日 1） | `delete` |
-| M-AZ `worker.NewJobSpecWithAdapter` 漏填 `AdmissionFacts`（只此入口；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter` 的字段名集合身份断言 `--- FAIL` | `internal/worker/adapter_identity.go` | 锚点：`func NewJobSpecWithAdapter`（既有·今日 1） | `delete` |
-| M-BA `RegistryJobSpecSource.BuildJobSpecForRun` 漏填 `FrozenContract`（只此入口；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun` 的字段名集合身份断言 `--- FAIL` | `internal/controlplane/job_spec_source.go` | 锚点：`func (s *RegistryJobSpecSource) BuildJobSpecForRun`（既有·今日 1） | `delete` |
-| M-BB 把 `JobSpec` 新增字段的 json tag 置成 `json:"-"`（JSON 往返丢字段；字段与签名不动） | T36 `TestJobSpecFourWrappers/json_roundtrip` 的「JSON 往返后字段名集合不变」断言 `--- FAIL` | `internal/worker/job.go` | 锚点：`type JobSpec struct {`（只改 tag；既有·今日 1） | `modify` |
+| M-Q 删 `SkipRecord{Cause, Stage: SkipStageAdmission}` 写入（只删这一处；保留函数签名 ⇒ 变异体 `go build ./...` 通过） | T25 `independent_rejection_observation_matches_skip_record` / `budget_identity` / `all_rejected_no_measurement_message` 三条子用例 `--- FAIL`（§6 #16；被拒数来自独立观测，不许恒等式反解） **D[m]（P2 必红）**：`./internal/agent/TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs`、`./internal/optimizer/TestSkipRecordIdentity/all_rejected_no_measurement_message`、`./internal/optimizer/TestSkipRecordIdentity/budget_identity`、`./internal/optimizer/TestSkipRecordIdentity/independent_rejection_observation_matches_skip_record`、`./internal/optimizer/TestSkipRecordIdentity/rejection_events_candidate_ids`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`Stage: SkipStageAdmission`（只删这一处 `SkipRecord` 写入、保留签名；新增·今日 0→施工后 1） | `delete` |
+| M-R 把 G2 移到 `MarkTested` 之后（**只挪这一处**；变异体 `go build ./...` 通过） | T26 `TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized` 的「同一候选第二次仍应被重新评估」`--- FAIL`（§6 #15） **D[m]（P2 必红）**：`./internal/agent/TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`MarkTested(`（把 G2 准入块挪到该调用之后；既有·今日 1） | `modify` |
+| M-S 把 G2 挪到 `attemptID := gate.beginAttempt(key)` 之后（**只挪这一处**；变异体 `go build ./...` 通过） | T26 `TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs` 的「第 N+1 个合法候选仍能测」`--- FAIL`（§6 #17） **D[m]（P2 必红）**：`./internal/agent/TestCandidateRejectedBeforeBudgetReserved`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunB`、`./tests/TestSideEffectIdentityPerForm/F4`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`attemptID := gate.beginAttempt(key)`（把 G2 准入块挪到该行之后；既有·今日 1） | `modify` |
+| M-T 删 `ResetConfiguration`（`engine.go:692`，只删这一处；**可编译落点** = `internal/optimizer/engine.go` 候选循环内移除该调用、保留 `cm.Add` 与函数签名，`go build ./...` 通过） | T31 `TestRollbackKeepsBasePerCandidate` 的「上一候选不污染下一候选基座」断言 `--- FAIL`（§6 #18） **D[m]（P2 必红）**：`./internal/optimizer/TestRollbackKeepsBasePerCandidate`<br>**C[m]（显式连带）**：— | `internal/optimizer/engine.go` | 锚点：`adapter.ResetConfiguration(actx, baselineConfig)`（删该调用、保留函数签名；既有·今日 1） | `delete` |
+| M-U 删 `enforceCandidateCount` **下限补足**分支（只删这一处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除补足分支、保留函数返回，`go build ./...` 通过） | T32 `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates` 的「低于下限应补足」断言 `--- FAIL`（§6 #19） **D[m]（P2 必红）**：`./internal/agent/TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates`<br>**C[m]（显式连带）**：`?/TestCandidateFloorIsCappedByRemainingBudget`、`?/TestLazyCandidatesAreFilledToFloorWithEvent` | `internal/agent/agent.go` | 锚点：`floor := lim.CandidateFloor(n)`（删下限补足分支、保留返回；既有·今日 1） | `delete` |
+| M-V 删 `enforceCandidateCount` **超量截断**（只删这一处，与 M-U 拆两处；**可编译落点** = `internal/agent/agent.go:1286-1312` 只移除截断分支、保留函数返回，`go build ./...` 通过） | T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated` 的「超量候选不顶穿预算」断言 `--- FAIL`（§6 #19） **D[m]（P2 必红）**：`./internal/agent/TestCandidateCountUpperBoundTruncation/over_budget_truncated`、`./tests/TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count`<br>**C[m]（显式连带）**：`?/TestExcessCandidatesAreTruncated` | `internal/agent/agent.go` | 锚点：`if len(cfgs) > n {`（删超量截断分支、保留返回；既有·今日 1） | `delete` |
+| M-W 删**角色 ID 实参**（只删这一处） | T27 结构化事件缺 `role_id` 红（Q5：ID 进真实调用 / 事件不是装饰） **D[m]（P2 必红）**：`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields`、`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./internal/controlplane/TestAdmissionRoleIDPresentInEvents`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestFiveFormsPairedFixture/F1/RunB`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestFiveFormsPairedFixture/F3/RunA`、`./tests/TestFiveFormsPairedFixture/F3/RunB`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunB`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestFiveFormsPairedFixture/F5/RunB`<br>**C[m]（显式连带）**：— | `internal/controlplane/admission_event.go` | 锚点：`RoleID:`（删事件构造里的 role_id 实参，`emitAdmissionEvent` 形参保留；新增·今日 0→施工后 1） | `delete` |
+| M-X 删判定 ⑦ `TouchedScopes ⊆ Scopes` 的单点检查（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑦ 分支直接放行，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/SCOPE_NOT_ALLOWED` 的 `code == "SCOPE_NOT_ALLOWED"`（**只此一条**；T2 不列入——`Declared=false` 时按 §3.3.2 #2 跳过 ⑦，删 ⑦ 不会使 T2 红，旧写法不可达）（§6 row3） **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/scope_not_allowed`、`./internal/agent/TestCandidateRejectedBeforeBudgetReserved`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`、`./internal/optimizer/TestSkipRecordIdentity/all_rejected_no_measurement_message`、`./internal/optimizer/TestSkipRecordIdentity/budget_identity`、`./internal/optimizer/TestSkipRecordIdentity/independent_rejection_observation_matches_skip_record`、`./internal/optimizer/TestSkipRecordIdentity/rejection_events_candidate_ids`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F1`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F4`、`./tests/TestSideEffectIdentityPerForm/F4`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`"SCOPE_NOT_ALLOWED"`（⑦ 分支直接放行、保留签名；新增·今日 0→施工后 1） | `delete` |
+| M-AK 删「`Declared == false` 时跳过 ⑦/⑧」的分支（**可编译落点**：`internal/adapter/evolution.go` 内未声明分支改为照常执行 ⑦/⑧，保留函数签名与调用参数；只删这一处，变异体 `go build ./...` 通过） | T2 `TestUndeclaredFallsBackToL1Conservative/scope_checked` 由「PASS」变 `--- FAIL`（未声明候选被 `SCOPE_NOT_ALLOWED` 误拒）；钉住「未声明保守语义」，与 M-X「已声明时 ⑦ 有效」互为两面（§6 row3 / §3.3.2 #2） **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/undeclared_scope_skip`、`./internal/adapter/TestUndeclaredFallsBackToL1Conservative/scope_checked`、`./internal/agent/TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates`、`./internal/agent/TestCandidateCountUpperBoundTruncation/over_budget_truncated`、`./internal/optimizer/TestRollbackKeepsBasePerCandidate`、`./internal/worker/TestExecutorDetectsTamperedContract/payload_binding_mismatch`、`./internal/worker/TestExecutorRejectsBeforeResolvingAdapter`<br>**C[m]（显式连带）**：`?/TestAgentRunFullLoop`、`?/TestAllInvalidCandidatesStillProduceReport`、`?/TestApplyWarningsReachTheEventStream`、`?/TestBudgetCannotBeConsumedWarns`、`?/TestCandidateApplyFailureIsReportedAndRetryable`、`?/TestCandidateFloorIsCappedByRemainingBudget`、`?/TestDispatchIntegrationFailover`、`?/TestDispatchIntegrationTwoWorkers`、`?/TestEngineAbortsOnRollbackFailure`、`?/TestEngineEmitsApplyFailedEvent`、`?/TestEngineMeasureSkipWithoutCodeIsUnclassified`、`?/TestEngineOnceModeUnchanged/显式指定_once`、`?/TestEngineOnceModeUnchanged/自动判定为_once`、`?/TestEngineRecordsMeasureSkipCause`、`?/TestEngineRecordsSkipsEndToEnd`、`?/TestEngineServeAdvisoriesAreEmitted`、`?/TestEngineServeBaselineUsesSameMetricSet`、`?/TestEngineServeCorrectnessFailureIsScored`、`?/TestEngineServeInfraErrorSkipsCandidateOnly`、`?/TestEngineServeInsufficientWindowsSkipsCandidateOnly`、`?/TestEngineServeModeRoutesCandidatesToServeRunner`、`?/TestEngineServeModeTakesPrecedenceOverDistributed`、`?/TestEngineServeModeWithoutRunnerFallsBackToOnce`、`?/TestEngineServeSpecLiftsWorkloadAndEnv`、`?/TestExcessCandidatesAreTruncated`、`?/TestExcessHypothesesAreTruncated`、`?/TestExecuteFailsWhenApplyResultIsFailedAndNamesParameter`、`?/TestGenerationLimitSummaryIsEmitted`、`?/TestHypothesisPromptUsesConfiguredLimits`、`?/TestInfraFailureExitsCarryNoFacts`、`?/TestInjectionCheckIsNoOpWithoutSelfReport`、`?/TestInjectionGapSkipsCandidateInsteadOfMeasuringBaseline`、`?/TestLazyCandidatesAreFilledToFloorWithEvent`、`?/TestLazyHypothesesAreRetriedOnceThenReported`、`?/TestMeasureFailureIsRecordedAsMeasureStageSkip`、`?/TestNothingMeasuredAbortsInAgentPath`、`?/TestNothingMeasuredAbortsInsteadOfEmptyReport`、`?/TestNothingMeasuredMessageCarriesCauseBreakdownAndFirstReason`、`?/TestNothingMeasuredSharedWordingWithEngine`、`?/TestOutOfRangeValueIsSkippedAndNeverMeasured`、`?/TestPartialSkipsStillProduceReport`、`?/TestPrescreenFreezesActualWritesAndScopes`、`?/TestRemoteApplyRejectionCarriesItsCause`、`?/TestRemoteWarmupDefectSurvivesAsCandidateDefect`、`?/TestRollbackFailureAbortsRun`、`?/TestRollbackFailureDuringApplyFailureAlsoAborts`、`?/TestRunAcceptsResumeWhenConfigUnchanged`、`?/TestRunIterationFiltersDockerArtifacts`、`?/TestRunIterationPersistsReplayNotices`、`?/TestRunIterationSearchAlgorithmReplayPromote`、`?/TestRunIterationSurfacesReplayNotices`、`?/TestRunKeepsRollbackSemanticsAtTaskEnd`、`?/TestRunThreadsMetricPracticalEffectsIntoEvaluation/声明_200%_时同一份数据不判退化`、`?/TestRunThreadsMetricPracticalEffectsIntoEvaluation/对照：未声明阈值时_100%_的显著退化判_REGRESSION`、`?/TestSkipSummaryLineReadsLikeTheDesignExample`、`?/TestUnverifiedRollbackYieldsCandidateQualification`、`./tests/TestP4EndToEndOptimization`、`./tests/TestP5KnowledgeExtraction`| `internal/adapter/evolution.go` | 锚点：`req.Contract.Declared`（删「`Declared == false` 跳过 ⑦/⑧」分支；新增·今日 0→施工后 1） | `delete` |
+| M-AL **让 G1（STAGE_BRANCH）分支也执行 ④ 事实完整性检查**（**可编译落点**：`internal/adapter/evolution.go` 的 `AdmitCandidate` 分派里，把 ④ 的适用阶段从「仅 G2/G3」放宽到「含 STAGE_BRANCH」，保留函数签名与其余分支；只改这一处，变异体 `go build ./...` 通过） | T2 `TestUndeclaredFallsBackToL1Conservative/branch_stage_undeclared_not_incomplete` 由「PASS（`verdict != INVALID` 且 `code != FACTS_INCOMPLETE`）」变 `--- FAIL`（`Declared=false` + STAGE_BRANCH + 空事实被 ④ 误判 `FACTS_INCOMPLETE`）；钉住「§3.3.2 #2 与 §3.2.2 一致（④ 仅 G2/G3，G1 不执行）」（§6 row3 / §3.3.2 #2 / R9-R5-5） **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/g1_above_ceiling`、`./internal/adapter/TestAdmitCandidateTable/g1_branch_empty_facts_pass`、`./internal/adapter/TestUndeclaredFallsBackToL1Conservative/branch_stage_undeclared_not_incomplete`、`./internal/agent/TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates`、`./internal/agent/TestCandidateCountUpperBoundTruncation/over_budget_truncated`、`./internal/agent/TestCandidateRejectedBeforeBudgetReserved`、`./internal/agent/TestConfigBranchRejectedBeforeModelCall`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs`、`./internal/agent/TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`、`./internal/agent/TestSourceBranchRejectedBeforeWorktree`、`./internal/agent/TestSourcePatchRejectedBeforeWrite`、`./internal/optimizer/TestRollbackKeepsBasePerCandidate`、`./internal/optimizer/TestRulePathRejectedBeforeBudget`、`./internal/optimizer/TestRulePathRejectedBeforeCandidateCreated`、`./internal/optimizer/TestSkipRecordIdentity/all_rejected_no_measurement_message`、`./internal/optimizer/TestSkipRecordIdentity/budget_identity`、`./internal/optimizer/TestSkipRecordIdentity/independent_rejection_observation_matches_skip_record`、`./internal/optimizer/TestSkipRecordIdentity/rejection_events_candidate_ids`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestFiveFormsPairedFixture/F1/RunB`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunB`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestFiveFormsPairedFixture/F5/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestJobSpecFourWrappers/agent_candidateJobSpec`、`./tests/TestJobSpecFourWrappers/controlplane_remoteJobSpec`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F1`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F4`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F5`、`./tests/TestSideEffectIdentityPerForm/F1`、`./tests/TestSideEffectIdentityPerForm/F2`、`./tests/TestSideEffectIdentityPerForm/F4`、`./tests/TestSideEffectIdentityPerForm/F5`、`./tests/TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count`<br>**C[m]（显式连带）**：`?/TestAllInvalidCandidatesStillProduceReport`、`?/TestApplyWarningsReachTheEventStream`、`?/TestBudgetCannotBeConsumedWarns`、`?/TestCandidateApplyFailureIsReportedAndRetryable`、`?/TestCandidateFloorIsCappedByRemainingBudget`、`?/TestEngineAbortsOnRollbackFailure`、`?/TestEngineEmitsApplyFailedEvent`、`?/TestEngineMeasureSkipWithoutCodeIsUnclassified`、`?/TestEngineOnceModeUnchanged/显式指定_once`、`?/TestEngineOnceModeUnchanged/自动判定为_once`、`?/TestEngineRecordsMeasureSkipCause`、`?/TestEngineRecordsSkipsEndToEnd`、`?/TestEngineRunFailsWhenSearcherProposesNothing`、`?/TestEngineServeAdvisoriesAreEmitted`、`?/TestEngineServeBaselineUsesSameMetricSet`、`?/TestEngineServeCorrectnessFailureIsScored`、`?/TestEngineServeInfraErrorSkipsCandidateOnly`、`?/TestEngineServeInsufficientWindowsSkipsCandidateOnly`、`?/TestEngineServeModeRoutesCandidatesToServeRunner`、`?/TestEngineServeModeTakesPrecedenceOverDistributed`、`?/TestEngineServeModeWithoutRunnerFallsBackToOnce`、`?/TestEngineServeSpecLiftsWorkloadAndEnv`、`?/TestExcessCandidatesAreTruncated`、`?/TestExcessHypothesesAreTruncated`、`?/TestGenerationLimitSummaryIsEmitted`、`?/TestHypothesisPromptUsesConfiguredLimits`、`?/TestInjectionCheckIsNoOpWithoutSelfReport`、`?/TestInjectionGapSkipsCandidateInsteadOfMeasuringBaseline`、`?/TestLazyCandidatesAreFilledToFloorWithEvent`、`?/TestLazyHypothesesAreRetriedOnceThenReported`、`?/TestMeasureFailureIsRecordedAsMeasureStageSkip`、`?/TestNothingMeasuredAbortsInAgentPath`、`?/TestNothingMeasuredAbortsInsteadOfEmptyReport`、`?/TestNothingMeasuredMessageCarriesCauseBreakdownAndFirstReason`、`?/TestNothingMeasuredSharedWordingWithEngine`、`?/TestOutOfRangeValueIsSkippedAndNeverMeasured`、`?/TestPartialSkipsStillProduceReport`、`?/TestRollbackFailureAbortsRun`、`?/TestRollbackFailureDuringApplyFailureAlsoAborts`、`?/TestRunAcceptsResumeWhenConfigUnchanged`、`?/TestRunIterationFiltersDockerArtifacts`、`?/TestRunIterationPersistsReplayNotices`、`?/TestRunIterationSearchAlgorithmReplayPromote`、`?/TestRunIterationSurfacesReplayNotices`、`?/TestRunKeepsRollbackSemanticsAtTaskEnd`、`?/TestRunThreadsMetricPracticalEffectsIntoEvaluation/声明_200%_时同一份数据不判退化`、`?/TestRunThreadsMetricPracticalEffectsIntoEvaluation/对照：未声明阈值时_100%_的显著退化判_REGRESSION`、`?/TestSetRoundsControlsIterationCount/rounds=1_只迭代一轮`、`?/TestSetRoundsControlsIterationCount/rounds=2_迭代两轮`、`?/TestSkipSummaryLineReadsLikeTheDesignExample`、`?/TestUnverifiedRollbackYieldsCandidateQualification`、`./tests/TestP4EndToEndOptimization`、`./tests/TestP5KnowledgeExtraction`| `internal/adapter/evolution.go` | 锚点：STAGE_BRANCH（④ 的适用阶段放宽到含 STAGE_BRANCH；新增·今日 0→施工后 1） | `modify` |
+| M-Y 删判定 ⑧ `ForbiddenTargets` 四类 `TargetKind` 匹配（**可编译落点**：`internal/adapter/evolution.go` 判定 ⑧ 匹配返回恒 `false`，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/FORBIDDEN_TARGET` 的 `code == "FORBIDDEN_TARGET"`、T18 `TestAdmissionIsDeterministicUnderShuffle/target_kind_rules`（§6 row4） **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/forbidden_param`、`./internal/adapter/TestAdmitCandidateTable/forbidden_path_prefix`、`./internal/agent/TestSourcePatchRejectedBeforeWrite`、`./internal/optimizer/TestRulePathRejectedBeforeBudget`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F5`、`./internal/adapter/TestAdmissionIsDeterministicUnderShuffle/target_kind_rules`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`"FORBIDDEN_TARGET"`（⑧ 四类 `TargetKind` 匹配恒 `false`；新增·今日 0→施工后 1） | `modify` |
+| M-AJ 删门禁拒绝事件 emit 落库（**可编译落点**：保留 `AdmitCandidate` 返回值，只删 `emitAdmissionEvent(...)` 一处调用；变异体 `go build ./...` 通过） | T25 `TestSkipRecordIdentity/rejection_events_candidate_ids` 独立观测对账 `--- FAIL`（§3.5 裁定 4：删 emit 必须直接破坏对账） **D[m]（P2 必红）**：`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields`、`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./internal/controlplane/TestAdmissionRoleIDPresentInEvents`、`./internal/optimizer/TestSkipRecordIdentity/rejection_events_candidate_ids`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestFiveFormsPairedFixture/F1/RunB`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestFiveFormsPairedFixture/F3/RunA`、`./tests/TestFiveFormsPairedFixture/F3/RunB`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunB`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestFiveFormsPairedFixture/F5/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestSideEffectIdentityPerForm/F1`、`./tests/TestSideEffectIdentityPerForm/F2`、`./tests/TestSideEffectIdentityPerForm/F3`、`./tests/TestSideEffectIdentityPerForm/F4`、`./tests/TestSideEffectIdentityPerForm/F5`<br>**C[m]（显式连带）**：— | `internal/controlplane/admission_event.go` | 锚点：`func emitAdmissionEvent(`（宿主改成空实现 = 删 emit 落库的唯一入口，`AdmitCandidate` 返回值不变；新增·今日 0→施工后 1） | `delete` |
+| M-Z 删 `nonEmptyConfigs` 过滤候选的**可查询记录写入**（**不删过滤本身**；可编译落点 = `internal/agent/agent.go:1350-1358` 分支内只删记录调用，保留过滤返回；只删这一处） | T29 `TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #5 / 裁定 2） **D[m]（P2 必红）**：`./tests/TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`func nonEmptyConfigs(out proposalsResult) []map[string]interface{} {`（分支内只删可查询记录写入、保留过滤；既有·今日 1） | `delete` |
+| M-AA 删 `enforceCandidateCount` 超量截断后的**可查询记录写入**（**不删截断本身**；可编译落点 = `internal/agent/agent.go:1286-1312` 截断分支内只删记录调用，保留截断返回；只删这一处） | T30 `TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` 的 `candidate_id` / `stage` / `count` 断言 `--- FAIL`（§6 #19 / 裁定 2） **D[m]（P2 必红）**：`./tests/TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`cfgs = cfgs[:n]`（截断分支内只删记录写入、保留截断；既有·今日 1） | `delete` |
+| M-AB 从 `bootstrap.Programs()` 汇总中删掉 `starrocks` 的 `DefaultProgram()` 调用（**可编译落点**：`internal/adapter/bootstrap/programs.go` 汇总切片少一个元素，保留函数签名；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/id_set_identity` 的 `unique == 11` 与 11 个 ID 集合断言 `--- FAIL`（漏一个） **D[m]（P2 必红）**：`./tests/TestEveryRegisteredProgramDeclaresContract/id_set_identity`<br>**C[m]（显式连带）**：— | `internal/adapter/bootstrap/programs.go` | 锚点：`starrocks.DefaultProgram(),`（汇总切片删该元素、保留函数签名；既有·今日 1） | `delete` |
+| M-AC 把规则 4 五项自校验缩成只查 `Declared == true`（**可编译落点**：`internal/adapter/evolution.go` 契约自校验分支只保留 `Declared`，删另四项检查；只删这一处） | T4 `TestEveryRegisteredProgramDeclaresContract/five_field_legality` 的五项合法性逐字段断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/adapter/TestDeclaredButIncompleteIsInvalid/allowed_empty`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/allowed_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/approval_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/forbidden_kind_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/maxlevel_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/scopes_empty`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/scopes_invalid`、`./internal/adapter/TestDeclaredButIncompleteIsInvalid/verification_missing_maxlevel`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200`、`./internal/controlplane/TestGenericProgramUpdateContractPreconditions`、`./tests/TestEveryRegisteredProgramDeclaresContract/five_field_legality`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`func validateDeclaration(`（缩成只查 `Declared == true`、删另四项；新增·今日 0→施工后 1） | `delete` |
+| M-AD 把 `go-demo` 的 `Scopes` 字面量置空（**可编译落点**：`internal/controlplane/programs.go` 的 `builtinPrograms()` 内一处 `S5` 改成空切片，其余声明不动） | T4 `.../five_field_legality` 与 `.../legal_facts_pass` 的 `PASS` 断言 `--- FAIL`（防「全判 `DECLARATION_INVALID` 而测试全绿」） **D[m]（P2 必红）**：`./internal/controlplane/TestCandidateAdmissionFrozenBinding`、`./internal/controlplane/TestEvolutionHTTPRowVersion/concurrent_write_412`、`./internal/controlplane/TestEvolutionHTTPRowVersion/etag_matches_row_version`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/business_conflict_409`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/missing_if_match_428`、`./internal/controlplane/TestGenericProgramUpdateContractPreconditions`、`./internal/controlplane/TestSyncProgramsBackfillsOnlyWhenMissing`、`./internal/store/TestRegistryCASRowVersion/etag_matches_row_version`、`./tests/TestEveryRegisteredProgramDeclaresContract/five_field_legality`、`./tests/TestEveryRegisteredProgramDeclaresContract/legal_facts_pass`、`./tests/TestGetEvolutionContractReturnsCopy`<br>**C[m]（显式连带）**：— | `internal/controlplane/programs.go` | 锚点：`ID: "go-demo", Name:`（该 `programDef` 的 `Evolution.Scopes` 字面量置空；既有·今日 1） | `modify` |
+| M-AE 删结构化拒绝事件的 `form_id` 字段落库（**可编译落点**：§3.5 事件构造处只删 `form_id` 赋值，保留 6 字段字面量与调用签名；只删这一处） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` 与 T22 `TestFiveFormsPairedFixture/form_id_in_events` `--- FAIL`；T22 夹具写出的 `/tmp/p2-matrix-events.jsonl` 随之中断 / 缺 `form_id`，判据 9 一并红（B6 生产者条款） **D[m]（P2 必红）**：`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields`、`./internal/controlplane/TestAdmissionRoleIDPresentInEvents`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestFiveFormsPairedFixture/F1/RunB`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestFiveFormsPairedFixture/F3/RunA`、`./tests/TestFiveFormsPairedFixture/F3/RunB`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunB`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestFiveFormsPairedFixture/F5/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`<br>**C[m]（显式连带）**：— | `internal/controlplane/admission_event.go` | 锚点：`FormID:`（删事件构造里的 form_id 赋值、保留 6 字段与签名；新增·今日 0→施工后 1） | `delete` |
+| M-AF 删 `If-Match` 前置条件检查（**可编译落点**：`internal/controlplane/evolution_handler.go` 只移除 428 前置分支、保留其余 handler 分支；只删这一处） | T34 `TestEvolutionHTTPStatusMatrix/missing_if_match_428` 的 `428` 断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPStatusMatrix/missing_if_match_428`、`./internal/controlplane/TestGenericProgramUpdateContractPreconditions`<br>**C[m]（显式连带）**：— | `internal/controlplane/evolution_handler.go` | 锚点：`If-Match`（删 428 前置分支、保留其余 handler 分支；新增·今日 0→施工后 1） | `delete` |
+| M-AG 把 `SaveRegistryProgram` 的条件 UPDATE 改回无条件 upsert（**可编译落点**：`internal/store/repository.go:783` 去掉 `WHERE id=? AND version=?`、保留 upsert 调用；只删这一处） | T35 `TestRegistryCASRowVersion/concurrent_write_412` 与 `.../etag_matches_row_version` 的 `412` / ETag 断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPRowVersion/concurrent_write_412`、`./internal/store/TestRegistryCASRowVersion/concurrent_write_412`、`./internal/store/TestRegistryCASRowVersion/do_updates_contract_and_version_columns`、`./internal/store/TestRegistryCASRowVersion/etag_matches_row_version`<br>**C[m]（显式连带）**：— | `internal/store/repository.go` | 锚点：`func (r *Repository) SaveRegistryProgram(row *model.ProgramRegistry) error {`（条件 UPDATE 改回无条件 upsert；既有·今日 1） | `modify` |
+| M-AH 只改 `controlplane.remoteJobSpec` **一处**漏填 `PayloadBinding` 摘要（**可编译落点**：`internal/controlplane/runner.go:814` 包装入口少赋一个字段，函数签名不变；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/controlplane_remoteJobSpec` 的字段名集合身份断言 `--- FAIL` **D[m]（P2 必红）**：`./tests/TestJobSpecFourWrappers/controlplane_remoteJobSpec`<br>**C[m]（显式连带）**：— | `internal/controlplane/runner.go` | 锚点：`func remoteJobSpec(`（只该入口少赋 `PayloadBinding` 摘要字段；既有·今日 1） | `delete` |
+| M-AI 删 claim 时 `min_worker_version` / 带版本准入能力检查（**可编译落点**：`internal/worker/worker.go:225` 分配循环内移除该检查、保留循环与返回值；只删这一处） | T37 `TestOldWorkerClaimRejected/below_min_worker_version` 与 `.../missing_prerecheck_capability` 的拒绝断言 `--- FAIL`（§9 判据 8-B） **D[m]（P2 必红）**：`./internal/worker/TestOldWorkerClaimRejected/below_min_worker_version`、`./internal/worker/TestOldWorkerClaimRejected/missing_prerecheck_capability`<br>**C[m]（显式连带）**：— | `internal/worker/worker.go` | 锚点：`min_worker_version`（claim 分配循环内删版本准入检查、保留循环与返回；新增·今日 0→施工后 1） | `delete` |
+| M-AM 把 `G1-source-branch` 准入块**挪到**源码支线 worktree 创建之后（只挪这一处；保留函数签名与其余 6 个挂点，变异体 `go build ./...` 通过） | T11 `TestSourceBranchRejectedBeforeWorktree` 的「违规候选被拒时 worktree 目录**未被创建**」断言 `--- FAIL`（拒绝发生在 worktree 已建之后） **D[m]（P2 必红）**：`./internal/agent/TestSourceBranchRejectedBeforeWorktree`、`./internal/agent/TestSourcePatchRejectedBeforeWrite`、`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestFiveFormsPairedFixture/F5/RunB`、`./tests/TestSideEffectIdentityPerForm/F5`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`"G1-source-branch"`（只把该准入块下移、不删；新增·今日 0→施工后 1） | `modify` |
+| M-AN 把 `G2-engine-loop` 挂点的 role 实参改成 `G1-engine-pregen`（同角色出现两次、`G2-engine-loop` 归零；门禁行为不变） | T17 `TestAdmissionRoleIDIdentitiesAreComplete/role_identities` 的「7 个角色 ID 集合相等且每角色恰好一次」断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/controlplane/TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`./internal/optimizer/TestRulePathRejectedBeforeBudget`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F1`<br>**C[m]（显式连带）**：— | `internal/optimizer/engine.go` | 锚点：`"G2-engine-loop"`（只改该挂点实参；新增·今日 0→施工后 1） | `modify` |
+| M-AO 把「行版本不匹配 ⇒ 412」的比对改成恒通过（只留「缺 `If-Match` ⇒ 428」前置） | T34 `TestEvolutionHTTPStatusMatrix/stale_etag_412` 的「过期 ETag ⇒ 412」断言 `--- FAIL`（实际 200） **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPStatusMatrix/stale_etag_412`、`./internal/controlplane/TestGenericProgramUpdateContractPreconditions`<br>**C[m]（显式连带）**：— | `internal/controlplane/evolution_handler.go` | 锚点：`http.StatusPreconditionFailed`（412 只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AP 把「独立业务状态冲突 ⇒ 409」改成 412（409/412 混用，§3.6 明禁） | T34 `TestEvolutionHTTPStatusMatrix/business_conflict_409` 的 `409` 断言 `--- FAIL`（实际 412；该子用例仍会在 `t.Fatalf` 前写出 `/tmp/p2-b3-fixture.json`） **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPStatusMatrix/business_conflict_409`<br>**C[m]（显式连带）**：— | `internal/controlplane/evolution_handler.go` | 锚点：`http.StatusConflict`（新增·今日 0→施工后 1） | `modify` |
+| M-AQ 删掉 403 响应体里的 `APPROVAL_REQUIRED` marker（状态码仍 403、业务检查仍在） | T34 `TestEvolutionHTTPStatusMatrix/raise_without_approve_403` 的「body 含 `APPROVAL_REQUIRED`」断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPStatusMatrix/raise_without_approve_403`、`./internal/controlplane/TestGenericProgramUpdateContractPreconditions`、`./tests/TestRaisingCeilingRequiresApprove`<br>**C[m]（显式连带）**：— | `internal/controlplane/evolution_handler.go` | 锚点：`APPROVAL_REQUIRED`（只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AR 把 `candidate-admission` 的 `REJECTED` 分支从 200 改成 400（把「判定为拒绝」当成请求错误，§3.5 明禁） | T34 `TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200` 的「`REJECTED` ⇒ 200」断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/controlplane/TestCandidateAdmissionFrozenBinding`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200`<br>**C[m]（显式连带）**：— | `internal/controlplane/evolution_handler.go` | 锚点：`"REJECTED"`（判定分派只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AS ETag 改由契约 JSON 的 `Hash` 生成（不由独立行版本列生成，§3.6 明禁） | T35 `TestRegistryCASRowVersion/etag_matches_row_version` 的「ETag == 当前行版本」断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPRowVersion/concurrent_write_412`、`./internal/controlplane/TestEvolutionHTTPRowVersion/etag_matches_row_version`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/raise_without_approve_403`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/stale_etag_412`、`./internal/store/TestRegistryCASRowVersion/etag_matches_row_version`、`./tests/TestRaisingCeilingRequiresApprove`<br>**C[m]（显式连带）**：— | `internal/controlplane/evolution_handler.go` | 锚点：`c.Header("ETag"`（响应头写出只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AT 从 `SaveRegistryProgram` 的 `DoUpdates` 列清单里**只删行版本列**（契约列保留 ⇒ T7 仍绿） | T35 `TestRegistryCASRowVersion/do_updates_contract_and_version_columns` 的「行版本列随写入更新」断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/controlplane/TestEvolutionHTTPRowVersion/concurrent_write_412`、`./internal/controlplane/TestEvolutionHTTPRowVersion/etag_matches_row_version`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/raise_without_approve_403`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/stale_etag_412`、`./internal/controlplane/TestGenericProgramUpdateContractPreconditions`、`./internal/controlplane/TestGenericProgramUpdateKeepsContract`、`./internal/controlplane/TestSyncProgramsBackfillsOnlyWhenMissing`、`./internal/store/TestRegistryCASRowVersion/concurrent_write_412`、`./internal/store/TestRegistryCASRowVersion/do_updates_contract_and_version_columns`、`./internal/store/TestRegistryCASRowVersion/etag_matches_row_version`、`./internal/store/TestRegistryCASRowVersion/map_struct_roundtrip_precision`、`./tests/TestRaisingCeilingRequiresApprove`<br>**C[m]（显式连带）**：— | `internal/store/repository.go` | 锚点：`evolution_version`（行版本列名以 §5「数据库 CAS 写服务」实现为准，施工时按实现字面量替换、`MUT_ANCHOR_COUNT` 必须 == 1；新增·今日 0→施工后 1） | `modify` |
+| M-AU `evolutionContractFromMap` 用 `float64` 直接回推整型字段（不做显式整型转换） | T35 `TestRegistryCASRowVersion/map_struct_roundtrip_precision` 的 `FromMap(ToMap(x)) == x` 与 canonical `Hash` 不变断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/adapter/TestContractMapRoundTripPrecision`、`./internal/controlplane/TestGenericProgramUpdateKeepsContract`、`./internal/controlplane/TestRegistryContractRoundTrip`、`./internal/store/TestRegistryCASRowVersion/map_struct_roundtrip_precision`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`func evolutionContractFromMap(`（只改数字转换、保留签名；新增·今日 0→施工后 1） | `modify` |
+| M-AV 把「执行前复校能力」从 claim 的必需能力集合里去掉（`min_worker_version` 与通用能力检查**保留**） | T37 `TestOldWorkerClaimRejected/missing_prerecheck_capability` 的「缺该能力的 worker 不得领到任务」断言 `--- FAIL`；`below_min_worker_version` 子用例与既有能力不匹配用例（`internal/worker/worker_test.go:104`）必须仍绿 **D[m]（P2 必红）**：`./internal/worker/TestOldWorkerClaimRejected/missing_prerecheck_capability`<br>**C[m]（显式连带）**：— | `internal/worker/worker.go` | 锚点：`prerecheckCapability`（能力名以 §5「旧 worker 阻断并入 P2」实现为准，施工时按实现字面量替换、`MUT_ANCHOR_COUNT` 必须 == 1；新增·今日 0→施工后 1） | `delete` |
+| M-AW 把 F5 的 `G1-source-branch` 事件 `form_id` 实参写成 `F4`（角色与形态不再一一对应） | T21 `TestEachAdmissionRoleHasIndependentFixture` 的「7 个角色各自独立夹具（角色 ↔ 形态唯一）」断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/agent/TestSourceBranchRejectedBeforeWorktree`、`./internal/agent/TestSourcePatchRejectedBeforeWrite`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestFiveFormsPairedFixture/F5/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F5`、`./tests/TestSideEffectIdentityPerForm/F5`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`"F4"`（只改该挂点的 form 实参；新增·今日 0→施工后 1） | `modify` |
+| M-AX 把拒绝事件的 `counter_value` 峰值快照写成恒 0（不动 7 字段 schema） | T23 `TestSideEffectIdentityPerForm` 的「每形态 Run A 的 `side_effect_count` == 该形态生产事件 `max(counter_value)` 且 > 0」断言 `--- FAIL` **D[m]（P2 必红）**：`./tests/TestFiveFormsPairedFixture/F1/RunA`、`./tests/TestFiveFormsPairedFixture/F1/RunB`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestFiveFormsPairedFixture/F3/RunA`、`./tests/TestFiveFormsPairedFixture/F3/RunB`、`./tests/TestFiveFormsPairedFixture/F4/RunA`、`./tests/TestFiveFormsPairedFixture/F4/RunB`、`./tests/TestFiveFormsPairedFixture/F5/RunA`、`./tests/TestFiveFormsPairedFixture/F5/RunB`、`./tests/TestSideEffectIdentityPerForm/F1`、`./tests/TestSideEffectIdentityPerForm/F2`、`./tests/TestSideEffectIdentityPerForm/F3`、`./tests/TestSideEffectIdentityPerForm/F4`、`./tests/TestSideEffectIdentityPerForm/F5`<br>**C[m]（显式连带）**：— | `internal/controlplane/admission_event.go` | 锚点：`counter_value`（落库处只此一处；新增·今日 0→施工后 1） | `modify` |
+| M-AY `agent.candidateJobSpec` 漏填 `PayloadBinding` 摘要（其余 3 个包装入口不动） | T36 `TestJobSpecFourWrappers/agent_candidateJobSpec` 的字段名集合身份断言 `--- FAIL` **D[m]（P2 必红）**：`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestJobSpecFourWrappers/agent_candidateJobSpec`、`./tests/TestSideEffectIdentityPerForm/F2`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`func (r *Runner) candidateJobSpec`（整行删掉摘要赋值、保留函数签名；既有·今日 1） | `delete` |
+| M-AZ `worker.NewJobSpecWithAdapter` 漏填 `AdmissionFacts`（只此入口；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter` 的字段名集合身份断言 `--- FAIL` **D[m]（P2 必红）**：`./tests/TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter`<br>**C[m]（显式连带）**：— | `internal/worker/adapter_identity.go` | 锚点：`func NewJobSpecWithAdapter`（既有·今日 1） | `delete` |
+| M-BA `RegistryJobSpecSource.BuildJobSpecForRun` 漏填 `FrozenContract`（只此入口；其余 3 入口不动） | T36 `TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun` 的字段名集合身份断言 `--- FAIL` **D[m]（P2 必红）**：`./tests/TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun`<br>**C[m]（显式连带）**：— | `internal/controlplane/job_spec_source.go` | 锚点：`func (s *RegistryJobSpecSource) BuildJobSpecForRun`（既有·今日 1） | `delete` |
+| M-BB 把 `JobSpec` 新增字段的 json tag 置成 `json:"-"`（JSON 往返丢字段；字段与签名不动） | T36 `TestJobSpecFourWrappers/json_roundtrip` 的「JSON 往返后字段名集合不变」断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/worker/TestOldWorkerClaimRejected/below_min_worker_version`、`./internal/worker/TestOldWorkerClaimRejected/missing_prerecheck_capability`、`./tests/TestEachAdmissionRoleHasIndependentFixture`、`./tests/TestFiveFormsPairedFixture/F2/RunA`、`./tests/TestFiveFormsPairedFixture/F2/RunB`、`./tests/TestFiveFormsPairedFixture/F3/RunA`、`./tests/TestFiveFormsPairedFixture/F3/RunB`、`./tests/TestFiveFormsPairedFixture/form_id_in_events`、`./tests/TestJobSpecFourWrappers/json_roundtrip`、`./tests/TestOverCeilingRejectedInAllFiveExecutionForms/F3`、`./tests/TestSideEffectIdentityPerForm/F2`、`./tests/TestSideEffectIdentityPerForm/F3`<br>**C[m]（显式连带）**：`?/TestAgentRunFullLoop`、`?/TestDispatchIntegrationFailover`、`?/TestDispatchIntegrationTwoWorkers`、`?/TestRemoteApplyRejectionCarriesItsCause`、`?/TestRemoteWarmupDefectSurvivesAsCandidateDefect` | `internal/worker/job.go` | 锚点：`type JobSpec struct {`（只改 tag；既有·今日 1） | `modify` |
+| M-BC 删 AdmitCandidate 的 stage 缺失校验（**可编译落点**：`internal/adapter/evolution.go` 的 `if !validStage(req.Stage)` 改为恒不触发，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/stage_missing` 的 `STAGE_MISSING` 拒绝断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/stage_missing`、`./internal/controlplane/TestCandidateAdmissionFrozenBinding`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`if !validStage(req.Stage) {`（改为 `if false {`；新增·今日 0→施工后 1） | modify |
+| M-BD 删冻结契约的 Hash 不一致校验（**可编译落点**：`internal/adapter/evolution.go` 冻结分支只留 `Version` 比较，移除 `ContractHash` 比较；只删这一处） | T1 `TestAdmitCandidateTable/contract_hash_mismatch` 的 `DECLARATION_INVALID` 拒绝断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/contract_hash_mismatch`、`./internal/controlplane/TestAdmissionRoleIDPresentInEvents`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`req.Contract.Hash != ContractHash(req.Contract.Body)`（从冻结条件的或分支中删除；新增·今日 0→施工后 1） | modify |
+| M-BE 删 ChangeKind 词表校验（**可编译落点**：`internal/adapter/evolution.go` 的 `if !req.Facts.Kind.Valid()` 改为恒不触发，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/kind_unknown` 的 `KIND_UNKNOWN` 拒绝断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/kind_unknown`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`if !req.Facts.Kind.Valid() {`（改为 `if false {`；新增·今日 0→施工后 1） | modify |
+| M-BF 删 Level 解析失败后的拒绝（**可编译落点**：`internal/adapter/evolution.go` 的 `if !ok` 改为恒不触发；`parsed`/`ok` 仍被引用，保留函数签名；只删这一处） | T1 `TestAdmitCandidateTable/level_unknown` 的 `LEVEL_UNKNOWN` 拒绝断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/level_unknown`<br>**C[m]（显式连带）**：`./internal/agent/TestSourceBindingCoversWholeWorktree`| `internal/adapter/evolution.go` | 锚点：`parsed, ok := ParseEvolutionLevel(string(level))` 后的 `if !ok {`（改为 `if !ok && false {`；新增·今日 0→施工后 1） | modify |
+| M-BG 删 ④ facts 的 `TouchedScopes` 空集合检查（**可编译落点**：`internal/adapter/evolution.go` 删除该 `if len(...) == 0` 分支，非空 scope 仍逐项校验；只删这一处） | T1 `TestAdmitCandidateTable/facts_incomplete_scopes` 的 `FACTS_INCOMPLETE` 拒绝断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/facts_incomplete_scopes`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`if len(req.Facts.TouchedScopes) == 0 {` 整块（3 行；新增·今日 0→施工后 1） | delete |
+| M-BH 让 ④ facts 的 `Targets` 空集合检查直接返回成功（**可编译落点**：`internal/adapter/evolution.go` 该分支 `return fmt.Errorf(...)` 改为 `return nil`；`bind` 会把空 `Targets` 同步给 `Writes`，故必须在此提前返回才能观测到本变异；只删这一处） | T1 `TestAdmitCandidateTable/facts_incomplete_targets` 的 `FACTS_INCOMPLETE` 拒绝断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/facts_incomplete_targets`、`./internal/controlplane/TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`if len(req.Facts.Targets) == 0 {` 的 `return fmt.Errorf("Targets 为空")`（改为 `return nil`；新增·今日 0→施工后 1） | modify |
+| M-BI 删 ④ facts 的 `PayloadBinding.Writes` 空集合检查（**可编译落点**：`internal/adapter/evolution.go` 删除该 `if len(...) == 0` 分支，非空 `Writes` 仍逐项校验；只删这一处） | T1 `TestAdmitCandidateTable/facts_incomplete_writes` 的 `FACTS_INCOMPLETE` 拒绝断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/adapter/TestAdmitCandidateTable/facts_incomplete_writes`<br>**C[m]（显式连带）**：— | `internal/adapter/evolution.go` | 锚点：`if len(req.Binding.Writes) == 0 {` 整块（3 行；新增·今日 0→施工后 1） | delete |
+| M-BJ 让 coding-agent 分支忽略 G3 终校拒绝（**可编译落点**：`internal/agent/agent.go` 的 `G3-source-final` 拒绝条件加 `&& r.codingAgent == nil`，只影响 coding-agent 分支；只删这一处） | T16 `TestSourcePatchRejectedBeforeWrite/coding_agent` 的「G1/G3 拒绝先于任何生成、零次 Build/RunTests/评价」断言 `--- FAIL` **D[m]（P2 必红）**：`./internal/agent/TestSourcePatchRejectedBeforeWrite/coding_agent`<br>**C[m]（显式连带）**：— | `internal/agent/agent.go` | 锚点：`if denied := r.admit("G3-source-final", req); denied != nil {`（改为 `denied != nil && r.codingAgent == nil {`；新增·今日 0→施工后 1） | modify |
 
 **R14/A3：新增 16 条变异（M-AM…M-BB），把判据 3 的 designated 覆盖从 76/92 补到 92/92**
 
@@ -1771,13 +1779,39 @@ grep -c 'stage, candidate_id' docs/governance/p2-design.md                      
 > 施工若用了别的名字，**改 §7.3 这一格**而不是改判据 3 的抽取逻辑。
 > 其余 14 条的锚点是既有文件里的真实符号（`grep -c` 今日 == 1）或 §3.4.1 / §3.5 已焊死的角色 ID 与字段名。
 
-**R12/S3 变异夹具：`scripts/mut/<MUT>.sh`（R12 时点 39 个 → **R14 现行为 55 个**，每个对应 §7.3 的一条 M）**
+**R16（2026-12-10）：§9.1 身份集校正 + 判据 3 改 D/C hybrid + 8 条覆盖变异（`M-BC`…`M-BJ`）**
+
+> **缺陷**：R14 的 designated 覆盖 92/92 只对旧 §9.1 表成立。R16 逐条核对真实测试名后发现旧表与代码有 11 处不符
+> （T1 用了不存在的全大写子用例名、T2 缺 `level_above_l1_rejected`、T3/T8/T15/T23/T35 漏子用例、T4/T18 的包写错、T16 漏 `/coding_agent`），
+> 校正后真实身份集为 **40 行 / 130 个**（`EXPECTED_SET_SHA256=b6be42a0…`）。
+> 用旧 55 条变异的 fail 集合重跑差集：**121/130 有覆盖，9 个无任何变异能弄红**
+> （T18 `target_kind_rules` + T1 的 `stage_missing` / `contract_hash_mismatch` / `kind_unknown` / `level_unknown` /
+> `facts_incomplete_scopes` / `facts_incomplete_targets` / `facts_incomplete_writes` + T16 `coding_agent`）。
+>
+> **处置（四项）**：
+> 1. **T4/T18 补测试负向控制**：`five_field_legality` 增加「`Scopes=nil` ⇒ `ValidateDeclaration` 必须报错」
+>    （HEAD 绿 / `M-AC` 红，已配对验证）；`TestAdmissionIsDeterministicUnderShuffle` 增加 `target_kind_rules`
+>    四类 `TargetKind` 子用例（HEAD 绿 / `M-Y` 红，已配对验证）。
+> 2. **新增 8 条单点变异 `M-BC`…`M-BJ`**：7 条分别删 T1 的 stage / 契约 Hash / kind / level / scopes / targets / writes 校验，
+>    1 条让 coding-agent 分支忽略 G3 终校拒绝。逐条在隔离 worktree 实测：`go build ./...` 全部 exit 0，
+>    且**只红自己那条子用例**（无连带）。脚本为 `scripts/mut/M-BC.sh`…`scripts/mut/M-BJ.sh`。
+> 3. **判据 3 的指定集合改为 D/C hybrid**：§7.3 每行期望列写
+>    **D[m]（P2 必红）**——必须全部红，且必须属于 §9.1 的 130 身份（`D_NOT_IN_S91`）；
+>    **C[m]（显式连带）**——§9.1 之外的既有测试，可红可不红、只对本条变异有效（`UNRELATED_FAIL` 只抓 D∪C 之外的叶子）。
+>    覆盖只按 D[m] 的祖先闭包算（C 不计覆盖）。`EXPECTED_DESIGNATED_SHA256` 覆盖 **63 条变异 / 621 个三元组 / 177 个身份**。
+> 4. **§9.0.1 的 designated 生成器同步改为 D/C 解析**（与判据 3 同一套规则）；两个独立实现仍必须算出同一个 SHA。
+>
+> **验证口径**：`MUT_SHA` 必须绑定含测试补丁与 8 条新脚本的那个提交；判据 3 只有 `VERDICT=✅ 63/63` 且退出码 0 才算通过。
+> 本条不改变「P2 未 ACCEPTED」：验收仍由判据 3 + 结构锚两条机器判定承重。
+
+
+**R12/S3 变异夹具：`scripts/mut/<MUT>.sh`（R12 时点 39 个 → **R16 现行为 63 个**，每个对应 §7.3 的一条 M）**
 
 > **为什么必须有它**：§7.3 每条变异只写了「可编译落点」这份**文字**，而 §9.1 判据 3 的循环体里**没有任何施加命令**
 > ⇒ `--detach` 的干净 worktree 上 `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + `exit 1`，这批变异一条都不执行
 > （第 7 轮 QA C-3 → 第 8 轮架构师 BLK-1，主理人实测 `PATCH_EXIT=0` 但 patch 文件为空）。
-> 现把「可编译落点」做成**可执行夹具**：`scripts/mut/M-A.sh` … `scripts/mut/M-BB.sh` 共 **55 个**（与 §9.0.1 的
-> `/tmp/p2-m-expected.txt` 55 行一一对应；R12 时点为 `M-A.sh`…`M-AL.sh` 39 个，R14/A3 加 `M-AM`…`M-BB` 16 个），每个脚本：
+> 现把「可编译落点」做成**可执行夹具**：`scripts/mut/M-A.sh` … `scripts/mut/M-BJ.sh` 共 **63 个**（与 §9.0.1 的
+> `/tmp/p2-m-expected.txt` 63 行一一对应；R12 时点为 `M-A.sh`…`M-AL.sh` 39 个，R14/A3 加 `M-AM`…`M-BB` 16 个，R16 加 `M-BC`…`M-BJ` 8 个），每个脚本：
 > ① 只接收 worktree 绝对路径（`$1`）、`set -euo pipefail`；
 > ② 只施加**一处**修改（精确 `sed`/`python`，按 §7.3 该行的落点），保留函数签名与其余挂点；
 > ③ 锚点必须**恰好命中一次**，否则非零退出（`MUT_ANCHOR_COUNT`）⇒ 绝不静默跳过；
@@ -2064,9 +2098,9 @@ M-BB 1
 
 > **本节是 P2 TDD 的施工顺序计划，不是「已完成」的施工记录**。P2 当前未施工、未合并、未标 ACCEPTED；
 > 每个 PR 结尾**必须**贴 §7.1 的必跑命令与 `=== RUN` 计数原始输出，缺原始输出即该 PR 未完成。
-> **T 编号 / Go 测试身份 / 子用例 / 前端用例是四种不同计数单位**：本表「覆盖 T」列的 T 行共 **37 个**
-> （T1–T37），展开 `package + TestXxx[/sub]` 后是 **92 个 Go 身份**（§9.0 实测；R9 新增 T2 子用例 `branch_stage_undeclared_not_incomplete`，91→92），
-> **不得**把「37 个 T 行」写成「37 个 Go 测试」。
+> **T 编号 / Go 测试身份 / 子用例 / 前端用例是四种不同计数单位**：本表「覆盖 T」列的 T 行共 **40 个**
+> （§9.1 现行；R16 校正），展开 `package + TestXxx[/sub]` 后是 **130 个 Go 身份**（R16 实测；R9 时点为 92），
+> **不得**把「40 个 T 行」写成「40 个 Go 测试」。
 >
 > **仓储列口径（全节统一）**：`program_registry` 的 `evolution_contract` 契约列与独立行版本列必须
 > 一起加进 `SaveRegistryProgram` 的 `DoUpdates` 与 AutoMigrate，按「15 列原列集合 ＋ `evolution_contract`
@@ -2081,7 +2115,7 @@ M-BB 1
 
 | PR | 改动范围 | 覆盖 T | 覆盖 M | 必须同 PR 的原因 |
 |---|---|---|---|---|
-| **0 变异夹具（前置，不新增功能面）** | `scripts/mut/M-A.sh` … `scripts/mut/M-BB.sh`（**55 个**，与 §9.0.1 的 55 行 M 一一对应；R12 时点 39 个 `M-A`…`M-AL`，R14/A3 加 16 个 `M-AM`…`M-BB`；示范见 §7.3「R12/S3 变异夹具」） | 无新增 T | 提供 **55 个 M 的施加面**（不含期望变红断言） | 判据 3 的**施加入口**必须先于任何 M 验收存在：没有它，`--detach` 的干净 worktree 上 `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + exit 1，55 条变异一条都不执行（第 8 轮 BLK-1）；每个脚本须可独立 apply 且 `go build ./...` 通过 |
+| **0 变异夹具（前置，不新增功能面）** | `scripts/mut/M-A.sh` … `scripts/mut/M-BJ.sh`（**63 个**，与 §9.0.1 的 63 行 M 一一对应；R12 时点 39 个 `M-A`…`M-AL`，R14/A3 加 16 个 `M-AM`…`M-BB`，R16 加 8 个 `M-BC`…`M-BJ`；示范见 §7.3「R12/S3 变异夹具」） | 无新增 T | 提供 **63 个 M 的施加面**（不含期望变红断言） | 判据 3 的**施加入口**必须先于任何 M 验收存在：没有它，`--detach` 的干净 worktree 上 `git diff` 必空 ⇒ 第一次迭代就 `NO_PATCH M-A` + exit 1，55 条变异一条都不执行（第 8 轮 BLK-1）；每个脚本须可独立 apply 且 `go build ./...` 通过 |
 | **1 纯函数 + 能力契约 + 11 程序声明** | `internal/adapter/evolution.go`（新）、`program_decl.go`、`evolution_test.go`、`controlplane/programs.go`（9 demo 五项字面量 + 两转换函数）、`adapter/starrocks/programs.go`、`adapter/pulsar/programs.go`、`bootstrap/programs.go`、`tests/program_declaration_identity_test.go` | T1–T6 / T18 / T28 / T4 | M-F/G/H/I/J/O/P/X/Y/AK/AL/AB/AC/AD | 判定纯函数与声明字面量同源；T4 三合一（11 ID 集合 `unique==11` / 五项全合法 / 合法候选 PASS）一次配齐，否则「全判 `DECLARATION_INVALID` 而 T4 全绿」假绿；T28 补 T1 数字文案断言是 M-O 唯一可红落点；声明落点按 §12.4 Q4 |
 | **2 契约持久化 + DB CAS + HTTP + 仓储列** | `model/program_registry.go`（契约 JSONB 列 + **独立行版本列** + AutoMigrate）、`store/repository.go:783`（条件 UPDATE、`DoUpdates` 按列名集合补齐契约列与行版本列）、`program_handler.go:177/:184/:663`、`admin.go:86` WARN、`evolution_handler.go`（新 3 端点）、`cmd/rsi-web/main.go`、`store/registry_cas_test.go`、`controlplane/evolution_handler_test.go`、`programs_registry_test.go` | T7 / T8 / T9 / T34 / T35 | M-K/L/M/AF/AG | 列与 `DoUpdates` 缺一即「插入成功、更新丢失」；CAS/ETag/两个 PUT 的「先 DB 后内存」写服务同源；428/412/409/403，契约 `Version`/`Hash` **不参与** CAS；仓储按「原列集合＋契约列＋行版本列、按列名集合身份」核对 |
 | **3 三门禁 × 五形态 + 结构化事件 + 冻结注入链** | `agent/agent.go`（4 角色挂点）、`optimizer/engine.go`（2 角色）、`worker/executor.go:181`、`controlplane/runner.go` + 各 `*_evolution_test.go`、`source_gate_test.go`、`tests/evolution_matrix_test.go`、`admission_role_liveness_test.go`、`evolution_liveness_test.go` | T10–T17 / T20–T24 / T26 / T27 / T13 | M-A/B/C1/C2/D/E/N/W/AE | 五形态门禁 + 结构化事件必须一个 PR 评审否则「只保一格」半成品；7 角色 ID 必须作实参进真实调用并随 7 字段事件落库；逐门禁活性每角色独立夹具；F5 门禁数 **✓✓**（不是 ✓✓✓，§12.3 Q4）；G3 不断言 claim HTTP 为零 |
@@ -2093,9 +2127,9 @@ M-BB 1
 
 **覆盖校验（无遗漏）**：**T1–T37 全部 37 个 T** 覆盖（PR1 T1–T6/T18/T28；PR2 T7/T8/T9/T34/T35；
 PR3 T10–T17/T20–T24/T26/T27/T13；PR4 T25/T29–T33/T26；PR5 T15/T36；PR6 T37；PR7 T19/T34）；
-**55 个 M 编号（M-A…M-BB）**全部覆盖（M-A…M-AL 见各 PR「覆盖 M」列；R8 加 `M-AK` 落 PR1，R9 加 `M-AL` 落 PR1——与 `M-AK` 同文件 `internal/adapter/evolution.go`；**R14/A3 加 `M-AM`…`M-BB` 16 条**，落 PR1–PR6 对应生产文件：`agent.go` / `engine.go` / `evolution_handler.go` / `evolution.go` / `repository.go` / `worker.go` / `admission_event.go` / `adapter_identity.go` / `job_spec_source.go` / `job.go`）；**11 程序**（PR1）；**4 入口**（PR5）；
+**63 个 M 编号（M-A…M-BJ）**全部覆盖（M-A…M-AL 见各 PR「覆盖 M」列；R8 加 `M-AK` 落 PR1，R9 加 `M-AL` 落 PR1——与 `M-AK` 同文件 `internal/adapter/evolution.go`；**R14/A3 加 `M-AM`…`M-BB` 16 条**，落 PR1–PR6 对应生产文件：`agent.go` / `engine.go` / `evolution_handler.go` / `evolution.go` / `repository.go` / `worker.go` / `admission_event.go` / `adapter_identity.go` / `job_spec_source.go` / `job.go`；**R16 加 `M-BC`…`M-BJ` 8 条**，落 PR1 的 `internal/adapter/evolution.go` 7 条与 PR3 的 `internal/agent/agent.go` 1 条）；**11 程序**（PR1）；**4 入口**（PR5）；
 **F1–F5 五形态**（PR3 + §9 判据 9）；**三门禁**（PR3）；**CAS**（PR2）；**SkipRecord 独立观测**（PR4）；
-**旧 worker 阻断**（PR6）；**前端三态**（PR7）均**无遗漏**。**PR0 不新增 T / M 编号**，只提供 55 条变异的可执行施加面（`scripts/mut/<MUT>.sh`），供 §9.1 判据 3 循环调用。
+**旧 worker 阻断**（PR6）；**前端三态**（PR7）均**无遗漏**。**PR0 不新增 T / M 编号**，只提供 63 条变异的可执行施加面（`scripts/mut/<MUT>.sh`），供 §9.1 判据 3 循环调用。
 
 ---
 
@@ -2132,7 +2166,7 @@ R14 把它列为「两侧独立计算」的第二锚是**错的**：导出侧由
 > （`internal/controlplane/admission_event.go` 与 `tests/evolution_liveness_test.go`，同一 PR），不构成独立计算；
 > 它当前的红/绿实际由 M-AE / M-AJ 驱动，即判据 3 的影子。**诚实的二锚，好过虚张的三锚。**
 
-**二条锚的机器判定（缺任一条 ⇒ 不得 ACCEPTED）**：判据 3 = `VERDICT=✅ 55/55` 且退出码 0；结构锚 = `GUARD_OK True` +
+**二条锚的机器判定（缺任一条 ⇒ 不得 ACCEPTED）**：判据 3 = `VERDICT=✅ 63/63` 且退出码 0；结构锚 = `GUARD_OK True` +
 `go build ./...` 退出码 0 + `corehygiene` 唯一一行 `status=PASS`。判据 2 与判据 9 的 ✅ **都不进这张表**
 （一个连「断言被执行」都证明不了，一个不是独立计算）。
 
@@ -2143,7 +2177,7 @@ R14 把它列为「两侧独立计算」的第二锚是**错的**：导出侧由
 > （§5:1255「`scripts/mut/<MUT>.sh`（**新，55 个**）」）；受冻结约束的是「**PR0 落地后的增量**」。
 > R14 曾把 `scripts/mut/` 同时声明为「冻结工件」（:2131）与「施工产物」（§5:1255），两条互斥：施工方按 §5/§8 造出入口
 > ⇒ `git diff --stat … -- scripts/mut` 非空 ⇒ `FROZEN_ARTIFACT_MODIFIED` 当场红 ⇒ **ACCEPTED 恒不可达**；
-> 不造 ⇒ 55 条变异一条都跑不了。这是「恒红」而非「安全」。故本节把 `scripts/mut/` 的语义定为
+> 不造 ⇒ 63 条变异一条都跑不了。这是「恒红」而非「安全」。故本节把 `scripts/mut/` 的语义定为
 > **「创建完之后不许动」**，不是「不许创建」。实测见下（同一 clone、同一份合规施工：R14 口径红 / R15 口径绿）。
 
 **`AFTER_BASE` 的取值与校验（R15 修正，架构师 BLK-1b：原文从未赋值 ⇒ 缺省恒绿）**：R14 只用散文写「`AFTER_BASE` = P2 施工开工 BASE」，
@@ -2262,7 +2296,7 @@ P2PY
    R14 时点实测：`S9_CODE_BLOCKS=103` / `S9_CODE_SHA256=5d16f954a836e1d9a67fb254163ab006339b480f5d2d3d64edadca445c3fd28a`（口径：按行扫描 §9 切片，``` 成对内的内容逐块收集、
    块间以 `\n\x00\n` 连接后取 `sha256`；**正文文字改动不影响该值，只有 §9 内的代码块被改才变**——算法自测：同一份样本只改节内散文 ⇒ 值不变、
    改节内代码块 ⇒ 值变，两个方向都实测过）。**R15 起该值已变**（判据 3 加了 `INDEX_FLAG_SET` 代码块、§9.3 允许集加了 `## §10`、守卫加 `set -eu` fail-closed）：
-   `103 / 4da6f191faab9efad8f063b134d3a0f95fee719c934224e8f1716b19ba4176be`，见 §10 R13 的现场实测；5d16f9… 是 R14 历史值，不得当作现值比对。
+   `103 / 4da6f191faab9efad8f063b134d3a0f95fee719c934224e8f1716b19ba4176be`，见 §10 R13 的现场实测；**R16 起该值已变**（§9.1 D/C hybrid + 130 身份 + `M-BC`…`M-BJ`）：`103 / c1fec28475723f42b852da6cf6da9427ebbfe6456ac8c35188f3ca3d6769b54b`；4da6f19… 是 R15 历史值、5d16f9… 是 R14 历史值，不得当作现值比对。
 
 **R14 收口时守卫在本节落地后的判定行**（`GUARD_BASE=340bd50`，`bash` 实跑退出码 0）。**只列判定行**：其余 stdout 是
 `GUARD_BASE` / `wc -l` 行数 / §9§10 章节行号 / `HEAD` sha / `git log` 列表 / `git diff --stat` / `git status`，
@@ -2353,10 +2387,10 @@ internal/worker/job.go:121:func NewJobSpec(actx *adapter.Context, rs benchmark.R
 角色 ID 清单 **7**（恒定断言「每角色恰好一次」，不是总数恒定）；`JobSpec` 原字段 **15**、`worker.NewJobSpec` 在 `job.go:121`、包装入口 **4**；
 默认监听 `:8088`（`cmd/rsi-web/main.go:1468`）、API 前缀 `/api/v1`（`router.go:15`）、`status=` 落 `corehygiene/main.go:204`、
 `(*Runner).Run` 在 `agent.go:286`（小写 `run` 零命中）。
-**§9 判据 2 期望数按身份而非按 T 编号点数**：§9.1 判据 2 的期望表有 **37 个 T 行**；
-按裁定 3 展开 `package + TestXxx[/sub]` 后是 **92 个 Go 身份**（T19 前端单列、T24/T28 复用既有身份各记 **0 个新增身份**；R9 新增 T2 子用例 `branch_stage_undeclared_not_incomplete`，91→92），
-**T 编号数 ≠ Go 身份数 ≠ 子用例数 ≠ 前端用例数**。判据 3 的 M 清单由 §7.3 现场生成 **55 行**，
-包含 M-A–M-AL（R9 及以前）与 **R14/A3 的 M-AM–M-BB**，以及已配 T31/T32/T33 的 M-T/M-U/M-V。完整命令与原始输出见 9.0.1；步骤 8 守卫再复跑一次。
+**§9 判据 2 期望数按身份而非按 T 编号点数**：§9.1 判据 2 的期望表有 **40 个 T 行**；
+按裁定 3 展开 `package + TestXxx[/sub]` 后是 **130 个 Go 身份**（R16 校正；T19 前端单列、T24/T28 复用既有身份各记 **0 个新增身份**；R9 时点为 92），
+**T 编号数 ≠ Go 身份数 ≠ 子用例数 ≠ 前端用例数**。判据 3 的 M 清单由 §7.3 现场生成 **63 行**，
+包含 M-A–M-AL（R9 及以前）、**R14/A3 的 M-AM–M-BB** 与 **R16 的 M-BC–M-BJ**，以及已配 T31/T32/T33 的 M-T/M-U/M-V。完整命令与原始输出见 9.0.1；步骤 8 守卫再复跑一次。
 **本节不新增任何未复跑的数字。**
 
 **R8 现场重跑（2026-12-09，B2 加 `M-AK` 后；命令与上方同口径，M 类数字全部 +1）**：
@@ -2480,7 +2514,7 @@ for line in table_lines:
         rows.append((t, pkg, name))
     assert count == len(tests), (t, count, tests)
 want = [(pkg, name) for _, pkg, name in rows if pkg != '—']
-# R9/B2 断言：package 列绝不允许残留反引号（否则判据 2 的 92 身份 / 判据 3 的 39 条 M 全会因包名非法而失败）
+# R9/B2 断言：package 列绝不允许残留反引号（否则判据 2 的 130 身份 / 判据 3 的 63 条 M 全会因包名非法而失败）
 assert not any('`' in p for p, _ in want), 'PKG_HAS_BACKTICK'
 dups = [k for k, v in Counter(want).items() if v > 1]
 print('EXPECTED_T_ROWS=' + str(len(table_lines)))
@@ -2489,6 +2523,7 @@ print('TABLE_SUM=' + str(sum(int([c.strip() for c in l.strip().strip('|').split(
 print('DUPLICATE_IDENTITIES=' + str(len(dups)))
 Path('/tmp/p2-t-expected.tsv').write_text('\n'.join('\t'.join(r) for r in rows) + '\n')
 P2PY
+test $? -eq 0 || { echo EXPECTED_GEN_FAILED; exit 1; }
 awk '/^### 7\.3 /{on=1} /^### 7\.4 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort > /tmp/p2-m-expected.txt
 awk '/^### 7\.3 /{on=1} /^### 7\.4 /{on=0} on && /^\| M-[A-Z]+[0-9]* /{print}' docs/governance/p2-design.md | sed -E 's/^\| (M-[A-Z]+[0-9]*).*/\1/' | sort | uniq -d > /tmp/p2-m-duplicates.txt
 printf 'EXPECTED_M_ROWS=%s\nEXPECTED_M_DUPLICATES=%s\n' "$(wc -l < /tmp/p2-m-expected.txt | tr -d ' ')" "$(wc -l < /tmp/p2-m-duplicates.txt | tr -d ' ')"
@@ -2501,7 +2536,7 @@ paste -sd' ' /tmp/p2-m-expected.txt
 行内只写 T 编号的取该 T 的身份闭包（`exact=0`，粒度到 T，不细到子用例），并把行内出现的全大写失败码当作断言关键字。
 **R14/STEP3b**：身份全集改从 **§9.1 表**现场抽（与判据 3 的 `EXPECTED_SET_SHA256` 同一套解析），**不再读 `/tmp/p2-t-expected.tsv`**
 ——该文件在 R14/STEP3 之后**已无任何生成者**，读它只会在干净环境 `FileNotFoundError`、或在有上一轮残留时静默读陈旧数据；
-并新增不变量 `DESIGNATED_SHA256 == 18b6fbc8…`（生成器与判定端两个独立实现必须算出同一个 sha256）：
+并新增不变量 `DESIGNATED_SHA256 == 5af64180…`（R16 值；生成器与判定端两个独立实现必须算出同一个 sha256）：
 
 ```bash
 # R14/STEP3：与本文件上一个生成器同一套头（`REPO` + `cd` + `test -r`），不许再出现第二种存在性断言。
@@ -2527,74 +2562,83 @@ for line in text[m1.end():m2.start()].splitlines():
     if pkg == '—': continue          # T19/T24/T28 复用既有身份（§9.1 记 0 个新增身份）⇒ 无新增身份可指定
     for name in re.findall(r'`(Test[^`]*)`', c[2]):
         t2ids.setdefault(c[0], set()).add((pkg, name)); by_name.setdefault(name, set()).add(pkg)
+# R16：与判据 3 用**同一套 D/C hybrid 解析**（旧 explicit/loose 启发式不认识 D[m]/C[m]，且会把
+#   行内描述性 `TestXxx` 当成指定身份 —— §9.1 校正成 130 后必然 assert 失败）。
+want_set = {(pkg, name) for name, pkgs in by_name.items() for pkg in pkgs}
+def parse_entry(mut, e, expected_only):
+    e = e.strip()
+    if not e or e == '—':
+        return None
+    i = e.rfind('/Test')
+    assert i >= 0, 'BAD_DC_ENTRY %s %s' % (mut, e)
+    p, n = e[:i], e[i+1:]
+    if expected_only:
+        assert (p, n) in want_set, 'D_NOT_IN_S91 %s %s/%s' % (mut, p, n)
+    return (p, n)
 s7 = text[text.index('### 7.3 变异清单'):text.index('### 7.4 对照变异')]
 rows = [l for l in s7.splitlines() if re.match(r'^\| M-[A-Z]+[0-9]* ', l)]
-out = []
+D, C = {}, {}
 for line in rows:
     cells = [c.strip() for c in line.strip().strip('|').split('|')]
     mut, cell = cells[0].split()[0], cells[1]
-    explicit, kw = [], []
-    for name in re.findall(r'`(Test[^`]*)`', cell):
-        if name not in explicit: explicit.append(name)
-    for k in re.findall(r'`([A-Z][A-Z_]{5,})`', cell) + re.findall(r'"([A-Z][A-Z_]{5,})"', cell):
-        if k not in kw: kw.append(k)
-    idents = []
-    if explicit:
-        for name in explicit:
-            assert name in by_name, 'DESIGNATED_IDENTITY_NOT_IN_S9 %s %s' % (mut, name)
-            for pkg in sorted(by_name[name]): idents.append((pkg, name, 1))
-    else:
-        ts = ['T' + n for n in re.findall(r'\bT(\d+)\b', cell)]
-        assert ts, 'NO_T_AND_NO_IDENTITY %s' % mut
-        for T in sorted(set(ts)):
-            for pkg, name in sorted(t2ids.get(T, set())): idents.append((pkg, name, 0))
-    assert idents, 'NO_DESIGNATED %s' % mut
-    for pkg, name, ex in idents:
-        out.append('\t'.join([mut, pkg, name, str(ex), ';'.join(kw)]))
+    mD = re.search(r'\*\*D\[m\]（P2 必红）\*\*：(.*?)<br>', cell, re.S)
+    assert mD, 'NO_D_CELL %s' % mut
+    D[mut] = {x for x in (parse_entry(mut, e, True) for e in re.findall(r'`([^`]+)`', mD.group(1))) if x}
+    mC = re.search(r'\*\*C\[m\]（显式连带）\*\*：(.*)', cell, re.S)
+    C[mut] = {x for x in (parse_entry(mut, e, False) for e in re.findall(r'`([^`]+)`', mC.group(1) if mC else '')) if x}
+    assert D[mut], 'NO_DESIGNATED %s' % mut
+out = []
+for mut in sorted(D):
+    kw = []   # 断言关键字由判据 3 从整格原文抽；本生成器只负责 (MUT, pkg, 身份) 三元组与 SHA
+    for p, n in sorted(D[mut] | C[mut]):
+        out.append('\t'.join([mut, p, n, '1', ';'.join(kw)]))
 Path('/tmp/p2-m-designated.tsv').write_text('\n'.join(out) + '\n')
-print('DESIGNATED_MUTS=%d DESIGNATED_ROWS=%d' % (len({o.split('\t')[0] for o in out}), len(out)))
+print('DESIGNATED_MUTS=%d DESIGNATED_ROWS=%d' % (len(D), len({(o.split('\t')[0], o.split('\t')[1], o.split('\t')[2]) for o in out})))
 # R14/STEP3b 不变量：本生成器的三元组 sha256 **必须等于判据 3 的 EXPECTED_DESIGNATED_SHA256**
 #   （两个独立实现算出同一个 hash，才证明「生成器」与「判定端」没有各说各话）。
 #   口径与判据 3 逐字相同：`MUT\tpkg\t身份` 去重 → 字典序 → `\n` 连接 → sha256。
-EXPECTED_DESIGNATED_SHA256 = '18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925'
+EXPECTED_DESIGNATED_SHA256 = '1624fca772cfd97ab11fce3110889dbb4faef2288987167d82487733da52d8a2'
 triples = {(o.split('\t')[0], o.split('\t')[1], o.split('\t')[2]) for o in out}
 sha = hashlib.sha256('\n'.join('%s\t%s\t%s' % t for t in sorted(triples)).encode()).hexdigest()
 print('DESIGNATED_SHA256=%s' % sha)
 assert sha == EXPECTED_DESIGNATED_SHA256, 'DESIGNATED_SHA_MISMATCH %s != %s' % (sha, EXPECTED_DESIGNATED_SHA256)
 P2PY
-python3 /tmp/p2-designated-gen.py && cp /tmp/p2-m-designated.tsv /tmp/p2-m-designated.run1.tsv
+python3 /tmp/p2-designated-gen.py || { echo DESIGNATED_GEN_FAILED; exit 1; }
+cp /tmp/p2-m-designated.tsv /tmp/p2-m-designated.run1.tsv
 # 确定性：再生成一次必须逐字节相同（否则「现场生成」不成立）
-python3 /tmp/p2-designated-gen.py && diff -u /tmp/p2-m-designated.run1.tsv /tmp/p2-m-designated.tsv && echo DESIGNATED_DETERMINISTIC
-cut -f1 /tmp/p2-m-designated.tsv | sort -u | wc -l     # → 55（每条变异都有指定断言，无 NO_DESIGNATED；R10 时点为 39）
+python3 /tmp/p2-designated-gen.py || { echo DESIGNATED_GEN_FAILED; exit 1; }
+diff -u /tmp/p2-m-designated.run1.tsv /tmp/p2-m-designated.tsv || { echo DESIGNATED_NOT_DETERMINISTIC; exit 1; }
+echo DESIGNATED_DETERMINISTIC
+cut -f1 /tmp/p2-m-designated.tsv | sort -u | wc -l     # → 63（每条变异都有指定断言，无 NO_DESIGNATED；R10 时点为 39）
 wc -l < /tmp/p2-m-designated.tsv                        # → 指定（MUT, 身份）行数
 ```
 
-原始输出（**现行 · 唯一现行块**：R14 现场重跑，2026-12-09；数值来源=`M-AL` 后 R14/A3 新增 `M-AM`…`M-BB` 16 条
-⇒ `T 37 / Go 92 / TABLE_SUM 92 / M 55 / DESIGNATED 55·93 / 二次生成 `DESIGNATED_DETERMINISTIC``。
-R11 / R10 / R12 时点的 `M 39 / DESIGNATED 39·77` 见下方历史快照，不再重复出块。上面两段生成器是 §9.0.1 现场执行的全部输出）：
+原始输出（**现行 · 唯一现行块**：R16 现场重跑，2026-12-10；数值来源=§9.1 身份集校正为 40 行 / 130 个 +
+§7.3 改 D/C hybrid + 新增 `M-BC`…`M-BJ` 8 条 ⇒ `Go 130 / TABLE_SUM 130 / M 63 / DESIGNATED 621·177 / 二次生成 `DESIGNATED_DETERMINISTIC``。
+R14 / R11 / R10 / R12 时点的旧值见下方历史快照，不再重复出块。上面两段生成器是 §9.0.1 现场执行的全部输出）：
 
 ```text
-EXPECTED_T_ROWS=37
-EXPECTED_GO_IDENTITIES=92
-TABLE_SUM=92
+EXPECTED_T_ROWS=40
+EXPECTED_GO_IDENTITIES=130
+TABLE_SUM=130
 DUPLICATE_IDENTITIES=0
-EXPECTED_M_ROWS=55
+EXPECTED_M_ROWS=63
 EXPECTED_M_DUPLICATES=0
-M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-AK M-AL M-AM M-AN M-AO M-AP M-AQ M-AR M-AS M-AT M-AU M-AV M-AW M-AX M-AY M-AZ M-B M-BA M-BB M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
-DESIGNATED_MUTS=55 DESIGNATED_ROWS=93
-DESIGNATED_SHA256=18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925
-DESIGNATED_MUTS=55 DESIGNATED_ROWS=93
-DESIGNATED_SHA256=18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925
+M-A M-AA M-AB M-AC M-AD M-AE M-AF M-AG M-AH M-AI M-AJ M-AK M-AL M-AM M-AN M-AO M-AP M-AQ M-AR M-AS M-AT M-AU M-AV M-AW M-AX M-AY M-AZ M-B M-BA M-BB M-BC M-BD M-BE M-BF M-BG M-BH M-BI M-BJ M-C1 M-C2 M-D M-E M-F M-G M-H M-I M-J M-K M-L M-M M-N M-O M-P M-Q M-R M-S M-T M-U M-V M-W M-X M-Y M-Z
+DESIGNATED_MUTS=63 DESIGNATED_ROWS=621
+DESIGNATED_SHA256=1624fca772cfd97ab11fce3110889dbb4faef2288987167d82487733da52d8a2
+DESIGNATED_MUTS=63 DESIGNATED_ROWS=621
+DESIGNATED_SHA256=1624fca772cfd97ab11fce3110889dbb4faef2288987167d82487733da52d8a2
 DESIGNATED_DETERMINISTIC
-55
-93
+63
+621
 ```
 
-即：**T 行 37 / Go 身份 92 / M 行 55 / M 重复 0**；designated 覆盖 **55 条变异 / 93 行（MUT, 身份）指定断言**，
+即：**T 行 40 / Go 身份 130 / M 行 63 / M 重复 0**；designated 覆盖 **63 条变异 / 621 行（MUT, 身份）指定断言**（D∪C，177 个身份），
 二次生成逐字节相同（`DESIGNATED_DETERMINISTIC`）——「每条变异都有一条**从 §7.3 抽出来**的指定断言」不再靠人写。
 
-现行口径（**只此一块作数**）：**T 行 37 / Go 身份 92 / M 行 55（含 `M-AL`、`M-AM`…`M-BB`）/ M 重复 0**；
-**designated 覆盖 92/92 身份**（R14 前 76/92，差集现场命令与输出见 §7.3「R14/A3」）；`/tmp/p2-t-expected.tsv` 与
+现行口径（**只此一块作数**）：**T 行 40 / Go 身份 130 / M 行 63（含 `M-BC`…`M-BJ`）/ M 重复 0**；
+**D[m] 祖先闭包覆盖 130/130 身份**（R16 前 121/130，缺口与处置见 §7.3「R16」）；`/tmp/p2-t-expected.tsv` 与
 `/tmp/p2-m-expected.txt` 由上述命令现场生成，**只作 §9.0.1 的交叉核对产物**——**R14/STEP3 起判据 3 不再读它们**
 （三个输入全部现场 re-derive、与四个常量比对，见 §9.1 判据 3 末尾「R14/STEP3」；同一起点**判据 2 从 R13/R3 起也不再读
 `/tmp/p2-t-expected.tsv`**：它从 §9.1 表格现场 re-derive 同一份期望集，见 §9.1 判据 2 代码 ③ 段），**不写死清单**。
@@ -2780,22 +2824,23 @@ GOFMT_GOOD_LINES=0
 
 判据 1 收尾（R10/A3）：`git worktree remove --force /tmp/p2-vet-base`（add/remove 计数持平，不残留旧树给下一轮踩）。
 
-**判据 2 · T1–T37 按 `package + TestXxx/sub` 身份实跑（§7.1 / §7.2 / §7.2.1 / §7.2.2 / §12.4 R4）**
+**判据 2 · 全部 T 行（40 行）按 `package + TestXxx/sub` 身份实跑（§7.1 / §7.2 / §7.2.1 / §7.2.2 / §12.4 R4）**
 
 不数全仓顶层 `=== RUN`，不把 `ok` 当覆盖；用 `go test -json` 逐身份检查 `run` / `pass` / `skip` / `fail` 与进程退出码。
-期望身份表按最终清单展开，**37 个 T 行 / 92 个 Go 身份 / 0 个重复身份**（命令与原始输出见 9.0.1；R9 新增 T2 子用例后 91→92）；
+期望身份表按最终清单展开，**40 个 T 行（37 个逻辑 T）/ 130 个 Go 身份 / 0 个重复身份**（命令与原始输出见 9.0.1；R9 时点 92，R16 校正为 130）；
 T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6 运行时 `--- SKIP:` 单列「已跳过 N 个，未计入」。
 
 | T | package | 期望身份（`TestXxx[/sub]`） | 期望身份数 | 原始输出 |
 |---|---|---|---:|---|
-| T1 | `./internal/adapter` | `TestAdmitCandidateTable`、`TestAdmitCandidateTable/SCOPE_NOT_ALLOWED`、`TestAdmitCandidateTable/FORBIDDEN_TARGET`、`TestAdmitCandidateTable/LEVEL_ABOVE_CEILING` | 4 | `/tmp/p2-t-ident/T1-*.jsonl` |
-| T2 | `./internal/adapter` | `TestUndeclaredFallsBackToL1Conservative`、`TestUndeclaredFallsBackToL1Conservative/scope_checked`、`TestUndeclaredFallsBackToL1Conservative/branch_stage_undeclared_not_incomplete` | 3 | `/tmp/p2-t-ident/T2-*.jsonl` |
-| T3 | `./internal/adapter` | `TestDeclaredButIncompleteIsInvalid` | 1 | `/tmp/p2-t-ident/T3-*.jsonl` |
+| T1 | `./internal/adapter` | `TestAdmitCandidateTable`、`TestAdmitCandidateTable/pass_g2`、`TestAdmitCandidateTable/pass_g3`、`TestAdmitCandidateTable/stage_missing`、`TestAdmitCandidateTable/contract_hash_mismatch`、`TestAdmitCandidateTable/kind_unknown`、`TestAdmitCandidateTable/level_unknown`、`TestAdmitCandidateTable/facts_incomplete_scopes`、`TestAdmitCandidateTable/facts_incomplete_targets`、`TestAdmitCandidateTable/facts_incomplete_writes`、`TestAdmitCandidateTable/level_above_ceiling`、`TestAdmitCandidateTable/kind_not_allowed`、`TestAdmitCandidateTable/scope_not_allowed`、`TestAdmitCandidateTable/forbidden_param`、`TestAdmitCandidateTable/forbidden_path_prefix`、`TestAdmitCandidateTable/binding_contract_hash_mismatch`、`TestAdmitCandidateTable/binding_facts_hash_mismatch`、`TestAdmitCandidateTable/binding_writes_mismatch`、`TestAdmitCandidateTable/g1_branch_empty_facts_pass`、`TestAdmitCandidateTable/g1_above_ceiling`、`TestAdmitCandidateTable/undeclared_scope_skip` | 21 | `/tmp/p2-t-ident/T1-*.jsonl` |
+| T2 | `./internal/adapter` | `TestUndeclaredFallsBackToL1Conservative`、`TestUndeclaredFallsBackToL1Conservative/scope_checked`、`TestUndeclaredFallsBackToL1Conservative/branch_stage_undeclared_not_incomplete`、`TestUndeclaredFallsBackToL1Conservative/level_above_l1_rejected` | 4 | `/tmp/p2-t-ident/T2-*.jsonl` |
+| T3 | `./internal/adapter` | `TestDeclaredButIncompleteIsInvalid`、`TestDeclaredButIncompleteIsInvalid/allowed_empty`、`TestDeclaredButIncompleteIsInvalid/allowed_invalid`、`TestDeclaredButIncompleteIsInvalid/approval_invalid`、`TestDeclaredButIncompleteIsInvalid/forbidden_kind_invalid`、`TestDeclaredButIncompleteIsInvalid/maxlevel_invalid`、`TestDeclaredButIncompleteIsInvalid/scopes_empty`、`TestDeclaredButIncompleteIsInvalid/scopes_invalid`、`TestDeclaredButIncompleteIsInvalid/verification_missing_maxlevel` | 9 | `/tmp/p2-t-ident/T3-*.jsonl` |
 | T4 | `./tests` | `TestEveryRegisteredProgramDeclaresContract`、`TestEveryRegisteredProgramDeclaresContract/id_set_identity`、`TestEveryRegisteredProgramDeclaresContract/five_field_legality`、`TestEveryRegisteredProgramDeclaresContract/legal_facts_pass` | 4 | `/tmp/p2-t-ident/T4-*.jsonl` |
+| T4 | `./internal/adapter` | `TestContractMapRoundTripPrecision` | 1 | `/tmp/p2-t-ident/T4-*.jsonl` |
 | T5 | `./tests` | `TestGetEvolutionContractReturnsCopy` | 1 | `/tmp/p2-t-ident/T5-*.jsonl` |
 | T6 | `./tests` | `TestRaisingCeilingRequiresApprove` | 1 | `/tmp/p2-t-ident/T6-*.jsonl` |
 | T7 | `./internal/controlplane` | `TestRegistryContractRoundTrip`、`TestSaveRegistryProgramUpdatesContract` | 2 | `/tmp/p2-t-ident/T7-*.jsonl` |
-| T8 | `./internal/controlplane` | `TestGenericProgramUpdateKeepsContract` | 1 | `/tmp/p2-t-ident/T8-*.jsonl` |
+| T8 | `./internal/controlplane` | `TestGenericProgramUpdateKeepsContract`、`TestGenericProgramUpdateContractPreconditions` | 2 | `/tmp/p2-t-ident/T8-*.jsonl` |
 | T9 | `./internal/controlplane` | `TestSyncProgramsBackfillsOnlyWhenMissing` | 1 | `/tmp/p2-t-ident/T9-*.jsonl` |
 | T10 | `./internal/agent` | `TestConfigBranchRejectedBeforeModelCall` | 1 | `/tmp/p2-t-ident/T10-*.jsonl` |
 | T11 | `./internal/agent` | `TestSourceBranchRejectedBeforeWorktree` | 1 | `/tmp/p2-t-ident/T11-*.jsonl` |
@@ -2803,19 +2848,20 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 | T13 | `./internal/optimizer` | `TestRulePathRejectedBeforeCandidateCreated`、`TestRulePathRejectedBeforeBudget` | 2 | `/tmp/p2-t-ident/T13-*.jsonl` |
 | T14 | `./internal/worker` | `TestExecutorRejectsBeforeResolvingAdapter` | 1 | `/tmp/p2-t-ident/T14-*.jsonl` |
 | T15 | `./internal/worker` | `TestExecutorDetectsTamperedContract`、`TestExecutorDetectsTamperedContract/payload_binding_mismatch`、`TestExecutorDerivesKindFromPayload`、`TestExecutorDerivesKindFromPayload/frozen_facts_not_guessed` | 4 | `/tmp/p2-t-ident/T15-*.jsonl` |
-| T16 | `./internal/agent` | `TestSourcePatchRejectedBeforeWrite` | 1 | `/tmp/p2-t-ident/T16-*.jsonl` |
+| T15 | `./internal/controlplane` | `TestCandidateAdmissionFrozenBinding` | 1 | `/tmp/p2-t-ident/T15-*.jsonl` |
+| T16 | `./internal/agent` | `TestSourcePatchRejectedBeforeWrite`、`TestSourcePatchRejectedBeforeWrite/coding_agent` | 2 | `/tmp/p2-t-ident/T16-*.jsonl` |
 | T17 | `./internal/controlplane` | `TestAdmissionRoleIDIdentitiesAreComplete`、`TestAdmissionRoleIDIdentitiesAreComplete/role_identities`、`TestAdmissionRoleIDIdentitiesAreComplete/event_schema_seven_fields` | 3 | `/tmp/p2-t-ident/T17-*.jsonl` |
-| T18 | `./internal/controlplane` | `TestAdmissionIsDeterministicUnderShuffle`、`TestAdmissionIsDeterministicUnderShuffle/target_kind_rules` | 2 | `/tmp/p2-t-ident/T18-*.jsonl` |
-| T19 | — | 前端 `npm run test:evolution-admission` 单列，不混入 Go 身份 | 0 | `/tmp/p2-t/T19.log` |
+| T18 | `./internal/adapter` | `TestAdmissionIsDeterministicUnderShuffle`、`TestAdmissionIsDeterministicUnderShuffle/target_kind_rules` | 2 | `/tmp/p2-t-ident/T18-*.jsonl` |
+| T19 | `—` | `` | 0 | `/tmp/p2-t/T19.log` |
 | T20 | `./tests` | `TestOverCeilingRejectedInAllFiveExecutionForms`、`TestOverCeilingRejectedInAllFiveExecutionForms/F1`、`TestOverCeilingRejectedInAllFiveExecutionForms/F2`、`TestOverCeilingRejectedInAllFiveExecutionForms/F3`、`TestOverCeilingRejectedInAllFiveExecutionForms/F4`、`TestOverCeilingRejectedInAllFiveExecutionForms/F5` | 6 | `/tmp/p2-t-ident/T20-*.jsonl` |
 | T21 | `./tests` | `TestEachAdmissionRoleHasIndependentFixture` | 1 | `/tmp/p2-t-ident/T21-*.jsonl` |
 | T22 | `./tests` | `TestFiveFormsPairedFixture`、`TestFiveFormsPairedFixture/form_id_in_events`、`TestFiveFormsPairedFixture/F1/RunA`、`TestFiveFormsPairedFixture/F1/RunB`、`TestFiveFormsPairedFixture/F2/RunA`、`TestFiveFormsPairedFixture/F2/RunB`、`TestFiveFormsPairedFixture/F3/RunA`、`TestFiveFormsPairedFixture/F3/RunB`、`TestFiveFormsPairedFixture/F4/RunA`、`TestFiveFormsPairedFixture/F4/RunB`、`TestFiveFormsPairedFixture/F5/RunA`、`TestFiveFormsPairedFixture/F5/RunB` | 12 | `/tmp/p2-t-ident/T22-*.jsonl` |
-| T23 | `./tests` | `TestSideEffectIdentityPerForm` | 1 | `/tmp/p2-t-ident/T23-*.jsonl` |
-| T24 | — | 补 T14 断言、用例名沿用，**不新增身份** | 0 | `/tmp/p2-t-ident/T14-*.jsonl` |
+| T23 | `./tests` | `TestSideEffectIdentityPerForm`、`TestSideEffectIdentityPerForm/F1`、`TestSideEffectIdentityPerForm/F2`、`TestSideEffectIdentityPerForm/F3`、`TestSideEffectIdentityPerForm/F4`、`TestSideEffectIdentityPerForm/F5` | 6 | `/tmp/p2-t-ident/T23-*.jsonl` |
+| T24 | `—` | `` | 0 | `/tmp/p2-t-ident/T14-*.jsonl` |
 | T25 | `./internal/optimizer` | `TestSkipRecordIdentity`、`TestSkipRecordIdentity/independent_rejection_observation_matches_skip_record`、`TestSkipRecordIdentity/budget_identity`、`TestSkipRecordIdentity/all_rejected_no_measurement_message`、`TestSkipRecordIdentity/rejection_events_candidate_ids` | 5 | `/tmp/p2-t-ident/T25-*.jsonl` |
 | T26 | `./internal/agent` | `TestG2BetweenIsTestedAndMarkTested`、`TestG2BetweenIsTestedAndMarkTested/rejected_candidate_not_memoized`、`TestG2BetweenIsTestedAndMarkTested/budget_n_all_rejected_next_legal_candidate_runs` | 3 | `/tmp/p2-t-ident/T26-*.jsonl` |
 | T27 | `./internal/controlplane` | `TestAdmissionRoleIDPresentInEvents` | 1 | `/tmp/p2-t-ident/T27-*.jsonl` |
-| T28 | — | 补 T1 断言、用例名沿用，**不新增身份** | 0 | `/tmp/p2-t-ident/T1-*.jsonl` |
+| T28 | `—` | `` | 0 | `/tmp/p2-t-ident/T1-*.jsonl` |
 | T29 | `./tests` | `TestFilteredCandidateVisibilityRecord`、`TestFilteredCandidateVisibilityRecord/filtered_ids_and_stage_and_count` | 2 | `/tmp/p2-t-ident/T29-*.jsonl` |
 | T30 | `./tests` | `TestTruncatedCandidateVisibilityRecord`、`TestTruncatedCandidateVisibilityRecord/truncated_ids_and_stage_and_count` | 2 | `/tmp/p2-t-ident/T30-*.jsonl` |
 | T31 | `./internal/optimizer` | `TestRollbackKeepsBasePerCandidate` | 1 | `/tmp/p2-t-ident/T31-*.jsonl` |
@@ -2823,6 +2869,7 @@ T19 前端单列，T24 / T28 复用既有身份各记 **0 个新增身份**；P6
 | T33 | `./internal/agent` | `TestCandidateCountUpperBoundTruncation`、`TestCandidateCountUpperBoundTruncation/over_budget_truncated` | 2 | `/tmp/p2-t-ident/T33-*.jsonl` |
 | T34 | `./internal/controlplane` | `TestEvolutionHTTPStatusMatrix`、`TestEvolutionHTTPStatusMatrix/missing_if_match_428`、`TestEvolutionHTTPStatusMatrix/stale_etag_412`、`TestEvolutionHTTPStatusMatrix/business_conflict_409`、`TestEvolutionHTTPStatusMatrix/raise_without_approve_403`、`TestEvolutionHTTPStatusMatrix/candidate_admission_rejected_200` | 6 | `/tmp/p2-t-ident/T34-*.jsonl` |
 | T35 | `./internal/store` | `TestRegistryCASRowVersion`、`TestRegistryCASRowVersion/concurrent_write_412`、`TestRegistryCASRowVersion/etag_matches_row_version`、`TestRegistryCASRowVersion/do_updates_contract_and_version_columns`、`TestRegistryCASRowVersion/map_struct_roundtrip_precision` | 5 | `/tmp/p2-t-ident/T35-*.jsonl` |
+| T35 | `./internal/controlplane` | `TestEvolutionHTTPRowVersion`、`TestEvolutionHTTPRowVersion/concurrent_write_412`、`TestEvolutionHTTPRowVersion/etag_matches_row_version` | 3 | `/tmp/p2-t-ident/T35-*.jsonl` |
 | T36 | `./tests` | `TestJobSpecFourWrappers`、`TestJobSpecFourWrappers/agent_candidateJobSpec`、`TestJobSpecFourWrappers/worker_NewJobSpecWithAdapter`、`TestJobSpecFourWrappers/RegistryJobSpecSource_BuildJobSpecForRun`、`TestJobSpecFourWrappers/controlplane_remoteJobSpec`、`TestJobSpecFourWrappers/json_roundtrip` | 6 | `/tmp/p2-t-ident/T36-*.jsonl` |
 | T37 | `./internal/worker` | `TestOldWorkerClaimRejected`、`TestOldWorkerClaimRejected/below_min_worker_version`、`TestOldWorkerClaimRejected/missing_prerecheck_capability` | 3 | `/tmp/p2-t-ident/T37-*.jsonl` |
 
@@ -2872,7 +2919,7 @@ R13 另加一道**静态清单加固**（能抓 `TestMain` 伪造）：每个身
 #     任何同名环境变量存在即当场 ❌（第 9 轮架构师 C-1 / QA P1-1：主理人用 20 行假 go + 空目录 fakerepo
 #     + 92 行伪造表跑出 `EXPECTED=92 RUN=92 PASS=92 VERDICT=✅ EXIT=0`）⇒ 判定面不再可被「换一个 go / 换一个仓」搬走。
 #   R13/R3：期望身份**不再读 /tmp/p2-t-expected.tsv 中转**，改为**从 §9.1 表格现场 re-derive**（与 §9.0.1 同一套解析），
-#     并同时断言 `TABLE_SUM == 92` 与身份不重复 ⇒ 规模锚升级为身份锚（用 92 个本来就绿的既有测试填表不再可能）。
+#     并同时断言 `TABLE_SUM == EXPECTED_N`（现 130）与身份不重复 ⇒ 规模锚升级为身份锚（用既有绿测试填表不再可能）。
 # R13/R6：证据目录**先清空**（旧写法只有 `mkdir -p`：第一轮 3 身份后 3 份、第二轮 1 身份后仍是 3 份
 #   ⇒ 人看目录会当成本轮证据；与 `EXPECTED=1` 的 ✅ 组合尤其像「全跑了」）。
 rm -rf /tmp/p2-t-ident && mkdir -p /tmp/p2-t /tmp/p2-t-ident
@@ -2889,7 +2936,7 @@ for k in ('P2_REPO', 'P2_GO', 'P2_EXPECTED_TSV', 'P2_EXPECTED_N', 'P2_EVID_DIR',
 
 REPO = '/Users/zmb/study/RSIPlateform'
 GO = '/Users/zmb/rsi-toolchain/go/bin/go'
-EXPECTED_N = 92
+EXPECTED_N = 130
 AFTER_FILE = '/tmp/p2-base-after.txt'      # 判据 1 落盘的 AFTER（被验收提交）
 EVID_DIR = '/tmp/p2-t-ident'
 
@@ -2897,8 +2944,8 @@ def fail(m):
     print('VERDICT=❌ ' + m); sys.exit(1)
 
 # R13/R7：所有子进程都带 timeout。旧写法三处 subprocess.run **全无 timeout**，任一测试挂死 ⇒ 验收无界挂起
-#   （兜底只有 go test 默认 -timeout 10m，最坏 92×10m）。92 个身份**串行**跑，实测量级 ≤15 min（不并发：
-#   并发会互相污染 /tmp 夹具与 worktree）。超时一律打成 TIMEOUT，不许当成「跑绿」。
+#   （兜底只有 go test 默认 -timeout 10m，最坏 130×10m）。130 个身份**串行**跑（R13 时点 92 身份实测 ≤15 min；
+#   本批进程数约 1.4×，实测以判据 2 现场为准；不并发：并发会互相污染 /tmp 夹具与 worktree）。超时一律打成 TIMEOUT，不许当成「跑绿」。
 def run(cmd, timeout=300, **kw):
     try:
         return subprocess.run(cmd, timeout=timeout, **kw)
@@ -2947,8 +2994,10 @@ if dups:
     fail('DUPLICATE_IDENTITIES %s' % dups[:5])
 print('EXPECTED_DERIVED=%d' % len(expected))
 print('TABLE_SUM=%d' % table_sum)
-print('EXPECTED_SET_SHA256=%s' % hashlib.sha256(
-    '\n'.join('%s\t%s' % (p, n) for p, n in sorted(expected)).encode()).hexdigest())
+set_sha = hashlib.sha256('\n'.join('%s\t%s' % (p, n) for p, n in sorted(expected)).encode()).hexdigest()
+print('EXPECTED_SET_SHA256=%s' % set_sha)
+if set_sha != 'b6be42a04b6c3e8c6aa2af12f8cf22e916698d9fde248fc74b826d545060bea2':
+    fail('EXPECTED_SET_SHA_MISMATCH %s' % set_sha)
 
 def path_related(a, b):
     return a == b or a.startswith(b + '/') or b.startswith(a + '/')
@@ -3068,14 +3117,14 @@ EXIT=1
 
 **R13/R7 运行预算与环境（写清，不许靠人猜）**：
 
-- **92 个身份串行**跑（每身份 `go list` ×1 + `go test -list` ×1 + `go test -run` ×1，共 ≈276 次进程），实测**整批 ≤15 min**；
+- **130 个身份串行**跑（每身份 `go list` ×1 + `go test -list` ×1 + `go test -run` ×1，共 ≈390 次进程；R13 时点 92 身份实测 ≤15 min，本批实测以判据 2 现场为准）；
   **不并发**：并发会互相污染 `/tmp` 夹具与 worktree。所有子进程 `timeout=300`（`go list` / `-list` 取 120），
   超时打 `TIMEOUT`（不是「跑绿」）。
 - **`CGO_ENABLED=0` 是必需项，不是可选优化**：本机 `go env CGO_ENABLED` 实测 **1**；去掉它时 `go test ./internal/adapter`
   报 `dyld: missing LC_UUID load command` + `signal: abort trap` ⇒ **92/92 全 `TEST_EXIT_NONZERO`**（第 9 轮 QA 实跑）。
   故代码里每个 `go test` / `go test -list` 都显式带 `CGO_ENABLED=0`。
 
-前端与 P6 单独取证（不混入 92 个 Go 身份）：
+前端与 P6 单独取证（不混入 130 个 Go 身份）：
 
 ```bash
 ( cd /Users/zmb/study/RSIPlateform/web && npm run build > /tmp/p2-web-build.log 2>&1 ); WEB_BUILD_EXIT=$?
@@ -3089,7 +3138,7 @@ test "$EXPECTED_FE" = "$ACTUAL" || { echo 'FRONTEND_IDENTITY_MISMATCH'; exit 1; 
 ( cd /Users/zmb/study/RSIPlateform && CGO_ENABLED=0 /Users/zmb/rsi-toolchain/go/bin/go test ./tests -count=1 -v > /tmp/p2-tests-full.log 2>&1 ); TESTS_FULL_EXIT=$?
 P6_SKIPS=$(grep -c '^--- SKIP:' /tmp/p2-tests-full.log || true)
 printf 'TESTS_FULL_EXIT=%s P6_SKIPS=%s\n' "$TESTS_FULL_EXIT" "$P6_SKIPS"
-printf '已跳过 %s 个，未计入本批 T1–T37 身份。\n' "$P6_SKIPS"
+printf '已跳过 %s 个，未计入本批 §9.1 身份。\n' "$P6_SKIPS"
 grep -rnE 't\.Skipf?\(' tests/ | wc -l
 ```
 
@@ -3100,7 +3149,7 @@ grep -rnE 't\.Skipf?\(' tests/ | wc -l
 `grep -rnE 't\.Skipf?\(' tests/ | wc -l` 是静态调用点数，现场复跑为 **38**，**不是运行时跳过用例数**。
 本批 P2 测试文件里的 `t.Skipf` / `t.Skip` 一律改 `t.Fatalf`；其他历史 P6 跳过单列，不计入本批。
 
-**判据 3 · 55 条正式 M 编号逐条被抓（§7.3 / §7.4 / §12.4 R4；R8/B2 加 `M-AK`，37→38；R9 加 `M-AL`，38→39；R14/A3 加 `M-AM`…`M-BB`，39→55；R14 另加 A1 路径对账 + 禁 `_test.go` + A2 删除类 `added==0`）**
+**判据 3 · 63 条正式 M 编号逐条被抓（§7.3 / §7.4 / §12.4 R4；R8/B2 加 `M-AK`，37→38；R9 加 `M-AL`，38→39；R14/A3 加 `M-AM`…`M-BB`，39→55；R16 加 `M-BC`…`M-BJ`，55→63；R14 另加 A1 路径对账 + 禁 `_test.go` + A2 删除类 `added==0`）**
 
 **变异 worktree 的 base 用被验收提交 `MUT_SHA="$(git rev-parse HEAD)"`，不用开工前 `BASE`（B5b / R7-Q4）**：
 `git worktree add --detach "$WT" "$MUT_SHA"`。**只有判据 1 的 vet 基线用 `BASE`（`/tmp/p2-base-sha.txt`）**，
@@ -3139,7 +3188,7 @@ grep -rnE 't\.Skipf?\(' tests/ | wc -l
 #    输入① 期望身份集 / 包清单 ← §9.1 表格现场抽（与判据 2 代码 ③ 段**同一套解析**）
 #    输入② M 编号集 ← §7.3 表格第 2 格现场抽
 #    输入③ designated 映射 ← §7.3「期望变红」列现场抽（含祖先闭包传递，与 §7.3「R14/A3」差集脚本同一套规则）
-#   四把锚：EXPECTED_M_ROWS=55 / EXPECTED_M_TOKENS=56 / EXPECTED_SET_SHA256 / EXPECTED_DESIGNATED_SHA256。
+#   四把锚：EXPECTED_M_ROWS=63 / EXPECTED_M_TOKENS=64 / EXPECTED_SET_SHA256 / EXPECTED_DESIGNATED_SHA256。
 REPO="/Users/zmb/study/RSIPlateform"
 cd "$REPO" || { echo "REPO_MISSING"; exit 1; }
 SPEC="$REPO/docs/governance/p2-design.md"
@@ -3153,9 +3202,9 @@ M_UNIQ=$(printf '%s\n' "$M_LIST" | sort -u | grep -c .)
 # 全文 token 全集 56（比 §7.3 的 55 多一个历史旧合称：`M-` + 单字母 `C`，§11.1 的变量拼法；差值 1 是既有事实，不许拿 56 去改 55）
 M_TOKENS=$(grep -oE 'M-[A-Z]+[0-9]*' "$SPEC" | sort -u | grep -c .)
 printf 'EXPECTED_M_ROWS=%s\nEXPECTED_M_UNIQUE=%s\nEXPECTED_M_TOKENS=%s\n' "$M_ROWS" "$M_UNIQ" "$M_TOKENS"
-test "$M_ROWS" -eq 55 || { echo "EXPECTED_M_ROWS_MISMATCH $M_ROWS != 55"; exit 1; }
-test "$M_UNIQ" -eq 55 || { echo "EXPECTED_M_UNIQUE_MISMATCH $M_UNIQ != 55"; exit 1; }
-test "$M_TOKENS" -eq 56 || { echo "EXPECTED_M_TOKENS_MISMATCH $M_TOKENS != 56"; exit 1; }
+test "$M_ROWS" -eq 63 || { echo "EXPECTED_M_ROWS_MISMATCH $M_ROWS != 63"; exit 1; }
+test "$M_UNIQ" -eq 63 || { echo "EXPECTED_M_UNIQUE_MISMATCH $M_UNIQ != 63"; exit 1; }
+test "$M_TOKENS" -eq 64 || { echo "EXPECTED_M_TOKENS_MISMATCH $M_TOKENS != 64"; exit 1; }
 # 输入①（包清单）：§9.1 表第 3 格剥反引号，只留 `./…` 形态（T19/T24/T28 是 `—`）；不硬编码、不漏 store 包
 PKGS=$(awk -F'|' '/^### 9\.1 /{on=1} /^### 9\.2 /{on=0} on && $2 ~ /^ *T[0-9]+ *$/ {p=$3; gsub(/[ `]/,"",p); if (p ~ /^\.\//) print p}' "$SPEC" | sort -u | paste -sd' ' -)
 printf 'MUT_SHA=%s\nPKGS=%s\n' "$MUT_SHA" "$PKGS"
@@ -3264,10 +3313,10 @@ REPO = '/Users/zmb/study/RSIPlateform'
 SPEC = REPO + '/docs/governance/p2-design.md'
 
 # ---- 签名常量（R14/STEP3：与正文常量比对，任何一个不符即红） ----
-EXPECTED_M_ROWS = 55
-EXPECTED_M_TOKENS = 56
-EXPECTED_SET_SHA256 = '0e8e140972e36963aa90e93449cc9c7c332df8fdc47588bf477035f559a9f212'
-EXPECTED_DESIGNATED_SHA256 = '18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813dfd3e36c925'
+EXPECTED_M_ROWS = 63
+EXPECTED_M_TOKENS = 64
+EXPECTED_SET_SHA256 = 'b6be42a04b6c3e8c6aa2af12f8cf22e916698d9fde248fc74b826d545060bea2'
+EXPECTED_DESIGNATED_SHA256 = '1624fca772cfd97ab11fce3110889dbb4faef2288987167d82487733da52d8a2'
 
 def die(m):
     print('VERDICT=❌ ' + m); sys.exit(1)
@@ -3322,61 +3371,58 @@ if len(tokens) != EXPECTED_M_TOKENS:
 if set(names) - set(tokens) or (set(tokens) - set(names)) != {'M-' + 'C'}:   # 唯一例外 = 历史旧合称（不写真字面量，见 §11.1）
     die('M_TOKEN_SET_MISMATCH 多出=%s 缺=%s' % (sorted(set(names) - set(tokens)), sorted(set(tokens) - set(names))))
 
-# ---- 输入③ designated 映射：从 §7.3「期望变红」列现场抽（与 §9.0.1 生成器同一套规则） ----
+# ---- 输入③ D/C 映射：从 §7.3 的 D[m]/C[m] 现场抽（R16 hybrid） ----
 by_name = defaultdict(set)
 for pkg, name in expected:
     by_name[name].add(pkg)
-exact, loose, keywords = defaultdict(set), defaultdict(set), defaultdict(set)
+
+def parse_entry(mut, e, expected_only):
+    e = e.strip()
+    if not e or e == '—':
+        return None
+    i = e.rfind('/Test')
+    if i < 0:
+        die('BAD_DC_ENTRY %s %s' % (mut, e))
+    p, n = e[:i], e[i+1:]
+    if expected_only and (p, n) not in expected:
+        die('D_NOT_IN_S91 %s %s/%s' % (mut, p, n))
+    return (p, n)
+
+D, C, keywords = defaultdict(set), defaultdict(set), defaultdict(set)
 for line in mrows:
     cells = [c.strip() for c in line.strip().strip('|').split('|')]
-    mut, cell = cells[0].split()[0], cells[1]      # $3（awk -F'|' 的「期望变红」列）
-    explicit, kw = [], []
-    for name in re.findall(r'`(Test[^`]*)`', cell):
-        if name not in explicit:
-            explicit.append(name)
+    mut, cell = cells[0].split()[0], cells[1]
+    mD = re.search(r'\*\*D\[m\]（P2 必红）\*\*：(.*?)<br>', cell, re.S)
+    if not mD:
+        die('NO_D_CELL %s' % mut)
+    D[mut] = {x for x in (parse_entry(mut, e, True) for e in re.findall(r'`([^`]+)`', mD.group(1))) if x}
+    mC = re.search(r'\*\*C\[m\]（显式连带）\*\*：(.*)', cell, re.S)
+    C[mut] = {x for x in (parse_entry(mut, e, False) for e in re.findall(r'`([^`]+)`', mC.group(1) if mC else '')) if x}
     for k in re.findall(r'`([A-Z][A-Z_]{5,})`', cell) + re.findall(r'"([A-Z][A-Z_]{5,})"', cell):
-        if k not in kw:
-            kw.append(k)
-    if explicit:
-        for name in explicit:
-            if name not in by_name:
-                die('DESIGNATED_IDENTITY_NOT_IN_S91 %s %s' % (mut, name))
-            for pkg in sorted(by_name[name]):
-                exact[mut].add(name); keywords[mut].update(kw)
-    else:
-        ts = ['T' + n for n in re.findall(r'\bT(\d+)\b', cell)]
-        if not ts:
-            die('NO_T_AND_NO_IDENTITY %s' % mut)
-        for T in sorted(set(ts)):
-            for pkg, name in sorted(t2ids.get(T, set())):
-                loose[mut].add(name); keywords[mut].update(kw)
-print('DESIGNATED_MUTS=%d' % len(set(exact) | set(loose)))
-# 注意：exact/loose 只存**身份名**（判据比较的是 `--- FAIL: <name>`），包归属由 universe 的 (pkg,name) 承担；
-#   triples 把「每条变异钉住的身份」按 (MUT, pkg, 身份) 展开，作为 sha256 的输入 —— 口径见下一条注释。
+        keywords[mut].add(k)
+print('DESIGNATED_MUTS=%d' % len(D))
 triples = set()
-for mut in set(exact) | set(loose):
-    for name in exact.get(mut, set()) | loose.get(mut, set()):
-        for pkg in sorted(by_name[name]):
-            triples.add((mut, pkg, name))
+for mut in D:
+    for p, n in D[mut] | C[mut]:
+        triples.add((mut, p, n))
 desig_sha = sha(['%s\t%s\t%s' % t for t in sorted(triples)])
 print('DESIGNATED_ROWS=%d' % len(triples))
 print('DESIGNATED_IDENTS=%d' % len({(p, n) for _, p, n in triples}))
 print('EXPECTED_DESIGNATED_SHA256=%s' % desig_sha)
-if len(set(exact) | set(loose)) != EXPECTED_M_ROWS:
-    die('DESIGNATED_MUT_SET_MISMATCH %d != %d' % (len(set(exact) | set(loose)), EXPECTED_M_ROWS))
-if set(exact) | set(loose) != set(names):
-    die('DESIGNATED_MUT_SET_MISMATCH 差集=%s' % sorted((set(exact) | set(loose)) ^ set(names)))
+if set(D) != set(names):
+    die('DESIGNATED_MUT_SET_MISMATCH 差集=%s' % sorted(set(D) ^ set(names)))
 if desig_sha != EXPECTED_DESIGNATED_SHA256:
-    die('DESIGNATED_SET_SHA_MISMATCH %s != %s（§7.3「期望变红」列被改过或被换成省力集合）'
+    die('DESIGNATED_SET_SHA_MISMATCH %s != %s（§7.3 D/C 被改过或被换成省力集合）'
         % (desig_sha, EXPECTED_DESIGNATED_SHA256))
-# 覆盖：祖先闭包传递（与 §7.3「R14/A3」差集脚本同一套规则；父层由子层代表）
+# 覆盖：只要求 D[m]（P2 必红）的祖先闭包覆盖 130；C[m] 是 §9.1 外连带，不计覆盖
 covered = set()
-for mut, pkg, name in triples:
-    covered.add((pkg, name))
-    parts = name.split('/')
-    while len(parts) > 1:
-        parts = parts[:-1]
-        covered.add((pkg, '/'.join(parts)))
+for mut in D:
+    for p, n in D[mut]:
+        covered.add((p, n))
+        parts = n.split('/')
+        while len(parts) > 1:
+            parts = parts[:-1]
+            covered.add((p, '/'.join(parts)))
 missing = sorted(expected - covered)
 if missing:
     die('DESIGNATED_COVERAGE_MISSING %d/%d %s' % (len(missing), len(expected), missing[:5]))
@@ -3395,9 +3441,9 @@ if not all(r[1] == '0' for r in rows_st):
 if not all(r[2] != '0' for r in rows_st):
     die('TEST_SHOULD_FAIL %s' % [r[0] for r in rows_st if r[2] == '0'])
 print('STATUS_OK rows=%d build_all_0=True test_all_nonzero=True MUT_SHA=%s' % (len(rows_st), MUT_SHA[:12]))
-if (set().union(*list(exact.values()) + list(loose.values())) if names else set()) - universe:
+if any(nm not in universe for mut in D for _, nm in D[mut]):
     die('DESIGNATED_IDENTITY_UNKNOWN %s' % sorted(
-        (set().union(*list(exact.values()) + list(loose.values())) if names else set()) - universe))
+        {nm for mut in D for _, nm in D[mut] if nm not in universe}))
 bad = []
 for n in names:
     build = Path('/tmp/p2-mut/%s-build.log' % n)
@@ -3415,18 +3461,18 @@ for n in names:
     produced = {mm.group(1) for mm in re.finditer(r'--- FAIL: (\S+)', fail.read_text())}
     # 只留「最深失败身份」：Go 会把父测试一并标 FAIL，父只是子失败的回声，不算新的失败目标
     leaf = {i for i in produced if not any(j != i and j.startswith(i + '/') for j in produced)}
-    exp_exact, exp_loose = exact.get(n, set()), loose.get(n, set())
-    exp_all = exp_exact | exp_loose
-    if not exp_all:
+    Dm, Cm = D.get(n, set()), C.get(n, set())
+    if not Dm:
         bad.append('%s:NO_DESIGNATED' % n); continue
-    # ① 不许无关失败：失败身份必须落在 §7.3 指定的集合内（B6 的两条负样本都靠这条抓住）
-    if leaf - exp_all:
-        bad.append('%s:UNRELATED_FAIL(%s)' % (n, sorted(leaf - exp_all))); continue
-    # ② 指定目标必须真红：行内点名的身份必须全红；只写 T 编号的至少红一个该 T 的身份
-    if exp_exact and not exp_exact <= leaf:
-        bad.append('%s:NO_DESIGNATED_FAIL(缺 %s)' % (n, sorted(exp_exact - leaf))); continue
-    if not exp_exact and not (leaf & exp_all):
-        bad.append('%s:NO_DESIGNATED_FAIL' % n); continue
+    dnames = {nm for _, nm in Dm}
+    cnames = {nm for _, nm in Cm}
+    # ① D[m] 必须全红（P2 指定身份），缺一即 NO_DESIGNATED_FAIL
+    if dnames - leaf:
+        bad.append('%s:NO_DESIGNATED_FAIL(缺 %s)' % (n, sorted(dnames - leaf))); continue
+    # ② 失败叶子只能来自 D[m] ∪ C[m]（C 是显式登记的 §9.1 外连带；TestUnrelated 在两者之外）
+    extra = leaf - dnames - cnames
+    if extra:
+        bad.append('%s:UNRELATED_FAIL(%s)' % (n, sorted(extra))); continue
     logtext = log.read_text() if log.exists() else ''
     missing_kw = [k for k in keywords[n] if k not in logtext]
     if missing_kw:
@@ -3467,7 +3513,7 @@ bad_unrelated(只弄红无关用例)       -> NO_DESIGNATED_FAIL
 bad_extra    (指定+无关一起红)      -> UNRELATED_FAIL
 ```
 
-**55 条**期望变红目标按 §7.3 原表逐行消费（R8 加 `M-AK`、R9 加 `M-AL`、R14/A3 加 `M-AM`…`M-BB`）：**M-T → T31 `TestRollbackKeepsBasePerCandidate`、
+**63 条**期望变红目标按 §7.3 原表逐行消费（R8 加 `M-AK`、R9 加 `M-AL`、R14/A3 加 `M-AM`…`M-BB`、R16 加 `M-BC`…`M-BJ`）：**M-T → T31 `TestRollbackKeepsBasePerCandidate`、
 M-U → T32 `TestCandidateCountLowerBoundBackfill/lower_bound_0_candidates`、
 M-V → T33 `TestCandidateCountUpperBoundTruncation/over_budget_truncated`**；
 M-X–M-AL 的 T29/T30/T4/T17/T22/T34/T35/T36/T37/T25 目标同样取自 §7.3 的指定 `--- FAIL` 断言（`M-AK` 的目标是 T2 `scope_checked`，`M-AL` 的目标是 T2 `branch_stage_undeclared_not_incomplete`）。
@@ -3729,7 +3775,7 @@ EXPECTED_DESIGNATED_SHA256=18b6fbc8eb7a40659d3460c432b0929982ac43c7e545fcecf8813
 DESIGNATED_COVERAGE=92/92
 STATUS_OK rows=55 build_all_0=True test_all_nonzero=True MUT_SHA=c464f6251ddf
 ...
-VERDICT=✅ 55/55 变异指定用例真红、无无关失败、断言关键字命中
+VERDICT=✅ 63/63 变异指定用例真红、无无关失败、断言关键字命中
 ```
 
 bash 段头（与 python 段同一次运行的 stdout，取自同一段）：
@@ -4778,8 +4824,8 @@ tail口径 uniq=24（两份 N/A 塌成同一空正文 ⇒ 恒 24）
 | # | 判据 | 结果 | 原始输出（必须贴出，缺则记 ❌） |
 |---|---|---|---|
 | 1 | 构建 / `gofmt` / `go vet`：开工前固定 BASE、验收记录 BASE/AFTER、显式 `cd` 两个 worktree、保存上游退出码、vet 诊断身份比较、正负对照 | ❌ 未取证 | `/tmp/p2-base-meta.txt`、`/tmp/p2-base-after.txt`、`/tmp/p2-build.log`、`/tmp/p2-gofmt.log`、`/tmp/p2-vet-before.log`、`/tmp/p2-vet-after.log`、`NEW_DIAG` 输出、坏/好样本输出 |
-| 2 | T1–T37 按 `package + TestXxx/sub` 身份实跑：37 个 T 行 / 92 个 Go 身份；**验证器自跑 `go test -json`、stdout 在内存直读（不交接 log，R12/S1）**、规模锚 92、进程内判重、逐身份隔离检查、子进程退出码；前端与 P6 skip 单列；正负对照见 §9.7（J1–J5） | ❌ 未取证 | `/tmp/p2-t-expected.tsv`（规模锚，§9.0.1 生成）、`/tmp/p2-t-ident/*.jsonl`（**仅证据展示，不是判定输入**）、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、§9.7 的 J1–J5 原始输出 |
-| 3 | 55 条正式 M 编号逐条被抓（含 R8 `M-AK`、R9 `M-AL`、R14 `M-AM`…`M-BB`；**另有 R14/A1 路径对账 `PATH_NOT_DECLARED`、禁 `_test.go` `EVIDENCE_TEST_MUTATED`、A2 `DELETION_MUT_ADDED_LINES`、R15 索引标志 `INDEX_FLAG_SET` 四条前置断言**）：**变异由 `scripts/mut/<MUT>.sh` 施加（R12/S3，apply → worktree 变脏 → patch 三连前置断言，`MUT_APPLY_FAILED` / `MUT_NOT_APPLIED` / `TOO_MANY_FILES` 任一即停）**、先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `scripts/mut/*.sh`（55 个施加入口）、`/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（**仅 §9.0.1 交叉核对产物，非判定输入**——R14/STEP3 起判据 3 的三个输入全部现场 re-derive）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
+| 2 | 全部 T 行按 `package + TestXxx/sub` 身份实跑：40 个 T 行 / 130 个 Go 身份；**验证器自跑 `go test -json`、stdout 在内存直读（不交接 log，R12/S1）**、规模锚 130、进程内判重、逐身份隔离检查、子进程退出码；前端与 P6 skip 单列；正负对照见 §9.7（J1–J5） | ❌ 未取证 | `/tmp/p2-t-expected.tsv`（规模锚，§9.0.1 生成）、`/tmp/p2-t-ident/*.jsonl`（**仅证据展示，不是判定输入**）、`/tmp/p2-t-status.tsv`、`/tmp/p2-t/T19.log`、`/tmp/p2-tests-full.log` 的 `--- SKIP:` 计数、§9.7 的 J1–J5 原始输出 |
+| 3 | 63 条正式 M 编号逐条被抓（含 R8 `M-AK`、R9 `M-AL`、R14 `M-AM`…`M-BB`、R16 `M-BC`…`M-BJ`；**另有 R14/A1 路径对账 `PATH_NOT_DECLARED`、禁 `_test.go` `EVIDENCE_TEST_MUTATED`、A2 `DELETION_MUT_ADDED_LINES`、R15 索引标志 `INDEX_FLAG_SET` 四条前置断言**）：**变异由 `scripts/mut/<MUT>.sh` 施加（R12/S3，apply → worktree 变脏 → patch 三连前置断言，`MUT_APPLY_FAILED` / `MUT_NOT_APPLIED` / `TOO_MANY_FILES` 任一即停）**、先编译、`-count=1`、worktree detach + add 前 remove/prune、显式 `cd`、单点变异、指定 `--- FAIL` 断言（指定表**由 §7.3 现场生成**、非手写）、`assert` 非零退出 + 指定用例名比对 | ❌ 未取证 | `scripts/mut/*.sh`（63 个施加入口）、`/tmp/p2-m-expected.txt`、`/tmp/p2-m-designated.tsv`（**仅 §9.0.1 交叉核对产物，非判定输入**——R14/STEP3 起判据 3 的三个输入全部现场 re-derive）、`/tmp/p2-mut/$MUT.patch.txt`、`/tmp/p2-mut/$MUT-build.log`、`/tmp/p2-mut/$MUT.log`、`/tmp/p2-mut/$MUT.fail.txt` |
 | 4 | `corehygiene` `status=PASS` + `CORE_EXIT=0` + 日志非空 + 唯一 `status=PASS` | ❌ 未取证 | `/tmp/p2-corehygiene.log` 全文、`COREHYGIENE_EXIT`、`STATUS_PASS_LINES`、`main.go:204` 原文 |
 | 5 | Chrome 有头三图 + 三份 `innerText` dump + 逐态非空 / 必不含 `PASS` / 六项与 Q7 五项口径 / ③ 完整未声明标记与 badge / 文本集合与重数 | ❌ 未取证 | `/tmp/p2-shot-*.png`、三份 `.innerText.txt`、`/tmp/p2-shot-3.badges.json`、`CHROME_EXIT`、逐态断言输出 |
 | 6 | 契约权威载体 + A1–A4 期望体 + 真实 program_id + stale ETag 生成 + 428 / 412 / 409 / 403 独立 + ETag / 响应体 / http_code / `psql "$P2_DSN"` 行版本直查（不消费 `go test ./internal/store`） | ❌ 未取证 | `/tmp/p2-handler-table.log`、A/B 表原始体、`/tmp/p2-b*.code` / `.headers` / `.json`、`ROW_VERSION_V0` / `ROW_VERSION_AFTER` 的 `psql` 直查输出、`DSN_EXIT` |

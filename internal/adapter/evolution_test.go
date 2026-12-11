@@ -231,7 +231,7 @@ func TestAdmitCandidateTable(t *testing.T) {
 			req := tc.mutate(validRequest(StagePrescreen))
 			got := AdmitCandidate(req)
 			if got.Verdict != tc.want {
-				t.Fatalf("verdict=%s want %s (code=%s reason=%q)", got.Verdict, tc.want, got.Code, got.Reason)
+				t.Fatalf("verdict=%s want %s (code=%s wantCode=%s reason=%q)", got.Verdict, tc.want, got.Code, tc.wantCode, got.Reason)
 			}
 			if tc.wantCode != "" {
 				if got.Code != tc.wantCode {
@@ -362,4 +362,29 @@ func TestAdmissionIsDeterministicUnderShuffle(t *testing.T) {
 	if ContractHash(a.Contract.Body) != ContractHash(b.Contract.Body) {
 		t.Fatalf("同一契约的 ContractHash 不一致")
 	}
+
+	t.Run("target_kind_rules", func(t *testing.T) {
+		cases := []struct {
+			kind      TargetKind
+			forbidden string
+			target    string
+		}{
+			{TargetParam, "workers", "Workers"},
+			{TargetPath, "src", "src/main.go"},
+			{TargetModule, "scheduler", "Scheduler"},
+			{TargetTopology, "primary", "Primary"},
+		}
+		for _, tc := range cases {
+			req := validRequest(StagePrescreen)
+			c := req.Contract.Body
+			c.ForbiddenTargets = []ForbiddenTarget{{Kind: tc.kind, Value: tc.forbidden}}
+			req.Facts.Targets = []ForbiddenTarget{{Kind: tc.kind, Value: tc.target}}
+			req = setContract(req, c)
+			got := AdmitCandidate(req)
+			if got.Verdict != VerdictRejected || got.Code != CodeForbiddenTarget {
+				t.Errorf("%s=%q 命中禁止目标 %q：期望 REJECTED/FORBIDDEN_TARGET，得到 %s/%s (%s)",
+					tc.kind, tc.target, tc.forbidden, got.Verdict, got.Code, got.Reason)
+			}
+		}
+	})
 }

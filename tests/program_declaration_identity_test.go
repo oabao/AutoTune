@@ -68,6 +68,16 @@ func TestEveryRegisteredProgramDeclaresContract(t *testing.T) {
 				t.Fatalf("程序 %s 声明非法: %v", p.ID, err)
 			}
 		}
+
+		if len(programs) == 0 {
+			t.Fatal("没有内置程序可用于声明负向对照")
+		}
+		p := programs[0]
+		bad := adapter.CloneEvolutionContract(p.EvolutionContract)
+		bad.Scopes = nil
+		if err := adapter.ValidateDeclaration(bad); err == nil {
+			t.Fatalf("程序 %s 的 Scopes 已清空，ValidateDeclaration 应返回错误", p.ID)
+		}
 	})
 
 	t.Run("legal_facts_pass", func(t *testing.T) {
