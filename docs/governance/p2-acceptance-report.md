@@ -2,8 +2,8 @@
 
 - 日期：2026-12-11
 - 被验收对象（MUT_SHA / 构建与变异对象）：`36b98e6`（feat/p2-tdd-pr0；代码 `eb787ff` + 最终规格/测试/脚本）
-- 首版报告终点：`d6f7cd7`；最终申报终点（冻结 `AFTER`）：本报告提交（由 `frozen-receipt.log` 的同次命令+输出绑定）
-- 规格定稿（AFTER_BASE）：`4b1fd99` —— 本批验收方在重放前指定并落盘（见 §6「基线记录」）；已检查区间 `4b1fd99..d6f7cd7` 含 PR0 脚本提交 `36b98e6`、`p2-design.md` 未再变；本报告提交后的冻结回执以该提交为 `AFTER`（见证据包 `frozen-final.out`）
+- 首版报告终点：`d6f7cd7`；最终申报终点（冻结 `AFTER`）：本报告提交（由随包 `p2-frozen-receipt.log` 的同次命令+输出绑定到完整 SHA）
+- 规格定稿（AFTER_BASE）：`4b1fd99` —— 据验收方定锚记录，重放前已指定（见 §6「基线记录」）；已检查区间 `4b1fd99..d6f7cd7` 含 PR0 脚本提交 `36b98e6`、`p2-design.md` 未再变；最终冻结回执见随包 `p2-frozen-receipt.log`（同次命令+输出绑定最终完整 `AFTER`）
 - 规格：`docs/governance/p2-design.md`
   - §9.1 身份集：40 行 / 130 身份，`EXPECTED_SET_SHA256=b6be42a04b6c3e8c6aa2af12f8cf22e916698d9fde248fc74b826d545060bea2`
   - 判据 3 常量：M 63 / token 64 / D∪C 621 三元组 / 177 身份 / `EXPECTED_DESIGNATED_SHA256=1624fca772cfd97ab11fce3110889dbb4faef2288987167d82487733da52d8a2` / D 覆盖 130/130
@@ -36,7 +36,7 @@ VERDICT=✅ 63/63 变异指定用例真红、无无关失败、断言关键字�
 
 **历史如实记录（不美化）**：
 1. 首轮以 `7c657bb` 跑 63 条时，判定端报 9 处违反（M-F/M-BC/M-BD/M-BG/M-BH 各多红一条 §9.1 身份；M-BF 多红 §9.1 外既有测试；M-AL/M-BE/M-BI 关键字活性缺失），逐条修正后为 `c866c11`+`eb787ff`；该轮外部 runner 残留旧常量，全程日志末行是 `❌ DESIGNATED_SET_SHA_MISMATCH`，用定稿判定器单独重判得到 `✅ 63/63`。
-2. 该轮 runner 用了 `-skip`（偏离规格）。codex 复核指出后，执行方披露：先确认被 skip 的 P3/P4/P5 e2e 在干净 HEAD 上跑通、P6 在闭端口下自跳过，然后去掉 `-skip` 重放。最终输出直接支持的是：无 skip 首轮暴露 **M-F/M-AK/M-AL 均列出 `tests/TestP4EndToEndOptimization`、`tests/TestP5KnowledgeExtraction` 连带失败**，已登记为 C[m]（621 三元组 / 177 身份），最终重放得到上文 `✅ 63/63`。
+2. 该轮 runner 用了 `-skip`（偏离规格）。**执行方历史记录**：codex 复核指出后，先确认被 skip 的 P3/P4/P5 e2e 在干净 HEAD 上跑通、P6 在闭端口下自跳过，然后去掉 `-skip` 重放；无 skip 首轮发现上述 P4/P5 连带并登记为 C[m]（621 三元组 / 177 身份）。**最终日志直接证明**：M-F/M-AK/M-AL 各列出 `TestP4EndToEndOptimization`、`TestP5KnowledgeExtraction` 两个失败身份；外层回执只记录到 `bash /tmp/p2-criterion3-final.sh`，不能独立还原内部参数或证明「单一线程」。
 
 ### 锚 2 · 结构锚（存在性）
 
@@ -66,7 +66,7 @@ status=PASS  违规 0  依赖边 0    # 唯一一行 status=PASS；口径指纹 
 
 ## 3. 对外契约（按改动范围陈述）
 
-- 本批未改生产 API 代码；本批改动 = 规格/测试 + `scripts/mut/M-BC…M-BJ` 8 条变异脚本。未做 PR7 与最终提交的端点级契约 diff，不能声称所有端点已逐项比对。
+- 本批未改生产 API 代码；本批改动（至最终申报终点）= 规格/测试 + `scripts/mut/M-BC…M-BJ` 8 条变异脚本 + 验收报告与定锚记录。未做 PR7 与最终提交的端点级契约 diff，不能声称所有端点已逐项比对。
 
 ## 4. 判据 1–9 取证（§9.2 清单；按 §9.8 只有判据 3 与结构锚承重）
 
@@ -101,7 +101,7 @@ DB 成功回执（`/tmp/p2-c9-db-success.log`）：`current_database()=rsi_test_
 执行说明（如实披露）：
 - 本机 `psql` 不在 PATH（首跑 `EXPORT_EXIT=127`），导出改由同一物理库的容器执行：
   `docker exec rsi-postgres psql -U rsi -d rsi_test_cp ...`，DSN 对应 `rsi_test_cp`（与测试写入同一库）。
-- 矩阵行序：源码解释清库原因——`TestEvolutionHTTPStatusMatrix` 自身调用 `store.ResetDB(db)`（`internal/controlplane/evolution_handler_test.go:80`；`TestMain` 负责迁移、咨询锁与 `m.Run()`），`ResetDB` 的 TRUNCATE 覆盖 `admission_events`；DB 回执证明最终 12 行对 12 行且 diff 为空。「handler 实际先跑」与「只调整顺序」仅属执行方说明，不改变任何断言或身份。
+- 矩阵行序：源码解释清库原因——`TestEvolutionHTTPStatusMatrix` 自身调用 `store.ResetDB(db)`（`internal/controlplane/evolution_handler_test.go:80`；`TestMain` 负责迁移、咨询锁与 `m.Run()`），`ResetDB` 的 TRUNCATE 覆盖 `admission_events`；DB 回执证明最终 12 行对 12 行且 diff 为空。「handler 实际先跑」「只调整顺序」「不改变任何断言或身份」均仅属执行方说明；DB 回执直接证明库名、最终行数与 diff，「与测试写入同一物理库」亦为回执中的执行方说明。
 
 > 判据 2 与判据 9 按 §9.8 只作负向否决；判据 5/6/7/8 为发布门禁。本表不改变二锚判定。
 
@@ -115,6 +115,6 @@ DB 成功回执（`/tmp/p2-c9-db-success.log`）：`current_database()=rsi_test_
 ## 6. 基线记录（§9.8 `AFTER_BASE` 的指定）
 
 - 本批验收方在重放前指定 `AFTER_BASE=4b1fd99`（R16 规格定稿提交；其后 `36b98e6` 只加 8 条 PR0 脚本）。指定时间与依据见 `docs/governance/p2-after-base-record.md`；#246 描述的补录时间将另记（不追认为开工时已写入）。
-- 机器检查：首版区间 `4b1fd99..d6f7cd7` 为 `FROZEN_OK`（`scripts/mut` 提交 `36b98e6` 在区间内、`p2-design.md` 未变）；最终申报终点为本报告提交，同次命令与输出见 `frozen-receipt.log`（`AFTER_BASE=4b1fd99`、`AFTER=<本提交完整 SHA>`、`FROZEN_OK`、`FROZEN_EXIT=0`）。
+- 机器检查：首版报告收窄点 `cca578e` 之前已测 `4b1fd99..d6f7cd7` 为 `FROZEN_OK`；定锚更新提交 `1151f9f` 的同次回执见随包 `p2-frozen-receipt.log`；最终申报终点为本报告提交，其完整 `AFTER` 由最终 `p2-frozen-receipt.log` 同次命令+输出绑定（`AFTER_BASE=4b1fd99`、`FROZEN_OK`、`FROZEN_EXIT=0`）。
 - 定锚记录：`docs/governance/p2-after-base-record.md`（指定点、依据与机器检查输出）。
 - **待办**：按 §9.8 把该基线写入 PR #246 **描述**（需用户授权；写入时如实注明补录时间）。
