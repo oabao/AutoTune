@@ -1,6 +1,6 @@
 # P6 层级验证契约
 
-状态为施工中，运行验收未执行。设计依据为定位 §2.3、§4.1，P2 §3.2.3、§3.3、§9，P3 八项绑定和 contract-lifecycle 的不可变边界。M6 扫描命中 P2-R16、P2-fix2 的历史文字，两行状态列均已完成。P1–P5 为本阶段的已验收前置。
+状态为 ✅ 已完成（验收对象 `b654f4b`）。设计依据为定位 §2.3、§4.1，P2 §3.2.3、§3.3、§9，P3 八项绑定和 contract-lifecycle 的不可变边界。M6 扫描命中 P2-R16、P2-fix2 的历史文字，两行状态列均已完成。P1–P5 为本阶段的已验收前置；原始回执见 `docs/governance/p6-acceptance-report.md`。
 
 ## 数据和授权边界
 
@@ -39,7 +39,7 @@ CorrectnessContract 决定被测程序实际执行的断言，BuildSpec 决定�
 
 ## 验收口径
 
-单独覆盖解析、冻结、任务绑定、准入、worker 消费、候选输入拒绝、审批身份与摘要、同数据在两份契约下的真实评价。运行与独立变异需由验收方执行。本轮只编写代码、测试与设计文档，不记录运行通过数。
+单独覆盖解析、冻结、任务绑定、准入、worker 消费、候选输入拒绝、审批身份与摘要、同数据在两份契约下的真实评价。本机验收已完成：P6 定点 105 RUN/105 PASS、独立 worktree 25/26 可编译变异红（1 项冗余防御）、全量回归无新增失败；原始回执见 `docs/governance/p6-acceptance-report.md`。
 
 ## 解析与执行协议
 
@@ -79,12 +79,12 @@ CorrectnessContract 决定被测程序实际执行的断言，BuildSpec 决定�
 
 | 判据 | 已写入的验收用例与预期 | 运行状态 |
 |---|---|---|
-| 发布定义与声明准入 | TestRegisteredVerificationLayers 检查真实注册表的 11 个程序。TestVerificationLayers 检查五个发布定义与未知、空、缺 MaxLevel、错层四个拒绝条件 | 未运行 |
-| 快照不能漂移 | TestFrozenDefinitionFieldsAreReviewed 逐一改变十个正文字段，重算外层摘要后仍须对照批准正文拒绝。TestVerificationSnapshotIsolation 和 TestVerificationBuildRulesDetached 检查冻结配置及嵌套正确性规则 | 未运行 |
-| Worker 执行前拒绝 | TestWorkerFrozenVerification 比较合法 JobSpec 与损坏的快照、候选头、层和载荷绑定，观察被拒时 adapter 解析计数。TestJobSpecFourWrappers 覆盖实际构造入口 | 未运行 |
-| 候选不可重选 | TestTaskRejectsVerificationOverrides、TestAdmissionPreviewRejectsPolicyOverrides、TestProposalRejectsVerificationOverrides、TestProposalCanOnlyReferenceAssignedContract 和 TestSourceVerificationProtectsTestAndReferenceFiles 分别覆盖任务请求、只读预筛、模型信封、只读 ID 和实际写集 | 未运行 |
-| 审批与历史隔离 | TestVerificationApprovalAndTaskFreeze 使用签发的凭据、数据库 CAS、不同的进程内注册表和两次任务创建。TestVerificationApprovalRecordIntegrity 独立校验写入与读取。TestVerificationResumeKeepsTaskAnchor、TestCapturePreservesReviewedVerification 覆盖续跑与回放载体 | 未运行 |
-| 决定来自契约 | TestFrozenVerificationEvaluation 将同一份 100 → 110 的测量输入交给实际 evaluator。缺省 5% 预期 REGRESSION，批准的 20% 预期 VALID，要求四轮而仅有三轮预期 PROMISING。TestSourceVerificationNeedsTestResult 对照成功、失败、缺失的测试结果和缺失的层引用 | 未运行 |
-| 契约展示和兼容 | evolutionAdmission.test.ts 渲染自定义标准的 ID、版本、审核人、摘要和轮次。P3 的候选字段消费者测试保留八条原绑定，另检验 P6 的引用 | 未运行 |
+| 发布定义与声明准入 | TestRegisteredVerificationLayers 检查真实注册表的 11 个程序。TestVerificationLayers 检查五个发布定义与未知、空、缺 MaxLevel、错层四个拒绝条件 | ✅ 11 程序/20 项映射与 5 层定义全 PASS；四类负例拒绝 |
+| 快照不能漂移 | TestFrozenDefinitionFieldsAreReviewed 逐一改变十个正文字段，重算外层摘要后仍须对照批准正文拒绝。TestVerificationSnapshotIsolation 和 TestVerificationBuildRulesDetached 检查冻结配置及嵌套正确性规则 | ✅ 10 字段逐一篡改 + 8 类快照损坏（含 reseal 的多余层）全拒绝 |
+| Worker 执行前拒绝 | TestWorkerFrozenVerification 比较合法 JobSpec 与损坏的快照、候选头、层和载荷绑定，观察被拒时 adapter 解析计数。TestJobSpecFourWrappers 覆盖实际构造入口 | ✅ 8 子例 PASS（合法通过、6 类篡改在解析前拒绝、旧能力 worker 不能领取、缺快照文案实测） |
+| 候选不可重选 | TestTaskRejectsVerificationOverrides、TestAdmissionPreviewRejectsPolicyOverrides、TestProposalRejectsVerificationOverrides、TestProposalCanOnlyReferenceAssignedContract 和 TestSourceVerificationProtectsTestAndReferenceFiles 分别覆盖任务请求、只读预筛、模型信封、只读 ID 和实际写集 | ✅ 6 字段×2 形态 + 4 类预筛覆盖 + 7 字段×3 形态全拒绝；合法候选通过 |
+| 审批与历史隔离 | TestVerificationApprovalAndTaskFreeze 使用签发的凭据、数据库 CAS、不同的进程内注册表和两次任务创建。TestVerificationApprovalRecordIntegrity 独立校验写入与读取。TestVerificationResumeKeepsTaskAnchor、TestCapturePreservesReviewedVerification 覆盖续跑与回放载体 | ✅ 真实 DB/HTTP/RBAC/CAS 审批与新旧任务快照隔离 PASS；权限/摘要内部守卫、续跑 4 子例、回放载体 PASS |
+| 决定来自契约 | TestFrozenVerificationEvaluation 将同一份 100 → 110 的测量输入交给实际 evaluator。缺省 5% 预期 REGRESSION，批准的 20% 预期 VALID，要求四轮而仅有三轮预期 PROMISING。TestSourceVerificationNeedsTestResult 对照成功、失败、缺失的测试结果和缺失的层引用 | ✅ 5%/20%/4 轮三组判定与 foreign evaluator/task snapshot、changed definition 拒绝；源码测试 3 类全 PASS |
+| 契约展示和兼容 | evolutionAdmission.test.ts 渲染自定义标准的 ID、版本、审核人、摘要和轮次。P3 的候选字段消费者测试保留八条原绑定，另检验 P6 的引用 | ✅ 前端 15/15 + 构建 + Chrome 实测 L1/L2 ID/版本/完整摘要/方法/轮次；P3 四入口保持 |
 
-后端和前端实现已写，接口增量见上文。数据库迁移、编译、格式化、Go/前端回归和独立 worktree 变异均未运行。执行者为后续获许运行验证的验收方，本次没有新增自动执行机制。工作树未提供可读取的 Git HEAD，基座标识 1403a38 为任务提供值。状态保留 🟡 进行中。
+本机已完成 build/vet/gofmt、定向与全量回归、前端构建与测试、真实库迁移/API/Chrome 取证，以及独立 worktree 25/26 可编译变异（1 项冗余防御保持绿，已披露）。原始回执与逐项结果见 `docs/governance/p6-acceptance-report.md`；仓库仍无 CI，未安排周期执行者。状态更新为 ✅ 已完成（验收对象 `b654f4b`）。

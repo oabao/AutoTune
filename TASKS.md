@@ -88,6 +88,10 @@ ACCEPTED（2026-12-11）。P2 发布门禁补齐：判据 1 BASE 侧双份 vet +
 | P5-04 | 知识抽取（从实验结果提取有效/失败参数组合、瓶颈、假设、模式） | IMPLEMENTED |
 | P5-05 | 知识检索（按程序/语言/版本/参数/瓶颈/目标检索） | IMPLEMENTED |
 
+## 治理计划 P6 层级契约冻结机制
+
+✅ 已完成（2026-12-11，commit `b654f4b`）。L1–L5 验证契约、程序级审批、任务冻结快照、JobSpec/候选绑定、worker 执行前复核与 evaluator 契约消费均已验收：P6 定点 105 RUN/105 PASS、25/26 可编译变异红（1 项冗余防御）、全量回归无新增失败。A1 完整契约生命周期与 L3–L5 专用证据执行器不在本次范围。[设计](docs/governance/p6-layer-contracts.md) · [验收报告](docs/governance/p6-acceptance-report.md)
+
 ## P6：Pulsar 和 StarRocks Domain Adapter
 
 | Task ID | 任务 | 状态 |

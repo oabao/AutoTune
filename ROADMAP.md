@@ -24,6 +24,8 @@
 
 治理计划 P5 知识库扩展已完成（2026-12-11，commit `9733741`）。先验六字段、来源可信度、已验证隔离、适用版本/条件/失效匹配与候选生成真实消费均已验收；27 项可编译变异全红、全量回归无新增失败。[验收报告](docs/governance/p5-acceptance-report.md) · [全局计划](docs/development/global-development-plan.md)
 
+治理计划 P6 层级契约冻结机制已完成（2026-12-11，commit `b654f4b`）。L1–L5 验证契约、审批、任务快照、候选不可改与 evaluator 消费均已验收；25/26 可编译变异红（1 项冗余防御）、全量回归无新增失败。[验收报告](docs/governance/p6-acceptance-report.md) · [全局计划](docs/development/global-development-plan.md)
+
 ## 深度补强（MVP 已跑通，但仍有欠深度项）
 
 > P0~P9 均已达成「MVP 可运行」的 ACCEPTED 标准（核心链路端到端跑通）。但下列项是「逻辑已齐、待做深/做真」，按 feature 分支逐个补齐（详见 `docs/development/branch-and-pr-workflow.md`）。
