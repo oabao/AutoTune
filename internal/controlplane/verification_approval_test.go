@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -180,5 +181,26 @@ func TestAdmissionPreviewRejectsPolicyOverrides(t *testing.T) {
 	} {
 		got := client.request("POST", "go-demo/candidate-admission", rbac.RoleViewer, "", body)
 		requireEvolutionResponse(t, got, 400, `"code":"INVALID_REQUEST"`)
+	}
+}
+
+func TestApproveVerificationGuards(t *testing.T) {
+	current := adapter.EvolutionContract{
+		Declared: true, MaxLevel: adapter.LevelL1,
+		Scopes: []string{"runtime"}, AllowedChangeTypes: []string{"PARAMETER"},
+		VerificationByLevel: map[string]string{"L1": "verification.l1.default"},
+		ApprovalLevel:       "approve",
+	}
+	v, err := current.ResolveVerification(adapter.LevelL1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.ID = "reviewed.guard"
+	v.MinRounds = adapter.VerificationMinRoundsV1 + 1
+	if _, err := approveVerification(current, v, v.Digest(), "user", rbac.RoleDeveloper); !errors.Is(err, errApprovalRequired) {
+		t.Fatalf("developer approval: %v", err)
+	}
+	if _, err := approveVerification(current, v, strings.Repeat("0", 64), "user", rbac.RoleOrgAdmin); !errors.Is(err, errStaleVerificationApproval) {
+		t.Fatalf("stale hash: %v", err)
 	}
 }

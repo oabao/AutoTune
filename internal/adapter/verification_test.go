@@ -55,8 +55,11 @@ func TestVerificationSnapshotIsolation(t *testing.T) {
 		},
 		"metric_threshold": func(s *FrozenContract) { s.Verification.MetricEffects["cost"]++ },
 		"goal":             func(s *FrozenContract) { s.Verification.EvaluatorID = strings.Repeat("b", 64) },
-		"delete_snapshot":  func(s *FrozenContract) { s.Verification = nil },
-		"delete_anchor":    func(s *FrozenContract) { s.VerificationHash = "" },
+		"extra_layer": func(s *FrozenContract) {
+			s.Verification.Layers["L3"] = builtinVerification(LevelL3)
+		},
+		"delete_snapshot": func(s *FrozenContract) { s.Verification = nil },
+		"delete_anchor":   func(s *FrozenContract) { s.VerificationHash = "" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			copy := f.Clone()

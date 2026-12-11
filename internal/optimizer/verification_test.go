@@ -114,6 +114,39 @@ func TestFrozenVerificationEvaluation(t *testing.T) {
 			t.Fatal("changed goal accepted")
 		}
 	})
+	t.Run("different_frozen_evaluator", func(t *testing.T) {
+		otherGoal := &Goal{Minimize: []string{"size"}, MaxExperiments: 1, PracticalEffects: map[string]float64{"size": .01}}
+		otherID, err := otherGoal.EvaluatorConfigID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := adapter.FreezeVerification(body, otherID, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := adapter.ParameterInputs("p", "", base.Configuration, result.Configuration)
+		p := adapter.FreezeParameters("same-candidate", task, map[string]string{"input": "runtime"}, input)
+		if err := p.BindCandidateChange(goalID, a.Describe()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EvaluateTaskCandidate(task, p.Request, p.Execution.Change, "p", nil, result, baseline, stats, goal); err == nil {
+			t.Fatal("accepted a task frozen for another evaluator")
+		}
+	})
+	t.Run("different_task_snapshot", func(t *testing.T) {
+		other, err := adapter.FreezeVerification(body, goalID, nil, &adapter.BuildSpec{TestCommand: "different"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := adapter.ParameterInputs("p", "", base.Configuration, result.Configuration)
+		p := adapter.FreezeParameters("same-candidate", other, map[string]string{"input": "runtime"}, input)
+		if err := p.BindCandidateChange(goalID, a.Describe()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EvaluateTaskCandidate(A.task, p.Request, p.Execution.Change, "p", nil, result, baseline, stats, goal); err == nil {
+			t.Fatal("accepted a candidate bound to another task snapshot")
+		}
+	})
 	t.Run("changed_definition", func(t *testing.T) {
 		damaged := A
 		damaged.task = A.task.Clone()

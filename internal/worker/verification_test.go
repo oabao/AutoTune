@@ -76,6 +76,18 @@ func TestWorkerFrozenVerification(t *testing.T) {
 			}
 		})
 	}
+	t.Run("missing_snapshot_message", func(t *testing.T) {
+		j := wire.snapshot()
+		j.FrozenContract.Verification = nil
+		j.FrozenContract.VerificationHash = ""
+		j.CandidateChange.VerificationHash = ""
+		actual := p.Execution
+		actual.Change = j.CandidateChange
+		j.PayloadBinding = adapter.BindPayload(j.FrozenContract, j.AdmissionFacts, actual)
+		if out := executor.Execute(j); out.Err() == nil || !strings.Contains(out.Err().Error(), "missing frozen verification snapshot") {
+			t.Fatalf("missing snapshot: %v", out.Err())
+		}
+	})
 	t.Run("worker_negotiation", func(t *testing.T) {
 		m := NewManager(time.Minute)
 		d := NewDispatcher(m)
