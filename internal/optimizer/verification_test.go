@@ -211,3 +211,22 @@ func TestSourceVerificationNeedsTestResult(t *testing.T) {
 	})
 
 }
+
+func TestVerificationGoalRejectsForeignEvaluator(t *testing.T) {
+	goal := &Goal{Minimize: []string{"size"}, MaxExperiments: 1}
+	other := &Goal{Minimize: []string{"size"}, MaxExperiments: 1, PracticalEffects: map[string]float64{"size": .01}}
+	id, err := other.EvaluatorConfigID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := adapter.EvolutionContract{Declared: true, MaxLevel: adapter.LevelL1,
+		Scopes: []string{"runtime"}, AllowedChangeTypes: []string{"PARAMETER"}, ApprovalLevel: "approve",
+		VerificationByLevel: map[string]string{"L1": "verification.l1.default"}}
+	task, err := adapter.FreezeVerification(body, id, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := goal.VerificationGoal(task, adapter.LevelL1); err == nil {
+		t.Fatal("accepted a task frozen for another evaluator")
+	}
+}
