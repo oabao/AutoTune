@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"math"
 	"time"
@@ -27,6 +28,10 @@ func NewRepository(db *gorm.DB) *Repository {
 }
 
 func (r *Repository) DB() *gorm.DB { return r.db }
+
+func (r *Repository) WithContext(ctx context.Context) *Repository {
+	return NewRepository(r.db.WithContext(ctx))
+}
 
 // Transaction binds all repository operations in fn to the same transaction.
 func (r *Repository) Transaction(fn func(*Repository) error) error {
@@ -732,6 +737,14 @@ func (r *Repository) UpdateKnowledgeStatus(id, status string) error {
 // CreateArtifactRecord 新增产物索引行（Save 写穿）。
 func (r *Repository) CreateArtifactRecord(row *model.ArtifactRecord) error {
 	return r.db.Create(row).Error
+}
+
+// ArtifactRecordsByID resolves durable storage locations without depending on
+// a process-local artifact cache. Missing IDs are absent from the result.
+func (r *Repository) ArtifactRecordsByID(ids []string) ([]model.ArtifactRecord, error) {
+	var rows []model.ArtifactRecord
+	err := r.db.Where("id IN ?", ids).Order("id").Find(&rows).Error
+	return rows, err
 }
 
 // ListArtifactRecords 返回全量产物索引（启动 Hydrate 用）。

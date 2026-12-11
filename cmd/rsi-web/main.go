@@ -692,6 +692,7 @@ func main() {
 
 	// 业务路由：统一 Bearer token 鉴权（不再信任 X-User-ID/X-User-Role）。
 	api := r.Group("/api/v1", controlplane.RequireAuth(signer))
+	controlplane.RegisterContractLifecycleRoutes(r.Group("/api/v1"), repo, signer)
 
 	// 平台配置（LLM 模式与各角色模型，不含密钥）。
 	api.GET("/config", func(c *gin.Context) {

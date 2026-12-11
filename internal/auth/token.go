@@ -95,6 +95,15 @@ func deriveKey(key []byte) []byte {
 	return mac.Sum(nil)
 }
 
+// ContractServices signs A1 service identities in a separate key domain. The
+// role slot carries the service kind. Login tokens and service tokens cannot be
+// replayed as one another, including at older routes that only require auth.
+func (s *Signer) ContractServices() *Signer {
+	mac := hmac.New(sha256.New, s.key)
+	mac.Write([]byte("rsi-contract-service-v1"))
+	return &Signer{key: mac.Sum(nil), ttl: s.ttl}
+}
+
 // Issue 签发 token，返回 token 字符串与过期时间。
 func (s *Signer) Issue(sub, role, org string) (string, time.Time, error) {
 	now := time.Now().UTC()

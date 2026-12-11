@@ -2,7 +2,7 @@ package store
 
 import "testing"
 
-// TestMigrateCreatesAllTables 验证 Migration 创建全部 14 张核心表。
+// TestMigrateCreatesAllTables 验证 Migration 创建核心表。
 // 依赖本地 PostgreSQL（docker run rsi-postgres）。
 func TestMigrateCreatesAllTables(t *testing.T) {
 	db, err := Open(TestDSN)
@@ -15,7 +15,7 @@ func TestMigrateCreatesAllTables(t *testing.T) {
 
 	tables := []string{
 		"organizations", "projects", "programs", "program_versions",
-		"workloads", "correctness_contracts", "optimization_goals",
+		"workloads", "correctness_contracts", "contract_records", "contract_validation_receipts", "optimization_goals",
 		"optimization_tasks", "candidates", "experiments",
 		"experiment_attempts", "evaluations", "artifacts", "adapters",
 		"users", "memberships", "audit_logs",

@@ -44,6 +44,8 @@ var allModels = []interface{}{
 	&model.ProgramVersion{},
 	&model.Workload{},
 	&model.CorrectnessContract{},
+	&model.ContractRecord{},
+	&model.ContractValidationReceipt{},
 	&model.OptimizationGoal{},
 	&model.OptimizationTask{},
 	&model.Candidate{},
@@ -84,8 +86,31 @@ func Migrate(db *gorm.DB) error {
 			GENERATED ALWAYS AS (evolution_version) STORED`).Error; err != nil {
 			return err
 		}
-		return migrateObjects(tx)
+		if err := migrateObjects(tx); err != nil {
+			return err
+		}
+		return migrateContractFreeze(tx)
 	})
+}
+
+func migrateContractFreeze(tx *gorm.DB) error {
+	if err := tx.Exec(`CREATE OR REPLACE FUNCTION rsi_keep_frozen_contract() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			IF OLD.freeze_state = 'FROZEN' THEN
+				RAISE EXCEPTION 'CONTRACT_IMMUTABLE: % version %', OLD.contract_id, OLD.version
+					USING ERRCODE = 'PCA01';
+			END IF;
+			IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+			RETURN NEW;
+		END; $$`).Error; err != nil {
+		return err
+	}
+	if err := tx.Exec("DROP TRIGGER IF EXISTS rsi_contract_freeze ON contract_records").Error; err != nil {
+		return err
+	}
+	return tx.Exec(`CREATE TRIGGER rsi_contract_freeze BEFORE UPDATE OR DELETE ON contract_records
+		FOR EACH ROW EXECUTE FUNCTION rsi_keep_frozen_contract()`).Error
 }
 
 // ResetDB 清空全部核心表数据（保留表结构），供测试隔离使用。

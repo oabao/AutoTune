@@ -2,6 +2,30 @@ package rbac
 
 import "testing"
 
+func TestLifecycleRolePermissions(t *testing.T) {
+	actions := []string{ActionContractRead, ActionContractWrite, ActionContractReview, ActionContractFreeze, ActionContractUnfreeze}
+	matrix := map[string][5]bool{
+		RoleOrgAdmin:     {true, true, true, true, true},
+		RoleProjectOwner: {true, true, true, true, true},
+		RoleApprover:     {true, false, true, true, false},
+		RoleDeveloper:    {true, true, false, false, false},
+		RolePerfEngineer: {true, false, false, false, false},
+		RoleViewer:       {true, false, false, false, false},
+		RoleAuditor:      {true, false, false, false, false},
+		"unknown":        {},
+	}
+	for role, want := range matrix {
+		for i, action := range actions {
+			if got := HasPermission(role, action); got != want[i] {
+				t.Errorf("%s/%s = %v, want %v", role, action, got, want[i])
+			}
+		}
+	}
+	if !HasPermission(RoleAuditor, ActionViewAudit) {
+		t.Fatal("auditor lost view_audit")
+	}
+}
+
 func TestOrganizationAdminHasAllPermissions(t *testing.T) {
 	for _, action := range AllActions() {
 		if !HasPermission(RoleOrgAdmin, action) {

@@ -12,6 +12,7 @@ import (
 // 所有端点要求认证 + 审计；写操作额外要求对应权限点（RBAC）。
 func SetupRouter(h *Handler, repo *store.Repository, signer *auth.Signer) *gin.Engine {
 	r := gin.New()
+	RegisterContractLifecycleRoutes(r.Group("/api/v1"), repo, signer)
 	api := r.Group("/api/v1")
 	api.Use(RequireAuth(signer), Audit(repo))
 	{
