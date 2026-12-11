@@ -45,6 +45,12 @@ func TestObjectRunSpec(t *testing.T) {
 			t.Fatalf("foreign workload: %v", err)
 		}
 	})
+	t.Run("typed_object_conflicts_with_context", func(t *testing.T) {
+		_, err := NewEngine().RunBenchmark(nil, &adapter.Context{ProgramID: "b"}, Workload{}, RunSpec{Objects: model.ObjectRefs{a}})
+		if err == nil || !strings.Contains(err.Error(), "context") {
+			t.Fatalf("context conflict: %v", err)
+		}
+	})
 	t.Run("legacy_result", func(t *testing.T) {
 		var result BenchmarkResult
 		if err := json.Unmarshal([]byte(`{"program_id":"a","metrics":{}}`), &result); err != nil || result.Object == nil || *result.Object != a {
