@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import { chartColors } from '../theme';
-import { meterArc, percentText, readMeter, type RingStatus } from './meter';
+import { centerFontSize, centerTextLength, meterArc, percentText, readMeter, type RingStatus } from './meter';
 
 export type RingTone = 'cyan' | 'blue' | 'green' | 'orange' | 'red' | 'purple' | 'teal';
 export interface GlowRingProps {
@@ -36,6 +36,9 @@ export default function GlowRing({
   const flowing = animate && !reduced && active && status === 'running' && known && reading.ratio > 0 && reading.ratio < 1;
   const pulse = animate && !reduced && reading.state === 'empty' && status !== 'failed';
   const sizePx = Number.isFinite(size) && size > 0 ? size : 160;
+  const centerFont = centerFontSize(center);
+  const centerLength = centerTextLength(center);
+  const centerAdjust = centerLength === undefined ? undefined : 'spacingAndGlyphs' as const;
   const description = center + ' · ' + reading.description;
 
   return (
@@ -58,8 +61,11 @@ export default function GlowRing({
       {arc && <path className="fe0-arc" d={arc} fill="none" stroke={color} strokeWidth="6" filter={'url(#' + id + ')'} />}
       {flowing && <path className="fe0-flow" d={arc} fill="none" stroke={chartColors.cyan} strokeWidth="3" strokeDasharray="10 16" />}
       <g textAnchor="middle">
-        {known && <text className="mono fe0-center" x="80" y="81" fill={color} opacity=".55" filter={'url(#' + id + ')'}>{center}</text>}
-        <text className="mono fe0-center" x="80" y="81" fill="#e6edf7">{center}</text>
+        {known && <text className="mono fe0-center" x="80" y="81" style={{ fontSize: centerFont }}
+          textLength={centerLength} lengthAdjust={centerAdjust}
+          fill={color} opacity=".55" filter={'url(#' + id + ')'}>{center}</text>}
+        <text className="mono fe0-center" x="80" y="81" style={{ fontSize: centerFont }}
+          textLength={centerLength} lengthAdjust={centerAdjust} fill="#e6edf7">{center}</text>
         <text className="fe0-caption" x="80" y="100" fill={chartColors.axis}>{label}</text>
         <text x="80" y="117" fontSize="11" fill={status === 'failed' ? chartColors.red : chartColors.axis}>{reading.description}</text>
       </g>

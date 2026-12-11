@@ -11,7 +11,7 @@ import EvidencePanel, { type EvidenceItem } from '../src/components/EvidencePane
 import GlassPanel from '../src/components/GlassPanel';
 import DiffViewer from '../src/components/DiffViewer';
 import { compareLines, pairLines } from '../src/components/lineDiff';
-import { centerFontSize, filledTicks, readMeter } from '../src/components/meter';
+import { centerFontSize, centerTextLength, filledTicks, readMeter } from '../src/components/meter';
 import { previewEvidence } from '../src/pages/governance/previewEvidence';
 import { adoptionEvidence } from '../src/pages/optimization/adoptionEvidence';
 import FinalPlanSummary, { candidateTitle } from '../src/pages/optimization/FinalPlanSummary';
@@ -146,8 +146,12 @@ test('TickDial 长读数按长度缩小中心字号，完整原值仍在可视�
   const long = render(<TickDial {...dialProps} min={1} max={1 + Number.EPSILON} ticks={2} value={1 + Number.EPSILON} />);
   assert.match(long, />1\.0000000000000002</);
   assert.match(long, /style="font-size:11px"/);
+  assert.match(long, /textLength="144"/);
   assert.equal(centerFontSize('1.0000000000000002'), 11);
   assert.equal(centerFontSize('4'), 36);
+  const extreme = String(-Number.MAX_VALUE);
+  assert.equal(centerFontSize(extreme), 8);
+  assert.equal(centerTextLength(extreme), 144);
 });
 
 test('TickDial 四态按输入分流，缺数或非法刻度没有亮段', () => {
@@ -254,12 +258,26 @@ test('陈列页整页渲染空串文本框时保留证据条目', () => {
   assert.match(html, /<dd class="mono"><\/dd>/);
 });
 
-function renderFinalPlan(selectionReason: string | null, candidateType?: string | null) {
+test('陈列页整页渲染纯空白文本框时保留三个空格原文', () => {
+  const html = render(<ComponentsPage initialAfter="   " />);
+  assert.equal((html.match(/fe0-evidence-list/g) ?? []).length, 1);
+  assert.match(html, /<dd class="mono">   <\/dd>/);
+});
+
+test('陈列页缺数/未知/加载态不显示任何亮段或读数', () => {
+  for (const scenario of ['empty', 'unknown', 'loading'] as const) {
+    const html = render(<ComponentsPage initialScenario={scenario} />);
+    assert.doesNotMatch(html, /aria-valuenow|fe0-ticks-filled/);
+  }
+});
+
+function renderFinalPlan(selectionReason: string | null, candidateType?: string | null,
+  extra: Record<string, unknown> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['final-candidate', 't1'], {
     task_id: 't1', candidate_id: 'cand-1', candidate_name: '', candidate_type: candidateType,
     status: 'ACCEPTED', selection_reason: selectionReason, improvement: {}, config: {},
-    candidate_count: 2, has_patch: false,
+    candidate_count: 2, has_patch: false, ...extra,
   });
   return render(<QueryClientProvider client={client}>
     <FinalPlanCard taskId="t1" task={{ status: 'COMPLETED' } as unknown as OptimizationTask} />
@@ -277,6 +295,12 @@ test('最终方案卡消费空串/纯空白理由与缺失/未知类型', () => 
   const unknownType = renderFinalPlan('reason', 'gpu');
   assert.match(unknownType, /类型未知/);
   assert.match(renderFinalPlan('reason', 'parameter'), /配置优化/);
+});
+
+test('最终方案整卡缺 ID 时标题为「—」且证据缺失', () => {
+  const html = renderFinalPlan('reason', 'parameter', { candidate_id: undefined, candidate_name: '' });
+  assert.match(html, />—</);
+  assert.match(html, /证据未提供/);
 });
 
 test('最终方案摘要渲染缺失 ID/空标题/纯空白理由而不崩溃', () => {
@@ -423,7 +447,7 @@ test('大文件局部改动能对齐；超出差异区预算时只给原文', ()
 test('陈列页标明来源并组合五种组件，初始 Diff 和证据来自可编辑的文本', () => {
   const html = render(<ComponentsPage />);
   assert.match(html, /组件陈列，不是业务数据/);
-  assert.equal((html.match(/role="meter"/g) ?? []).length, 3);
+  assert.equal((html.match(/role="meter"/g) ?? []).length, 5);
   assert.match(html, /class="fe0-flow"/);
   assert.match(html, /当前读数 4 \/ 10/);
   assert.match(html, /<dd class="mono">GlowRing\nTickDial\nGlassPanel\n<\/dd>/);

@@ -66,11 +66,17 @@ export default function ComponentsPage({ initialScenario = 'active', initialAfte
       <div className="fe0-preview-grid">
         <GlassPanel title="GlowRing">
           <GlowRing label="预览读数" value={reading} max={10} tone="blue" status={status} active={active && scenario === 'active'} />
+          {scenario === 'active' && <GlowRing label="原值读数" value={1 + Number.EPSILON} max={1 + Number.EPSILON}
+            showPercent={false} tone="cyan" status="idle" />}
         </GlassPanel>
         <GlassPanel title="TickDial">
           <TickDial label="刻度读数" unit="格" ticks={10} min={0} max={10} value={reading} status={status} />
-          <TickDial label="长读数" unit="格" ticks={2} min={1} max={1 + Number.EPSILON}
-            value={1 + Number.EPSILON} status="idle" />
+          {scenario === 'active' && <>
+            <TickDial label="长读数" unit="格" ticks={2} min={1} max={1 + Number.EPSILON}
+              value={1 + Number.EPSILON} status="idle" />
+            <TickDial label="极值读数" unit="" ticks={2} min={-Number.MAX_VALUE} max={0}
+              value={-Number.MAX_VALUE} status="idle" />
+          </>}
         </GlassPanel>
         <GlassPanel title="GlassPanel" loading={loading} unavailable={unavailable} emptyText="未提供正文">
           {scenario === 'active' && <output className="mono">当前读数 {value} / 10</output>}

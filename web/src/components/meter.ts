@@ -79,7 +79,12 @@ export function filledTicks(value: number, min: number, max: number, ticks: numb
 export function centerFontSize(text: string): number {
   const chars = Math.max(1, text.length);
   const usable = 144 - (chars - 1) * 1;
-  return Math.max(10, Math.min(36, Math.floor(usable / (chars * 0.62))));
+  return Math.max(6, Math.min(36, Math.floor(usable / (chars * 0.62))));
+}
+
+/** 超过 12 字符时用 textLength 把完整原文压到 144 宽的可视区内。 */
+export function centerTextLength(text: string): number | undefined {
+  return Math.max(1, text.length) > 12 ? 144 : undefined;
 }
 
 export function percentText(ratio: number): string {
