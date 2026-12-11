@@ -7,7 +7,7 @@
 - 依据：
   1. §9.8 要求「`AFTER_BASE` 必须是 PR0 落地后的那个提交 sha」且「基线不许选晚了」——`4b1fd99..AFTER` 区间内**确有** `scripts/mut` 提交（`36b98e6` 加 `M-BC…M-BJ` 8 条），且 `p2-design.md` 在该区间内**未再变化**。
   2. `4b1fd99` 是 R16 规格定稿点：此后只加脚本与报告，规格冻结；最终无 `-skip` 重放（`MUT_SHA=36b98e6`）与判据 2/9 取证均在此基线之后执行。
-- 机器检查（`frozen-final.out`，原样）：
+- 机器检查（`frozen-receipt.log`，同次命令+输出；在本记录提交之后生成并绑定该提交）：
 
 ```text
 AFTER_BASE=4b1fd99 AFTER=<本提交> bash /tmp/p2-frozen.sh
