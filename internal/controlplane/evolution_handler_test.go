@@ -362,3 +362,48 @@ func TestCandidateAdmissionFrozenBinding(t *testing.T) {
 		t.Fatalf("without a persisted row version: HTTP %d ETag %q", get.Code, get.Header().Get("ETag"))
 	}
 }
+
+func TestEvolutionContractGETCapabilityFeasibility(t *testing.T) {
+	db := cpTestDB(t)
+	if err := store.ResetDB(db); err != nil {
+		t.Fatal(err)
+	}
+	reg := newStubRegistry(t)
+	repo := store.NewRepository(db)
+	if err := SyncPrograms(reg, repo); err != nil {
+		t.Fatal(err)
+	}
+	// Both programs have the same language. Only its adapter declares grades.
+	m, err := reg.registry.GetManifest("cpp-adapter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.CapabilityProfile = &adapter.CapabilityProfile{
+		Build: adapter.BuildModeNone, Lifecycle: adapter.LifecycleModeNone, Params: adapter.ParamsModeDeclared,
+		Config: adapter.ConfigModeNone, Source: adapter.SourceModeNone, Workload: adapter.WorkloadModeNone,
+		Correctness: adapter.CorrectnessModeNone, Rollback: adapter.RollbackModeNone, Reconciliation: adapter.ReconciliationModeNone,
+	}
+	client := newEvolutionClient(t, NewProgramHandler(reg, repo))
+	for _, tc := range []struct {
+		program string
+		status  adapter.FeasibilityStatus
+		reason  string
+	}{
+		{"cpp-demo", adapter.FeasibilityVerified, "分级"},
+		{"stub-domain-program", adapter.FeasibilityUnverified, "CapabilityProfile"},
+	} {
+		t.Run(tc.program, func(t *testing.T) {
+			response := client.request("GET", tc.program+"/evolution-contract", rbac.RoleViewer, "", "")
+			requireEvolutionResponse(t, response, http.StatusOK, "")
+			var body struct {
+				Feasibility adapter.CapabilityFeasibility `json:"feasibility"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Feasibility.Status != tc.status || !strings.Contains(body.Feasibility.Reason, tc.reason) {
+				t.Fatalf("GET %s: got %+v, want %s with %q", tc.program, body.Feasibility, tc.status, tc.reason)
+			}
+		})
+	}
+}

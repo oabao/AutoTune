@@ -300,7 +300,7 @@ function EvolutionAdmissionPanel({ programId }: { programId: string }) {
 }
 
 export function EvolutionContractDetails({ projection }: { projection: EvolutionContractResponse }) {
-  const { declaration, feasibility } = contractBadges(projection.declared);
+  const { declaration, feasibility } = contractBadges(projection);
   return (
     <>
       <Space wrap style={{ marginBottom: 12 }}>
@@ -308,6 +308,7 @@ export function EvolutionContractDetails({ projection }: { projection: Evolution
           <span data-testid="contract-badge" data-state={declaration.state}>{declaration.text}</span>
         </Tag>
         <Tag data-state={feasibility.state} color={feasibility.color}>{feasibility.text}</Tag>
+        {feasibility.reason && <Text type="secondary">{feasibility.reason}</Text>}
         {!projection.declared && projection.contract.declared && (
           <Text type="secondary">路由拦截构造，不冒充真实后端</Text>
         )}

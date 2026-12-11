@@ -23,6 +23,19 @@ func (a *Adapter) Describe() *adapter.Manifest {
 		Type:            adapter.AdapterTypeLanguage,
 		Language:        "python",
 		CapabilityLevel: adapter.CapabilitySourceOptimization, // L3：源码优化
+
+		CapabilityProfile: &adapter.CapabilityProfile{
+			Build:          adapter.BuildModeSource,
+			Lifecycle:      adapter.LifecycleModeOneShot,
+			Params:         adapter.ParamsModeDeclared,
+			Config:         adapter.ConfigModeNone,
+			Source:         adapter.SourceModeWritable,
+			Workload:       adapter.WorkloadModeInputArgs,
+			Correctness:    adapter.CorrectnessModeOutputCompare,
+			Rollback:       adapter.RollbackModeNone,
+			Reconciliation: adapter.ReconciliationModeNone,
+			Warmup:         adapter.WarmupModeUnspecified,
+		},
 		Capabilities: []string{
 			adapter.CapProgramDiscovery,
 			adapter.CapParameterDiscovery,

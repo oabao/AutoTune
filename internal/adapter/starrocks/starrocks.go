@@ -760,6 +760,19 @@ func defaultManifest() *adapter.Manifest {
 		Type:            adapter.AdapterTypeDomain,
 		Language:        "cpp",
 		CapabilityLevel: adapter.CapabilityBenchmark, // L2
+
+		CapabilityProfile: &adapter.CapabilityProfile{
+			Build:          adapter.BuildModeNone,
+			Lifecycle:      adapter.LifecycleModeLongRunning,
+			Params:         adapter.ParamsModeDiscoverable,
+			Config:         adapter.ConfigModeAPI,
+			Source:         adapter.SourceModeNone,
+			Workload:       adapter.WorkloadModeRequestStream,
+			Correctness:    adapter.CorrectnessModeOutputCompare,
+			Rollback:       adapter.RollbackModeSnapshot,
+			Reconciliation: adapter.ReconciliationModeNone,
+			Warmup:         adapter.WarmupModeUnspecified,
+		},
 		// Dependencies 声明本 Adapter 执行期自身连接的外部依赖（P1-3 期望侧）。
 		//
 		// ★ 两条**都必须声明**，不能只声明 FE：

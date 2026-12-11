@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"strings"
 	"testing"
 
 	"rsi-platform/internal/adapter"
@@ -54,8 +55,8 @@ func TestValidateHypothesis_RejectsNoObservableMetric(t *testing.T) {
 // 没有方向，「改进」这个词就没有定义。
 func TestValidateHypothesis_RejectsNoDirection(t *testing.T) {
 	h := HypothesisDraft{
-		ID:    "hyp_1",
-		Claim: "调整批大小会改变吞吐",
+		ID:     "hyp_1",
+		Claim:  "调整批大小会改变吞吐",
 		Change: CandidateChange{Type: ChangeParameter, Parameter: "batch.size", NewValue: 512},
 		ExpectedEffects: []ExpectedEffect{
 			{Metric: "throughput", Direction: ""}, // 方向缺失
@@ -93,10 +94,9 @@ func TestValidateHypothesis_RejectsUnmaterializableChange(t *testing.T) {
 	}
 
 	// 能力：源码只可读不可写，无构建能力
-	caps := adapter.CapabilityProfile{
-		Build:  adapter.BuildModeNone,
-		Source: adapter.SourceModeReadable,
-	}
+	caps := testCapability()
+	caps.Build = adapter.BuildModeNone
+	caps.Source = adapter.SourceModeReadable
 	res := ValidateHypothesis(h, testContract("NONE"), caps)
 	if res.OK {
 		t.Fatal("源码不可写时应拒绝源码变更")
@@ -174,9 +174,9 @@ func TestValidateHypothesis_ParameterInListPasses(t *testing.T) {
 // 否则用户一直不补，预算就被这些「待定」的假设占着。
 func TestCheckFalsifiability_NeedsUserInput(t *testing.T) {
 	h := HypothesisDraft{
-		ID:    "hyp_1",
-		Claim: "减少拷贝降低 p99",
-		Change: CandidateChange{Type: ChangeParameter, Parameter: "p", NewValue: 1},
+		ID:              "hyp_1",
+		Claim:           "减少拷贝降低 p99",
+		Change:          CandidateChange{Type: ChangeParameter, Parameter: "p", NewValue: 1},
 		ExpectedEffects: []ExpectedEffect{{Metric: "latency_p99", Direction: DirectionLower}},
 		Falsification: FalsificationRule{
 			Metric:    "latency_p99",
@@ -200,8 +200,8 @@ func TestCheckFalsifiability_NeedsUserInput(t *testing.T) {
 // 而是这个假设在这套系统里无法验证。补参数也没用。
 func TestCheckFalsifiability_NotFalsifiable(t *testing.T) {
 	h := HypothesisDraft{
-		ID:    "hyp_1",
-		Claim: "改这里代码更好看",
+		ID:     "hyp_1",
+		Claim:  "改这里代码更好看",
 		Change: CandidateChange{Type: ChangeParameter, Parameter: "p", NewValue: 1},
 		ExpectedEffects: []ExpectedEffect{
 			{Metric: "code_readability", Direction: DirectionHigher}, // 不可观测
@@ -227,10 +227,10 @@ func TestCheckFalsifiability_NotFalsifiable(t *testing.T) {
 // 因为批准无法解决「回不去」这件事。
 func TestAssessRisk_IrreversibleRejected(t *testing.T) {
 	r := AssessRisk(RiskInput{
-		ChangeType:    ChangeSource,
-		Reversible:    false,
+		ChangeType:     ChangeSource,
+		Reversible:     false,
 		CorrectnessCov: false,
-		BlastRadius:   BlastService,
+		BlastRadius:    BlastService,
 	})
 
 	if r.Total != RiskReject {
@@ -247,11 +247,11 @@ func TestAssessRisk_IrreversibleRejected(t *testing.T) {
 // —— 这种情况下的实验结果不可信：可能快了但结果错了。
 func TestAssessRisk_CorrectnessWithoutCoverage(t *testing.T) {
 	r := AssessRisk(RiskInput{
-		ChangeType:      ChangeSource,
-		Reversible:      true,
-		CorrectnessCov:  false,
+		ChangeType:         ChangeSource,
+		Reversible:         true,
+		CorrectnessCov:     false,
 		AffectsCorrectness: true,
-		BlastRadius:     BlastService,
+		BlastRadius:        BlastService,
 	})
 
 	if r.Total != RiskReject {
@@ -268,11 +268,11 @@ func TestAssessRisk_CorrectnessWithoutCoverage(t *testing.T) {
 // 但必须有审批 —— 因为它影响面大。
 func TestAssessRisk_HighButApprovable(t *testing.T) {
 	r := AssessRisk(RiskInput{
-		ChangeType:      ChangeSource,
-		Reversible:      true,
-		CorrectnessCov:  true,
+		ChangeType:         ChangeSource,
+		Reversible:         true,
+		CorrectnessCov:     true,
 		AffectsCorrectness: true,
-		BlastRadius:     BlastDependency, // 影响外部依赖
+		BlastRadius:        BlastDependency, // 影响外部依赖
 	})
 
 	if r.Total == RiskReject {
@@ -289,11 +289,11 @@ func TestAssessRisk_HighButApprovable(t *testing.T) {
 // 源码只读却判成 SOURCE 变更，③ 会尝试写文件然后失败。
 func TestDetermineChangeType(t *testing.T) {
 	cases := []struct {
-		name      string
-		change    CandidateChange
-		caps      adapter.CapabilityProfile
-		wantType  ChangeType
-		wantOK    bool
+		name     string
+		change   CandidateChange
+		caps     adapter.CapabilityProfile
+		wantType ChangeType
+		wantOK   bool
 	}{
 		{
 			name:     "参数变更",
@@ -308,10 +308,10 @@ func TestDetermineChangeType(t *testing.T) {
 			wantType: ChangeConfig, wantOK: true,
 		},
 		{
-			name:     "配置变更-不支持",
-			change:   CandidateChange{Type: ChangeConfig, ConfigKey: "k", ConfigValue: "v"},
-			caps:     adapter.CapabilityProfile{Config: adapter.ConfigModeNone},
-			wantOK:   false,
+			name:   "配置变更-不支持",
+			change: CandidateChange{Type: ChangeConfig, ConfigKey: "k", ConfigValue: "v"},
+			caps:   adapter.CapabilityProfile{Config: adapter.ConfigModeNone},
+			wantOK: false,
 		},
 		{
 			name:     "源码变更-可写",
@@ -320,10 +320,10 @@ func TestDetermineChangeType(t *testing.T) {
 			wantType: ChangeSource, wantOK: true,
 		},
 		{
-			name:     "源码变更-可读不可写",
-			change:   CandidateChange{Type: ChangeSource, Source: &SourceChange{File: "a.go"}},
-			caps:     adapter.CapabilityProfile{Source: adapter.SourceModeReadable, Build: adapter.BuildModeSource},
-			wantOK:   false,
+			name:   "源码变更-可读不可写",
+			change: CandidateChange{Type: ChangeSource, Source: &SourceChange{File: "a.go"}},
+			caps:   adapter.CapabilityProfile{Source: adapter.SourceModeReadable, Build: adapter.BuildModeSource},
+			wantOK: false,
 		},
 		{
 			name:     "制品变更-有构建",
@@ -332,10 +332,10 @@ func TestDetermineChangeType(t *testing.T) {
 			wantType: ChangeArtifact, wantOK: true,
 		},
 		{
-			name:     "制品变更-无构建",
-			change:   CandidateChange{Type: ChangeArtifact, Artifact: &ArtifactChange{Ref: "img:1"}},
-			caps:     adapter.CapabilityProfile{Build: adapter.BuildModeNone},
-			wantOK:   false,
+			name:   "制品变更-无构建",
+			change: CandidateChange{Type: ChangeArtifact, Artifact: &ArtifactChange{Ref: "img:1"}},
+			caps:   adapter.CapabilityProfile{Build: adapter.BuildModeNone},
+			wantOK: false,
 		},
 	}
 
@@ -360,16 +360,16 @@ func TestGenerateHypotheses_RejectsDuplicate(t *testing.T) {
 	out := DedupeHypotheses(
 		[]HypothesisDraft{
 			{
-				ID: "h1",
+				ID:     "h1",
 				Change: CandidateChange{Type: ChangeParameter, Parameter: "worker.count", NewValue: 16},
 			},
 			{
 				// 与 h1 等价（同参数同值）
-				ID: "h2",
+				ID:     "h2",
 				Change: CandidateChange{Type: ChangeParameter, Parameter: "worker.count", NewValue: 16},
 			},
 			{
-				ID: "h3",
+				ID:     "h3",
 				Change: CandidateChange{Type: ChangeParameter, Parameter: "worker.count", NewValue: 32},
 			},
 		},
@@ -423,11 +423,15 @@ func testContract(buildMode string) HypothesisContract {
 // testCapability 返回一份完整能力。
 func testCapability() adapter.CapabilityProfile {
 	return adapter.CapabilityProfile{
-		Build:  adapter.BuildModeSource,
-		Source: adapter.SourceModeWritable,
-		Params: adapter.ParamsModeDeclared,
-		Config: adapter.ConfigModeFile,
-		Lifecycle: adapter.LifecycleModeLongRunning,
+		Build:          adapter.BuildModeSource,
+		Source:         adapter.SourceModeWritable,
+		Params:         adapter.ParamsModeDeclared,
+		Config:         adapter.ConfigModeFile,
+		Lifecycle:      adapter.LifecycleModeLongRunning,
+		Workload:       adapter.WorkloadModeRequestStream,
+		Correctness:    adapter.CorrectnessModeOutputCompare,
+		Rollback:       adapter.RollbackModeSnapshot,
+		Reconciliation: adapter.ReconciliationModeNone,
 	}
 }
 
@@ -487,10 +491,8 @@ func TestValidateHypothesis_SourceWritableButNoBuild(t *testing.T) {
 	}
 
 	// 源码可写，但构建能力为 NONE
-	caps := adapter.CapabilityProfile{
-		Source: adapter.SourceModeWritable,
-		Build:  adapter.BuildModeNone,
-	}
+	caps := testCapability()
+	caps.Build = adapter.BuildModeNone
 	res := ValidateHypothesis(h, testContract("NONE"), caps)
 	if res.OK {
 		t.Fatal("源码可写但无法构建时应拒绝：改了也不会变成可执行物")
@@ -530,5 +532,35 @@ func TestValidateHypothesis_RejectsNoFalsification(t *testing.T) {
 	}
 	if res2.Code != "NO_FALSIFICATION" {
 		t.Errorf("错误码应为 NO_FALSIFICATION，实际 %s", res2.Code)
+	}
+}
+
+func TestDetermineChangeTypeUnknownMode(t *testing.T) {
+	for _, kind := range []ChangeType{ChangeParameter, ChangeConfig, ChangeRuntime} {
+		t.Run(string(kind), func(t *testing.T) {
+			for _, caps := range []adapter.CapabilityProfile{
+				{}, {Params: "INVALID", Config: "INVALID", Lifecycle: "INVALID"},
+			} {
+				if _, ok := DetermineChangeType(CandidateChange{Type: kind}, caps); ok {
+					t.Errorf("%s allowed for %+v", kind, caps)
+				}
+			}
+		})
+	}
+}
+
+func TestHypothesisDivertsUnverifiedProfile(t *testing.T) {
+	h := HypothesisDraft{
+		Mechanism:       "adjust worker count",
+		ExpectedEffects: []ExpectedEffect{{Metric: "latency", Direction: DirectionLower}},
+		Change:          CandidateChange{Type: ChangeParameter, Parameter: "workers", NewValue: 2},
+	}
+	for _, value := range []adapter.RollbackMode{"", "INVALID"} {
+		caps := testCapability()
+		caps.Rollback = value // PARAMETER itself is supported.
+		got := ValidateHypothesis(h, HypothesisContract{}, caps)
+		if got.OK || got.Code != "CAPABILITY_UNVERIFIED" || !strings.Contains(got.Reason, "Rollback") {
+			t.Errorf("Rollback=%q: got %+v", value, got)
+		}
 	}
 }

@@ -100,7 +100,8 @@ func (c CandidateChange) Fingerprint() string {
 	return string(c.Type)
 }
 
-// DetermineChangeType 判定变更类型是否被能力允许。
+// DetermineChangeType 判定已校验 Profile 中与本次变更相关的能力。
+// ValidateHypothesis 先检查完整声明；本函数只回答特定变更需要的维度。
 //
 // 必须依据 CapabilityProfile 而不是「看变更内容像什么」：
 // 源码只读却判成 SOURCE 变更，③ 会尝试写文件然后失败 ——
@@ -108,45 +109,18 @@ func (c CandidateChange) Fingerprint() string {
 func DetermineChangeType(change CandidateChange, caps adapter.CapabilityProfile) (ChangeType, bool) {
 	switch change.Type {
 	case ChangeParameter:
-		if caps.Params == adapter.ParamsModeNone {
-			return change.Type, false
-		}
-		return change.Type, true
-
+		mode := caps.EffectiveParams()
+		return change.Type, mode == adapter.ParamsModeDeclared || mode == adapter.ParamsModeDiscoverable
 	case ChangeConfig:
-		if caps.Config == adapter.ConfigModeNone {
-			return change.Type, false
-		}
-		return change.Type, true
-
+		mode := caps.EffectiveConfig()
+		return change.Type, mode == adapter.ConfigModeFile || mode == adapter.ConfigModeAPI
 	case ChangeRuntime:
-		// 运行时变更依赖进程可被重配。
-		// LifecycleModeNone 表示没有可执行形态，谈不上运行时。
-		if caps.Lifecycle == adapter.LifecycleModeNone {
-			return change.Type, false
-		}
-		return change.Type, true
-
+		mode := caps.EffectiveLifecycle()
+		return change.Type, mode == adapter.LifecycleModeOneShot || mode == adapter.LifecycleModeLongRunning
 	case ChangeSource:
-		// 源码变更双重条件：可写 + 有构建能力。
-		//
-		// 只判「可写」不够：能写文件但没法构建，
-		// 改出来的源码不会变成可执行物 —— 实验跑的还是旧程序，
-		// 结论会是「改这个没用」。
-		if caps.Source != adapter.SourceModeWritable {
-			return change.Type, false
-		}
-		if caps.Build != adapter.BuildModeSource {
-			return change.Type, false
-		}
-		return change.Type, true
-
+		return change.Type, caps.EffectiveSource() == adapter.SourceModeWritable && caps.EffectiveBuild() == adapter.BuildModeSource
 	case ChangeArtifact:
-		// 制品变更需要能获取/替换制品。
-		if caps.Build != adapter.BuildModeArtifact {
-			return change.Type, false
-		}
-		return change.Type, true
+		return change.Type, caps.EffectiveBuild() == adapter.BuildModeArtifact
 	}
 	return change.Type, false
 }
@@ -167,9 +141,9 @@ type ExpectedEffect struct {
 // 「p99 应该会降低」无法判定证实还是证伪 ——
 // 降多少算降？降到 99 算不算？
 type FalsificationRule struct {
-	Metric      string    `json:"metric"`
-	Direction   Direction `json:"direction"`
-	Threshold   float64   `json:"threshold"`
+	Metric    string    `json:"metric"`
+	Direction Direction `json:"direction"`
+	Threshold float64   `json:"threshold"`
 	// MinAbsolute 是绝对下限（可选）。
 	//
 	// 相对阈值在小基数指标上会失效：p99 从 0.1ms 降到 0.08ms
@@ -188,10 +162,10 @@ type HypothesisDraft struct {
 	//
 	// 必须有：没有机制的假设无法从失败中学习 ——
 	// 失败了不知道为什么失败，下次还会生成同样的假设。
-	Mechanism       string           `json:"mechanism"`
-	EvidenceRefs    []string         `json:"evidence_refs,omitempty"`
-	ExpectedEffects []ExpectedEffect `json:"expected_effects"`
-	Change          CandidateChange  `json:"change"`
+	Mechanism       string            `json:"mechanism"`
+	EvidenceRefs    []string          `json:"evidence_refs,omitempty"`
+	ExpectedEffects []ExpectedEffect  `json:"expected_effects"`
+	Change          CandidateChange   `json:"change"`
 	Falsification   FalsificationRule `json:"falsification"`
 	// Exploratory 标记探索性假设（无证据支撑）。
 	//
@@ -261,11 +235,15 @@ func ValidateHypothesis(h HypothesisDraft, contract HypothesisContract, caps ada
 			"缺机制说明：无法从失败中学习 —— 失败了不知道为什么，下次还会生成同样的假设")
 	}
 
-	// 变更类型是否被能力允许
+	// 先查完整声明，再判断具体类型。旧调用方传入的零值同样保留为未知。
+	feasibility := adapter.CheckCapabilityFeasibility(&adapter.Manifest{CapabilityProfile: &caps})
+	if feasibility.Status != adapter.FeasibilityVerified {
+		return reject("CAPABILITY_UNVERIFIED", feasibility.Reason)
+	}
 	if _, ok := DetermineChangeType(h.Change, caps); !ok {
 		return reject("CHANGE_NOT_MATERIALIZABLE",
 			fmt.Sprintf("变更类型 %s 不被当前能力允许（能力位：build=%s source=%s config=%s params=%s）",
-				h.Change.Type, caps.Build, caps.Source, caps.Config, caps.Params))
+				h.Change.Type, caps.EffectiveBuild(), caps.EffectiveSource(), caps.EffectiveConfig(), caps.EffectiveParams()))
 	}
 
 	// 变更内容完整性
@@ -401,8 +379,8 @@ func CheckFalsifiability(
 	for _, e := range h.ExpectedEffects {
 		if !metrics.Has(e.Metric) {
 			return FalsifiabilityResult{
-				Status: FalsifiableNot,
-				Reason: fmt.Sprintf("预期指标 %s 不可观测", e.Metric),
+				Status:         FalsifiableNot,
+				Reason:         fmt.Sprintf("预期指标 %s 不可观测", e.Metric),
 				ConsumesBudget: false,
 			}
 		}
@@ -412,8 +390,8 @@ func CheckFalsifiability(
 	for _, c := range constraints {
 		if c.Hard {
 			return FalsifiabilityResult{
-				Status: FalsifiableNot,
-				Reason: fmt.Sprintf("与硬约束冲突（%s）：%s", c.Kind, c.Detail),
+				Status:         FalsifiableNot,
+				Reason:         fmt.Sprintf("与硬约束冲突（%s）：%s", c.Kind, c.Detail),
 				ConsumesBudget: false,
 			}
 		}
@@ -432,8 +410,8 @@ func CheckFalsifiability(
 	// 缺样本数 → 用户可补
 	if h.Falsification.RequiredSamples <= 0 {
 		return FalsifiabilityResult{
-			Status: FalsifiableNeedsUserInput,
-			Reason: "缺最少样本数：样本不足时统计检不出真实差异",
+			Status:         FalsifiableNeedsUserInput,
+			Reason:         "缺最少样本数：样本不足时统计检不出真实差异",
 			ConsumesBudget: false,
 		}
 	}
@@ -586,17 +564,17 @@ func riskOrder(l RiskLevel) int {
 
 // DuplicateHypothesis 是一条被判定为重复的假设。
 type DuplicateHypothesis struct {
-	Hypothesis     HypothesisDraft `json:"hypothesis"`
-	DuplicateOf    string          `json:"duplicate_of,omitempty"`
-	Reason         string          `json:"reason"`
+	Hypothesis  HypothesisDraft `json:"hypothesis"`
+	DuplicateOf string          `json:"duplicate_of,omitempty"`
+	Reason      string          `json:"reason"`
 	// ConsumesBudget 恒为 false。
 	ConsumesBudget bool `json:"consumes_budget"`
 }
 
 // DedupeResult 是去重结果。
 type DedupeResult struct {
-	Unique     []HypothesisDraft      `json:"unique"`
-	Duplicates []DuplicateHypothesis  `json:"duplicates"`
+	Unique     []HypothesisDraft     `json:"unique"`
+	Duplicates []DuplicateHypothesis `json:"duplicates"`
 }
 
 // DedupeHypotheses 去除重复假设（批内重复 + 与历史重复）。
@@ -659,7 +637,6 @@ func BuildHypothesisValidationPlan() HypothesisValidationPlan {
 	_ = ValidateHypothesis(HypothesisDraft{}, HypothesisContract{}, adapter.CapabilityProfile{})
 	_ = CheckFalsifiability(HypothesisDraft{}, MetricSchemaSet{}, nil)
 	_ = AssessRisk(RiskInput{})
-	_, _ = DetermineChangeType(CandidateChange{}, adapter.CapabilityProfile{})
 	_ = DedupeHypotheses(nil, nil)
 
 	return HypothesisValidationPlan{

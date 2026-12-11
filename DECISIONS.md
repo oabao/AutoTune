@@ -16,6 +16,10 @@
 | DEC-013 | Evaluator 的退化判定从固定 30% 阈值改为**统计显著判定**：Bootstrap（固定种子、10000 次）+ Welch t 检验交叉验证，结论不一致取更保守的一方；**不显著⇒PROMISING**；30% 阈值改为「最小实际效应量 5%」；矩阵路径用**用例内部方差传播**（不跨用例拼样本）；基线分布线程化到评价与检查点 | D02 §9.4 要求的欠账（代码注释原文写着「后续接入 Bootstrap CI 后收紧」）。固定阈值既不看待方差也不看待样本数：噪声大放过真退化、噪声小放过 29% 的退化。矩阵路径原实现 `StdDev=0` 把方差抹平，统计检验无从下手 —— 详见 DEC-013 正文 | Evaluator（P4-07）/ 报告可解释性 |
 | DEC-014 | 「最小实际效应量」从全局常量 `minimalPracticalEffect=0.05` **下放到指标契约**：新增 `MetricSchema.PracticalEffectThreshold`（json `practical_effect_threshold,omitempty`），由 Adapter 为每个指标声明「相对变化达到多少才算实际有意义」；未声明回落平台缺省 `defaultPracticalEffect=5%`，且**回落这件事必须写进判定原因**（`阈值来源：平台缺省` / `阈值来源：指标声明`）。链路：`Manifest.PracticalEffects()` → `Goal.PracticalEffects`（副本，不改写出参）→ `Evaluate`；`judgeMetricChange` 多收一个 `practicalEffect` 参数（纯函数，不做查表）。`SignificanceAlpha=0.05` / `BootstrapResamples=10000` / `minRoundsForStatisticalVerdict=3` **明确不开放配置** | 客户问「硬编码都是可以配置的吗」，核查结论是**这一个必须下放**：原注释把「改代码重编译」当成扩展点，那是错的；且这个值是**指标级客观属性**（P99 延迟与吞吐的「有意义变化」不是一个量级），压成全平台数字在指标之间不可比。另外三个是客观约定/实现细节/已被别的旋钮覆盖，开放只会让用户配错且**静默**产出错误结论 —— 详见 DEC-014 正文 | Evaluator（P4-07）/ Adapter SDK（P2-01）/ 报告可解释性 |
 
+### 治理 P2-fix1 的可实现性检查
+
+契约 GET 根据 Registry 选择的主 Adapter 独立投影能力声明的完整性与一致性。必填维度先读原始值，Warmup 允许按生命周期推导。该投影与行版本、冻结契约及候选准入分别计算。前端使用 status 选择能力徽标、展示 reason。JS 的程序级双模式与领域六项对账的范围见[施工报告](docs/governance/p2-fix1-implementation-report.md)。
+
 ### DEC-009 模型网关与按角色路由（补充设计，原文档留白）
 
 **依据**：`docs/archive/superseded/总体技术架构、服务拆分与分布式部署设计.md` §3.2 服务清单（Model Gateway = 独立服务，职责「模型路由和调用」）、§9.4 模型网关（统一网关 + 模型路由 + 按任务选模型 + 成本控制）、`docs/archive/superseded/RSI 平台总体架构设计.md` 技术栈（LLM Gateway = LiteLLM / OpenAI-compatible）。

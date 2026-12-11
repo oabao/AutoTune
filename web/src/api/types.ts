@@ -154,6 +154,8 @@ export interface EvolutionContract {
 }
 
 export interface EvolutionContractResponse {
+  /** GET 返回主 Adapter 的声明检查。PUT 或较早版本的 GET 可省略。 */
+  feasibility?: { status: 'VERIFIED' | 'UNVERIFIED'; reason: string };
   declared: boolean;
   contract: EvolutionContract;
   evolution_version: number;

@@ -35,6 +35,10 @@
 | P2-04 | 通用 Go 示例程序（参数配置/运行指标/可重复负载/正确性验证/启停/版本识别） | ACCEPTED |
 | P2-05 | Language Adapter 基础能力（Go，预留 C/C++/Java/Python/Rust 扩展接口） | ACCEPTED |
 
+## 治理计划 P2-fix1
+
+后端与前端已接线，GET 新增 `feasibility.status` / `reason`。10 个 Adapter、11 个程序及逐维度验收均未运行，状态为 IN_PROGRESS。[施工报告](docs/governance/p2-fix1-implementation-report.md)
+
 ## P3：Experiment Plane 与 Worker 执行体系
 
 | Task ID | 任务 | 状态 |

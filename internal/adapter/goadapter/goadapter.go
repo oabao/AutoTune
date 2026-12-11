@@ -383,6 +383,20 @@ func defaultManifest() *adapter.Manifest {
 		Type:            adapter.AdapterTypeLanguage,
 		Language:        "go",
 		CapabilityLevel: adapter.CapabilityBenchmark, // L2：Benchmark + 正确性验证
+
+		// Benchmark runs bench to completion; serve is a separate entry point.
+		CapabilityProfile: &adapter.CapabilityProfile{
+			Build:          adapter.BuildModeSource,
+			Lifecycle:      adapter.LifecycleModeOneShot,
+			Params:         adapter.ParamsModeDeclared,
+			Config:         adapter.ConfigModeNone,
+			Source:         adapter.SourceModeWritable,
+			Workload:       adapter.WorkloadModeInputArgs,
+			Correctness:    adapter.CorrectnessModeOutputCompare,
+			Rollback:       adapter.RollbackModeNone,
+			Reconciliation: adapter.ReconciliationModeNone,
+			Warmup:         adapter.WarmupModeUnspecified,
+		},
 		Capabilities: []string{
 			adapter.CapProgramDiscovery,
 			adapter.CapParameterDiscovery,
