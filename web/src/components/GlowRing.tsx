@@ -24,7 +24,12 @@ export default function GlowRing({
   const reduced = usePrefersReducedMotion();
   const reading = readMeter(value, 0, max, status);
   const known = reading.state === 'ready';
-  const center = known ? (showPercent ? percentText(reading.ratio) : String(reading.value)) : '—';
+  // 极小正值除以 max 会下溢为 0；按夹紧后的原值区分真零与「低于 1%」的正读数。
+  const center = known
+    ? (showPercent
+      ? (reading.ratio === 0 && reading.value > 0 ? '<1%' : percentText(reading.ratio))
+      : String(reading.value))
+    : '—';
   const readingColor = known ? chartColors[tone === 'blue' ? 'primary' : tone] : chartColors.gray;
   const color = status === 'failed' ? chartColors.red : status === 'completed' && known ? chartColors.green : readingColor;
   const arc = known && reading.ratio > 0 ? meterArc(reading.ratio) : undefined;

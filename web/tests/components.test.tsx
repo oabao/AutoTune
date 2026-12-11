@@ -12,6 +12,8 @@ import GlassPanel from '../src/components/GlassPanel';
 import DiffViewer from '../src/components/DiffViewer';
 import { compareLines, pairLines } from '../src/components/lineDiff';
 import { filledTicks } from '../src/components/meter';
+import { previewEvidence } from '../src/pages/governance/previewEvidence';
+import { adoptionEvidence } from '../src/pages/optimization/adoptionEvidence';
 import ComponentsPage from '../src/pages/governance/ComponentsPage';
 import { WorkerCapacity } from '../src/pages/resources/WorkerPoolsPage';
 
@@ -37,6 +39,10 @@ test('GlowRing 上界夹紧：超出最大值显示最大读数，满环不流�
 test('GlowRing 非百分比模式显示原读数，未到达最大值不显示 100%', () => {
   assert.match(render(<GlowRing {...ringProps} showPercent={false} />), />4</);
   assert.doesNotMatch(render(<GlowRing {...ringProps} value={9.999} />), />100%</);
+  const tiny = render(<GlowRing {...ringProps} max={2} value={Number.MIN_VALUE} />);
+  assert.match(tiny, /&lt;1%/);
+  assert.match(tiny, /aria-valuenow="5e-324"/);
+  assert.match(render(<GlowRing {...ringProps} max={2} value={0} />), />0%</);
 });
 
 test('GlowRing 只有真实运行段且显式 active 时才流动', () => {
@@ -96,6 +102,8 @@ test('filledTicks 在精确有理数上取整，端点与中间边界均无舍�
   assert.equal(filledTicks(1 + Number.EPSILON, 1, 1 + Number.EPSILON, 2), 2);
   assert.equal(filledTicks(-1, 0, 1, 4), 0);
   assert.equal(filledTicks(2, 0, 1, 4), 4);
+  assert.equal(filledTicks(0, -1e308, 1e308, 6), 3);
+  assert.equal(filledTicks(1e308, -1e308, 1e308, 6), 6);
 });
 
 test('TickDial 按原单位绝对边界点亮整段，浮点比值不越界', () => {
@@ -117,6 +125,9 @@ test('TickDial 按原单位绝对边界点亮整段，浮点比值不越界', ()
   const narrow = { ...dialProps, min: 1, max: 1 + Number.EPSILON, ticks: 2 };
   assert.equal(render(<TickDial {...narrow} value={1} />).match(/<path class="fe0-ticks-filled"[^>]*>/)?.[0], undefined);
   assert.match(render(<TickDial {...narrow} value={1 + Number.EPSILON} />), /class="fe0-ticks-filled"[^>]*pathLength="2"/);
+  const wide = { ...dialProps, min: -1e308, max: 1e308, ticks: 6 };
+  assert.match(render(<TickDial {...wide} value={0} />), /class="fe0-ticks-filled"[^>]*pathLength="3"/);
+  assert.match(render(<TickDial {...wide} value={1e308} />), /class="fe0-ticks-filled"[^>]*pathLength="6"/);
 });
 
 test('TickDial 四态按输入分流，缺数或非法刻度没有亮段', () => {
@@ -187,6 +198,25 @@ test('EvidencePanel 区分未返回、已返回空数组、加载和故障，不
     assert.ok(html.includes(message));
     assert.doesNotMatch(html, /<dl|原始记录/);
   }
+});
+
+test('陈列页空串原文保留证据记录，已知为空与来源未知仍区分', () => {
+  const kept = previewEvidence('active', '');
+  assert.equal(kept?.length, 1);
+  assert.equal(kept?.[0].output, '');
+  assert.equal(previewEvidence('active', 'x')?.[0].output, 'x');
+  assert.deepEqual(previewEvidence('empty', ''), []);
+  assert.equal(previewEvidence('unknown', ''), null);
+});
+
+test('采纳依据空串保留条目，缺值才显示提示并传 null', () => {
+  const kept = adoptionEvidence('cand-1', '');
+  assert.equal(kept.heading, '');
+  assert.equal(kept.evidence?.length, 1);
+  assert.equal(kept.evidence?.[0].summary, '');
+  const missing = adoptionEvidence('cand-1', null);
+  assert.equal(missing.heading, '采纳依据未提供');
+  assert.equal(missing.evidence, null);
 });
 
 test('GlassPanel 标题、操作与内容独立，空、加载和未知都可读', () => {

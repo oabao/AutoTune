@@ -17,11 +17,16 @@ export function readMeter(value: number | null, min: number, max: number, status
   if (value === null) {
     return { state: 'empty', description: status === 'failed' ? '失败 · 未提供' : '未提供' };
   }
-  if (!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max) || !Number.isFinite(max - min) || max <= min) {
+  if (!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
     return { state: 'unknown', description: status === 'failed' ? '失败 · 读数未知' : '读数未知' };
   }
   const clamped = Math.max(min, Math.min(max, value));
-  return { state: 'ready', value: clamped, ratio: (clamped - min) / (max - min), description: statusText[status] };
+  const span = max - min;
+  // 端点有限且有序即量程合法；跨度过大时 max-min 会溢出，用折半后的端点计算比例。
+  const ratio = Number.isFinite(span)
+    ? (clamped - min) / span
+    : (clamped / 2 - min / 2) / (max / 2 - min / 2);
+  return { state: 'ready', value: clamped, ratio, description: statusText[status] };
 }
 
 /** viewBox 160×160，从 12 点顺时针绘制。整圆需要两段 SVG 弧。 */

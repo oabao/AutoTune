@@ -40,6 +40,7 @@ import MarkdownSummary from '../../components/MarkdownSummary';
 import { useAnimatePreference, useTaskEvents } from '../../hooks/useTaskEvents';
 import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 import { chartColors } from '../../theme';
+import { adoptionEvidence } from './adoptionEvidence';
 
 const { Text, Title } = Typography;
 
@@ -509,6 +510,7 @@ function FinalPlanCard({ taskId, task }: { taskId: string; task?: OptimizationTa
       return <Empty description={isFetching ? '读取最终方案…' : '暂无最终方案'} image={Empty.PRESENTED_IMAGE_SIMPLE} />;
     }
     const gain = overall !== undefined ? fmtGain(overall) : undefined;
+    const adoption = adoptionEvidence(data.candidate_id, data.selection_reason);
     return (
       <div>
         <Space size={12} wrap>
@@ -521,11 +523,8 @@ function FinalPlanCard({ taskId, task }: { taskId: string; task?: OptimizationTa
           <StatusTag status={data.status} />
           {gain && <Tag color={gain.color}>{`综合${gain.text}`}</Tag>}
           <details className="fe0-disclosure">
-            <summary>{data.selection_reason || '采纳依据未提供'}（共 {data.candidate_count ?? '—'} 个候选）</summary>
-            <EvidencePanel title="采纳依据" loading={false} hasMore={false}
-              evidence={data.candidate_id && data.selection_reason ? [{
-                id: data.candidate_id, kind: 'assertion', summary: data.selection_reason,
-              }] : null} />
+            <summary>{adoption.heading}（共 {data.candidate_count ?? '—'} 个候选）</summary>
+            <EvidencePanel title="采纳依据" loading={false} hasMore={false} evidence={adoption.evidence} />
           </details>
         </Space>
 

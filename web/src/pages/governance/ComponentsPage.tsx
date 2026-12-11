@@ -4,6 +4,7 @@ import EvidencePanel from '../../components/EvidencePanel';
 import GlassPanel from '../../components/GlassPanel';
 import GlowRing from '../../components/GlowRing';
 import TickDial from '../../components/TickDial';
+import { previewEvidence } from './previewEvidence';
 
 const scenarios = { active: '有效输入 / active', loading: '加载中', empty: '已知为空', unknown: '来源未知' } as const;
 type Scenario = keyof typeof scenarios;
@@ -60,9 +61,7 @@ export default function ComponentsPage() {
         </GlassPanel>
       </div>
       <EvidencePanel title="EvidencePanel" loading={loading} hasMore={false} unavailable={unavailable}
-        evidence={scenario === 'unknown' ? null : scenario === 'empty' || after === '' ? [] : [{
-          id: 'preview-after', kind: 'log', location: '#preview-after', output: after, href: '#preview-after',
-        }]} />
+        evidence={previewEvidence(scenario, after)} />
       <GlassPanel title="DiffViewer">
         <DiffViewer language="text" mode={mode} changedLines={[]} loading={loading} unavailable={unavailable}
           before={scenario === 'active' ? before : null} after={scenario === 'active' ? after : null} />
