@@ -37,7 +37,9 @@
 
 ## 验收状态
 
-工作目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-p3`。用户给定基座为 main `bdd47e3`。当前工作区 `git rev-parse HEAD` 返回 `fatal: not a git repository (or any of the parent directories): .git`，本文坐标取自施工工作树。
+工作目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-p3`（施工副本，无 `.git`）。用户给定基座为 main `bdd47e3`，实现提交为 `28761e0`。
+
+> **验收后补记（2026-12-11）**：本机已在 `28761e0` 上完成 `gofmt`/`go build`/`go vet`、八项绑定 + 五个消费者的可编译变异、定点与全量回归；八项绑定 `missing/invalid` 与消费者负例全部按预期变红，未变异对照绿。结果与原始回执见 `docs/governance/p3-acceptance-report.md`。
 
 ## 验收用例与读取点
 
@@ -53,4 +55,4 @@
 | 缺整封、替换评价 ID、依赖漂移、合法摘要中的未知回滚版本 | `TestWorkerCandidateChange` |
 | 旧 worker 的作业匹配、升级后领取、队列与领取副本隔离 | `TestCandidateChangeWorkerNegotiation` |
 
-施工交付限定于代码、测试和设计文档。构建、测试、格式化、vet、变异与端到端运行均未运行。P3 保持进行中。后续可由仓库的 `make test` 入口发现这些 Go 包测试，本轮没有自动回归回执。
+施工交付限定于代码、测试和设计文档；施工时点未运行构建/测试/格式化/vet/变异。验收后补记：上述验证已在 `28761e0` 由本机完成，见 `p3-acceptance-report.md`。
