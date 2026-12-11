@@ -37,6 +37,16 @@ func TestWorkerObjectBoundary(t *testing.T) {
 			t.Fatalf("execute: %v", err)
 		}
 	})
+	t.Run("incomplete_job_checks_objects_first", func(t *testing.T) {
+		executor := NewExecutor(func(string) (adapter.Adapter, error) {
+			t.Fatal("resolved an adapter")
+			return nil, nil
+		})
+		job := JobSpec{JobID: "incomplete", Objects: spec.Objects}
+		if err := executor.Execute(job).Err(); err == nil || !strings.Contains(err.Error(), "2 objects") {
+			t.Fatalf("incomplete job: %v", err)
+		}
+	})
 	t.Run("typed_target_must_match_signed_payload", func(t *testing.T) {
 		job := parameterJobWithChange(t, newFakeAdapter().Describe())
 		job.Objects = model.ObjectRefs{a}
