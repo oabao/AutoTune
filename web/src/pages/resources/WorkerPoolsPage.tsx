@@ -3,6 +3,7 @@ import { ReloadOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { WorkerInfo } from '../../api/types';
+import TickDial from '../../components/TickDial';
 
 const { Text } = Typography;
 
@@ -16,6 +17,24 @@ const STATUS_COLOR: Record<string, string> = {
 function formatTime(t: string): string {
   const d = new Date(t);
   return isNaN(d.getTime()) ? t : d.toLocaleString();
+}
+
+export function WorkerCapacity({ resources }: { resources?: Partial<WorkerInfo['resources']> }) {
+  const total = resources?.cpu_total;
+  const available = resources?.cpu_available;
+  const valid = typeof available === 'number' && Number.isSafeInteger(available) &&
+    available >= 0 && total !== undefined && available <= total;
+  return (
+    <details className="fe0-disclosure">
+      <summary>
+        CPU {available ?? '—'}/{total ?? '—'} · MEM {resources?.memory_available_mb ?? '—'}/{resources?.memory_total_mb ?? '—'} MB
+      </summary>
+      {total == null ? <p className="fe0-message">CPU 总核数未提供</p> : (
+        <TickDial label="可用 CPU 快照" unit="核" min={0} max={total} ticks={total}
+          value={available ?? null} status={valid ? 'idle' : 'unknown'} />
+      )}
+    </details>
+  );
 }
 
 export default function WorkerPoolsPage() {
@@ -37,11 +56,7 @@ export default function WorkerPoolsPage() {
     {
       title: '资源',
       dataIndex: 'resources',
-      render: (r: WorkerInfo['resources']) => (
-        <Text type="secondary">
-          CPU {r?.cpu_available}/{r?.cpu_total} · MEM {r?.memory_available_mb}/{r?.memory_total_mb} MB
-        </Text>
-      ),
+      render: (resources: WorkerInfo['resources']) => <WorkerCapacity resources={resources} />,
     },
     {
       title: '能力',

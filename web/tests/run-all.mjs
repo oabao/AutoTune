@@ -5,6 +5,7 @@ const suites = [
   'test:evolution-admission',
   'test:task-object',
   'test:knowledge-prior',
+  'test:components',
 ];
 
 for (const suite of suites) {

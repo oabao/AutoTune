@@ -84,6 +84,7 @@ const NAV_GROUPS: MenuProps['items'] = [
       { key: '/governance/audit-logs', label: '审计日志 Audit Logs' },
       { key: '/governance/adapters', label: '插件管理 Plugins' },
       { key: '/governance/core-hygiene', label: 'Core 卫生 Core Hygiene' },
+      { key: '/components', label: '前端组件陈列' },
     ],
   },
   {
@@ -117,7 +118,7 @@ function parentKeyOf(pathname: string): string {
   if (pathname.startsWith('/optimization')) return 'optimization';
   if (pathname.startsWith('/knowledge')) return 'knowledge';
   if (pathname.startsWith('/resources')) return 'resources';
-  if (pathname.startsWith('/governance')) return 'governance';
+  if (pathname.startsWith('/governance') || pathname === '/components') return 'governance';
   if (pathname.startsWith('/admin')) return 'admin';
   return '/';
 }

@@ -27,7 +27,8 @@
  *   ④ 执行  /experiment/pipeline-status 未注册（404）；N32 已废弃 23 节点执行路径
  */
 
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import { Col, Row, Tag, Typography } from 'antd';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { useQuery } from '@tanstack/react-query';
@@ -113,22 +114,6 @@ function arcPath(ratio: number): string {
   const to = polar(endDeg, RING_R);
   const largeArc = ratio > 0.5 ? 1 : 0;
   return `M ${from.x.toFixed(2)} ${from.y.toFixed(2)} A ${RING_R} ${RING_R} 0 ${largeArc} 1 ${to.x.toFixed(2)} ${to.y.toFixed(2)}`;
-}
-
-/** 尊重系统「减少动态效果」偏好。 */
-function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    setReduced(mq.matches);
-    const onChange = (event: MediaQueryListEvent) => setReduced(event.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  return reduced;
 }
 
 /** 环上刻度：沿极角均分，前 lit 个点亮。 */

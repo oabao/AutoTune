@@ -39,6 +39,7 @@ const ApprovalsPage = lazy(() => import('./pages/governance/ApprovalsPage'));
 const AuditLogsPage = lazy(() => import('./pages/governance/AuditLogsPage'));
 const PluginRegistryPage = lazy(() => import('./pages/governance/PluginRegistryPage'));
 const CoreHygienePage = lazy(() => import('./pages/governance/CoreHygienePage'));
+const ComponentsPage = lazy(() => import('./pages/governance/ComponentsPage'));
 
 export default function App() {
   return (
@@ -80,6 +81,7 @@ export default function App() {
           <Route path="/governance/adapters" element={<PluginRegistryPage />} />
           {/* P7a Core 卫生守卫：Core 目录不得出现具体产品名（positioning §10.1/§10.2） */}
           <Route path="/governance/core-hygiene" element={<CoreHygienePage />} />
+          <Route path="/components" element={<ComponentsPage />} />
           <Route path="/governance" element={<Navigate to="/governance/approvals" replace />} />
           <Route path="/admin/models" element={<ModelProfilesPage />} />
           <Route path="/admin/organizations" element={<OrganizationsPage />} />

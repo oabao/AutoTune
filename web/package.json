@@ -11,7 +11,9 @@
     "test:task-object": "esbuild tests/taskObject.test.ts --bundle --format=esm --platform=node --outfile=/tmp/rsi-task-object.test.mjs && node /tmp/rsi-task-object.test.mjs",
     "test:evolution-admission": "esbuild tests/evolutionAdmission.test.ts --bundle --format=cjs --platform=node --outfile=/tmp/rsi-evolution-admission.test.cjs && node /tmp/rsi-evolution-admission.test.cjs",
     "test:core-hygiene-verdict": "esbuild tests/coreHygieneVerdict.test.ts --bundle --format=esm --platform=node --outfile=/tmp/rsi-core-hygiene-verdict.test.mjs && node /tmp/rsi-core-hygiene-verdict.test.mjs",
-    "test:knowledge-prior": "esbuild tests/knowledgePrior.test.ts --bundle --format=esm --platform=node --outfile=/tmp/rsi-knowledge-prior.test.mjs && node /tmp/rsi-knowledge-prior.test.mjs"
+    "test:knowledge-prior": "esbuild tests/knowledgePrior.test.ts --bundle --format=esm --platform=node --outfile=/tmp/rsi-knowledge-prior.test.mjs && node /tmp/rsi-knowledge-prior.test.mjs",
+    "test:components": "node tests/run-components.mjs",
+    "verify:center-bounds": "node tests/centerBounds.cjs"
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.1",
