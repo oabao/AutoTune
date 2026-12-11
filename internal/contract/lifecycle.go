@@ -105,9 +105,8 @@ func (a Actor) Authorize(op Action) error {
 		case Reject:
 			permission = rbac.ActionContractReview
 		case Unfreeze:
-			if a.Role != rbac.RoleProjectOwner && a.Role != rbac.RoleOrgAdmin {
-				return denied
-			}
+			// 授权由 contract_unfreeze 权限点单一决定：当前仅 project_owner/
+			// organization_admin 持有；委派角色可显式授予该权限点。
 			permission = rbac.ActionContractUnfreeze
 		default:
 			return denied
