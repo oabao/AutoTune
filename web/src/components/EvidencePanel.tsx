@@ -23,8 +23,9 @@ export interface EvidencePanelProps {
   unavailable?: string;
 }
 
+/** 只有 null/undefined 算缺失；空串与纯空白是已记录的原始值，必须原样保留。 */
 function field(value: string | null | undefined): string {
-  return value?.trim() ? value : '—';
+  return value == null ? '—' : value;
 }
 
 /** 来源可以是站内路径、锚点或完整的 HTTP(S) 地址。 */
@@ -48,7 +49,7 @@ function EvidenceRecord({ item, onOpen }: { item: EvidenceItem; onOpen?: (id: st
   const confirmed = item.humanConfirmed;
   const fields = [
     ['结论', field(item.summary)], ['位置', field(item.location)], ['命令', field(item.command)],
-    ['输出', item.output || '—'], ['Hash', field(item.hash)], ['模型说明', field(item.modelExplanation)],
+    ['输出', field(item.output)], ['Hash', field(item.hash)], ['模型说明', field(item.modelExplanation)],
     ['置信度（0–1）', confidenceText], ['人工确认', typeof confirmed === 'boolean' ? (confirmed ? '已确认' : '未确认') : '—'],
   ];
   const href = sourceLink(item.href);

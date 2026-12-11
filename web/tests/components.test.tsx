@@ -11,6 +11,7 @@ import EvidencePanel, { type EvidenceItem } from '../src/components/EvidencePane
 import GlassPanel from '../src/components/GlassPanel';
 import DiffViewer from '../src/components/DiffViewer';
 import { compareLines, pairLines } from '../src/components/lineDiff';
+import { filledTicks } from '../src/components/meter';
 import ComponentsPage from '../src/pages/governance/ComponentsPage';
 import { WorkerCapacity } from '../src/pages/resources/WorkerPoolsPage';
 
@@ -85,6 +86,18 @@ test('TickDial 上界夹紧：高于最大值点亮满格并显示最大值', ()
   assert.ok(litPath.includes('stroke-dasharray=".72 .28"'));
 });
 
+test('filledTicks 在精确有理数上取整，端点与中间边界均无舍入偏移', () => {
+  assert.equal(filledTicks(0.9999999999999999, -5, 5, 10), 5);
+  assert.equal(filledTicks(1, -5, 5, 10), 6);
+  assert.equal(filledTicks(0.05, 0, 0.1, 6), 3);
+  assert.equal(filledTicks(0.1, 0, 0.1, 6), 6);
+  assert.equal(filledTicks(58, 0, 100, 100), 58);
+  assert.equal(filledTicks(1, 1, 1 + Number.EPSILON, 2), 0);
+  assert.equal(filledTicks(1 + Number.EPSILON, 1, 1 + Number.EPSILON, 2), 2);
+  assert.equal(filledTicks(-1, 0, 1, 4), 0);
+  assert.equal(filledTicks(2, 0, 1, 4), 4);
+});
+
 test('TickDial 按原单位绝对边界点亮整段，浮点比值不越界', () => {
   for (const [value, filled, clamped] of [[-4.1, 0, -4.1], [-4, 1, -4], [0, 5, 0], [4.99, 9, 4.99], [1, 6, 1], [0.9999999999999999, 5, 0.9999999999999999]]) {
     const html = render(<TickDial {...dialProps} value={value} status="running" />);
@@ -98,6 +111,12 @@ test('TickDial 按原单位绝对边界点亮整段，浮点比值不越界', ()
   }
   assert.match(render(<TickDial {...dialProps} ticks={1} value={5} />), /class="fe0-ticks-filled"[^>]*pathLength="1"/);
   assert.match(render(<TickDial {...dialProps} min={0} max={100} ticks={100} value={58} />), /class="fe0-ticks-filled"[^>]*pathLength="58"/);
+  const decimal = { ...dialProps, min: 0, max: 0.1, ticks: 6 };
+  assert.match(render(<TickDial {...decimal} value={0.05} />), /class="fe0-ticks-filled"[^>]*pathLength="3"/);
+  assert.match(render(<TickDial {...decimal} value={0.1} />), /class="fe0-ticks-filled"[^>]*pathLength="6"/);
+  const narrow = { ...dialProps, min: 1, max: 1 + Number.EPSILON, ticks: 2 };
+  assert.equal(render(<TickDial {...narrow} value={1} />).match(/<path class="fe0-ticks-filled"[^>]*>/)?.[0], undefined);
+  assert.match(render(<TickDial {...narrow} value={1 + Number.EPSILON} />), /class="fe0-ticks-filled"[^>]*pathLength="2"/);
 });
 
 test('TickDial 四态按输入分流，缺数或非法刻度没有亮段', () => {
@@ -147,6 +166,16 @@ test('EvidencePanel 保留原字段、转义原文、区分缺值与 0/false', (
   assert.match(confirmed, />已确认</);
   assert.match(confirmed, />0\.9999999</);
   assert.match(confirmed, />  \n<\/dd>/);
+});
+
+test('EvidencePanel 只有 null/undefined 算缺失，空串与纯空白原文保留', () => {
+  const html = render(<EvidencePanel title="依据" loading={false} hasMore={false} evidence={[{
+    ...entry, summary: '   ', command: '   ', output: '', location: null,
+  }]} />);
+  assert.match(html, /<dd class="mono">   <\/dd>/);
+  assert.match(html, /<dd class="mono"><\/dd>/);
+  assert.match(html, /<dd>   <\/dd>/);
+  assert.equal((html.match(/>—</g) ?? []).length, 5);
 });
 
 test('EvidencePanel 区分未返回、已返回空数组、加载和故障，不遗留缓存条目', () => {

@@ -33,6 +33,43 @@ export function meterArc(ratio: number): string {
   return 'M80 16A64 64 0 ' + (ratio > 0.5 ? 1 : 0) + ' 1 ' + x + ' ' + y;
 }
 
+/** 把有限 double 精确拆成 m × 2^e；刻度比较不允许让减法先舍入。 */
+function dyadic(x: number): { mantissa: bigint; exponent: number } {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, x);
+  const high = view.getUint32(0);
+  const low = view.getUint32(4);
+  const exponentBits = (high >>> 20) & 0x7ff;
+  let mantissa = (BigInt(high & 0xfffff) << 32n) | BigInt(low);
+  let exponent: number;
+  if (exponentBits === 0) {
+    exponent = -1074;
+  } else {
+    mantissa |= 1n << 52n;
+    exponent = exponentBits - 1075;
+  }
+  return { mantissa: (high & 0x80000000) !== 0 ? -mantissa : mantissa, exponent };
+}
+
+/**
+ * 已跨过的整刻度数：在精确有理数上取 floor((value-min)*ticks/(max-min))。
+ * 先把浮点数拆成 dyadic 整数再相除，避免 value-min、中间边界除法先舍入
+ * （如 0.9999999999999999 在 [-5,5]/10 格被算成 6 格；0.05 在 [0,0.1]/6 格被算成 2 格）。
+ */
+export function filledTicks(value: number, min: number, max: number, ticks: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max)
+    || max <= min || !Number.isSafeInteger(ticks) || ticks <= 0) return 0;
+  const v = dyadic(value);
+  const lo = dyadic(min);
+  const hi = dyadic(max);
+  const exponent = Math.min(v.exponent, lo.exponent, hi.exponent);
+  const scaledV = v.mantissa << BigInt(v.exponent - exponent);
+  const scaledMin = lo.mantissa << BigInt(lo.exponent - exponent);
+  const scaledMax = hi.mantissa << BigInt(hi.exponent - exponent);
+  const filled = Number(((scaledV - scaledMin) * BigInt(ticks)) / (scaledMax - scaledMin));
+  return filled < 0 ? 0 : filled > ticks ? ticks : filled;
+}
+
 export function percentText(ratio: number): string {
   if (ratio > 0 && ratio < 0.01) return '<1%';
   if (ratio > 0.99 && ratio < 1) return '>99%';
