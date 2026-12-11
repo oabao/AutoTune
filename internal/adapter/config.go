@@ -3,6 +3,7 @@ package adapter
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -191,6 +192,9 @@ func CloneBuildSpec(spec *BuildSpec) *BuildSpec {
 	if spec.Checks != nil {
 		cp.Checks = make([]CorrectnessCheck, len(spec.Checks))
 		copy(cp.Checks, spec.Checks)
+		for i, check := range spec.Checks {
+			cp.Checks[i].Rules = slices.Clone(check.Rules)
+		}
 	}
 	return &cp
 }

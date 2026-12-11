@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -188,4 +189,40 @@ func mustPayload(t *testing.T, art *ReplayArtifact) []byte {
 		t.Fatalf("Payload 失败: %v", err)
 	}
 	return b
+}
+
+func TestCapturePreservesReviewedVerification(t *testing.T) {
+	goal := &optimizer.Goal{Minimize: []string{"size"}, MaxExperiments: 1}
+	id, err := goal.EvaluatorConfigID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := adapter.FreezeVerification(adapter.ConservativeDefaultContract(), id, nil, &adapter.BuildSpec{TestCommand: "original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRecorder(artifact.NewManager(t.TempDir()))
+	spec := CaptureSpec{TaskID: "frozen", Goal: goal, Verification: &task}
+	art, err := r.Capture(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Verification.Build.TestCommand = "different"
+	if _, err := r.Capture(spec); err == nil {
+		t.Fatal("recorder accepted a changed snapshot")
+	}
+	data, err := art.Payload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored ReplayArtifact
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Verification == nil || restored.Verification.VerificationHash != task.VerificationHash {
+		t.Fatal("artifact lost the task reference")
+	}
+	if err := restored.Verification.CheckVerification(); err != nil || restored.Verification.Verification.Build.TestCommand != "original" {
+		t.Fatalf("captured check changed: %v", err)
+	}
 }

@@ -1347,6 +1347,10 @@ func main() {
 		}
 		task, err := runner.Create(req)
 		if err != nil {
+			if errors.Is(err, controlplane.ErrInvalidDeclaration) {
+				c.JSON(http.StatusBadRequest, gin.H{"code": adapter.CodeDeclarationInvalid, "error": err.Error()})
+				return
+			}
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}

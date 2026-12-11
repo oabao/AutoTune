@@ -150,7 +150,7 @@ func TestCandidateChangeExplicitEmptyDependencies(t *testing.T) {
 }
 
 func TestCandidateChangeFieldConsumers(t *testing.T) {
-	names := []string{"ContractVersion", "ContractHash", "EvaluatorConfigID", "RollbackProtocolVersion", "Level", "Scopes", "TargetProgramIDs", "DependencyPrerequisites"}
+	names := []string{"VerificationHash", "ContractVersion", "ContractHash", "EvaluatorConfigID", "RollbackProtocolVersion", "Level", "Scopes", "TargetProgramIDs", "DependencyPrerequisites"}
 	typ := reflect.TypeOf(CandidateChange{})
 	b, err := os.ReadFile("candidate_change.go")
 	if err != nil {

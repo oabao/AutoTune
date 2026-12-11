@@ -462,17 +462,18 @@ type AgentEvent struct {
 
 // Task 是优化任务的完整状态。
 type Task struct {
-	Object      *model.ObjectRef   `json:"object,omitempty"`
-	TaskID      string             `json:"task_id"`
-	ProgramID   string             `json:"program_id"`
-	ProgramName string             `json:"program_name"`
-	Status      string             `json:"status"`
-	Goal        Goal               `json:"goal"`
-	Baseline    map[string]float64 `json:"baseline,omitempty"`
-	StartedAt   string             `json:"started_at"`
-	FinishedAt  string             `json:"finished_at,omitempty"`
-	Error       string             `json:"error,omitempty"`
-	Hypothesis  string             `json:"hypothesis,omitempty"`
+	verificationHash string
+	Object           *model.ObjectRef   `json:"object,omitempty"`
+	TaskID           string             `json:"task_id"`
+	ProgramID        string             `json:"program_id"`
+	ProgramName      string             `json:"program_name"`
+	Status           string             `json:"status"`
+	Goal             Goal               `json:"goal"`
+	Baseline         map[string]float64 `json:"baseline,omitempty"`
+	StartedAt        string             `json:"started_at"`
+	FinishedAt       string             `json:"finished_at,omitempty"`
+	Error            string             `json:"error,omitempty"`
+	Hypothesis       string             `json:"hypothesis,omitempty"`
 
 	// SearchStrategy / Rounds 是任务的运行参数（grid / random / auto；优化迭代轮数）。
 	// 对外可见 + 落库，原因：重跑（Rerun）与续跑（ResumeTask）都要按原样复用它们，

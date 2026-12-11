@@ -118,6 +118,7 @@ func (d *Dispatcher) enqueueLocked(spec JobSpec) (*Job, error) {
 	if spec.CandidateID == "" {
 		spec.CandidateID = adapter.AdmissionCandidateID(spec.ProgramID)
 	}
+	spec.Requirements = spec.Requirements.ForVerification(spec.FrozenContract)
 	spec.Attempt = 1
 	spec.IdempotencyKey = fmt.Sprintf("%s-attempt-1", spec.JobID)
 	job := &Job{

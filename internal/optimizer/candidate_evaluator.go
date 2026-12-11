@@ -18,6 +18,22 @@ func (g *Goal) EvaluatorConfigID() (string, error) {
 	if err := g.Validate(); err != nil {
 		return "", fmt.Errorf("evaluator_config_id: %w", err)
 	}
+	return g.criteriaDigest()
+}
+
+// StoredCriteriaID freezes a resource goal before an execution budget is
+// supplied. Only objectives, constraints and effects participate in this digest.
+func (g *Goal) StoredCriteriaID() (string, error) {
+	if g == nil {
+		return "", fmt.Errorf("evaluation criteria missing")
+	}
+	if err := g.validateCriteria(); err != nil {
+		return "", err
+	}
+	return g.criteriaDigest()
+}
+
+func (g *Goal) criteriaDigest() (string, error) {
 	effects := make(map[string]practicalEffect, len(g.Minimize))
 	for _, metric := range g.Minimize {
 		effects[metric] = g.practicalEffectFor(metric)

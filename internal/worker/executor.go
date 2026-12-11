@@ -221,10 +221,23 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 		out.err = err
 		return out
 	}
-	if spec.CandidateChange != nil || hasCapability(spec.Requirements.Capabilities, candidateChangeCapability) {
+	p6 := spec.FrozenContract.Verification != nil || hasCapability(spec.Requirements.Capabilities, verificationCapability)
+	if p6 || spec.CandidateChange != nil || hasCapability(spec.Requirements.Capabilities, candidateChangeCapability) {
 		evidence := spec.admissionRequest()
-		if err := spec.CandidateChange.Validate(evidence.Contract, evidence.Facts, spec.ProgramID); err != nil {
-			out.err = fmt.Errorf("candidate %s: %w", spec.CandidateID, err)
+		err := spec.CandidateChange.Validate(evidence.Contract, evidence.Facts, spec.ProgramID)
+		if p6 && spec.FrozenContract.Verification == nil {
+			err = fmt.Errorf("job missing frozen verification snapshot")
+		}
+		if err != nil {
+			if p6 {
+				evidence.Stage = adapter.StageExecution
+				out.Rejection = e.Admission.RejectBinding("G3-worker-boundary", adapter.GateRequest{
+					AdmissionRequest: evidence, FormID: "F3", CandidateID: spec.CandidateID,
+				}, err.Error())
+				out.err = out.Rejection
+			} else {
+				out.err = fmt.Errorf("candidate %s: %w", spec.CandidateID, err)
+			}
 			return out
 		}
 	}
@@ -262,6 +275,10 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 		TaskID:        spec.TaskID,
 		WorkDir:       spec.Source.WorkDir,
 		Configuration: cfg,
+	}
+
+	if policy := spec.FrozenContract.Verification; policy != nil {
+		actx.Build = adapter.CloneBuildSpec(policy.Build)
 	}
 
 	// 与主进程同构的两件事（真机事故：worker 侧既不串行也不回滚，工程文件与快照都会被踩）：

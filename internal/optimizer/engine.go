@@ -547,6 +547,9 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	e.spec = bound
 	defer func() { e.spec = previousSpec }()
 	actx = bound.ExecutionContext(actx)
+	if v := e.contract.Verification; v != nil {
+		actx.Build = adapter.CloneBuildSpec(v.Build)
+	}
 
 	if err := goal.Validate(); err != nil {
 		return nil, err
@@ -567,9 +570,19 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// origin 非空（回放：门槛来自工件里的历史生效值）时，文案会把它标出来，
 	// 免得用户以为「改今天的 Adapter 能改变这次历史判定的结论」。
 	declared, effectsOrigin := e.resolvePracticalEffects()
-	evalGoal := goal.WithPracticalEffectsFrom(declared, effectsOrigin)
+	evalGoal, err := goal.WithPracticalEffectsFrom(declared, effectsOrigin).ParameterGoal(e.contract)
+	if err != nil {
+		return nil, err
+	}
+	var configID string
+	if e.contract.Verification != nil {
+		configID, err = evalGoal.EvaluatorConfigID()
+		if err != nil {
+			return nil, err
+		}
+	}
 	e.emit("evaluator", "status", "EVALUATING",
-		PracticalEffectsSummaryFrom(evalGoal.PracticalEffects, effectsOrigin))
+		evalGoal.PracticalEffectsSummary(effectsOrigin))
 
 	// 并发安全：Adapters 是进程级单例，「apply → 实验 → rollback」依赖实例上的快照
 	// （snapshot / tomlBackups）。同一实例上的两个任务并发时会互相清快照，导致工程文件
@@ -736,6 +749,11 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			e.emit("optimizer", "status", "OPTIMIZING", denied.Error())
 			continue
 		}
+		if e.contract.Verification != nil {
+			if err := payload.BindCandidateChange(configID, e.adapter.Describe()); err != nil {
+				return nil, err
+			}
+		}
 		actx.Candidate = &payload
 		e.Admission.Register.Add(1)
 		c := cm.AddWithID(payload.ID, cfg, "")
@@ -850,7 +868,13 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 				"候选 %s 正确性校验失败（%s）：这是候选自身的正确性问题，按 INVALID 计入报告而不是丢弃",
 				shortID(c.ID), correctnessHint(run.result)))
 		}
-		ev := EvaluateWithBaselineStats(run.result, baseline, baselineStats, evalGoal)
+		ev, err := EvaluateTaskCandidate(e.contract, payload.Request, payload.Execution.Change, actx.ProgramID, nil, run.result, baseline, baselineStats, evalGoal)
+		if err != nil {
+			if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
+				return nil, e.abortByRollbackFailure(rerr)
+			}
+			return nil, err
+		}
 		evals = append(evals, &EvaluatedCandidate{Candidate: c, Evaluation: ev})
 		e.emit("evaluator", "evaluation", "EVALUATING", fmt.Sprintf("候选 %s 评价完成：%s（%s）", shortID(c.ID), ev.Classification, formatMetrics(ev.Metrics)))
 		// 资源指标不可得导致的 INFEASIBLE 必须单独说清：否则用户只会看到

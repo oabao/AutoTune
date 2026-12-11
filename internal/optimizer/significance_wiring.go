@@ -14,7 +14,7 @@ import "fmt"
 // 和 BudgetLedger）。本文件把统计引擎接到 crossValidate 上。
 
 // DefaultAlpha 是默认显著性水平。
-const DefaultAlpha = 0.05
+const DefaultAlpha = SignificanceAlpha
 
 // DefaultBootstrapIterations 是 BCa 的重采样次数。
 //

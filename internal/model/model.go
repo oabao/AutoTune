@@ -183,6 +183,7 @@ func NewGoal(programID, name string, objective, constraint, scope, budget map[st
 
 // OptimizationTask 优化任务（文档 4.2）。
 type OptimizationTask struct {
+	FrozenVerification    []byte    `gorm:"type:jsonb" json:"-"`
 	Object                ObjectRef `gorm:"embedded;embeddedPrefix:object_" json:"object"`
 	ID                    string    `gorm:"primaryKey" json:"id"`
 	OrganizationID        string    `gorm:"index;not null" json:"organization_id"`

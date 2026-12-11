@@ -91,6 +91,11 @@ func formatPercent(v float64) string {
 // 与「声明了但没声明这个指标」等价。
 func (g *Goal) practicalEffectFor(metric string) practicalEffect {
 	if g != nil {
+		if v := g.verification; v != nil {
+			if threshold, ok := v.MetricEffects[metric]; ok {
+				return practicalEffect{Threshold: threshold, Declared: true, OriginOverride: "冻结契约 " + v.ID}
+			}
+		}
 		if v, ok := g.PracticalEffects[metric]; ok && v > 0 {
 			return practicalEffect{Threshold: v, Declared: true, OriginOverride: g.practicalEffectOrigin}
 		}

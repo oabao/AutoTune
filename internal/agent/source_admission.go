@@ -119,6 +119,13 @@ func (r *Runner) sourceRequest(root, file, original, id string, before sourceSna
 		return adapter.GateRequest{}, err
 	}
 	changes := before.changes(generated)
+	if r.contract.Verification != nil {
+		for _, change := range changes {
+			if isTestPath(change.Path) || referencesVerificationFile(root, change.Path, r.contract.Verification.Build) {
+				return adapter.GateRequest{}, fmt.Errorf("verification contract protects changed path %q", change.Path)
+			}
+		}
+	}
 	var current []byte
 	if len(changes) == 1 && changes[0].Path == filepath.ToSlash(file) && changes[0].After.Mode.IsRegular() && changes[0].After.Hash != "" {
 		current, err = os.ReadFile(filepath.Join(root, file))
@@ -136,4 +143,27 @@ func (r *Runner) sourceRequest(root, file, original, id string, before sourceSna
 	writes := before.changes(actual)
 	return adapter.GateRequest{AdmissionRequest: adapter.VerifyPayload(req, changedPaths(writes), writes),
 		CandidateID: id, FormID: "F5"}, nil
+}
+
+func referencesVerificationFile(root, changed string, build *adapter.BuildSpec) bool {
+	if build == nil {
+		return false
+	}
+	for _, check := range build.Checks {
+		ref := check.ReferenceFile
+		if ref == "" {
+			continue
+		}
+		actual := filepath.Join(root, changed)
+		if !filepath.IsAbs(ref) {
+			if actual == filepath.Join(root, ref) {
+				return true // flattened worktree
+			}
+			ref = filepath.Join(root, build.SourceDir, ref)
+		}
+		if filepath.Clean(ref) == actual {
+			return true
+		}
+	}
+	return false
 }

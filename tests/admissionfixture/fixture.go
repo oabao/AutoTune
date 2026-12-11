@@ -109,7 +109,7 @@ type Trial struct {
 func Contract() adapter.EvolutionContract {
 	return adapter.EvolutionContract{Declared: true, MaxLevel: adapter.LevelL2,
 		Scopes: []string{"runtime", "build"}, AllowedChangeTypes: []string{"PARAMETER", "SOURCE"},
-		VerificationByLevel: map[string]string{"L1": "config", "L2": "source"}, ApprovalLevel: "approve"}
+		VerificationByLevel: map[string]string{"L1": "verification.l1.default", "L2": "verification.l2.source"}, ApprovalLevel: "approve"}
 }
 
 // ModelEndpoint serves one configuration batch per optimizer round.

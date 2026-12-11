@@ -205,6 +205,9 @@ func (h *Handler) CreateTask(c *gin.Context) {
 	}
 	task, err := h.svc.CreateTask(programID, req.TaskName)
 	if err != nil {
+		if writeEvolutionError(c, err) {
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}

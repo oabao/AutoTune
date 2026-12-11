@@ -6,6 +6,7 @@ package optimizer
 import (
 	"fmt"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/model"
 )
 
@@ -68,6 +69,7 @@ type Goal struct {
 	//     多一个字段就变哈希，检查点续跑会被误判成「目标变了」）；
 	//   - 只影响 reason/事件文案的来源标注，由 WithPracticalEffectsFrom 在副本上设置。
 	// 目前唯一的非空取值是 OriginReplayArtifact（回放路径）。
+	verification          *adapter.VerificationContract
 	practicalEffectOrigin string
 }
 
@@ -76,8 +78,7 @@ var validOperators = map[string]bool{
 	">=": true, "<=": true, ">": true, "<": true, "==": true,
 }
 
-// Validate 校验 Goal 完整性（D02 §3.4：所有 Agent 与 Evaluator 必须遵循该契约）。
-func (g *Goal) Validate() error {
+func (g *Goal) validateCriteria() error {
 	if len(g.Minimize) == 0 {
 		return fmt.Errorf("minimize 目标不能为空")
 	}
@@ -88,6 +89,14 @@ func (g *Goal) Validate() error {
 		if !validOperators[c.Operator] {
 			return fmt.Errorf("非法约束操作符 %q", c.Operator)
 		}
+	}
+	return nil
+}
+
+// Validate 校验 Goal 完整性（D02 §3.4：所有 Agent 与 Evaluator 必须遵循该契约）。
+func (g *Goal) Validate() error {
+	if err := g.validateCriteria(); err != nil {
+		return err
 	}
 	if g.MaxExperiments <= 0 {
 		return fmt.Errorf("实验预算必须大于 0")

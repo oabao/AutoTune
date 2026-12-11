@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
 )
 
@@ -61,7 +62,7 @@ const (
 // 指标其实**低于噪声带**。因此缺省值只能当作「没人声明时的兜底」：有实测依据的
 // Adapter 应当自己声明，未声明的指标会如实标成「平台缺省」—— 这是刻意保留的
 // 信号，不是遗漏。
-const defaultPracticalEffect = 0.05
+const defaultPracticalEffect = adapter.VerificationDefaultEffectV1
 
 // minRoundsForStatisticalVerdict 是「初筛最少轮次」（D04 §11.2）。
 //
@@ -75,7 +76,7 @@ const defaultPracticalEffect = 0.05
 // 这个真实需求已经有入口，再开一个配置就变成两个旋钮控制同一件事，且两者冲突时
 // （Rounds=5 而 minRounds=6）没有任何合理解释。多一个旋钮不增加控制力，只增加
 // 「配了但没用」的可能。
-const minRoundsForStatisticalVerdict = 3
+const minRoundsForStatisticalVerdict = adapter.VerificationMinRoundsV1
 
 // Evaluation 是独立评价结果（D02 §9.2 评价六步）。
 type Evaluation struct {
@@ -147,6 +148,13 @@ func EvaluateWithBaselineStats(res *benchmark.BenchmarkResult, baseline map[stri
 		if !c.Check(v) {
 			eval.Classification = ClassInfeasible
 			eval.Reason = fmt.Sprintf("约束不满足：%s=%.4f", c.Metric, v)
+			return eval
+		}
+	}
+
+	if v := goal.verification; v != nil {
+		if reason := verificationEvidence(v, goal, res, baseline, baselineStats); reason != "" {
+			eval.Classification, eval.Reason = ClassPromising, reason
 			return eval
 		}
 	}

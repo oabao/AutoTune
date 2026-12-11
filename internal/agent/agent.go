@@ -312,6 +312,9 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	r.spec = bound
 	defer func() { r.spec = previousSpec }()
 	actx = bound.ExecutionContext(actx)
+	if v := r.contract.Verification; v != nil {
+		actx.Build = adapter.CloneBuildSpec(v.Build)
+	}
 
 	if err := goal.Validate(); err != nil {
 		return nil, err
@@ -322,13 +325,16 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 与 engine 侧同一口径：Adapter 是唯一知道「这个指标的 10% 算不算大」的一方，
 	// 在 Run 的入口取一次就接进了整条评价链（参数候选与源码候选都用它）。
 	// 用副本不改写入参：GoalHash 与报告要看到用户原样提交的 Goal。
-	evalGoal := goal.WithPracticalEffects(r.adapter.Describe().PracticalEffects())
+	evalGoal, err := goal.WithPracticalEffects(r.adapter.Describe().PracticalEffects()).ParameterGoal(r.contract)
+	if err != nil {
+		return nil, err
+	}
 	evaluatorConfigID, err := evalGoal.EvaluatorConfigID()
 	if err != nil {
 		return nil, err
 	}
 	r.emit("evaluator", "status", "EVALUATING", 0,
-		optimizer.PracticalEffectsSummary(evalGoal.PracticalEffects))
+		evalGoal.PracticalEffectsSummary(""))
 
 	// 并发安全（真机事故根因）：Adapters 是进程级单例，而「apply → 实验 → rollback」
 	// 依赖适配器实例上的快照（snapshot / tomlBackups）。两个任务并发跑同一 Adapter 时，
@@ -641,7 +647,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				actx.Candidate = nil
 				return nil, fmt.Errorf("candidate %s: %w", payload.ID, err)
 			}
-			scoringConfigID := payload.Execution.Change.EvaluatorConfigID
+			scoringChange := payload.Execution.Change.Clone()
 			memo.MarkTested(cfg)
 
 			// 实验前预占一次预算额度。拿不到 = 额度耗尽，停止本趟搜索。
@@ -773,7 +779,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			}
 			// 可信度提示在拿到候选 ID 之后透出，事件里才能对应上「是哪一个候选的数据降级了」。
 			r.emitNotes(round, "候选 "+shortID(c.ID)+" ", run.notes)
-			ev, err := optimizer.EvaluateBoundCandidate(scoringConfigID, run.result, baseline, baselineStats, evalGoal)
+			ev, err := optimizer.EvaluateTaskCandidate(r.contract, payload.Request, scoringChange, actx.ProgramID, nil, run.result, baseline, baselineStats, evalGoal)
 			if err != nil {
 				gate.endAttempt(attemptID, false)
 				if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
@@ -963,7 +969,7 @@ func (r *Runner) runCandidate(actx *adapter.Context, jobID string) (*benchmark.B
 }
 
 func (r *Runner) configForm(actx *adapter.Context, mode benchmark.EvalMode) string {
-	if mode != benchmark.EvalModeServe && r.dispatcher != nil && r.dispatcher.CanDispatch(r.candidateJobSpec(actx).Requirements.ForCandidateChange()) {
+	if mode != benchmark.EvalModeServe && r.dispatcher != nil && r.dispatcher.CanDispatch(r.candidateJobSpec(actx).Requirements.ForCandidateChange().ForVerification(r.contract)) {
 		return "F2"
 	}
 	return "F4"
@@ -1063,11 +1069,12 @@ type hypothesis struct {
 // parameterProposalDraft is untrusted model output. G2 derives the execution
 // envelope from platform inputs after normalizing the proposed parameter writes.
 type parameterProposalDraft struct {
-	Config         map[string]interface{} `json:"config"`
-	Rationale      string                 `json:"rationale"`
-	ExpectedImpact string                 `json:"expected_impact"`
-	Risk           string                 `json:"risk"`
-	Verification   string                 `json:"verification"`
+	TargetContractID string                 `json:"target_contract_id,omitempty"`
+	Config           map[string]interface{} `json:"config"`
+	Rationale        string                 `json:"rationale"`
+	ExpectedImpact   string                 `json:"expected_impact"`
+	Risk             string                 `json:"risk"`
+	Verification     string                 `json:"verification"`
 }
 
 type findingsResult struct {
@@ -1112,10 +1119,11 @@ func (b *proposalBatch) recordTruncated(keep int) {
 }
 
 type sourcePatchProposal struct {
-	Function       string `json:"function"`
-	Code           string `json:"code"`
-	Rationale      string `json:"rationale"`
-	ExpectedImpact string `json:"expected_impact"`
+	TargetContractID string `json:"target_contract_id,omitempty"`
+	Function         string `json:"function"`
+	Code             string `json:"code"`
+	Rationale        string `json:"rationale"`
+	ExpectedImpact   string `json:"expected_impact"`
 }
 
 // jsonOnlyInstruction 是「直连模型」路径的格式约束。
@@ -1375,6 +1383,19 @@ func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optim
 			user += "\n适用于当前程序的历史实验证据（用于提出待验证候选）：\n" + string(data)
 		}
 	}
+	target, err := r.contract.VerificationFor(adapter.LevelL1)
+	if err != nil {
+		return nil, err
+	}
+	user += contractReferencePrompt(target)
+	validate := func(out proposalsResult) error {
+		for _, draft := range out.Candidates {
+			if err := checkProposalReference(target, draft.TargetContractID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	workDir := workDirForAgent(actx)
 
 	batch := proposalBatch{id: adapter.AdmissionCandidateID(actx.ProgramID), source: "agent", round: round, observer: r.observer}
@@ -1385,6 +1406,9 @@ func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optim
 		Guidance: optimizerConfigRule + "\n\n" + optimizerPartialGuidance,
 		Context:  user,
 	}, &out, func() error {
+		if err := validate(out); err != nil {
+			return err
+		}
 		cfgs = nonEmptyConfigs(out)
 		if len(cfgs) == 0 {
 			return fmt.Errorf("agent 输出的 candidates 里没有有效 config")
@@ -1403,6 +1427,9 @@ func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optim
 		out = proposalsResult{batch: &batch}
 		r.Admission.Model.Add(1)
 		if err := cl.CompleteJSON(ctx, r.optimizerPrompt(), user, &out); err != nil {
+			return nil, err
+		}
+		if err := validate(out); err != nil {
 			return nil, err
 		}
 		cfgs = nonEmptyConfigs(out)
@@ -1529,8 +1556,16 @@ func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseli
 	}
 	user := fmt.Sprintf("优化目标：最小化 %s。\n基线指标：%s\n热点函数：%s\n历史结果：%s\n源码上下文（热点函数 + 调用关系 + 依赖）：\n%s\n请生成一个函数级优化 Patch。",
 		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), strings.Join(hotspots, ", "), formatEvals(evals), contextSrc)
+	target, err := r.contract.VerificationFor(adapter.LevelL2)
+	if err != nil {
+		return nil, err
+	}
+	user += contractReferencePrompt(target)
 	var out sourcePatchProposal
 	if err := cl.CompleteJSON(ctx, sourceOptimizerSystem, user, &out); err != nil {
+		return nil, err
+	}
+	if err := checkProposalReference(target, out.TargetContractID); err != nil {
 		return nil, err
 	}
 	if out.Function == "" || strings.TrimSpace(out.Code) == "" {
@@ -1570,6 +1605,12 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	r.spec = bound
 	defer func() { r.spec = previousSpec }()
 	actx = bound.ExecutionContext(actx)
+	if v := r.contract.Verification; v != nil {
+		if err := r.contract.CheckVerification(); err != nil {
+			return err
+		}
+		actx.Build = adapter.CloneBuildSpec(v.Build)
+	}
 
 	// recordSkip 是本路径的「跳过记录」出口（N45）。
 	//
@@ -1742,6 +1783,21 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		recordSkip(optimizer.AdmissionSkip(denied, map[string]interface{}{"source_patch": candidateLabel}))
 		return denied
 	}
+	var sourceChange *adapter.CandidateChange
+	if r.contract.Verification != nil {
+		sourceGoal, err := goal.VerificationGoal(r.contract, req.Facts.Level)
+		if err != nil {
+			return err
+		}
+		configID, err := sourceGoal.EvaluatorConfigID()
+		if err != nil {
+			return err
+		}
+		sourceChange, err = adapter.NewCandidateChange(r.contract, req.Facts, actx.ProgramID, configID, r.adapter.Describe())
+		if err != nil {
+			return err
+		}
+	}
 	buildRes, err := sa.Build(&wtCtx)
 	if err != nil || buildRes.Status != adapter.StatusSuccess {
 		// 候选代码编译不过 ⇒ 候选缺陷（确定性失败，重试无意义）。
@@ -1759,11 +1815,12 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 		r.emit("experiment", "experiment", "EXPERIMENTING", 0, "静态检查："+truncate(br.StaticCheck, 200))
 	}
 	r.emit("experiment", "experiment", "EXPERIMENTING", 0, "源码已编译（worktree 副本），运行正确性验证…")
-	if res, err := sa.RunTests(&wtCtx); err != nil || res.Status != adapter.StatusSuccess {
+	res, testErr := sa.RunTests(&wtCtx)
+	if testErr != nil || res == nil || res.Status != adapter.StatusSuccess {
 		// ★ 这一格**不是**跳过：测试失败是「测了、结论 INVALID 的前置」。
 		// 保留原错误形态（调用方 emit「正确性验证失败」），**不**改成 sourceStageError，
 		// 否则报告会出现「一个候选被跳过」而实际上它应当进 INVALID。
-		return fmt.Errorf("正确性验证失败: %s", resultError(res, err))
+		return fmt.Errorf("正确性验证失败: %s", resultError(res, testErr))
 	}
 
 	// 源码候选评价与参数候选同口径（serve 模式走 ServeEvaluator），但不走分布式分发：
@@ -1816,10 +1873,13 @@ func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal
 	if agentSummary != "" {
 		cfg["summary"] = agentSummary
 	}
+	evaluation, err := optimizer.EvaluateTaskCandidate(r.contract, req.AdmissionRequest, sourceChange, actx.ProgramID, res, run.result, baseline, baselineStats, goal)
+	if err != nil {
+		return err
+	}
 	c := cm.AddWithID(req.CandidateID, cfg, "")
 	// 归档构建制品/日志/源码 patch（D03 §6.2 Step 10 归档和清理）。
 	r.archiveBuildArtifacts(c.ID, br, sourceDiff)
-	evaluation := optimizer.EvaluateWithBaselineStats(run.result, baseline, baselineStats, goal)
 	*evals = append(*evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: evaluation})
 	r.attachDependencyQualification(0, (*evals)[len(*evals)-1], r.depBaseQuals, srcGate)
 	r.emit("evaluator", "evaluation", "EVALUATING", 0,
@@ -1874,7 +1934,11 @@ func (r *Runner) CreateSourceWorktree(actx *adapter.Context, parseData map[strin
 	//   - 压平布局（flat）：base 是工程根、root 就是该工程的副本，测试落在 root 下；
 	//   - 非压平：base 是 WorkDir、root 镜像 WorkDir 结构，测试仍落在原来那层子目录。
 	// 超限时如实记录数量，不假装覆盖完整（否则「没发现改动」会变成假结论）。
-	if copied, skipped, cerr := sourceutil.CopyMatchingFiles(base, root, isTestPath, sourceutil.DefaultCopyExtraLimits); cerr != nil {
+	match := isTestPath
+	if r.contract.Verification != nil {
+		match = func(rel string) bool { return isTestPath(rel) || referencesVerificationFile(base, rel, wtCtx.Build) }
+	}
+	if copied, skipped, cerr := sourceutil.CopyMatchingFiles(base, root, match, sourceutil.DefaultCopyExtraLimits); cerr != nil {
 		cleanup()
 		return "", nil, adapter.Context{}, fmt.Errorf("复制测试资产到 worktree 失败: %w", cerr)
 	} else if copied > 0 || skipped > 0 {
@@ -2077,12 +2141,9 @@ func CloneContext(actx *adapter.Context, workDir string, clearSourceDir bool, co
 	}
 	// 深拷贝：副本里的适配器（Build 等）会往 Configuration 写派生键，浅拷贝会连带改到源头。
 	wt.Configuration = adapter.CloneConfiguration(src)
-	if actx.Build != nil {
-		build := *actx.Build
-		if clearSourceDir {
-			build.SourceDir = ""
-		}
-		wt.Build = &build
+	wt.Build = adapter.CloneBuildSpec(actx.Build)
+	if clearSourceDir && wt.Build != nil {
+		wt.Build.SourceDir = ""
 	}
 	return wt
 }

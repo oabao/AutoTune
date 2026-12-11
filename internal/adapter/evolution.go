@@ -136,15 +136,16 @@ type EvolutionContract struct {
 	Version int    `json:"version"`
 	Hash    string `json:"hash"`
 
-	Declared            bool               `json:"declared"`
-	MaxLevel            EvolutionLevel     `json:"max_level"`
-	Scopes              []string           `json:"scopes"`
-	AllowedChangeTypes  []string           `json:"allowed_change_types"`
-	ForbiddenTargets    []ForbiddenTarget  `json:"forbidden_targets"`
-	VerificationByLevel map[string]string  `json:"verification_by_level"`
-	Priors              []PriorRequirement `json:"priors"`
-	ApprovalLevel       string             `json:"approval_level"`
-	ApprovalRoles       []string           `json:"approval_roles"`
+	Declared             bool                            `json:"declared"`
+	MaxLevel             EvolutionLevel                  `json:"max_level"`
+	Scopes               []string                        `json:"scopes"`
+	AllowedChangeTypes   []string                        `json:"allowed_change_types"`
+	ForbiddenTargets     []ForbiddenTarget               `json:"forbidden_targets"`
+	VerificationByLevel  map[string]string               `json:"verification_by_level"`
+	ApprovedVerification map[string]ApprovedVerification `json:"approved_verification,omitempty"`
+	Priors               []PriorRequirement              `json:"priors"`
+	ApprovalLevel        string                          `json:"approval_level"`
+	ApprovalRoles        []string                        `json:"approval_roles"`
 }
 
 // AdmissionFacts 只由 G2 产出并冻结；字段由 Q1 给定，不新增。
@@ -157,9 +158,11 @@ type AdmissionFacts struct {
 
 // FrozenContract 是任务创建时冻结的契约副本。
 type FrozenContract struct {
-	Version int
-	Hash    string
-	Body    EvolutionContract
+	Verification     *FrozenVerification `json:"verification,omitempty"`
+	VerificationHash string              `json:"verification_hash,omitempty"`
+	Version          int
+	Hash             string
+	Body             EvolutionContract
 }
 
 // Declared 返回冻结契约是否为显式声明。
@@ -167,10 +170,11 @@ func (f FrozenContract) Declared() bool { return f.Body.Declared }
 
 // PayloadBinding 绑定「事实 ↔ 实际执行载荷」。
 type PayloadBinding struct {
-	ContractHash string
-	FactsHash    string
-	PayloadHash  string
-	Writes       []ForbiddenTarget
+	VerificationHash string `json:"verification_hash,omitempty"`
+	ContractHash     string
+	FactsHash        string
+	PayloadHash      string
+	Writes           []ForbiddenTarget
 }
 
 // AdmissionStage 三值闭合，不允许空值。
@@ -272,6 +276,13 @@ func CloneEvolutionContract(c EvolutionContract) EvolutionContract {
 	out.AllowedChangeTypes = append([]string(nil), c.AllowedChangeTypes...)
 	out.ForbiddenTargets = append([]ForbiddenTarget(nil), c.ForbiddenTargets...)
 	out.ApprovalRoles = append([]string(nil), c.ApprovalRoles...)
+	if c.ApprovedVerification != nil {
+		out.ApprovedVerification = make(map[string]ApprovedVerification, len(c.ApprovedVerification))
+		for id, rec := range c.ApprovedVerification {
+			rec.Definition = rec.Definition.clone()
+			out.ApprovedVerification[id] = rec
+		}
+	}
 	if c.VerificationByLevel != nil {
 		out.VerificationByLevel = make(map[string]string, len(c.VerificationByLevel))
 		for k, v := range c.VerificationByLevel {
@@ -433,6 +444,9 @@ func validateDeclarationFields(c EvolutionContract) error {
 		}
 		if strings.TrimSpace(v) == "" {
 			return fmt.Errorf("VerificationByLevel[%q] 为空", k)
+		}
+		if _, err := c.ResolveVerification(EvolutionLevel(k)); err != nil {
+			return err
 		}
 	}
 	if _, ok := c.VerificationByLevel[string(maxLevel)]; !ok {
@@ -689,6 +703,10 @@ func AdmitCandidate(req AdmissionRequest) Admission {
 		}
 	}
 
+	if err := req.Contract.CheckVerification(); err != nil {
+		return Admission{Verdict: VerdictInvalid, Code: CodeDeclarationInvalid, Reason: err.Error(), Declared: req.Contract.Declared()}
+	}
+
 	// ② Kind 合法。
 	if !req.Facts.Kind.Valid() {
 		return Admission{
@@ -752,6 +770,19 @@ func AdmitCandidate(req AdmissionRequest) Admission {
 	if factsStageApplies(req.Stage) {
 		if adm, ok := checkScopeAndTarget(req); ok {
 			return adm
+		}
+	}
+
+	if factsStageApplies(req.Stage) {
+		if req.Binding.VerificationHash != req.Contract.VerificationHash {
+			return Admission{Verdict: VerdictRejected, Code: CodeBindingMismatch, Reason: "verification_hash differs from task", EffectiveLevel: level, Declared: req.Contract.Declared()}
+		}
+		policy, err := req.Contract.VerificationFor(level)
+		if err == nil && policy != nil {
+			err = policy.CheckFacts(req.Facts)
+		}
+		if err != nil {
+			return Admission{Verdict: VerdictRejected, Code: CodeBindingMismatch, Reason: err.Error(), EffectiveLevel: level, Declared: req.Contract.Declared()}
 		}
 	}
 
