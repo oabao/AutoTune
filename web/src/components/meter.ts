@@ -75,6 +75,12 @@ export function filledTicks(value: number, min: number, max: number, ticks: numb
   return filled < 0 ? 0 : filled > ticks ? ticks : filled;
 }
 
+/** 160 宽表盘中心按约 0.62em/字符估算；长读数缩小字号，避免超出可视区。 */
+export function centerFontSize(text: string): number {
+  const chars = Math.max(1, text.length);
+  return Math.max(10, Math.min(36, Math.floor(144 / (chars * 0.62))));
+}
+
 export function percentText(ratio: number): string {
   if (ratio > 0 && ratio < 0.01) return '<1%';
   if (ratio > 0.99 && ratio < 1) return '>99%';

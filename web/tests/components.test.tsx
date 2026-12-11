@@ -11,10 +11,11 @@ import EvidencePanel, { type EvidenceItem } from '../src/components/EvidencePane
 import GlassPanel from '../src/components/GlassPanel';
 import DiffViewer from '../src/components/DiffViewer';
 import { compareLines, pairLines } from '../src/components/lineDiff';
-import { filledTicks } from '../src/components/meter';
+import { centerFontSize, filledTicks, readMeter } from '../src/components/meter';
 import { previewEvidence } from '../src/pages/governance/previewEvidence';
 import { adoptionEvidence } from '../src/pages/optimization/adoptionEvidence';
-import ComponentsPage from '../src/pages/governance/ComponentsPage';
+import FinalPlanSummary, { candidateTitle } from '../src/pages/optimization/FinalPlanSummary';
+import ComponentsPage, { ShowcaseEvidence } from '../src/pages/governance/ComponentsPage';
 import { WorkerCapacity } from '../src/pages/resources/WorkerPoolsPage';
 
 const ringProps: GlowRingProps = { label: '回放', value: 4, max: 10, tone: 'blue', status: 'running' };
@@ -106,6 +107,14 @@ test('filledTicks 在精确有理数上取整，端点与中间边界均无舍�
   assert.equal(filledTicks(1e308, -1e308, 1e308, 6), 6);
 });
 
+test('readMeter 在跨度溢出时仍给出下界/中点/上界比例 0/0.5/1', () => {
+  for (const [value, expected] of [[-1e308, 0], [0, 0.5], [1e308, 1]] as const) {
+    const reading = readMeter(value, -1e308, 1e308, 'idle');
+    if (reading.state !== 'ready') assert.fail(reading.state);
+    assert.equal(reading.ratio, expected);
+  }
+});
+
 test('TickDial 按原单位绝对边界点亮整段，浮点比值不越界', () => {
   for (const [value, filled, clamped] of [[-4.1, 0, -4.1], [-4, 1, -4], [0, 5, 0], [4.99, 9, 4.99], [1, 6, 1], [0.9999999999999999, 5, 0.9999999999999999]]) {
     const html = render(<TickDial {...dialProps} value={value} status="running" />);
@@ -128,6 +137,14 @@ test('TickDial 按原单位绝对边界点亮整段，浮点比值不越界', ()
   const wide = { ...dialProps, min: -1e308, max: 1e308, ticks: 6 };
   assert.match(render(<TickDial {...wide} value={0} />), /class="fe0-ticks-filled"[^>]*pathLength="3"/);
   assert.match(render(<TickDial {...wide} value={1e308} />), /class="fe0-ticks-filled"[^>]*pathLength="6"/);
+});
+
+test('TickDial 长读数按长度缩小中心字号，完整原值仍在可视区内', () => {
+  const long = render(<TickDial {...dialProps} min={1} max={1 + Number.EPSILON} ticks={2} value={1 + Number.EPSILON} />);
+  assert.match(long, />1\.0000000000000002</);
+  assert.match(long, /font-size="12"/);
+  assert.equal(centerFontSize('1.0000000000000002'), 12);
+  assert.equal(centerFontSize('4'), 36);
 });
 
 test('TickDial 四态按输入分流，缺数或非法刻度没有亮段', () => {
@@ -217,6 +234,39 @@ test('采纳依据空串保留条目，缺值才显示提示并传 null', () => 
   const missing = adoptionEvidence('cand-1', null);
   assert.equal(missing.heading, '采纳依据未提供');
   assert.equal(missing.evidence, null);
+});
+
+test('陈列页消费方渲染：空串保留条目，未知来源才缺失，纯空白理由保留', () => {
+  const kept = render(<ShowcaseEvidence scenario="active" after="" loading={false} />);
+  assert.equal((kept.match(/fe0-evidence-list/g) ?? []).length, 1);
+  assert.match(kept, /<dd class="mono"><\/dd>/);
+  const missing = render(<ShowcaseEvidence scenario="unknown" after="" loading={false} />);
+  assert.match(missing, /证据未提供/);
+  assert.doesNotMatch(missing, /fe0-evidence-list/);
+});
+
+test('最终方案摘要渲染缺失 ID/空标题/纯空白理由而不崩溃', () => {
+  const blank = render(<FinalPlanSummary data={{
+    candidate_id: undefined, candidate_name: '', selection_reason: '   ',
+    candidate_type: 'parameter', status: 'ACCEPTED', candidate_count: 2,
+  }} />);
+  assert.match(blank, />—</);
+  assert.match(blank, /<summary>   （共 2 个候选）<\/summary>/);
+  assert.match(blank, /证据未提供/);
+  const kept = render(<FinalPlanSummary data={{
+    candidate_id: 'cand-1', candidate_name: '', selection_reason: '   ',
+    candidate_type: 'parameter', status: 'ACCEPTED', candidate_count: 2,
+  }} />);
+  assert.equal((kept.match(/fe0-evidence-list/g) ?? []).length, 1);
+  assert.match(kept, /<dd>   <\/dd>/);
+  const missing = render(<FinalPlanSummary data={{
+    candidate_id: undefined, candidate_name: '', selection_reason: null,
+    candidate_type: 'parameter', status: 'ACCEPTED',
+  }} />);
+  assert.match(missing, /采纳依据未提供（共 — 个候选）/);
+  assert.match(missing, /证据未提供/);
+  assert.equal(candidateTitle('', undefined), '—');
+  assert.equal(candidateTitle('', 'candidate-id-123456'), 'candidate-id-1…');
 });
 
 test('GlassPanel 标题、操作与内容独立，空、加载和未知都可读', () => {

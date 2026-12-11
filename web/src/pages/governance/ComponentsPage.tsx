@@ -9,6 +9,17 @@ import { previewEvidence } from './previewEvidence';
 const scenarios = { active: '有效输入 / active', loading: '加载中', empty: '已知为空', unknown: '来源未知' } as const;
 type Scenario = keyof typeof scenarios;
 
+/** 陈列页的 EvidencePanel 接线段：供页面与渲染用例共用同一段 JSX。 */
+export function ShowcaseEvidence({ scenario, after, loading, unavailable }: {
+  scenario: Scenario;
+  after: string;
+  loading: boolean;
+  unavailable?: string;
+}) {
+  return <EvidencePanel title="EvidencePanel" loading={loading} hasMore={false} unavailable={unavailable}
+    evidence={previewEvidence(scenario, after)} />;
+}
+
 export default function ComponentsPage() {
   const [scenario, setScenario] = useState<Scenario>('active');
   const [value, setValue] = useState(4);
@@ -60,8 +71,7 @@ export default function ComponentsPage() {
           {scenario === 'active' && <output className="mono">当前读数 {value} / 10</output>}
         </GlassPanel>
       </div>
-      <EvidencePanel title="EvidencePanel" loading={loading} hasMore={false} unavailable={unavailable}
-        evidence={previewEvidence(scenario, after)} />
+      <ShowcaseEvidence scenario={scenario} after={after} loading={loading} unavailable={unavailable} />
       <GlassPanel title="DiffViewer">
         <DiffViewer language="text" mode={mode} changedLines={[]} loading={loading} unavailable={unavailable}
           before={scenario === 'active' ? before : null} after={scenario === 'active' ? after : null} />

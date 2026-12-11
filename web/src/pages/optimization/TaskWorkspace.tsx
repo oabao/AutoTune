@@ -31,7 +31,6 @@ import type { Candidate, FinalCandidate, OptimizationTask } from '../../api/type
 import EChart from '../../components/EChart';
 import EvolutionRing, { ReplayBar } from '../../components/EvolutionRing';
 import DiffViewer from '../../components/DiffViewer';
-import EvidencePanel from '../../components/EvidencePanel';
 import GlassPanel from '../../components/GlassPanel';
 import GlowRing from '../../components/GlowRing';
 import StageRings from '../../components/StageRings';
@@ -40,7 +39,7 @@ import MarkdownSummary from '../../components/MarkdownSummary';
 import { useAnimatePreference, useTaskEvents } from '../../hooks/useTaskEvents';
 import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 import { chartColors } from '../../theme';
-import { adoptionEvidence } from './adoptionEvidence';
+import FinalPlanSummary from './FinalPlanSummary';
 
 const { Text, Title } = Typography;
 
@@ -510,23 +509,9 @@ function FinalPlanCard({ taskId, task }: { taskId: string; task?: OptimizationTa
       return <Empty description={isFetching ? '读取最终方案…' : '暂无最终方案'} image={Empty.PRESENTED_IMAGE_SIMPLE} />;
     }
     const gain = overall !== undefined ? fmtGain(overall) : undefined;
-    const adoption = adoptionEvidence(data.candidate_id, data.selection_reason);
     return (
       <div>
-        <Space size={12} wrap>
-          <Text strong style={{ fontSize: 14 }}>
-            {data.candidate_name || `${data.candidate_id.slice(0, 14)}…`}
-          </Text>
-          <Tag color={data.candidate_type === 'source' ? 'purple' : 'blue'}>
-            {data.candidate_type === 'source' ? '源码优化' : '配置优化'}
-          </Tag>
-          <StatusTag status={data.status} />
-          {gain && <Tag color={gain.color}>{`综合${gain.text}`}</Tag>}
-          <details className="fe0-disclosure">
-            <summary>{adoption.heading}（共 {data.candidate_count ?? '—'} 个候选）</summary>
-            <EvidencePanel title="采纳依据" loading={false} hasMore={false} evidence={adoption.evidence} />
-          </details>
-        </Space>
+        <FinalPlanSummary data={data} gain={gain} />
 
         {sourceSummary && (
           <div style={{ marginTop: 10, padding: 10, background: '#0f172a', borderRadius: 8 }}>
