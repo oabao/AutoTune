@@ -1,0 +1,114 @@
+# P2 验收报告 —— Manifest 声明层级天花板 + 三处门禁
+
+- 日期：2026-12-11
+- 被验收提交（AFTER / MUT_SHA）：`36b98e6`（feat/p2-tdd-pr0；代码 `eb787ff` + 最终规格/测试/脚本；本报告提交紧随其后）
+- 规格定稿（AFTER_BASE）：`4b1fd99` —— 本批验收方在重放前指定并落盘（见 §6「基线记录」）；区间 `4b1fd99..<本报告提交>` 含 PR0 脚本提交 `36b98e6`、`p2-design.md` 未再变
+- 规格：`docs/governance/p2-design.md`
+  - §9.1 身份集：40 行 / 130 身份，`EXPECTED_SET_SHA256=b6be42a04b6c3e8c6aa2af12f8cf22e916698d9fde248fc74b826d545060bea2`
+  - 判据 3 常量：M 63 / token 64 / D∪C 621 三元组 / 177 身份 / `EXPECTED_DESIGNATED_SHA256=1624fca772cfd97ab11fce3110889dbb4faef2288987167d82487733da52d8a2` / D 覆盖 130/130
+  - §9.3 `S9_CODE_SHA256=c1fec28475723f42b852da6cf6da9427ebbfe6456ac8c35188f3ca3d6769b54b`
+
+## 0. 二条承重锚（§9.8）
+
+### 锚 1 · 判据 3（关系量：A 绿 ∧ A−X 红）
+
+**执行口径（对齐 §9.1 原命令）**：`go test $PKGS -count=1 -v`，**无 `-skip`**；仅两点环境/调度差异，均不改变测试集合：
+
+1. `-p 1`：只调包级并行度（§9.1 未规定 `-p`；不改变被执行的测试集合）。
+2. `PULSAR_ADMIN_URL=http://127.0.0.1:1` / `STARROCKS_DSN=root@tcp(127.0.0.1:1)/`：让 P6 两个用例**自跳过**（`--- SKIP`，0.00s）而不是等连接超时；这两个用例在无真实集群时本来就 `t.Skipf`，不是被排除。
+
+结果（`/tmp/p2-criterion3-final.out`，单一线程命令：bash 循环 + 判定端，退出码 0）：
+
+```text
+EXPECTED_T_ROWS=40
+EXPECTED_DERIVED=130
+TABLE_SUM=130
+EXPECTED_SET_SHA256=b6be42a04b6c3e8c6aa2af12f8cf22e916698d9fde248fc74b826d545060bea2
+EXPECTED_M_ROWS=63
+EXPECTED_M_UNIQUE=63
+EXPECTED_M_TOKENS=64
+DESIGNATED_MUTS=63
+DESIGNATED_ROWS=621
+DESIGNATED_IDENTS=177
+EXPECTED_DESIGNATED_SHA256=1624fca772cfd97ab11fce3110889dbb4faef2288987167d82487733da52d8a2
+VERDICT=✅ 63/63 变异指定用例真红、无无关失败、断言关键字命中
+```
+
+**历史如实记录（不美化）**：
+1. 首轮以 `7c657bb` 跑 63 条时，判定端报 9 处违反（M-F/M-BC/M-BD/M-BG/M-BH 各多红一条 §9.1 身份；M-BF 多红 §9.1 外既有测试；M-AL/M-BE/M-BI 关键字活性缺失），逐条修正后为 `c866c11`+`eb787ff`；该轮外部 runner 残留旧常量，全程日志末行是 `❌ DESIGNATED_SET_SHA_MISMATCH`，用定稿判定器单独重判得到 `✅ 63/63`。
+2. 该轮 runner 用了 `-skip`（偏离规格）。codex 复核指出后，先确认被 skip 的 P3/P4/P5 e2e 在干净 HEAD 上 2.6s 全绿、P6 在闭端口下 0.00s 自跳过，然后**去掉 `-skip` 重放**；无 skip 首轮暴露被旧 skip 掩盖的真实连带 **M-F/M-AK/M-AL 各多红 `tests/TestP4EndToEndOptimization`、`tests/TestP5KnowledgeExtraction`**，已登记为 C[m]（621 三元组 / 177 身份），最终重放得到上文 `✅ 63/63`。
+
+### 锚 2 · 结构锚（存在性）
+
+在最终 HEAD `36b98e6` 上实测：
+
+```text
+GUARD_OK True
+（CHANGED ['## §10','## §11','## §5','## §7','## §8','## §9','PREAMBLE_TITLE']；IDENTICAL 其余 10 节；
+ OUT_OF_SCOPE []；S12_DIFF_LINES=0；S92_ROWS=9）
+BUILD_EXIT=0                     # CGO_ENABLED=0 go build ./...
+CORE_EXIT=0                      # corehygiene
+status=PASS  违规 0  依赖边 0    # 唯一一行 status=PASS；口径指纹 9917e827358cac4f
+```
+
+## 1. 后端（判据 1：改动集口径已取；整行仍留部分项未取）
+
+- 已取原始输出（最终 HEAD）：
+  - `CGO_ENABLED=0 go build ./...` → exit 0。
+  - 改动集合（BASE=`7c9a400`..`36b98e6`）`gofmt -l` → 0 文件，`GOFMT_EXIT=0`。
+  - `CGO_ENABLED=0 go vet ./...` → exit 0，0 条诊断。
+- 未取证部分：§9.2 判据 1 整行还要求 BASE 侧 worktree 的 before/after 双份 `go vet -json` 与 `NEW_DIAG` 身份比较。AFTER 零诊断可推出「新增诊断=0」，但不等于整行取证完成。
+
+## 2. 前端（本任务无前端改动；判据 5 仅引用 PR7 时点）
+
+- 本任务（R16/PR8）无前端改动；PR7 三态展示在 `6529ad4` 完成。
+- 本次未附 PR7 三图 / 三份 `innerText` / badge / `CHROME_EXIT`，只能表述为「引用 PR7 时点证据」，不能认证当前交付包。
+
+## 3. 对外契约（按改动范围陈述）
+
+- 本批未改生产 API 代码（仅规格与测试）；未做 PR7 与最终提交的端点级契约 diff，不能声称所有端点已逐项比对。
+
+## 4. 判据 1–9 取证（§9.2 清单；按 §9.8 只有判据 3 与结构锚承重）
+
+| # | 判据 | 本批结果（按证据强度） | 原始输出/说明 |
+|---|---|---|---|
+| 1 | 构建 / gofmt / vet | ⚠️ 部分：build 0 / 改动集 gofmt 0 / AFTER vet 0 诊断；缺 BASE 侧双记录与 NEW_DIAG 身份比较 | `/tmp/p2-build-final.log`、`/tmp/p2-gofmt-final.log`、`/tmp/p2-vet-final.log` |
+| 2 | 130 身份逐条自跑 | ✅（Go 身份负向闸门）`EXPECTED=130 RUN=135 PASS=135 EVID_COUNT=130`；§9.2 整行另需前端 T19 / P6 运行时 skip 单列，本批未取 | `/tmp/p2-c2-final.out`、`/tmp/p2-t-ident/*.jsonl` |
+| 3 | 63 条变异指定用例真红、无无关失败、关键字命中 | ✅ | 锚 1；`/tmp/p2-mut-status.tsv` 63 行全 build=0/test≠0 |
+| 4 | corehygiene `status=PASS` | ✅ | 锚 2；`/tmp/p2-corehygiene-final.log` |
+| 5 | Chrome 有头三态 | ⚠️ 仅引用 PR7 时点；本次包未附三图/innerText/badge/退出码 | PR7 证据（未随包） |
+| 6 | ETag/CAS 428·412·409·403 | ⚠️ 变异活性（M-AF/AO/AP/AQ/AR/AS/AT）；§9.2 整行要求的真实 program_id HTTP/ETag/DB 行版本直查未在本批重取 | `/tmp/p2-mut/M-AF.fail.txt` 等 |
+| 7 | 放宽无 approve 403 / 收紧 200 | ⚠️ 变异活性（M-AQ/M-AW/M-AS）；三 key 未在本批重取 | 同上 |
+| 8 | JobSpec 四入口 + 8-B 旧 worker | ⚠️ M-AI 红低版本/缺复校、M-AH/AY/AZ/BA/BB 红入口字段；§9.2 整行未合并取证 | `/tmp/p2-mut/M-AI.fail.txt` 等 |
+| 9 | 五形态 form_id / 摘要 / 副作用 / 事件 diff | ✅（本批完整取证） | 见下 |
+
+### 判据 9 原始输出（本批实跑）
+
+```text
+EVIDENCE_SELFRUN=PASS rows=26 自跑 26 次 go test（内存判定）+ 隔离断言 + 正文 hash 唯一=26
+EVIDENCE_FILES=PASS (26 份逐文件：验证器自跑首行命令 + === RUN 身份 + --- PASS 身份 + 同路径隔离)
+SUMMARY_MISSING=0 SUMMARY_EXTRA=0 SUMMARY_DUPLICATE=0
+RUN_AB_SIDE_EFFECT=PASS (side_effect_count == max(counter_value); 唯一解析器)
+FORM_DIFF_EXIT=0
+EXPORT_EXIT=0 PROJ_EXIT=0 EVENTS_DIFF_EXIT=0   # 12 行对 12 行，diff 空
+```
+
+执行说明（如实披露）：
+- 本机 `psql` 不在 PATH（首跑 `EXPORT_EXIT=127`），导出改由同一物理库的容器执行：
+  `docker exec rsi-postgres psql -U rsi -d rsi_test_cp ...`，DSN 对应 `rsi_test_cp`（与测试写入同一库）。
+- 矩阵行序：`./internal/controlplane` 的 TestMain 会 `ResetDB`（TRUNCATE 全部表，含 `admission_events`）。若 handler 行最后跑会清空 liveness 写入的事件 ⇒ 实际执行把 handler 行放最前、事件生产行随后追加，再导出对账。这是执行顺序调整，不改变任何断言或身份。
+
+> 判据 2 与判据 9 按 §9.8 只作负向否决；判据 5/6/7/8 为发布门禁。本表不改变二锚判定。
+
+## 5. 遗留与风险（如实）
+
+- PR #246 仍 OPEN；**P2 未合并、未标 ACCEPTED**。
+- 判据 3 的执行口径已对齐规格（无 skip）；`-p 1` 与 P6 闭端口 env 属环境/调度差异，不改变测试集合，原样披露。
+- 判据 1 的 BASE 侧双份 vet 记录未取；判据 5/6/7/8 的发布门禁证据未在本批重取（如把交付包当 release，需按 §9.2 另行取证）。
+- `verifier_sha256` 无绑定（§9.3 已声明）；冻结基线记录见 §6。
+
+## 6. 基线记录（§9.8 `AFTER_BASE` 的指定）
+
+- 本批验收方在重放前指定 `AFTER_BASE=4b1fd99`（R16 规格定稿提交；其后 `36b98e6` 只加 8 条 PR0 脚本）。
+- 机器检查：`FROZEN_OK`（区间含 `scripts/mut` 提交 `36b98e6`、`p2-design.md` 未变）。
+- **待办**：把该基线写进 PR #246 描述/评论（需用户授权；本报告先落盘）。
