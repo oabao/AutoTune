@@ -30,7 +30,18 @@ func (r *Recorder) Capture(spec CaptureSpec) (*ReplayArtifact, error) {
 		return nil, fmt.Errorf("回放工件缺少 task_id")
 	}
 	spec.Workload.Object = spec.Workload.Object.Clone()
+	if spec.Verification != nil {
+		frozen := spec.Verification.Clone()
+		if frozen.Verification == nil {
+			return nil, fmt.Errorf("replay verification snapshot missing")
+		}
+		if err := frozen.CheckVerification(); err != nil {
+			return nil, err
+		}
+		spec.Verification = &frozen
+	}
 	art := &ReplayArtifact{
+		Verification:   spec.Verification,
 		TaskID:         spec.TaskID,
 		ProgramID:      spec.ProgramID,
 		AdapterID:      spec.AdapterID,

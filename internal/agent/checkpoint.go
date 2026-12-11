@@ -249,6 +249,13 @@ func (r *Runner) ResumeFrom(ckpt *Checkpoint, goal ...*optimizer.Goal) error {
 		}
 	}
 
+	frozen := ckpt.ContractSnapshot()
+	if err := frozen.CheckVerification(); err != nil {
+		return err
+	}
+	if r.contract.VerificationHash != "" && r.contract.VerificationHash != frozen.VerificationHash {
+		return fmt.Errorf("checkpoint verification hash differs from task")
+	}
 	evals := make([]*optimizer.EvaluatedCandidate, 0, len(ckpt.Evals))
 	tested := make(map[string]bool, len(ckpt.Tested)+len(ckpt.Evals))
 	for _, ev := range ckpt.Evals {
@@ -274,7 +281,7 @@ func (r *Runner) ResumeFrom(ckpt *Checkpoint, goal ...*optimizer.Goal) error {
 		tested[configKey(ev.Candidate.Config)] = true
 	}
 
-	r.contract = ckpt.ContractSnapshot()
+	r.contract = frozen
 	r.resume = &resumeState{
 		round:         ckpt.Round,
 		goalHash:      ckpt.GoalHash,

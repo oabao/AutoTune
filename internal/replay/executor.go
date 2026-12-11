@@ -162,6 +162,18 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 		return skippedResult(art, strategyID, 0, reason, nil), nil
 	}
 
+	if art.Verification != nil {
+		var err error
+		if art.Verification.Verification == nil {
+			err = fmt.Errorf("replay verification snapshot missing")
+		} else {
+			_, err = art.Goal.ParameterGoal(*art.Verification)
+		}
+		if err != nil {
+			e.emitNotice(art.TaskID, err.Error())
+			return skippedResult(art, strategyID, strat.Version, err.Error(), nil), nil
+		}
+	}
 	ctx, cleanup, err := RebuildContext(art)
 	if err != nil {
 		e.emitNotice(art.TaskID, err.Error())
@@ -189,7 +201,7 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 	pinned := CloneFloatMap(art.PracticalEffects)
 	origin := PracticalEffectsOriginArtifact
 	notices := make([]string, 0, 1)
-	if len(pinned) == 0 {
+	if art.Verification == nil && len(pinned) == 0 {
 		origin = PracticalEffectsOriginManifest
 		msg := practicalEffectsFallbackNotice(art)
 		notices = append(notices, msg)
@@ -214,7 +226,11 @@ func (e *ReplayExecutor) Execute(art *ReplayArtifact, scope *meta.Registry, a ad
 		AdapterVersion: art.AdapterVersion,
 	}
 
-	engine := optimizer.NewEngine(a, be, searcher, art.Workload, spec)
+	var snapshot []adapter.FrozenContract
+	if art.Verification != nil {
+		snapshot = append(snapshot, art.Verification.Clone())
+	}
+	engine := optimizer.NewEngine(a, be, searcher, art.Workload, spec, snapshot...)
 	// 空 map = 不钉住（行为回到按当前 Adapter 声明解算），与注入前完全一致。
 	engine.SetPracticalEffectsPinned(pinned)
 

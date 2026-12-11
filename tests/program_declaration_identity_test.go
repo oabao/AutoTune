@@ -238,3 +238,25 @@ func TestRaisingCeilingRequiresApprove(t *testing.T) {
 		t.Fatalf("approved raise: HTTP %d %s, DB=%+v, cache=%+v", approved.Code, approved.Body, after, current)
 	}
 }
+
+func TestRegisteredVerificationLayers(t *testing.T) {
+	reg := newDeclarationRegistry()
+	for _, id := range expectedProgramIDs() {
+		t.Run(id, func(t *testing.T) {
+			body, ok := reg.GetEvolutionContract(id)
+			if !ok || len(body.VerificationByLevel) == 0 {
+				t.Fatal("missing declaration")
+			}
+			frozen, err := adapter.FreezeVerification(body, strings.Repeat("a", 64), nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range body.VerificationByLevel {
+				got, err := frozen.VerificationFor(adapter.EvolutionLevel(key))
+				if err != nil || got == nil || got.ID != want || got.Digest() == "" {
+					t.Fatalf("%s[%s] = %+v: %v", id, key, got, err)
+				}
+			}
+		})
+	}
+}

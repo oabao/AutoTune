@@ -2,6 +2,7 @@
 package controlplane
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -117,6 +118,17 @@ func (s *Service) CreateTask(programID, taskName string) (*model.OptimizationTas
 	task.Object = prg.ObjectRef()
 	if goals[0].Object != task.Object || workloads[0].Object != task.Object {
 		return nil, fmt.Errorf("task, goal and workload must reference the same object")
+	}
+	// The resource server creates a ledger entry without starting an executor.
+	// Use its actual stored criteria and registered checks, including when the
+	// program has not yet been declared and takes the conservative L1 policy.
+	frozen, err := freezeStoredCriteria(s.repo, task.Object.ID, goalFromModel(&goals[0]))
+	if err != nil {
+		return nil, err
+	}
+	task.FrozenVerification, err = json.Marshal(frozen)
+	if err != nil {
+		return nil, err
 	}
 	return task, s.repo.Create(task)
 }

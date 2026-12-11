@@ -243,6 +243,7 @@ func (spec *JobSpec) BindCandidateExecution(p *adapter.CandidatePayload, admissi
 	spec.Source.Command = p.Execution.Command
 	spec.Source.Baseline = adapter.CloneConfiguration(p.Execution.Baseline)
 	spec.FrozenContract = admission.FrozenContract.Clone()
+	spec.Requirements = spec.Requirements.ForVerification(spec.FrozenContract)
 	spec.AdmissionFacts = admission.AdmissionFacts.Clone()
 	spec.PayloadBinding = admission.PayloadBinding.Clone()
 }

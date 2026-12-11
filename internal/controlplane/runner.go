@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -213,22 +214,26 @@ func (r *Runner) SetCodingAgent(c *codingagent.Client) { r.codingAgent = c }
 func (r *Runner) SetRecorder(rec *replay.Recorder) { r.recorder = rec }
 
 func (r *Runner) nextID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.seq++
 	return fmt.Sprintf("task-%d", r.seq)
 }
 
 // Create 校验并创建优化任务，异步启动执行。
 func (r *Runner) Create(req CreateTaskRequest) (*Task, error) {
+	req.Goal.Minimize = slices.Clone(req.Goal.Minimize)
+	req.Goal.Constraints = slices.Clone(req.Goal.Constraints)
 	if err := req.bindObjects(); err != nil {
 		return nil, err
 	}
-	body, exists := r.reg.GetEvolutionContract(req.ProgramID)
-	if !exists {
-		return nil, fmt.Errorf("未知程序: %s", req.ProgramID)
-	}
-	req.frozenContract = adapter.FreezeContract(body)
 	goal := goalToOptimizer(req.Goal)
 	if err := goal.Validate(); err != nil {
+		return nil, err
+	}
+	var err error
+	req.frozenContract, err = r.freezeTaskVerification(req.ProgramID, goal)
+	if err != nil {
 		return nil, err
 	}
 
@@ -265,32 +270,33 @@ func (r *Runner) Create(req CreateTaskRequest) (*Task, error) {
 		// 用户程序永远拿到空值 —— 那是缺陷，不是现状（p1b-design §2.2）。
 		pt, st := r.reg.ProgramType(req.ProgramID), r.reg.SourceType(req.ProgramID)
 		if refs, err := r.persister.EnsureBaseResources(req.ProgramID, r.reg.Name(req.ProgramID), pt, st); err == nil {
-			if mt, err := r.persister.CreateTask(refs, req.Goal, r.reg.Name(req.ProgramID)); err == nil {
+			if mt, err := r.persister.createTask(refs, req.Goal, r.reg.Name(req.ProgramID), req.frozenContract); err == nil {
 				id = mt.ID
 				// 运行参数落库：不落库则「一键重跑」拿不到用户选的策略、轮次与产出量配置，
 				// 会静默用默认值跑出一个看起来正常、实则不是同一个实验的新任务。
 				if perr := r.persister.SaveTaskRunParams(mt.ID, req.SearchStrategy, req.Rounds, req.GenerationLimits); perr != nil {
 					log.Printf("警告：任务 %s 的运行参数落库失败（不影响执行）: %v", mt.ID, perr)
 				}
-			} else if errors.Is(err, errTaskObjectConflict) {
+			} else {
 				return nil, err
 			}
-		} else if errors.Is(err, errTaskObjectConflict) {
+		} else {
 			return nil, err
 		}
 	}
 
 	now := time.Now().Format(time.RFC3339)
 	task := &Task{
-		TaskID:         id,
-		Object:         req.Goal.Object,
-		ProgramID:      req.ProgramID,
-		ProgramName:    r.reg.Name(req.ProgramID),
-		Status:         "CREATED",
-		Goal:           req.Goal,
-		StartedAt:      now,
-		SearchStrategy: req.SearchStrategy,
-		Rounds:         req.Rounds,
+		TaskID:           id,
+		verificationHash: req.frozenContract.VerificationHash,
+		Object:           req.Goal.Object,
+		ProgramID:        req.ProgramID,
+		ProgramName:      r.reg.Name(req.ProgramID),
+		Status:           "CREATED",
+		Goal:             req.Goal,
+		StartedAt:        now,
+		SearchStrategy:   req.SearchStrategy,
+		Rounds:           req.Rounds,
 		// 存一份副本的指针：Task 是对外 DTO，后续 req 若被复用不应连带改掉已创建任务的配置。
 		GenerationLimits: &req.GenerationLimits,
 		Events:           []AgentEvent{},
@@ -558,6 +564,9 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 		return
 	}
 	actx := r.reg.Context(req.ProgramID)
+	if v := req.frozenContract.Verification; v != nil {
+		actx.Build = adapter.CloneBuildSpec(v.Build)
+	}
 	// 任务 ID 必须写进 ctx：适配器的 taskIDOf(ctx) 用它给 serve 容器打 rsi.task 标签
 	// （精确回收 ReapServe{TaskID} 依赖它），ServeEvaluator 也用它派生任务专属网络名。
 	// Registry.Context 是按程序塑造的（program_id + work_dir + environments），不含任务维度，
@@ -827,6 +836,7 @@ func (r *Runner) distributedBenchRunner(taskID string, a adapter.Adapter, be *be
 			if errors.As(err, &denied) {
 				return nil, denied
 			}
+
 			r.emit(taskID, AgentEvent{Role: "experiment", Type: "status", Stage: "EXPERIMENTING",
 				Message: "分布式执行失败，回退进程内: " + err.Error()})
 			return be.RunBenchmark(a, actx, wl, spec)
@@ -996,6 +1006,9 @@ func (r *Runner) captureReplayArtifact(
 	// 生效门槛必须随工件落盘（否则 Adapter 版本一变，同一工件的重放结论就会变，
 	// 而工件内容一个字都没改 —— 回放就不再「可复现」）。
 	spec.PracticalEffects = practicalEffectsForArtifact(report, goal, a)
+	if req.frozenContract.Verification != nil {
+		spec.Verification = &req.frozenContract
+	}
 
 	if _, err := r.recorder.Capture(spec); err != nil {
 		r.emit(task.TaskID, AgentEvent{
@@ -1263,6 +1276,12 @@ func (r *Runner) ResumeTask(ctx context.Context, taskID string) (*Task, error) {
 		return nil, err
 	}
 	req.frozenContract = ckpt.ContractSnapshot()
+	if err := req.frozenContract.CheckVerification(); err != nil {
+		return nil, err
+	}
+	if task.verificationHash != req.frozenContract.VerificationHash {
+		return nil, fmt.Errorf("checkpoint verification hash differs from task %s", taskID)
+	}
 
 	// 重置内存态为可运行：Get 可能返回 DB 历史任务（不在 r.tasks 里），需要先落进内存表，
 	// 否则 goroutine 里 emit 找不到任务、事件流会整段丢失。

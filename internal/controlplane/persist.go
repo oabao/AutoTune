@@ -81,6 +81,14 @@ func (p *Persister) EnsureBaseResources(programID, programName, programType, sou
 
 // CreateTask 落库创建任务：为任务新建 goal + task，返回 model 任务（含生成的 ID）。
 func (p *Persister) CreateTask(refs *ResourceRefs, goal Goal, name string) (*model.OptimizationTask, error) {
+	frozen, err := freezeStoredCriteria(p.repo, refs.Object.ID, goal)
+	if err != nil {
+		return nil, err
+	}
+	return p.createTask(refs, goal, name, frozen)
+}
+
+func (p *Persister) createTask(refs *ResourceRefs, goal Goal, name string, frozen adapter.FrozenContract) (*model.OptimizationTask, error) {
 	g := model.NewGoal(refs.ProgramID, name+"-goal",
 		map[string]interface{}{"minimize": goal.Minimize},
 		map[string]interface{}{"constraints": constraintsToAny(goal.Constraints)},
@@ -94,7 +102,12 @@ func (p *Persister) CreateTask(refs *ResourceRefs, goal Goal, name string) (*mod
 	t := model.NewTask(refs.OrganizationID, refs.ProjectID, refs.ProgramID,
 		refs.VersionID, g.ID, refs.WorkloadID, refs.ContractID, name)
 	t.Object = g.Object
-	err := p.repo.Transaction(func(repo *store.Repository) error {
+	data, err := json.Marshal(frozen)
+	if err != nil {
+		return nil, err
+	}
+	t.FrozenVerification = data
+	err = p.repo.Transaction(func(repo *store.Repository) error {
 		if err := repo.Create(g); err != nil {
 			return err
 		}
@@ -589,6 +602,19 @@ func (p *Persister) GetHistoricalTask(taskID string) (*Task, error) {
 		SearchStrategy:   t.SearchStrategy,
 		Rounds:           t.Rounds,
 		GenerationLimits: &limits,
+	}
+	if len(t.FrozenVerification) != 0 {
+		var frozen adapter.FrozenContract
+		if err := json.Unmarshal(t.FrozenVerification, &frozen); err != nil {
+			return nil, fmt.Errorf("invalid persisted task verification: %w", err)
+		}
+		if frozen.Verification == nil {
+			return nil, fmt.Errorf("persisted task verification missing")
+		}
+		if err := frozen.CheckVerification(); err != nil {
+			return nil, err
+		}
+		task.verificationHash = frozen.VerificationHash
 	}
 	if t.CompletedAt != nil {
 		task.FinishedAt = t.CompletedAt.Format(time.RFC3339)

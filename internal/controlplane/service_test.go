@@ -1,9 +1,11 @@
 package controlplane
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/store"
 )
 
@@ -84,6 +86,18 @@ func TestFullJourneyCreatesTask(t *testing.T) {
 	task, err := svc.CreateTask(prg.ID, "调优任务")
 	if err != nil {
 		t.Fatalf("完整旅程创建任务应成功: %v", err)
+	}
+	row, err := svc.repo.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frozen adapter.FrozenContract
+	if err := json.Unmarshal(row.FrozenVerification, &frozen); err != nil {
+		t.Fatal(err)
+	}
+	v, err := frozen.VerificationFor(adapter.LevelL1)
+	if err != nil || v == nil || v.ID != "verification.l1.default" {
+		t.Fatalf("resource task missing conservative verification: %+v, %v", v, err)
 	}
 	if task.Status != "CREATED" {
 		t.Errorf("任务初始状态应为 CREATED")

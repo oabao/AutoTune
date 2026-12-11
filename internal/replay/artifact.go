@@ -9,6 +9,7 @@
 package replay
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -44,22 +45,23 @@ type StrategyContext struct {
 
 // ReplayArtifact 是可回放工件（D02 §10 可回放工件模型）。
 type ReplayArtifact struct {
-	TaskID          string             `json:"task_id"`
-	ProgramID       string             `json:"program_id"`
-	AdapterID       string             `json:"adapter_id"`
-	AdapterVersion  string             `json:"adapter_version"`
-	SourceType      string             `json:"source_type"` // binary/docker/source
-	Rounds          int                `json:"rounds"`      // benchmark 轮次
-	SourceSnapshot  *SourceSnapshot    `json:"source_snapshot,omitempty"`
-	ConfigSnapshot  ConfigSnapshot     `json:"config_snapshot"`
-	BuildSpec       *adapter.BuildSpec `json:"build_spec,omitempty"`
-	Workload        benchmark.Workload `json:"workload"`
-	Goal            *optimizer.Goal    `json:"goal"`
-	Baseline        map[string]float64 `json:"baseline"`
-	StrategyContext StrategyContext    `json:"strategy_context"`
-	File            string             `json:"-"` // 落盘 URI（artifact.Manager.StorageURI）
-	SHA256          string             `json:"-"` // 工件字节的 sha256
-	CapturedAt      time.Time          `json:"captured_at"`
+	Verification    *adapter.FrozenContract `json:"verification,omitempty"`
+	TaskID          string                  `json:"task_id"`
+	ProgramID       string                  `json:"program_id"`
+	AdapterID       string                  `json:"adapter_id"`
+	AdapterVersion  string                  `json:"adapter_version"`
+	SourceType      string                  `json:"source_type"` // binary/docker/source
+	Rounds          int                     `json:"rounds"`      // benchmark 轮次
+	SourceSnapshot  *SourceSnapshot         `json:"source_snapshot,omitempty"`
+	ConfigSnapshot  ConfigSnapshot          `json:"config_snapshot"`
+	BuildSpec       *adapter.BuildSpec      `json:"build_spec,omitempty"`
+	Workload        benchmark.Workload      `json:"workload"`
+	Goal            *optimizer.Goal         `json:"goal"`
+	Baseline        map[string]float64      `json:"baseline"`
+	StrategyContext StrategyContext         `json:"strategy_context"`
+	File            string                  `json:"-"` // 落盘 URI（artifact.Manager.StorageURI）
+	SHA256          string                  `json:"-"` // 工件字节的 sha256
+	CapturedAt      time.Time               `json:"captured_at"`
 
 	// PracticalEffects 是任务当时**实际生效**的指标门槛表（指标名 → 比例，含平台缺省）。
 	//
@@ -84,6 +86,7 @@ type ReplayArtifact struct {
 
 // CaptureSpec 是 Recorder.Capture 的输入（六要素 + 策略上下文 + 生效门槛）。
 type CaptureSpec struct {
+	Verification     *adapter.FrozenContract
 	TaskID           string
 	ProgramID        string
 	AdapterID        string
@@ -245,7 +248,9 @@ func (a *ReplayArtifact) Payload() ([]byte, error) {
 		return nil, err
 	}
 	var m map[string]interface{}
-	if err := json.Unmarshal(raw, &m); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
 		return nil, err
 	}
 	delete(m, "captured_at")

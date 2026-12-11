@@ -34,7 +34,7 @@ func newEvolutionClient(t *testing.T, h *ProgramHandler) evolutionClient {
 		t.Fatal(err)
 	}
 	tokens := make(map[string]string)
-	for _, role := range []string{rbac.RoleViewer, rbac.RoleDeveloper, rbac.RoleOrgAdmin} {
+	for _, role := range []string{rbac.RoleViewer, rbac.RoleDeveloper, rbac.RoleOrgAdmin, rbac.RoleApprover} {
 		token, _, err := signer.Issue("test-user", role, "test-org")
 		if err != nil {
 			t.Fatal(err)

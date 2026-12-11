@@ -1,8 +1,10 @@
 package adapter
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,6 +17,7 @@ import (
 // CandidateChange is the outer candidate binding. The concrete writes remain
 // in the execution payload covered by PayloadBinding.PayloadHash.
 //
+// VerificationHash → 消费点：Validate 对照实际层级冻结正文的摘要。
 // ContractVersion → 消费点：Validate 对照冻结头与正文，保留显式版本零。
 // ContractHash → 消费点：Validate 对照冻结头及正文摘要。
 // EvaluatorConfigID → 消费点：参数评价前 EvaluateBoundCandidate 对照实际配置。
@@ -24,6 +27,7 @@ import (
 // TargetProgramIDs → 消费点：TargetObjects 将冻结字段投影为对象集合，Validate 对照本次执行身份。
 // DependencyPrerequisites → 消费点：CheckDependencies 对照执行端适配器的声明。
 type CandidateChange struct {
+	VerificationHash        string         `json:"verification_hash,omitempty"`
 	ContractVersion         *int           `json:"contract_version"`
 	ContractHash            string         `json:"contract_hash"`
 	EvaluatorConfigID       string         `json:"evaluator_config_id"`
@@ -48,6 +52,13 @@ func NewCandidateChange(c FrozenContract, facts AdmissionFacts, program, evaluat
 		Scopes:                  normalizeStringSet(facts.TouchedScopes),
 		TargetProgramIDs:        []string{program},
 		DependencyPrerequisites: normalizeStringSet(m.Dependencies),
+	}
+	policy, err := c.VerificationFor(facts.Level)
+	if err != nil {
+		return nil, err
+	}
+	if policy != nil {
+		change.VerificationHash = policy.Digest()
 	}
 	if err := change.Validate(c, facts, program); err != nil {
 		return nil, err
@@ -87,6 +98,13 @@ func (c *CandidateChange) Validate(frozen FrozenContract, facts AdmissionFacts, 
 	}
 	if c.Level.Rank() == 0 || c.Level != facts.Level {
 		return fmt.Errorf("level %q invalid or differs from frozen level %q", c.Level, facts.Level)
+	}
+	policy, err := frozen.VerificationFor(facts.Level)
+	if err != nil {
+		return err
+	}
+	if (policy == nil && c.VerificationHash != "") || (policy != nil && c.VerificationHash != policy.Digest()) {
+		return fmt.Errorf("candidate verification_hash differs from frozen %s standard", facts.Level)
 	}
 	scopes := normalizeStringSet(c.Scopes)
 	if len(scopes) == 0 || !slices.Equal(scopes, normalizeStringSet(facts.TouchedScopes)) {
@@ -138,6 +156,14 @@ func (c *CandidateChange) Clone() *CandidateChange {
 	out.TargetProgramIDs = slices.Clone(c.TargetProgramIDs)
 	out.DependencyPrerequisites = slices.Clone(c.DependencyPrerequisites)
 	return &out
+}
+
+// UnmarshalJSON rejects fields outside the executable envelope at the wire boundary.
+func (c *CandidateChange) UnmarshalJSON(data []byte) error {
+	type wire CandidateChange
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*wire)(c))
 }
 
 // MarshalJSON also gives the enclosing P2 payload digest canonical set order.

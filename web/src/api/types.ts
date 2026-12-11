@@ -145,7 +145,25 @@ export interface EvolutionTarget {
   value: string;
 }
 
+export interface VerificationContract {
+  id: string;
+  version: number;
+  level: string;
+  changes: string[];
+  targets: string[];
+  evidence: string;
+  correctness: string;
+  method: string;
+  min_rounds: number;
+  metric_effects?: Record<string, number>;
+}
+
 export interface EvolutionContract {
+  approved_verification?: Record<string, {
+    definition: VerificationContract;
+    approved_hash: string;
+    approved_by: string;
+  }>;
   version: number;
   hash: string;
   declared: boolean;
@@ -160,6 +178,8 @@ export interface EvolutionContract {
 }
 
 export interface EvolutionContractResponse {
+  verification_contracts?: Record<string, VerificationContract>;
+  verification_hashes?: Record<string, string>;
   /** GET 返回主 Adapter 的声明检查。PUT 或较早版本的 GET 可省略。 */
   feasibility?: { status: 'VERIFIED' | 'UNVERIFIED'; reason: string };
   declared: boolean;

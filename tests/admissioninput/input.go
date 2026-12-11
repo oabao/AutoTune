@@ -22,6 +22,6 @@ func SourceContract() adapter.FrozenContract {
 	return adapter.FreezeContract(adapter.EvolutionContract{
 		Declared: true, MaxLevel: adapter.LevelL2, AllowedChangeTypes: []string{"PARAMETER", "SOURCE"},
 		Scopes: []string{"build", "runtime", "env"}, ApprovalLevel: "approve",
-		VerificationByLevel: map[string]string{"L1": "benchmark", "L2": "source"},
+		VerificationByLevel: map[string]string{"L1": "verification.l1.default", "L2": "verification.l2.source"},
 	})
 }

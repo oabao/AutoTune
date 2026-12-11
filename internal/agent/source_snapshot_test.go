@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"rsi-platform/internal/adapter"
@@ -52,5 +53,36 @@ func TestSourceBindingCoversWholeWorktree(t *testing.T) {
 	req, err = r.sourceRequest(root, "target.go", original, "id", before)
 	if err != nil || firstHash == "" || req.Binding.PayloadHash == firstHash {
 		t.Fatalf("other file did not affect digest: %+v, %v", req.Binding, err)
+	}
+}
+
+func TestSourceVerificationProtectsTestAndReferenceFiles(t *testing.T) {
+	const original = "package fixture\nfunc value() int { return 1 }\n"
+	for _, path := range []string{"value_test.go", "reference.go"} {
+		t.Run(path, func(t *testing.T) {
+			root := t.TempDir()
+			file := filepath.Join(root, path)
+			if err := os.WriteFile(file, []byte(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := snapshotSource(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("package fixture\nfunc value() int { return 2 }\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			body := adapter.EvolutionContract{Declared: true, MaxLevel: adapter.LevelL2, AllowedChangeTypes: []string{"SOURCE"},
+				Scopes: []string{"build"}, ApprovalLevel: "approve", VerificationByLevel: map[string]string{"L2": "verification.l2.source"}}
+			f, err := adapter.FreezeVerification(body, strings.Repeat("a", 64), nil,
+				&adapter.BuildSpec{Checks: []adapter.CorrectnessCheck{{ReferenceFile: "reference.go"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &Runner{contract: f}
+			if _, err := r.sourceRequest(root, path, original, "candidate", before); err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("verification asset write: %v", err)
+			}
+		})
 	}
 }

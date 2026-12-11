@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"sort"
 
+	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
 )
 
@@ -63,7 +64,7 @@ const (
 	//
 	// 反过来说，真有「这里必须更严」的场景，正确做法是**加采样轮次**（缩小置信区间）
 	// 而不是放宽/收紧 α：前者提高结论的可靠性，后者只是挪动判决线。
-	SignificanceAlpha = 0.05
+	SignificanceAlpha = adapter.VerificationAlphaV1
 
 	// BootstrapResamples 是 Bootstrap 重采样次数。
 	//
@@ -77,7 +78,7 @@ const (
 	// 任何意图，能表达的只有「我愿意多等一会儿」。而它已经是「抽样误差 0.0015」
 	// 这个量级之下的无用功 —— 真正的不确定度来自 n=3 的样本本身（见文件头「代价与
 	// 已知限制」），把 B 调大不会让结论更可靠，只会更慢。
-	BootstrapResamples = 10000
+	BootstrapResamples = adapter.VerificationResamplesV1
 
 	// BootstrapSeed 是 Bootstrap 的固定随机种子。
 	//

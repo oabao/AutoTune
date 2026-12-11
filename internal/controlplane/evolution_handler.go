@@ -26,6 +26,7 @@ func (h *ProgramHandler) RegisterEvolutionRoutes(r gin.IRoutes) {
 	r.GET("/programs/:id/evolution-contract", h.GetEvolutionContract)
 	r.GET("/programs/:id/admission-events", h.AdmissionEvents)
 	r.PUT("/programs/:id/evolution-contract", RequirePermission(rbac.ActionCreateProgram), h.PutEvolutionContract)
+	r.POST("/programs/:id/verification-approvals", RequirePermission(rbac.ActionApprove), h.ApproveVerification)
 	r.POST("/programs/:id/candidate-admission", h.CandidateAdmission)
 }
 
@@ -61,6 +62,21 @@ func writeEvolutionContract(c *gin.Context, contract adapter.EvolutionContract, 
 	body := gin.H{
 		"contract": effectiveEvolutionContract(contract), "declared": contract.Declared, "evolution_version": rowVersion,
 	}
+	levels := contract.VerificationByLevel
+	if !contract.Declared {
+		levels = map[string]string{"L1": ""}
+	}
+	definitions := make(map[string]adapter.VerificationContract, len(levels))
+	digests := make(map[string]string, len(levels))
+	for level := range levels {
+		def, err := contract.ResolveVerification(adapter.EvolutionLevel(level))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": adapter.CodeDeclarationInvalid, "error": err.Error()})
+			return
+		}
+		definitions[level], digests[level] = def, def.Digest()
+	}
+	body["verification_contracts"], body["verification_hashes"] = definitions, digests
 	if feasibility != nil {
 		body["feasibility"] = feasibility
 	}
@@ -136,6 +152,9 @@ func mergeEvolutionContract(current adapter.EvolutionContract, patch json.RawMes
 	}
 	body["declared"] = true
 	for k, v := range fields {
+		if k == "approved_verification" {
+			return current, errApprovalRequired
+		}
 		if _, ok := body[k]; !ok {
 			return current, newValidationError("未知契约字段: " + k)
 		}
@@ -157,9 +176,15 @@ func mergeEvolutionContract(current adapter.EvolutionContract, patch json.RawMes
 		next.MaxLevel = level
 	}
 	if err := adapter.ValidateDeclaration(next); err != nil {
-		return current, newValidationError(err.Error())
+		return current, fmt.Errorf("%w: %v", ErrInvalidDeclaration, err)
 	}
-	if adapter.WidensEvolutionContract(current, next) && !rbac.HasPermission(role, rbac.ActionApprove) {
+	changedStandard := false
+	for level, id := range next.VerificationByLevel {
+		if current.Declared && current.VerificationByLevel[level] != id {
+			changedStandard = true
+		}
+	}
+	if (changedStandard || adapter.WidensEvolutionContract(current, next)) && !rbac.HasPermission(role, rbac.ActionApprove) {
 		return current, errApprovalRequired
 	}
 	if adapter.ContractHash(next) != adapter.ContractHash(current) {
@@ -199,7 +224,8 @@ func (h *ProgramHandler) CandidateAdmission(c *gin.Context) {
 	contract = effectiveEvolutionContract(contract)
 	var input candidateAdmissionInput
 	var result adapter.Admission
-	if err := c.ShouldBindJSON(&input); err != nil {
+	// P2 preview accepts historical clients echoing contract. Only the URL selects it.
+	if err := decodeAdmissionPreview(c.Request.Body, &input, contract); err != nil {
 		result = adapter.Admission{Verdict: adapter.VerdictInvalid, Code: "INVALID_REQUEST", Reason: err.Error(), Declared: contract.Declared}
 	} else {
 		hash := contract.Hash
@@ -210,8 +236,17 @@ func (h *ProgramHandler) CandidateAdmission(c *gin.Context) {
 			Stage:    input.Stage,
 			Contract: adapter.FrozenContract{Version: contract.Version, Hash: hash, Body: contract},
 			Facts:    adapter.AdmissionFacts(input.Facts),
-			Binding:  adapter.PayloadBinding(input.Binding),
+			Binding:  adapter.PayloadBinding{ContractHash: input.Binding.ContractHash, FactsHash: input.Binding.FactsHash, PayloadHash: input.Binding.PayloadHash, Writes: input.Binding.Writes},
 		})
+		if result.Verdict == adapter.VerdictPass && input.Stage != adapter.StageBranch {
+			v, err := contract.ResolveVerification(result.EffectiveLevel)
+			if err == nil {
+				err = v.CheckFacts(adapter.AdmissionFacts(input.Facts))
+			}
+			if err != nil {
+				result.Verdict, result.Code, result.Reason = adapter.VerdictRejected, adapter.CodeBindingMismatch, err.Error()
+			}
+		}
 	}
 	status := http.StatusBadRequest
 	switch result.Verdict {
@@ -228,6 +263,10 @@ func (h *ProgramHandler) CandidateAdmission(c *gin.Context) {
 
 func writeEvolutionError(c *gin.Context, err error) bool {
 	switch {
+	case errors.Is(err, errStaleVerificationApproval):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": CodeStaleApproval})
+	case errors.Is(err, ErrInvalidDeclaration):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": adapter.CodeDeclarationInvalid})
 	case errors.Is(err, errIfMatchRequired):
 		c.JSON(http.StatusPreconditionRequired, gin.H{"error": err.Error(), "code": "PRECONDITION_REQUIRED"})
 	case errors.Is(err, store.ErrVersionConflict):

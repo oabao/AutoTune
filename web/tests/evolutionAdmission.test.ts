@@ -271,6 +271,25 @@ test('聚合任务事件保留每条候选的可见性记录', async () => {
   }
 });
 
+test('验证契约展示绑定层级、内容摘要和真实审批主体', () => {
+  const rule = {
+    id: 'verification.reviewed', version: 2, level: 'L1', changes: ['PARAMETER'], targets: ['PARAM'],
+    evidence: 'parameter-benchmark', correctness: 'benchmark', method: 'bootstrap-welch.v1', min_rounds: 5,
+  };
+  const hash = '1234'.repeat(16);
+  const result = render({
+    ...projection,
+    contract: {
+      ...projection.contract,
+      verification_by_level: { L1: rule.id },
+      approved_verification: { [rule.id]: { definition: rule, approved_hash: hash, approved_by: 'reviewer-7' } },
+    },
+    verification_contracts: { L1: rule },
+    verification_hashes: { L1: hash },
+  });
+  for (const value of [rule.id, 'v2', hash, 'reviewer-7', '至少 5 轮']) assert.ok(result.text.includes(value), value);
+});
+
 async function main() {
   let failures = 0;
   for (const { name, run } of cases) {

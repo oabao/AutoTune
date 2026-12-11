@@ -24,6 +24,7 @@ func FreezeContract(body EvolutionContract) FrozenContract {
 }
 
 func (c FrozenContract) Clone() FrozenContract {
+	c.Verification = c.Verification.clone()
 	c.Body = CloneEvolutionContract(c.Body)
 	return c
 }
@@ -48,10 +49,11 @@ func payloadDigest(v interface{}) string {
 
 func BindPayload(c FrozenContract, facts AdmissionFacts, payload interface{}) PayloadBinding {
 	return PayloadBinding{
-		ContractHash: c.Hash,
-		FactsHash:    FactsHash(facts),
-		Writes:       normalizeTargets(facts.Targets),
-		PayloadHash:  payloadDigest(payload),
+		VerificationHash: c.VerificationHash,
+		ContractHash:     c.Hash,
+		FactsHash:        FactsHash(facts),
+		Writes:           normalizeTargets(facts.Targets),
+		PayloadHash:      payloadDigest(payload),
 	}
 }
 
@@ -237,9 +239,19 @@ func (m *AdmissionMonitor) Check(role string, req GateRequest) *AdmissionRejecti
 	if a.Verdict == VerdictPass {
 		return nil
 	}
+	return m.reject(role, req, a.Verdict, a.Code, a.Reason)
+}
+
+// RejectBinding records a wire-policy violation in the same event stream as
+// the terminal admission gate so remote callers retain the refusal.
+func (m *AdmissionMonitor) RejectBinding(role string, req GateRequest, reason string) *AdmissionRejection {
+	return m.reject(role, req, VerdictRejected, CodeBindingMismatch, reason)
+}
+
+func (m *AdmissionMonitor) reject(role string, req GateRequest, verdict AdmissionVerdict, code, reason string) *AdmissionRejection {
 	stages := map[AdmissionStage]string{StageBranch: "G1", StagePrescreen: "G2", StageExecution: "G3"}
 	rej := &AdmissionRejection{Stage: stages[req.Stage], CandidateID: req.CandidateID,
-		RoleID: role, FormID: req.FormID, Verdict: a.Verdict, Code: a.Code, Reason: a.Reason,
+		RoleID: role, FormID: req.FormID, Verdict: verdict, Code: code, Reason: reason,
 		CounterValue: m.Count(req.FormID)}
 	if m.Sink != nil {
 		if err := m.Sink(*rej); err != nil {

@@ -26,7 +26,11 @@ func TestJobSpecFourWrappers(t *testing.T) {
 	baseline := map[string]interface{}{"command": "demo", "preset": "stable"}
 	execution := adapter.ParameterInputs(rs.ProgramID, t.TempDir(), baseline, map[string]interface{}{"width": 2.0})
 	execution.AdapterID, execution.AdapterVersion = rs.AdapterID, rs.AdapterVersion
-	p := adapter.FreezeParameters(adapter.AdmissionCandidateID(rs.ProgramID), adapter.FreezeContract(body),
+	frozen, err := adapter.FreezeVerification(body, strings.Repeat("a", 64), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := adapter.FreezeParameters(adapter.AdmissionCandidateID(rs.ProgramID), frozen,
 		map[string]string{"width": "runtime"}, execution)
 	if verdict := adapter.AdmitCandidate(p.Request); verdict.Verdict != adapter.VerdictPass {
 		t.Fatalf("prescreen rejected wrapper fixture: %+v", verdict)
@@ -115,9 +119,9 @@ func requireJobAdmission(t *testing.T, spec worker.JobSpec, p adapter.CandidateP
 		want  interface{}
 		names []string
 	}{
-		{"FrozenContract", p.Request.Contract, []string{"Body", "Hash", "Version"}},
+		{"FrozenContract", p.Request.Contract, []string{"Body", "Hash", "Verification", "VerificationHash", "Version"}},
 		{"AdmissionFacts", p.Request.Facts, []string{"Kind", "Level", "Targets", "TouchedScopes"}},
-		{"PayloadBinding", p.Request.Binding, []string{"ContractHash", "FactsHash", "PayloadHash", "Writes"}},
+		{"PayloadBinding", p.Request.Binding, []string{"ContractHash", "FactsHash", "PayloadHash", "VerificationHash", "Writes"}},
 	} {
 		field := value.FieldByName(group.name)
 		if !field.IsValid() || field.Kind() != reflect.Struct {
