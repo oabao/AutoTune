@@ -116,6 +116,8 @@ type CandidatePayload struct {
 // ParameterExecution binds the context read by the program separately from
 // the keys the adapter is authorized to write. Command is runtime input.
 type ParameterExecution struct {
+	// Change is sealed by the parameter runner and verified in the worker execution digest.
+	Change         *CandidateChange `json:"candidate_change,omitempty"`
 	CandidateID    string
 	ProgramID      string
 	AdapterID      string
@@ -150,6 +152,7 @@ func ParameterInputs(program, dir string, baseline, writes map[string]interface{
 
 func FreezeParameters(id string, c FrozenContract, scopes map[string]string, execution ParameterExecution) CandidatePayload {
 	execution.CandidateID = id
+	execution.Change = execution.Change.Clone()
 	execution.Configuration = CloneConfiguration(execution.Configuration)
 	execution.Baseline = CloneConfiguration(execution.Baseline)
 	facts := AdmissionFacts{Kind: ChangeParameter, Level: LevelL1, Targets: ConfigWrites(execution.Configuration)}

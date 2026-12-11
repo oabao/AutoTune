@@ -124,13 +124,18 @@ type ExecuteResult struct {
 	err error
 }
 
-func (e *Executor) admit(role string, spec JobSpec) *adapter.AdmissionRejection {
-	req := adapter.AdmissionRequest{
+func (spec JobSpec) admissionRequest() adapter.AdmissionRequest {
+	return adapter.AdmissionRequest{
 		Contract: spec.FrozenContract,
 		Facts:    spec.AdmissionFacts,
 		Binding:  spec.PayloadBinding,
 	}
+}
+
+func (e *Executor) admit(role string, spec JobSpec) *adapter.AdmissionRejection {
+	req := spec.admissionRequest()
 	execution := adapter.ParameterExecution{
+		Change:      spec.CandidateChange,
 		CandidateID: spec.CandidateID, ProgramID: spec.ProgramID, WorkDir: spec.Source.WorkDir,
 		AdapterID: spec.AdapterID, AdapterVersion: spec.AdapterVersion, Command: spec.Source.Command,
 		Baseline: adapter.CloneConfiguration(spec.Source.Baseline), Configuration: spec.Configuration,
@@ -206,6 +211,13 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 		out.Rejection = denied
 		return out
 	}
+	if spec.CandidateChange != nil || hasCapability(spec.Requirements.Capabilities, candidateChangeCapability) {
+		evidence := spec.admissionRequest()
+		if err := spec.CandidateChange.Validate(evidence.Contract, evidence.Facts, spec.ProgramID); err != nil {
+			out.err = fmt.Errorf("candidate %s: %w", spec.CandidateID, err)
+			return out
+		}
+	}
 	e.Admission.Resolve.Add(1)
 	a, err := e.resolve(spec.AdapterID)
 	if err != nil {
@@ -215,6 +227,13 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	if a == nil {
 		out.err = fmt.Errorf("adapter %s 未找到", spec.AdapterID)
 		return out
+	}
+
+	if spec.CandidateChange != nil {
+		if err := spec.CandidateChange.CheckDependencies(a.Describe()); err != nil {
+			out.err = fmt.Errorf("candidate %s: %w", spec.CandidateID, err)
+			return out
+		}
 	}
 
 	// 注入 sandbox 限制（P0 同构；仅支持 SetSandboxLimits 的 adapter 生效）。

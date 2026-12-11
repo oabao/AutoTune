@@ -6,9 +6,10 @@
 package worker
 
 const (
-	CurrentWorkerVersion = 2 // Protocol revision implemented by this executor.
-	MinWorkerVersion     = 2 // First worker protocol revision with the G3 precheck.
-	prerecheckCapability = "execution_prerecheck.v1"
+	CurrentWorkerVersion      = 2 // Protocol revision implemented by this executor.
+	MinWorkerVersion          = 2 // First worker protocol revision with the G3 precheck.
+	prerecheckCapability      = "execution_prerecheck.v1"
+	candidateChangeCapability = "candidate_change.v1" // advertised by executors and required by jobs carrying an envelope
 )
 
 // ExecutorCapabilities advertises the built-in execution precheck alongside
@@ -18,7 +19,19 @@ func ExecutorCapabilities(configured ...string) []string {
 	if !hasCapability(caps, prerecheckCapability) {
 		caps = append(caps, prerecheckCapability)
 	}
+	if !hasCapability(caps, candidateChangeCapability) {
+		caps = append(caps, candidateChangeCapability)
+	}
 	return caps
+}
+
+// ForCandidateChange also applies when previewing dispatch before G2 has
+// constructed the candidate. Copy before appending to caller-owned requirements.
+func (r Requirements) ForCandidateChange() Requirements {
+	if !hasCapability(r.Capabilities, candidateChangeCapability) {
+		r.Capabilities = append(append([]string(nil), r.Capabilities...), candidateChangeCapability)
+	}
+	return r
 }
 
 // RegisterRequest 是 POST /api/v1/workers/register 的请求体。

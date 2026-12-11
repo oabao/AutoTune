@@ -5,6 +5,10 @@ import (
 	"fmt"
 )
 
+// RollbackProtocolVersion identifies the AssessRollback verdict and verification rules
+// bound by parameter candidates and checked before execution.
+const RollbackProtocolVersion = 1
+
 // 本文件承载「回滚核验」的契约与判定（N32 决策 P0-2，设计 phase-4-consensus §1.1）。
 //
 // # 为什么要独立成文件放在 adapter 包

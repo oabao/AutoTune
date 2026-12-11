@@ -304,6 +304,10 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 在 Run 的入口取一次就接进了整条评价链（参数候选与源码候选都用它）。
 	// 用副本不改写入参：GoalHash 与报告要看到用户原样提交的 Goal。
 	evalGoal := goal.WithPracticalEffects(r.adapter.Describe().PracticalEffects())
+	evaluatorConfigID, err := evalGoal.EvaluatorConfigID()
+	if err != nil {
+		return nil, err
+	}
 	r.emit("evaluator", "status", "EVALUATING", 0,
 		optimizer.PracticalEffectsSummary(evalGoal.PracticalEffects))
 
@@ -598,7 +602,8 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				continue
 			}
 			execution := adapter.ParameterInputs(actx.ProgramID, actx.WorkDir, baselineConfig, cfg)
-			execution.AdapterID, execution.AdapterVersion = r.adapter.Describe().ExecutionIdentity(r.spec.AdapterID, r.spec.AdapterVersion)
+			manifest := r.adapter.Describe()
+			execution.AdapterID, execution.AdapterVersion = manifest.ExecutionIdentity(r.spec.AdapterID, r.spec.AdapterVersion)
 			payload := adapter.FreezeParameters(adapter.AdmissionCandidateID(actx.ProgramID), r.contract, scopes, execution)
 			req := adapter.GateRequest{AdmissionRequest: payload.Request, CandidateID: payload.ID, FormID: r.configForm(actx, mode)}
 			if denied := r.admit("G2-candidate-loop", req); denied != nil {
@@ -607,6 +612,11 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 				continue
 			}
 			actx.Candidate = &payload
+			if err := payload.BindCandidateChange(evaluatorConfigID, manifest); err != nil {
+				actx.Candidate = nil
+				return nil, fmt.Errorf("candidate %s: %w", payload.ID, err)
+			}
+			scoringConfigID := payload.Execution.Change.EvaluatorConfigID
 			memo.MarkTested(cfg)
 
 			// 实验前预占一次预算额度。拿不到 = 额度耗尽，停止本趟搜索。
@@ -738,8 +748,15 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 			}
 			// 可信度提示在拿到候选 ID 之后透出，事件里才能对应上「是哪一个候选的数据降级了」。
 			r.emitNotes(round, "候选 "+shortID(c.ID)+" ", run.notes)
+			ev, err := optimizer.EvaluateBoundCandidate(scoringConfigID, run.result, baseline, baselineStats, evalGoal)
+			if err != nil {
+				gate.endAttempt(attemptID, false)
+				if rerr := r.rollback.Rollback(r.adapter, actx); rerr != nil {
+					return nil, r.abortByRollbackFailure(round, rerr)
+				}
+				return nil, fmt.Errorf("candidate %s: %w", c.ID, err)
+			}
 			gate.endAttempt(attemptID, true)
-			ev := optimizer.EvaluateWithBaselineStats(run.result, baseline, baselineStats, evalGoal)
 			evals = append(evals, &optimizer.EvaluatedCandidate{Candidate: c, Evaluation: ev})
 			r.emit("evaluator", "evaluation", "EVALUATING", round,
 				EvaluationSummary("候选 "+shortID(c.ID), ev))
@@ -919,7 +936,7 @@ func (r *Runner) runCandidate(actx *adapter.Context, jobID string) (*benchmark.B
 }
 
 func (r *Runner) configForm(actx *adapter.Context, mode benchmark.EvalMode) string {
-	if mode != benchmark.EvalModeServe && r.dispatcher != nil && r.dispatcher.CanDispatch(r.candidateJobSpec(actx).Requirements) {
+	if mode != benchmark.EvalModeServe && r.dispatcher != nil && r.dispatcher.CanDispatch(r.candidateJobSpec(actx).Requirements.ForCandidateChange()) {
 		return "F2"
 	}
 	return "F4"
@@ -1016,7 +1033,9 @@ type hypothesis struct {
 	Verification string `json:"verification"`
 }
 
-type candidateProposal struct {
+// parameterProposalDraft is untrusted model output. G2 derives the execution
+// envelope from platform inputs after normalizing the proposed parameter writes.
+type parameterProposalDraft struct {
 	Config         map[string]interface{} `json:"config"`
 	Rationale      string                 `json:"rationale"`
 	ExpectedImpact string                 `json:"expected_impact"`
@@ -1033,7 +1052,7 @@ type hypothesesResult struct {
 }
 
 type proposalsResult struct {
-	Candidates []candidateProposal `json:"candidates"`
+	Candidates []parameterProposalDraft `json:"candidates"`
 	batch      *proposalBatch
 }
 
