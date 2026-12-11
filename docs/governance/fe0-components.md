@@ -1,6 +1,6 @@
 # FE0 前端组件库
 
-本期消费方为任务详情、Worker 池资源栏和鉴权布局内的 `/components`。接口沿用全局计划 §2.5 的字段，扩展缺数、不可用、显式推进和原始 patch 输入。组件直接放在 `web/src/components/`，与现有圆环、状态标签使用同一导入层级。下表按源码接线记录，构建、测试和浏览器验收均未运行。
+本期消费方为任务详情、Worker 池资源栏和鉴权布局内的 `/components`。接口沿用全局计划 §2.5 的字段，扩展缺数、不可用、显式推进和原始 patch 输入。组件直接放在 `web/src/components/`，与现有圆环、状态标签使用同一导入层级。下表按源码接线记录；本机已完成构建、五组前端测试、组件变异与 Chrome 陈列页验收，原始回执见 `docs/governance/fe0-components-acceptance.md`。
 
 ## 接口和事实来源
 
@@ -78,4 +78,4 @@ Worker 池展开资源栏时，`<TickDial label="可用 CPU 快照" unit="核" m
 
 本期范围为组件、任务详情和 Worker 池的接线、鉴权陈列和 FE0-T 的第五组测试。StageRings 继续展示阶段节点数、接线状态和专用刻度，两个环共用系统动效偏好。3D 和星图改造、业务数据生产、后端/API 以及 A 阶段页面由各自阶段负责。
 
-测试入口为 `web/` 下的 `npm run test:components` 和 `npm test`。第五组复用已有 esbuild，在内存中打包后将退出码传给汇总入口。用例包含组件四态、渲染判定、减少动效、两侧行还原及首组/末组失败的调度对照。仓库计划记载的执行者为人工调用。本轮未运行。
+测试入口为 `web/` 下的 `npm run test:components` 和 `npm test`。第五组复用已有 esbuild，在内存中打包后将退出码传给汇总入口。用例包含组件四态、渲染判定、减少动效、两侧行还原及首组/末组失败的调度对照。仓库计划记载的执行者为人工调用；本机已运行 `npm test`（78/78）、`npm run build`、组件变异与 Chrome 陈列页验收，报告见 `docs/governance/fe0-components-acceptance.md`。
