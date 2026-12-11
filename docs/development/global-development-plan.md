@@ -30,7 +30,7 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-11（P2 全部完成（#246/#247/#248/#249）；**P3 ✅ 完成并合并**（PR #250，merge `dfac952`）：`CandidateChange` 八项绑定 + 评价配置身份 + worker 协商。**P4 ✅ 完成**（commit `bb4d520`）：`model.ObjectRef{kind,id}` 六类引用 + 三表迁移/回填/触发器 + 单对象执行边界 + P3 目标投影；20 项可编译变异全红、定向包全绿、全量回归无 P4 新增失败；验收报告 `docs/governance/p4-acceptance-report.md`。PR #251 已合并（merge `4197f86`）。**P5 ✅ 完成**（commit `9733741`）：知识先验六字段 + 来源可信度 + `VerifiedPriors` 已验证隔离 + `PriorContext` 适用/失效匹配；`agent.propose` 真实消费；旧行一律未验证；27 项可编译变异全红、定向包全绿、全量回归无 P5 新增失败；验收报告 `docs/governance/p5-acceptance-report.md`。PR #253 已合并（merge `e0fb9e8`）。**P6 ✅ 完成**（commit `b654f4b`）：L1–L5 验证契约 + 冻结快照/审批 + 候选不可改 + evaluator 契约消费；P6 定点 105 RUN/105 PASS、25/26 可编译变异红（1 项冗余防御）、全量回归无新增失败；验收报告 `docs/governance/p6-acceptance-report.md`。PR #255 已合并（merge `874d00f`）。**FE0-T 🟡 进行中**（P7b 已交付 `decideVerdict` 纯函数与 29 例 esbuild 测试；本轮补 `npm test` 汇总入口与缺失边界，六态按 P7b 修正为四态））。
+> 最后更新时间：2026-12-11（P2 全部完成（#246/#247/#248/#249）；**P3 ✅ 完成并合并**（PR #250，merge `dfac952`）：`CandidateChange` 八项绑定 + 评价配置身份 + worker 协商。**P4 ✅ 完成**（commit `bb4d520`）：`model.ObjectRef{kind,id}` 六类引用 + 三表迁移/回填/触发器 + 单对象执行边界 + P3 目标投影；20 项可编译变异全红、定向包全绿、全量回归无 P4 新增失败；验收报告 `docs/governance/p4-acceptance-report.md`。PR #251 已合并（merge `4197f86`）。**P5 ✅ 完成**（commit `9733741`）：知识先验六字段 + 来源可信度 + `VerifiedPriors` 已验证隔离 + `PriorContext` 适用/失效匹配；`agent.propose` 真实消费；旧行一律未验证；27 项可编译变异全红、定向包全绿、全量回归无 P5 新增失败；验收报告 `docs/governance/p5-acceptance-report.md`。PR #253 已合并（merge `e0fb9e8`）。**P6 ✅ 完成**（commit `b654f4b`）：L1–L5 验证契约 + 冻结快照/审批 + 候选不可改 + evaluator 契约消费；P6 定点 105 RUN/105 PASS、25/26 可编译变异红（1 项冗余防御）、全量回归无新增失败；验收报告 `docs/governance/p6-acceptance-report.md`。PR #255 已合并（merge `874d00f`）。**FE0-T 🟡 进行中**（四组前端测试已接入 `npm test`，四态边界用例已写入。本轮未运行，待验收））。
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
@@ -72,7 +72,7 @@
 | P | P4 优化对象抽象（全链路 6 类型） | ✅ 已完成（2026-12-11，实现 `a7f5489` + 测试补钉 `cf71e34`/`a3159e6`/`bb4d520`）：`model.ObjectRef{kind,id}` 六类引用（Workload/Goal/Task/RunSpec/BenchmarkResult/指标聚合）；三表 `object_kind/object_id` 回填 + 写触发器 + `programs.registry_key`；单对象执行边界（入口/装配/入队/Worker/Agent/Optimizer/once/serve）；P3 `TargetObjects` 投影。验收报告：`docs/governance/p4-acceptance-report.md`。PR #251 已合并（merge `4197f86`）。 | 20 项可编译变异全红（BUILD=0）、基座同组测试绿；定向 10 包全绿；全量回归 2 组失败均在基座 `f49c2a9` 复现（既有 flake / controlplanewiring）；前端 4/4 + 构建 + Chrome 实测 `program_id+objects` 载荷；真实 dev 库三表回填 0 空行、触发器就位。下一项 P5 |
 | P | P5 知识库扩展 + 真实消费点 | ✅ 已完成（2026-12-11，commit `9733741`）：六字段（知识主张/适用条件/进化假设/预期影响/证据链/失效条件）+ 来源可信度（EXPERIMENT/ADAPTER_IMPORT/MODEL_HYPOTHESIS，无生产者的 MODEL_WEB 不定义）+ `VerifiedPriors` 独立查询（ACTIVE+K4+六字段+证据+程序/语言/领域/运行时/版本/参数）+ `agent.propose` 真实消费；旧行一律未验证；`GET /knowledge` 增量字段与知识页展示。验收报告：`docs/governance/p5-acceptance-report.md`。PR #253 已合并（merge `e0fb9e8`）。 | 27 项可编译变异全红（BUILD=0）、基线绿；P5 定点 66 RUN/66 PASS；定向 14 包全绿；全量 47 包 ok、仅 2 组既有失败且在基座 `4e1eb80` 复现；前端 2/2 + 构建 + Chrome 来源/六字段；真实 dev 库 29 条旧行 source 为空、7 条导入行有来源。下一项 P6 |
 | P | P6 层级契约冻结机制 | ✅ 已完成（2026-12-11，实现 `2a1c87d` + 测试补钉 `9012002`/`b654f4b`）：L1–L5 验证契约（ID/层级/变更类型/写对象/证据/正确性/统计方法/最少轮次/阈值）+ 程序级审批与 CAS + 任务冻结快照 + JobSpec/候选绑定 + worker 复核 + evaluator 消费；候选/模型不能改验证标准；旧任务走原协议。验收报告：`docs/governance/p6-acceptance-report.md`。PR #255 已合并（merge `874d00f`）。 | 105 RUN/105 PASS；25/26 可编译变异红（1 项冗余防御）；定向 10 包全绿；全量回归仅 2 组既有失败且基座 `1403a38` 复现；前端 15/15 + 构建 + Chrome 契约详情；真实 dev 库旧任务 77 行快照 NULL、审批 428/400 未改库。下一项 FE0-T |
-| FE0 | **FE0-T** 前端测试入口（四态自动回归；P7b 已把六态降为 PASS/FAIL/INVALID/UNKNOWN） | 🟡 进行中（2026-12-11 开工：P7b 已交付 `coreHygieneVerdict.ts` + `web/tests/coreHygieneVerdict.test.ts` + `test:core-hygiene-verdict`；本轮补 `npm test` 汇总入口与缺失边界） | 依赖阶段 P；**先于组件库** |
+| FE0 | **FE0-T** 前端测试入口（四态回归） | 🟡 进行中（2026-12-11，四组子入口已接入 `web/` 的 `npm test`，在 P7b 的 29 例上新增 10 条边界用例。本轮未运行测试、变异和构建，待验收） | 依赖阶段 P，**先于组件库**。仓库尚无 CI 定期执行此入口。 |
 | FE0 | 组件库 GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer | ⬜ 未开始 | 依赖 FE0-T |
 | A | A1 契约全生命周期 → A8 隔离解除 | ⬜ 未开始 | 8 项，依赖 FE0 |
 | G | G1/G2 登记后端 → G3-G7 | ⬜ 未开始 | 7 项 |
@@ -263,12 +263,11 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 
 #### FE0-T：前端测试入口（**本阶段首项，先于组件库**）
 
-> 来源：P7a 遗留 —— Core 卫生面板的六态判定（绿/青/红/橙/灰红/未知）目前**只靠实机截图验证**，
-> 没有自动回归。它是纯函数 `decideVerdict()`，最该有单测，却因为 `web/` 下没有任何测试框架而无从下手。
+> P7a 提出为 Core 卫生面板增加判定回归。P7b 启用绝对零判据，将六态收敛为 `PASS`、`FAIL`、`INVALID`、`UNKNOWN`，并交付了以 `decideVerdict` 为首个被测单元的 29 例函数测试。[P7b 设计 Q6](../governance/p7b-design.md) · [P7b 验收 §4.6](../acceptance/phase-p-stage-report-01.md)
 
-| # | 任务 | 交付 | 判据 |
-|---|---|---|---|
-| **FE0-T** | **前端测试入口** | 引入 vitest（或同等）；以 `decideVerdict` 为首个被测单元 | 六态各一条用例 + 边界：`errors` 非空压掉 PASS、未知 status 不默认 PASS、`files_scanned=0` 不算通过、PASS 但带增量判无效；`npm test` 在 CI 可跑 |
+| # | 任务 | 交付 | 判据 | 状态 |
+|---|---|---|---|---|
+| **FE0-T** | **前端测试入口** | 从 `web/` 运行 `npm test`，复用 esbuild + Node，依次执行 `test:core-hygiene-verdict`、`test:evolution-admission`、`test:task-object`、`test:knowledge-prior`。 | 四态各有用例。先查错误，再查扫描文件数，有错误或零扫描时均为 UNKNOWN。计数合法且汇总与明细相符时，未知状态为 UNKNOWN，PASS 带 1 条违规或 1 条依赖边为 INVALID。CI 可调用同一入口，四组均执行并保留各自摘要，任一组失败则总退出码非零。 | 🟡 进行中（入口与用例已写入，运行及变异验收待取证） |
 
 **为什么放在最前**：组件库本身也会包含判定型逻辑（GlowRing 的完成度、EvidencePanel 的证据完整度），
 没有测试入口就等于把「诚实动效」建立在肉眼判断上 —— 而这正是 P7a 已经踩过的坑

@@ -5,7 +5,7 @@
  * package.json 的依赖与 lock 文件。这里用仓库已有的 esbuild（vite 的传递依赖）
  * 把本文件打成 ESM 再交给 node 跑，runner 就是下面这 20 行。
  *
- * 跑法：`cd web && npm run test:core-hygiene-verdict`
+ * 在 web/ 下运行 `npm run test:core-hygiene-verdict` 可单跑本组，`npm test` 可跑全部前端测试。
  *
  * 每条用例都必须能「删掉对应实现就变红」：不许写自证式的
  * `assert(wantClean(x))`，也不许把被测函数复制一份进测试里算期望值。
@@ -18,8 +18,8 @@ import {
   normalizeReport,
   scopeDigestLabel,
 } from '../src/pages/governance/coreHygieneVerdict';
-import type { VerdictInput } from '../src/pages/governance/coreHygieneVerdict';
-import type { CoreHygieneReport } from '../src/api/types';
+import type { VerdictDetail, VerdictInput } from '../src/pages/governance/coreHygieneVerdict';
+import type { CoreHygieneEdge, CoreHygieneReport } from '../src/api/types';
 
 /* ------------------------------------------------------------------ *
  * 极简 runner
@@ -87,6 +87,15 @@ function violation(n = 1): Record<string, unknown> {
   };
 }
 
+const dependencyEdge: CoreHygieneEdge = {
+  fingerprint: 'e1',
+  from: 'internal/core',
+  to: 'internal/adapter/jsadapter',
+  kind: 'prod',
+  chain: ['internal/core', 'internal/adapter/jsadapter'],
+  via_files: ['internal/core/x.go'],
+};
+
 /** 页面里的构造方式（CoreHygienePage 的 useMemo 处）；测试照抄，避免两套语义。 */
 function inputFromReport(r: CoreHygieneReport): VerdictInput {
   return {
@@ -100,10 +109,10 @@ function inputFromReport(r: CoreHygieneReport): VerdictInput {
 }
 
 /** 报告路径上的判定：先 normalizeReport 再 decideVerdict（页面真实调用链）。 */
-function verdictOfRaw(raw: unknown): string {
+function verdictOfRaw(raw: unknown): VerdictDetail {
   const report = normalizeReport(raw);
-  assert.notEqual(report, null, 'normalizeReport 意外返回 null');
-  return decideVerdict(inputFromReport(report as CoreHygieneReport)).verdict;
+  assert.ok(report, 'normalizeReport 意外返回 null');
+  return decideVerdict(inputFromReport(report));
 }
 
 /* ------------------------------------------------------------------ *
@@ -111,10 +120,7 @@ function verdictOfRaw(raw: unknown): string {
  * ------------------------------------------------------------------ */
 
 test('1. PASS + violation_total=0 + violations 1 条 ⇒ INVALID（明细防线）', () => {
-  const raw = validReport({ violation_total: 0, violations: [violation(1)] });
-  const report = normalizeReport(raw);
-  assert.notEqual(report, null, '完整合法报告不应被拒');
-  const detail = decideVerdict(inputFromReport(report as CoreHygieneReport));
+  const detail = verdictOfRaw(validReport({ violation_total: 0, violations: [violation(1)] }));
   assert.equal(detail.verdict, 'INVALID');
   assert.equal(detail.inconsistent, true);
   // 两个数字都要出现在文案里，让「触发条件」自己露馅。
@@ -175,37 +181,85 @@ test('4. FAIL + 0 违规 + 0 边 ⇒ INVALID', () => {
 });
 
 test('5a. PASS + 0 违规 / 0 边 ⇒ PASS', () => {
-  assert.equal(verdictOfRaw(validReport()), 'PASS');
+  assert.equal(verdictOfRaw(validReport()).verdict, 'PASS');
 });
 
 test('5b. FAIL + 1 违规 / 0 边 ⇒ FAIL', () => {
-  assert.equal(
-    verdictOfRaw(validReport({ status: 'FAIL', violation_total: 1, violations: [violation(1)] })),
-    'FAIL',
-  );
+  const detail = verdictOfRaw(validReport({
+    status: 'FAIL',
+    violation_total: 1,
+    violations: [violation(1)],
+  }));
+  assert.equal(detail.verdict, 'FAIL');
 });
 
 test('5c. FAIL + 0 违规 / 1 边 ⇒ FAIL', () => {
-  assert.equal(
-    verdictOfRaw(
-      validReport({
-        status: 'FAIL',
-        dependency_edges: {
-          current: [
-            {
-              fingerprint: 'e1',
-              from: 'internal/core',
-              to: 'internal/adapter/jsadapter',
-              kind: 'prod',
-              chain: ['internal/core', 'internal/adapter/jsadapter'],
-              via_files: ['internal/core/x.go'],
-            },
-          ],
-        },
-      }),
-    ),
-    'FAIL',
-  );
+  const detail = verdictOfRaw(validReport({
+    status: 'FAIL',
+    dependency_edges: { current: [dependencyEdge] },
+  }));
+  assert.equal(detail.verdict, 'FAIL');
+});
+
+/* ------------------------------------------------------------------ *
+ * FE0-T 四态判定边界
+ * ------------------------------------------------------------------ */
+
+test('READY + 0 违规 / 0 边 ⇒ UNKNOWN', () => {
+  const detail = verdictOfRaw(validReport({ status: 'READY' }));
+  assert.equal(detail.verdict, 'UNKNOWN');
+  assert.equal(detail.inconsistent, false);
+  assert.match(detail.reason, /READY/);
+});
+
+test('PASS + files_scanned=0 ⇒ UNKNOWN', () => {
+  const detail = verdictOfRaw(validReport({ files_scanned: 0 }));
+  assert.equal(detail.verdict, 'UNKNOWN');
+  assert.equal(detail.inconsistent, true);
+});
+
+test("PASS + errors=['x'] ⇒ UNKNOWN", () => {
+  const detail = verdictOfRaw(validReport({ errors: ['x'] }));
+  assert.equal(detail.verdict, 'UNKNOWN');
+  assert.equal(detail.inconsistent, true);
+});
+
+test('PASS + 汇总 1 / 明细 1 / 依赖边 0 ⇒ INVALID', () => {
+  const detail = verdictOfRaw(validReport({ violation_total: 1, violations: [violation()] }));
+  assert.equal(detail.verdict, 'INVALID');
+});
+
+test('PASS + 违规 0 / 依赖边 1 ⇒ INVALID', () => {
+  const detail = verdictOfRaw(validReport({ dependency_edges: { current: [dependencyEdge] } }));
+  assert.equal(detail.verdict, 'INVALID');
+});
+
+test("PASS + errors=['x'] / files_scanned=0 ⇒ UNKNOWN，优先报告错误", () => {
+  const detail = verdictOfRaw(validReport({ errors: ['x'], files_scanned: 0 }));
+  assert.equal(detail.verdict, 'UNKNOWN');
+  assert.match(detail.reason, /1 条错误.*x/);
+});
+
+test('FAIL + 汇总 1 / 明细 0 ⇒ INVALID', () => {
+  const detail = verdictOfRaw(validReport({ status: 'FAIL', violation_total: 1 }));
+  assert.equal(detail.verdict, 'INVALID');
+});
+
+test('FAIL + files_scanned=0 / 汇总 1 / 明细 0 ⇒ UNKNOWN', () => {
+  const detail = verdictOfRaw(validReport({ status: 'FAIL', files_scanned: 0, violation_total: 1 }));
+  assert.equal(detail.verdict, 'UNKNOWN');
+  assert.equal(detail.inconsistent, false);
+});
+
+test('ERROR + errors=[] ⇒ UNKNOWN，保留 ERROR 原因', () => {
+  const detail = verdictOfRaw(validReport({ status: 'ERROR' }));
+  assert.equal(detail.verdict, 'UNKNOWN');
+  assert.match(detail.reason, /判定为 ERROR/);
+});
+
+test('status=" pass " + files_scanned=1 ⇒ PASS', () => {
+  const detail = verdictOfRaw(validReport({ status: ' pass ', files_scanned: 1 }));
+  assert.equal(detail.verdict, 'PASS');
 });
 
 /* ------------------------------------------------------------------ *
@@ -214,7 +268,7 @@ test('5c. FAIL + 0 违规 / 1 边 ⇒ FAIL', () => {
 
 test('6. ERROR + errors=[解析失败] ⇒ UNKNOWN，且 countsTrusted(UNKNOWN, 476) 为 false', () => {
   const raw = validReport({ status: 'ERROR', errors: ['解析失败'] });
-  assert.equal(verdictOfRaw(raw), 'UNKNOWN');
+  assert.equal(verdictOfRaw(raw).verdict, 'UNKNOWN');
   assert.equal(countsTrusted('UNKNOWN', 476), false);
 });
 
