@@ -250,7 +250,7 @@ func (r *Repository) UpdateStateCAS(actor contract.Actor, id string, expected in
 		if err != nil {
 			return err
 		}
-		if expected == math.MaxInt64 {
+		if row.RowVersion != expected || expected == math.MaxInt64 {
 			return ErrVersionConflict
 		}
 		from := row.FreezeState
