@@ -186,6 +186,13 @@ func TestGroupMeasuredResults(t *testing.T) {
 		len(groups[1].Results) != 1 || groups[1].Results[0] != other {
 		t.Fatalf("measured observations mixed: %+v", groups)
 	}
+	t.Run("anonymous_legacy_result_stays_ungrouped", func(t *testing.T) {
+		anonymous := &BenchmarkResult{ID: "anonymous"}
+		groups, err := GroupResults([]*BenchmarkResult{anonymous, first})
+		if err != nil || len(groups) != 1 || len(groups[0].Results) != 1 || groups[0].Results[0] != first {
+			t.Fatalf("anonymous observation entered a group: %+v, %v", groups, err)
+		}
+	})
 }
 
 func TestBenchmarkWorkloadObjectJSON(t *testing.T) {
