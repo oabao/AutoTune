@@ -9,6 +9,8 @@
   - 判据 3 常量：M 63 / token 64 / D∪C 621 三元组 / 177 身份 / `EXPECTED_DESIGNATED_SHA256=1624fca772cfd97ab11fce3110889dbb4faef2288987167d82487733da52d8a2` / D 覆盖 130/130
   - §9.3 `S9_CODE_SHA256=c1fec28475723f42b852da6cf6da9427ebbfe6456ac8c35188f3ca3d6769b54b`
 
+> **发布门禁补齐（2026-12-11）**：判据 1 的 BASE 侧双份 vet 与判据 5/6/7/8 已按 §9.1 在验收对象 `36b98e6` 上重取，原始输出见 `docs/governance/p2-release-gates-report.md`；本报告 §4 对应行已更新为 ✅。
+
 ## 0. 二条承重锚（§9.8）
 
 ### 锚 1 · 判据 3（关系量：A 绿 ∧ A−X 红）
@@ -51,18 +53,28 @@ CORE_EXIT=0                      # corehygiene（执行方报告；原始日志�
 status=PASS  违规 0  依赖边 0    # 唯一一行 status=PASS；口径指纹 9917e827358cac4f
 ```
 
-## 1. 后端（判据 1：改动集口径已取；整行仍留部分项未取）
+## 1. 后端（判据 1：完整取证 ✅）
 
-- 已取原始输出（构建回执绑定验收提交 `36b98e6`；其余标注归属）：
-  - `CGO_ENABLED=0 go build ./...` → exit 0；回执在 detached worktree（`/tmp/p2-acc-build`，`git rev-parse HEAD=36b98e6b27a6f7800d0907e58298d828c87e21ea`）执行，含命令与 `BUILD_EXIT=0`（`/tmp/p2-build-receipt-36b98e6.log`）。
-  - 改动集合（BASE=`7c9a400`..`36b98e6`）`gofmt -l` → 0 文件，`GOFMT_EXIT=0`（执行方报告；原始日志未随证据包）。
-  - `CGO_ENABLED=0 go vet ./...` → exit 0，0 条诊断（执行方报告；原始日志未随证据包）。
-- 未取证部分：§9.2 判据 1 整行还要求 BASE 侧 worktree 的 before/after 双份 `go vet -json` 与 `NEW_DIAG` 身份比较。AFTER 零诊断可推出「新增诊断=0」，但不等于整行取证完成。
+- BASE=`7c9a400` / AFTER=`36b98e6`；两个 worktree 显式 `cd`（`/tmp/p2-vet-base`、`/Users/zmb/study/rsip-p2-release`），不共用代码。
+- 原始回执（`/tmp/p2-release-c1.out`、`/tmp/p2-c1-diag.out`、`/tmp/p2-c1-samples.out`）：
+  ```text
+  BASE_BUILD_EXIT=0
+  AFTER_BUILD_EXIT=0
+  GOFMT_EXIT=0          # 109 个改动集 .go，/tmp/p2-gofmt.log 为空
+  VET_BASE_EXIT=0
+  VET_AFTER_EXIT=0
+  BASE_DIAG=0 AFTER_DIAG=0 NEW_DIAG=0
+  NEW_DIAGNOSTICS=[]
+  VET_BAD_EXIT=1 GOFMT_BAD_LINES=1 VET_GOOD_EXIT=0 GOFMT_GOOD_LINES=0
+  PIPELINE_EXIT=0
+  ```
+- 诊断身份按 (包路径, 文件全路径, 行, 列, message) 五元组比较；坏样本报 `./main.go:3:13: fmt.Printf format %d has arg "x" of wrong type string`。详见 `p2-release-gates-report.md §判据 1`。
 
-## 2. 前端（本任务无前端改动；判据 5 仅引用 PR7 时点）
+## 2. 前端（判据 5：完整取证 ✅）
 
-- 本任务（R16/PR8）无前端改动；PR7 三态展示在 `6529ad4` 完成。
-- 本次未附 PR7 三图 / 三份 `innerText` / badge / `CHROME_EXIT`，只能表述为「引用 PR7 时点证据」，不能认证当前交付包。
+- 在验收对象 `36b98e6` 上重取 Chrome 有头三态：`CHROME_EXIT=0`；三图（`/tmp/p2-shot-{1,2,3}.png`）、三份 `innerText`、`/tmp/p2-shot-3.badges.json`。
+- 逐态机器断言（`/tmp/p2-c5-assert.out`）：`STATE1_SIX_LABELS_ONCE=OK`、`STATE2_REQUIRED_TOKENS=OK`、`STATE3_FULL_MARKER_AND_BADGE=OK`、`STATE_CHECKS=PASS`；`PASS_LINES_1/2/3=0`；态② `REJECTED=1`、`LEVEL_ABOVE_CEILING=1`；态③ badge 唯一且 `state=undeclared`、文案「未声明」。
+- 执行披露：态②要求 `LEVEL_ABOVE_CEILING`，而 go-demo 初始契约为 L2，故先执行判据 6 的收紧（`max_level=L1`）再截三态；Chrome 用 `playwright-core` + Chrome for Testing（有头），登录与三页共享同一 browser context。详见 `p2-release-gates-report.md §判据 5`。
 
 ## 3. 对外契约（按改动范围陈述）
 
@@ -72,14 +84,14 @@ status=PASS  违规 0  依赖边 0    # 唯一一行 status=PASS；口径指纹 
 
 | # | 判据 | 本批结果（按证据强度） | 原始输出/说明 |
 |---|---|---|---|
-| 1 | 构建 / gofmt / vet | ⚠️ 部分：build 0（回执随包，绑定 36b98e6）/ 改动集 gofmt 0 / AFTER vet 0 诊断（后两项为执行方报告）；缺 BASE 侧双记录与 NEW_DIAG 身份比较 | `/tmp/p2-build-receipt-36b98e6.log`、`/tmp/p2-gofmt-final.log`、`/tmp/p2-vet-final.log` |
+| 1 | 构建 / gofmt / vet | ✅ 完整：BASE/AFTER 双份 build+vet 全 0、改动集 gofmt 0、`BASE_DIAG=0 AFTER_DIAG=0 NEW_DIAG=0`、坏/好样本通过 | `/tmp/p2-release-c1.out`、`/tmp/p2-c1-diag.out`、`/tmp/p2-c1-samples.out`；`p2-release-gates-report.md §判据 1` |
 | 2 | 130 身份逐条自跑 | ✅（Go 身份负向闸门）`EXPECTED=130 RUN=135 PASS=135 EVID_COUNT=130`；§9.2 整行另需前端 T19 / P6 运行时 skip 单列，本批未取 | `/tmp/p2-c2-final.out`、`/tmp/p2-t-ident/*.jsonl` |
 | 3 | 63 条变异指定用例真红、无无关失败、关键字命中 | ✅ | 锚 1；`/tmp/p2-mut-status.tsv` 63 行全 build=0/test≠0 |
 | 4 | corehygiene `status=PASS` | ✅（唯一一行 status=PASS / 违规 0 / 依赖边 0；`CORE_EXIT=0` 为执行方报告） | 锚 2；`/tmp/p2-corehygiene-final.log` |
-| 5 | Chrome 有头三态 | ⚠️ 仅引用 PR7 时点；本次包未附三图/innerText/badge/退出码 | PR7 证据（未随包） |
-| 6 | ETag/CAS 428·412·409·403 | ⚠️ 变异活性：M-AF→428、M-AO→412、M-AP→409、M-AQ/M-AS→403、M-AR→candidate-admission 200、M-AT→ETag/行版本；§9.2 整行的真实 program_id HTTP/ETag/DB 直查未在本批重取 | `/tmp/p2-mut/M-AF.fail.txt` 等 |
-| 7 | 放宽无 approve 403 / 收紧 200 | ⚠️ M-AQ/M-AS 命中放宽无审批 `403`；其输出未单列「收紧 200」；三 key 未在本批重取 | 同上 |
-| 8 | JobSpec 四入口 + 8-B 旧 worker | ⚠️ 四入口对应 M-AH/AY/AZ/BA，M-BB 对应 `json_roundtrip`；M-AI 红低版本/缺复校两子用例；§9.2 整行未合并取证 | `/tmp/p2-mut/M-AI.fail.txt` 等 |
+| 5 | Chrome 有头三态 | ✅（三图 + 三份 innerText + badge JSON；`STATE_CHECKS=PASS`；PASS 0/0/0） | `/tmp/p2-shot-*`、`/tmp/p2-c5-assert.out`；`p2-release-gates-report.md §判据 5` |
+| 6 | ETag/CAS 428·412·409·403 | ✅（428/412/409/403 全独立；`ETAG_V0=0=ROW_VERSION_V0`、`ETAG_V1=1=ROW_VERSION_AFTER`，同 DSN psql 直查） | `/tmp/p2-release-c67.out`、`/tmp/p2-b*.{code,headers,json}`；`p2-release-gates-report.md §判据 6` |
+| 7 | 放宽无 approve 403 / 收紧 200 | ✅（三 key 全 PASS；收紧 200 且 `ETAG_V2=2=ROW_VERSION_B4B`、真实 diff 289 字节；负样本 A/B/C 各红目标 key） | `/tmp/p2-release-c7.out`、`/tmp/p2-judge7-keys.txt`、`/tmp/p2-mut-keys-{A,B,C}.txt`；`p2-release-gates-report.md §判据 7` |
+| 8 | JobSpec 四入口 + 8-B 旧 worker | ✅（18 字段 = 15 旧 + 3 组；三组 `diff=0`；4 入口赋值齐备；T36/T15/T37 全 PASS，8-B 旧 worker 两子用例红/绿对账成立） | `/tmp/p2-c8-identity.out`、`/tmp/p2-jobspec-wrappers.log`、`/tmp/p2-judge8b-claim.log`；`p2-release-gates-report.md §判据 8` |
 | 9 | 五形态 form_id / 摘要 / 副作用 / 事件 diff | ✅（本批取证；成功回执见下，首轮失败亦保留） | 见下 |
 
 ### 判据 9 原始输出（本批实跑）
@@ -107,9 +119,9 @@ DB 成功回执（`/tmp/p2-c9-db-success.log`）：`current_database()=rsi_test_
 
 ## 5. 遗留与风险（如实）
 
-- PR #246 仍 OPEN；**P2 未合并、未标 ACCEPTED**。
+- P2 已 ACCEPTED 并合并（规格 #246、实现 #247）；本报告是验收对象 `36b98e6` 的证据记录。
 - 执行方披露：判据 3 已移除 `-skip`、采用 `-p 1`、P6 闭端口自跳过；「不改变测试集合」为执行方判断，原始输出支持的是 63 条变异的失败身份与 `VERDICT=✅ 63/63`。
-- 判据 1 的 BASE 侧双份 vet 记录未取；判据 5/6/7/8 的发布门禁证据未在本批重取（如把交付包当 release，需按 §9.2 另行取证）。
+- 发布门禁（判据 1 BASE 侧 / 5/6/7/8）已于 2026-12-11 补齐：原始输出见 `p2-release-gates-report.md`；执行适配（psql 走 `docker exec rsi-postgres`、Chrome 共享 context、态②依赖判据 6 的 L1 收紧、负样本 C 需读路径变异）均在该报告如实披露。
 - `verifier_sha256` 无绑定（§9.3 已声明）；冻结基线记录见 §6。
 
 ## 6. 基线记录（§9.8 `AFTER_BASE` 的指定）
@@ -117,4 +129,4 @@ DB 成功回执（`/tmp/p2-c9-db-success.log`）：`current_database()=rsi_test_
 - 本批验收方在重放前指定 `AFTER_BASE=4b1fd99`（R16 规格定稿提交；其后 `36b98e6` 只加 8 条 PR0 脚本）。指定时间与依据见 `docs/governance/p2-after-base-record.md`；#246 描述的补录时间将另记（不追认为开工时已写入）。
 - 机器检查：首版报告收窄点 `cca578e` 之前已测 `4b1fd99..d6f7cd7` 为 `FROZEN_OK`；定锚更新提交 `1151f9f` 的同次回执见随包 `p2-frozen-receipt.log`；最终申报终点为本报告提交，其完整 `AFTER` 由最终 `p2-frozen-receipt.log` 同次命令+输出绑定（`AFTER_BASE=4b1fd99`、`FROZEN_OK`、`FROZEN_EXIT=0`）。
 - 定锚记录：`docs/governance/p2-after-base-record.md`（指定点、依据与机器检查输出）。
-- **待办**：按 §9.8 把该基线写入 PR #246 **描述**（需用户授权；写入时如实注明补录时间）。
+- 已办：PR #246 描述已于 2026-12-11 补录 `AFTER_BASE=4b1fd99`（事后补录，如实注明补录时间，不追认为开工时已写入）。

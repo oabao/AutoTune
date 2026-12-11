@@ -39,6 +39,10 @@
 
 ACCEPTED（2026-12-11，commit `f7df1cf`）。10 个内置 Adapter 的十项分级按真实实现填写；新增 `CheckCapabilityFeasibility`（VERIFIED/UNVERIFIED）；契约 GET 新增 `feasibility.status` / `reason` 并接前端。11/11 内置程序 VERIFIED，十维度独立变异 10/10 红、未变异对照绿；前端 14/14；Chrome 有头两程序 VERIFIED。证据：[验收报告](docs/governance/p2-fix1-acceptance-report.md)；施工记录：[施工报告](docs/governance/p2-fix1-implementation-report.md)。
 
+## 治理计划 P2-release
+
+ACCEPTED（2026-12-11）。P2 发布门禁补齐：判据 1 BASE 侧双份 vet + `NEW_DIAG=0` + 坏/好样本；判据 5 Chrome 有头三态；判据 6 428/412/409/403 + ETag/行版本同 DSN 直查；判据 7 三 key + 收紧 200 + 三个负样本；判据 8 JobSpec 字段集合/三组结构/4 入口/8-B。[发布门禁报告](docs/governance/p2-release-gates-report.md)。
+
 ## P3：Experiment Plane 与 Worker 执行体系
 
 | Task ID | 任务 | 状态 |
