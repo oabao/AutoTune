@@ -31,24 +31,26 @@ type SourceRef struct {
 
 // JobSpec 是分发单元：包含执行一个候选 benchmark 所需的全部上下文。
 type JobSpec struct {
-	FrozenContract adapter.FrozenContract `json:"frozen_contract"`
-	AdmissionFacts adapter.AdmissionFacts `json:"admission_facts"`
-	PayloadBinding adapter.PayloadBinding `json:"payload_binding"`
-	JobID          string                 `json:"job_id,omitempty"`
-	IdempotencyKey string                 `json:"idempotency_key,omitempty"`
-	Attempt        int                    `json:"attempt,omitempty"`
-	ExperimentID   string                 `json:"experiment_id"`
-	CandidateID    string                 `json:"candidate_id,omitempty"`
-	TaskID         string                 `json:"task_id"`
-	ProgramID      string                 `json:"program_id"`
-	AdapterID      string                 `json:"adapter_id"` // 真实 manifest AdapterID（如 "go-adapter"）
-	AdapterVersion string                 `json:"adapter_version,omitempty"`
-	Configuration  map[string]interface{} `json:"configuration,omitempty"` // 已应用的候选配置（不含 command）
-	Workload       benchmark.Workload     `json:"workload"`
-	Rounds         int                    `json:"rounds"`
-	SandboxLimits  sandbox.Limits         `json:"sandbox_limits,omitempty"`
-	Source         SourceRef              `json:"source"`
-	Requirements   Requirements           `json:"requirements"`
+	// CandidateChange is bound by the producer and rechecked before worker apply.
+	CandidateChange *adapter.CandidateChange `json:"candidate_change,omitempty"`
+	FrozenContract  adapter.FrozenContract   `json:"frozen_contract"`
+	AdmissionFacts  adapter.AdmissionFacts   `json:"admission_facts"`
+	PayloadBinding  adapter.PayloadBinding   `json:"payload_binding"`
+	JobID           string                   `json:"job_id,omitempty"`
+	IdempotencyKey  string                   `json:"idempotency_key,omitempty"`
+	Attempt         int                      `json:"attempt,omitempty"`
+	ExperimentID    string                   `json:"experiment_id"`
+	CandidateID     string                   `json:"candidate_id,omitempty"`
+	TaskID          string                   `json:"task_id"`
+	ProgramID       string                   `json:"program_id"`
+	AdapterID       string                   `json:"adapter_id"` // 真实 manifest AdapterID（如 "go-adapter"）
+	AdapterVersion  string                   `json:"adapter_version,omitempty"`
+	Configuration   map[string]interface{}   `json:"configuration,omitempty"` // 已应用的候选配置（不含 command）
+	Workload        benchmark.Workload       `json:"workload"`
+	Rounds          int                      `json:"rounds"`
+	SandboxLimits   sandbox.Limits           `json:"sandbox_limits,omitempty"`
+	Source          SourceRef                `json:"source"`
+	Requirements    Requirements             `json:"requirements"`
 }
 
 // JobAdmission names the prescreened evidence forwarded at a JobSpec boundary.
@@ -188,6 +190,7 @@ func (s JobSpec) snapshot() JobSpec {
 		s.Configuration = adapter.CloneConfiguration(s.Configuration)
 	}
 	s.Requirements.Capabilities = append([]string(nil), s.Requirements.Capabilities...)
+	s.CandidateChange = s.CandidateChange.Clone()
 	s.FrozenContract = s.FrozenContract.Clone()
 	s.AdmissionFacts = s.AdmissionFacts.Clone()
 	s.PayloadBinding = s.PayloadBinding.Clone()
@@ -209,6 +212,10 @@ func (spec *JobSpec) BindCandidate(p *adapter.CandidatePayload) {
 // evidence supplied by the wrapper. AdapterID and AdapterVersion already name
 // the resolved adapter; G3 compares them with the original payload digest.
 func (spec *JobSpec) BindCandidateExecution(p *adapter.CandidatePayload, admission JobAdmission) {
+	spec.CandidateChange = p.Execution.Change.Clone()
+	if spec.CandidateChange != nil {
+		spec.Requirements = spec.Requirements.ForCandidateChange()
+	}
 	spec.CandidateID = p.ID
 	spec.ProgramID = p.Execution.ProgramID
 	spec.Configuration = adapter.CloneConfiguration(p.Execution.Configuration)

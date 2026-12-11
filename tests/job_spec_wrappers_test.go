@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,8 +34,12 @@ func TestJobSpecFourWrappers(t *testing.T) {
 	actx := &adapter.Context{Candidate: &p}
 
 	t.Run("agent_candidateJobSpec", func(t *testing.T) {
-		resolver := fixture.ModelEndpoint(t, [][]map[string]interface{}{{{"width": 2}}}, new(atomic.Int64))
+		calls := new(atomic.Int64)
+		resolver := fixture.ModelEndpoint(t, [][]map[string]interface{}{{{"width": 2}}}, calls)
 		checkDispatchedJob(t, resolver, body)
+		if calls.Load() == 0 {
+			t.Fatal("no model response consumed")
+		}
 	})
 	t.Run("worker_NewJobSpecWithAdapter", func(t *testing.T) {
 		spec := worker.NewJobSpecWithAdapter(actx, rs, wl, 1, worker.DefaultRunRequirements(), &fixture.Target{})
@@ -148,6 +153,7 @@ func (*wrapperTarget) Describe() *adapter.Manifest {
 func (a *wrapperTarget) ApplyConfiguration(ctx *adapter.Context, cfg map[string]interface{}) (*adapter.Result, error) {
 	if p := ctx.Candidate; p != nil {
 		a.prescreened = *p
+		a.prescreened.Execution.Change = p.Execution.Change.Clone()
 		a.prescreened.Request.Contract = p.Request.Contract.Clone()
 		a.prescreened.Request.Facts = p.Request.Facts.Clone()
 		a.prescreened.Request.Binding = p.Request.Binding.Clone()
@@ -196,6 +202,18 @@ func checkDispatchedJob(t *testing.T, resolver llm.Resolver, body adapter.Evolut
 		}
 		if claimed {
 			prescreened := target.prescreened
+			if resolver != nil {
+				wire, err := json.Marshal(spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var received worker.JobSpec
+				if err := json.Unmarshal(wire, &received); err != nil {
+					t.Fatal(err)
+				}
+				spec = &received
+				requireModelCandidateChange(t, *spec, prescreened)
+			}
 			out := worker.NewExecutor(func(string) (adapter.Adapter, error) { return &fixture.Target{}, nil }).Execute(*spec)
 			rep := worker.ResultReport{WorkerID: id, LeaseID: lease.LeaseID, JobID: spec.JobID,
 				Result: out.Benchmark, Rollback: out.Rollback, Rejection: out.Rejection, Facts: out.Failure}
@@ -209,6 +227,9 @@ func checkDispatchedJob(t *testing.T, resolver llm.Resolver, body adapter.Evolut
 		}
 		events, _ := runner.EventHistory(task.TaskID)
 		for _, event := range events {
+			if resolver != nil && (strings.Contains(event.Message, "轮候选生成失败") || strings.Contains(event.Message, "已用规则采样")) {
+				t.Fatalf("expected the model proposal to reach dispatch: %s", event.Message)
+			}
 			switch event.Stage {
 			case "FAILED":
 				t.Fatalf("task failed: %s", event.Message)
@@ -226,4 +247,28 @@ func checkDispatchedJob(t *testing.T, resolver llm.Resolver, body adapter.Evolut
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("timed out waiting for dispatched candidate")
+}
+
+func requireModelCandidateChange(t *testing.T, spec worker.JobSpec, candidate adapter.CandidatePayload) {
+	t.Helper()
+	change := spec.CandidateChange
+	frozen := candidate.Execution.Change
+	if change == nil || frozen == nil || change.Fingerprint() != frozen.Fingerprint() {
+		t.Fatalf("model candidate header lost between G2 and claim: G2=%+v worker=%+v", frozen, change)
+	}
+	if err := change.Validate(spec.FrozenContract, candidate.Request.Facts, spec.ProgramID); err != nil {
+		t.Fatal(err)
+	}
+	wantEvaluator, err := (&optimizer.Goal{Minimize: []string{"latency_ms"}, MaxExperiments: 1}).EvaluatorConfigID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.EvaluatorConfigID != wantEvaluator || !slices.Equal(change.TargetProgramIDs, []string{fixture.Program}) ||
+		!slices.Equal(change.Scopes, []string{"runtime"}) || change.DependencyPrerequisites == nil || len(change.DependencyPrerequisites) != 0 {
+		t.Fatalf("bindings differ from task, model writes, or adapter declaration: %+v", change)
+	}
+	cfg, err := json.Marshal(spec.Configuration)
+	if err != nil || string(cfg) != `{"width":2}` {
+		t.Fatalf("expected the proposed parameter in the worker job: got %s, %v", cfg, err)
+	}
 }
