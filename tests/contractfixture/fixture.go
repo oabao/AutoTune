@@ -3,6 +3,7 @@
 package contractfixture
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -55,7 +56,11 @@ func Reports(t testing.TB, archive *artifact.Manager, row *model.ContractRecord,
 			t.Fatal(err)
 		}
 		b[6], b[8] = (b[6]&0x0f)|0x40, (b[8]&0x3f)|0x80
-		original, err := archive.Save("validation-"+row.ContractID, "", artifact.ArtifactMetrics, []byte(section.content))
+		originalContent := row.Content[section.name]
+		if len(bytes.TrimSpace(originalContent)) == 0 {
+			originalContent = json.RawMessage(section.content)
+		}
+		original, err := archive.Save(contract.ValidationNamespace(row.ContractID), "", artifact.ArtifactMetrics, []byte(originalContent))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,7 +77,7 @@ func Reports(t testing.TB, archive *artifact.Manager, row *model.ContractRecord,
 		if err != nil {
 			t.Fatal(err)
 		}
-		file, err := archive.Save("validation-"+row.ContractID, "", artifact.ArtifactTestReport, data)
+		file, err := archive.Save(contract.ValidationNamespace(row.ContractID), "", artifact.ArtifactTestReport, data)
 		if err != nil {
 			t.Fatal(err)
 		}

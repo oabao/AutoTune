@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,9 +32,14 @@ func (r *Repository) contractEvidence(row *model.ContractRecord, ids []string) (
 			return nil, err
 		}
 		for _, file := range rows {
-			if file.Type == "TEST_REPORT" {
-				files = append(files, file)
+			if file.Type != "TEST_REPORT" {
+				continue
 			}
+			if file.ExperimentID != contract.ValidationNamespace(row.ContractID) {
+				issues = append(issues, fmt.Errorf("%w: report %s is not owned by contract %s", contract.ValidationFailed, file.ID, row.ContractID))
+				continue
+			}
+			files = append(files, file)
 		}
 	}
 	if len(files) != len(ids) {
@@ -46,19 +52,25 @@ func (r *Repository) contractEvidence(row *model.ContractRecord, ids []string) (
 			issues = append(issues, fmt.Errorf("%w: report %s: %v", contract.ValidationFailed, file.ID, err))
 			continue
 		}
-		if err := r.checkOriginalEvidence(report.EvidenceURI); err != nil {
+		report.ReportURI = "artifact://" + file.ID + "/sha256:" + file.Hash
+		reports = append(reports, report)
+	}
+	if len(issues) != 0 {
+		return nil, errors.Join(issues...)
+	}
+	// Structural checks (sections, duplicates, envelope fields) come first;
+	// only reports that identify the contract/version/input can prove provenance.
+	ordered, err := contract.CheckEvidence(row.ContractID, row.Version, row.ContractHash, row.Hashes, row.Content, reports)
+	if err != nil {
+		return nil, err
+	}
+	for _, report := range ordered {
+		if err := r.checkOriginalEvidence(report.EvidenceURI, row.ContractID, row.Content[report.Section]); err != nil {
 			if !errors.Is(err, contract.ValidationFailed) {
 				return nil, err
 			}
 			issues = append(issues, fmt.Errorf("%s: %w", report.Section, err))
-			continue
 		}
-		report.ReportURI = "artifact://" + file.ID + "/sha256:" + file.Hash
-		reports = append(reports, report)
-	}
-	ordered, err := contract.CheckEvidence(row.ContractID, row.Version, row.ContractHash, row.Hashes, row.Content, reports)
-	if err != nil {
-		issues = append(issues, err)
 	}
 	if len(issues) != 0 {
 		return nil, errors.Join(issues...)
@@ -107,7 +119,7 @@ func contractArtifactAddress(uri string) (string, string, error) {
 	return id, sum, nil
 }
 
-func (r *Repository) checkOriginalEvidence(uri string) error {
+func (r *Repository) checkOriginalEvidence(uri, contractID string, expected json.RawMessage) error {
 	id, sum, err := contractArtifactAddress(uri)
 	if err != nil {
 		return err
@@ -119,10 +131,48 @@ func (r *Repository) checkOriginalEvidence(uri string) error {
 	if len(files) != 1 || files[0].Hash != sum {
 		return fmt.Errorf("%w: no indexed original %s with reviewed digest", contract.ValidationFailed, id)
 	}
-	if err := readContractArtifact(files[0], nil); err != nil {
+	file := files[0]
+	if file.ExperimentID != contract.ValidationNamespace(contractID) {
+		return fmt.Errorf("%w: original %s is not owned by contract %s", contract.ValidationFailed, id, contractID)
+	}
+	data, err := readArtifactBytes(file)
+	if err != nil {
 		return fmt.Errorf("%w: original %s: %v", contract.ValidationFailed, id, err)
 	}
+	actual, err := canonicalJSON(data)
+	if err != nil {
+		return fmt.Errorf("%w: original %s is not a JSON observation: %v", contract.ValidationFailed, id, err)
+	}
+	want, err := canonicalJSON(expected)
+	if err != nil || !bytes.Equal(actual, want) {
+		return fmt.Errorf("%w: original %s does not match the section input", contract.ValidationFailed, id)
+	}
 	return nil
+}
+
+func readArtifactBytes(file model.ArtifactRecord) ([]byte, error) {
+	data, err := os.ReadFile(file.StorageURI)
+	if err != nil {
+		return nil, errors.New("indexed evidence file unavailable")
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != file.Hash {
+		return nil, errors.New("original evidence digest differs from the index")
+	}
+	return data, nil
+}
+
+func canonicalJSON(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+		return nil, errors.New("expected one JSON value")
+	}
+	return json.Marshal(value)
 }
 
 func readContractArtifact(file model.ArtifactRecord, report *contract.ValidationArtifact) error {

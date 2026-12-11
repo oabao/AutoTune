@@ -17,6 +17,11 @@ var sections = [...]string{
 	"renderers", "test_correctness_benchmark", "dependency_baseline", "rollback", "topology",
 }
 
+// ValidationNamespace is the artifact-index namespace a contract's validation
+// reports and original observations must live under. Ownership is checked from
+// the trusted index before any file is opened.
+func ValidationNamespace(contractID string) string { return "validation-" + contractID }
+
 var artifactUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 

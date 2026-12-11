@@ -539,3 +539,82 @@ func TestContractValidationEvidence(t *testing.T) {
 		t.Fatalf("invalid validation recorded a transition: %+v %v", events, err)
 	}
 }
+
+func TestContractEvidenceRejectsForeignArtifacts(t *testing.T) {
+	repo := store.NewTestRepository(t)
+	archive := artifact.NewManager(t.TempDir(), repo)
+	row := newDraft(t, repo)
+
+	foreignRow := *row
+	foreignRow.ContractID = "ctr_foreign"
+	foreignReports := contractfixture.Reports(t, archive, &foreignRow, func(a *contract.ValidationArtifact) {
+		a.ContractID, a.Version, a.InputHash = row.ContractID, row.Version, row.ContractHash
+	})
+	_, err := repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+		store.ContractChange{ValidationArtifacts: foreignReports})
+	if !errors.Is(err, contract.ValidationFailed) {
+		t.Fatalf("foreign report namespace accepted: %v", err)
+	}
+
+	foreignOriginal, err := archive.Save("validation-foreign", "", artifact.ArtifactMetrics, []byte(row.Content["program_profile"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignOriginalURI := "artifact://" + foreignOriginal.ID + "/sha256:" + foreignOriginal.Hash
+	foreignEvidence := contractfixture.Reports(t, archive, row, func(a *contract.ValidationArtifact) {
+		if a.Section == "program_profile" {
+			a.EvidenceURI = foreignOriginalURI
+		}
+	})
+	_, err = repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+		store.ContractChange{ValidationArtifacts: foreignEvidence})
+	if !errors.Is(err, contract.ValidationFailed) {
+		t.Fatalf("foreign original accepted: %v", err)
+	}
+
+	after, err := repo.GetContractRecord(owner, row.ContractID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.FreezeState != contract.Draft || after.RowVersion != row.RowVersion || len(after.ValidationArtifacts) != 0 {
+		t.Fatalf("failed validation advanced state: %+v", after)
+	}
+	events, err := repo.ListContractAudit(owner, row.ContractID)
+	if err != nil || len(events) != 1 || events[0].Action != "contract.create" {
+		t.Fatalf("failed validation wrote audit: %+v %v", events, err)
+	}
+	var receipts int64
+	if err := repo.DB().Model(&model.ContractValidationReceipt{}).Count(&receipts).Error; err != nil || receipts != 0 {
+		t.Fatalf("failed validation wrote receipts: %d %v", receipts, err)
+	}
+}
+
+func TestContractEvidenceRejectsStaleOriginal(t *testing.T) {
+	repo := store.NewTestRepository(t)
+	archive := artifact.NewManager(t.TempDir(), repo)
+	row := newDraft(t, repo)
+
+	edited := contractfixture.Draft()
+	edited.Content["rollback"] = json.RawMessage(`{"probe":"restore-and-check-health"}`)
+	row, err := repo.UpdateStateCAS(owner, row.ContractID, row.RowVersion, contract.EditDraft,
+		store.ContractChange{Draft: &edited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := *row
+	stale.Content = map[string]json.RawMessage{}
+	for name, raw := range row.Content {
+		stale.Content[name] = raw
+	}
+	stale.Content["rollback"] = json.RawMessage(`{"probe":"restore-original"}`)
+	ids := contractfixture.Reports(t, archive, &stale, nil)
+	_, err = repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+		store.ContractChange{ValidationArtifacts: ids})
+	if !errors.Is(err, contract.ValidationFailed) || !strings.Contains(err.Error(), "section input") {
+		t.Fatalf("stale original accepted: %v", err)
+	}
+	after, err := repo.GetContractRecord(owner, row.ContractID, "")
+	if err != nil || after.FreezeState != contract.Draft || len(after.ValidationArtifacts) != 0 {
+		t.Fatalf("stale original advanced state: %+v %v", after, err)
+	}
+}
