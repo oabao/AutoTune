@@ -57,8 +57,8 @@
 |---|---|
 | [TaskWorkspace.tsx:161](../../web/src/pages/optimization/TaskWorkspace.tsx#L161) | `<GlassPanel`，标题为 RSI 进化圆环 Evolution Ring |
 | [TaskWorkspace.tsx:177](../../web/src/pages/optimization/TaskWorkspace.tsx#L177) | `<GlowRing label="事件回放" size={112} tone="blue" status={replayStatus}` |
-| [TaskWorkspace.tsx:525](../../web/src/pages/optimization/TaskWorkspace.tsx#L525) | `<EvidencePanel title="采纳依据" loading={false} hasMore={false}` |
-| [TaskWorkspace.tsx:682](../../web/src/pages/optimization/TaskWorkspace.tsx#L682) | `children: <DiffViewer patch={diffText} language="diff" mode="unified" loading={false} />,` |
+| [FinalPlanSummary.tsx:38](../../web/src/pages/optimization/FinalPlanSummary.tsx#L38) | `<EvidencePanel title="采纳依据" loading={false} hasMore={false} evidence={adoption.evidence} />`（由 `TaskWorkspace.tsx:514` 的 `<FinalPlanSummary>` 接入） |
+| [TaskWorkspace.tsx:666](../../web/src/pages/optimization/TaskWorkspace.tsx#L666) | `children: <DiffViewer patch={diffText} language="diff" mode="unified" loading={false} />,` |
 
 Worker 池展开资源栏时，`<TickDial label="可用 CPU 快照" unit="核" min={0} max={total} ticks={total}` 使用 `GET /api/v1/workers` 返回的 `resources.cpu_total`，每格一核，亮格取 `cpu_available`。该数值来自 Worker Manager 考虑租约后记录的资源快照。资源栏保留 CPU 和内存原始计数，同一行显示 Worker 状态和上次心跳。缺少总量、读数无效或可用量超出总量时不点亮刻度。该页独立于环境和 Agent 登记页。[WorkerPoolsPage.tsx:33](../../web/src/pages/resources/WorkerPoolsPage.tsx#L33)
 
@@ -78,4 +78,4 @@ Worker 池展开资源栏时，`<TickDial label="可用 CPU 快照" unit="核" m
 
 本期范围为组件、任务详情和 Worker 池的接线、鉴权陈列和 FE0-T 的第五组测试。StageRings 继续展示阶段节点数、接线状态和专用刻度，两个环共用系统动效偏好。3D 和星图改造、业务数据生产、后端/API 以及 A 阶段页面由各自阶段负责。
 
-测试入口为 `web/` 下的 `npm run test:components` 和 `npm test`。第五组复用已有 esbuild，在内存中打包后将退出码传给汇总入口。用例包含组件四态、渲染判定、减少动效、两侧行还原、消费方空串保留及首组/末组失败的调度对照。仓库计划记载的执行者为人工调用；本机已运行 `npm test`（86/86）、`npm run build`、11 项组件变异与 Chrome 三页验收（`/components`、`/resources/workers`、任务工作台），报告见 `docs/governance/fe0-components-acceptance.md`。
+测试入口为 `web/` 下的 `npm run test:components` 和 `npm test`。第五组复用已有 esbuild，在内存中打包后将退出码传给汇总入口。用例包含组件四态、渲染判定、减少动效、两侧行还原、消费方空串保留及首组/末组失败的调度对照。仓库计划记载的执行者为人工调用；本机已运行 `npm test`（90/90）、`npm run build`、15 项组件变异与 Chrome 三页验收（`/components`、`/resources/workers`、任务工作台），报告见 `docs/governance/fe0-components-acceptance.md`。
