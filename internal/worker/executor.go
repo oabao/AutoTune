@@ -187,6 +187,12 @@ func (r ExecuteResult) Err() error { return r.err }
 // 失败原因同时写日志（供不可改返回值的路径排障）。
 func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	out := ExecuteResult{}
+	// Reject an unexecutable collection even for an incomplete or unsigned job.
+	// G3 below still receives the original signed scalar before projection.
+	if spec.Objects != nil && len(spec.Objects) != 1 {
+		_, out.err = spec.Objects.ExecutionProgram(spec.ProgramID)
+		return out
+	}
 	if spec.CandidateID == "" {
 		spec.CandidateID = adapter.AdmissionCandidateID(spec.ProgramID)
 	}
@@ -209,6 +215,10 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	if denied := e.admit("G3-worker-boundary", req); denied != nil {
 		out.err = denied
 		out.Rejection = denied
+		return out
+	}
+	if err := spec.bindObjects(); err != nil {
+		out.err = err
 		return out
 	}
 	if spec.CandidateChange != nil || hasCapability(spec.Requirements.Capabilities, candidateChangeCapability) {
@@ -290,6 +300,7 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	}
 
 	runSpec := benchmark.RunSpec{
+		Objects:        spec.Objects,
 		ExperimentID:   spec.ExperimentID,
 		CandidateID:    spec.CandidateID,
 		TaskID:         spec.TaskID,

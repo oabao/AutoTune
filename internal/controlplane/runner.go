@@ -219,6 +219,9 @@ func (r *Runner) nextID() string {
 
 // Create 校验并创建优化任务，异步启动执行。
 func (r *Runner) Create(req CreateTaskRequest) (*Task, error) {
+	if err := req.bindObjects(); err != nil {
+		return nil, err
+	}
 	body, exists := r.reg.GetEvolutionContract(req.ProgramID)
 	if !exists {
 		return nil, fmt.Errorf("未知程序: %s", req.ProgramID)
@@ -269,13 +272,18 @@ func (r *Runner) Create(req CreateTaskRequest) (*Task, error) {
 				if perr := r.persister.SaveTaskRunParams(mt.ID, req.SearchStrategy, req.Rounds, req.GenerationLimits); perr != nil {
 					log.Printf("警告：任务 %s 的运行参数落库失败（不影响执行）: %v", mt.ID, perr)
 				}
+			} else if errors.Is(err, errTaskObjectConflict) {
+				return nil, err
 			}
+		} else if errors.Is(err, errTaskObjectConflict) {
+			return nil, err
 		}
 	}
 
 	now := time.Now().Format(time.RFC3339)
 	task := &Task{
 		TaskID:         id,
+		Object:         req.Goal.Object,
 		ProgramID:      req.ProgramID,
 		ProgramName:    r.reg.Name(req.ProgramID),
 		Status:         "CREATED",
@@ -540,6 +548,10 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 		}
 	}()
 
+	if err := req.bindObjects(); err != nil {
+		r.finish(task.TaskID, "FAILED", err.Error())
+		return
+	}
 	a := r.reg.Adapter(req.ProgramID)
 	if a == nil {
 		r.finish(task.TaskID, "FAILED", fmt.Sprintf("程序 %s 无可用 Adapter（未注册适配器）", req.ProgramID))
@@ -577,12 +589,13 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 	be := benchmark.NewEngineWithRounds(rounds)
 
 	spec := benchmark.RunSpec{
+		Objects:      req.Objects,
 		ExperimentID: task.TaskID + "-exp",
 		TaskID:       task.TaskID,
 		ProgramID:    req.ProgramID,
 		AdapterID:    req.ProgramID + "-adapter",
 	}
-	wl := benchmark.Workload{ID: "wl-1", WarmupSeconds: r.reg.WarmupSeconds(req.ProgramID)}
+	wl := benchmark.Workload{Object: req.Goal.Object, ID: "wl-1", WarmupSeconds: r.reg.WarmupSeconds(req.ProgramID)}
 
 	var report *optimizer.Report
 	var err error
@@ -1102,14 +1115,18 @@ func (r *Runner) Rerun(id string) (*Task, error) {
 	if !ok {
 		return nil, fmt.Errorf("未知任务: %s", id)
 	}
-	if old.ProgramID == "" {
+	programID, err := old.executionProgram()
+	if err != nil {
+		return nil, err
+	}
+	if programID == "" {
 		return nil, fmt.Errorf("任务 %s 缺少程序信息，无法重跑", id)
 	}
-	if !r.reg.Exists(old.ProgramID) {
-		return nil, fmt.Errorf("任务 %s 的程序 %s 已不可用，无法重跑", id, old.ProgramID)
+	if !r.reg.Exists(programID) {
+		return nil, fmt.Errorf("任务 %s 的程序 %s 已不可用，无法重跑", id, programID)
 	}
 	req := CreateTaskRequest{
-		ProgramID:      old.ProgramID,
+		ProgramID:      programID,
 		Goal:           old.Goal,
 		SearchStrategy: old.SearchStrategy,
 		Rounds:         old.Rounds,
@@ -1169,11 +1186,15 @@ func (r *Runner) ResumeTask(ctx context.Context, taskID string) (*Task, error) {
 	if !resumeStatuses[task.Status] {
 		return nil, fmt.Errorf("%w：当前状态 %s（仅 INTERRUPTED / FAILED 可续跑）", ErrResumeNotAllowed, task.Status)
 	}
-	if strings.TrimSpace(task.ProgramID) == "" {
+	programID, err := task.executionProgram()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(programID) == "" {
 		return nil, fmt.Errorf("任务 %s 缺少程序信息，无法续跑", taskID)
 	}
-	if !r.reg.Exists(task.ProgramID) {
-		return nil, fmt.Errorf("任务 %s 的程序 %s 已不可用，无法续跑", taskID, task.ProgramID)
+	if !r.reg.Exists(programID) {
+		return nil, fmt.Errorf("任务 %s 的程序 %s 已不可用，无法续跑", taskID, programID)
 	}
 	if !r.LLMEnabled() {
 		// 检查点只由 LLM 多 Agent 自回归路径写（规则化 Engine 无轮次检查点语义）。
@@ -1204,7 +1225,7 @@ func (r *Runner) ResumeTask(ctx context.Context, taskID string) (*Task, error) {
 	// 只传 Program+Goal 会让续跑悄悄换算法/轮次/产出量，而检查点里存的是旧参数下的结果，
 	// 续出来的报告与「同一个实验」不是一回事。
 	req := CreateTaskRequest{
-		ProgramID:      task.ProgramID,
+		ProgramID:      programID,
 		Goal:           task.Goal,
 		SearchStrategy: task.SearchStrategy,
 		Rounds:         task.Rounds,
@@ -1213,6 +1234,9 @@ func (r *Runner) ResumeTask(ctx context.Context, taskID string) (*Task, error) {
 		req.GenerationLimits = *task.GenerationLimits
 	}
 
+	if err := req.bindObjects(); err != nil {
+		return nil, err
+	}
 	req.frozenContract = ckpt.ContractSnapshot()
 
 	// 重置内存态为可运行：Get 可能返回 DB 历史任务（不在 r.tasks 里），需要先落进内存表，

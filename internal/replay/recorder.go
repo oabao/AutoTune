@@ -29,6 +29,7 @@ func (r *Recorder) Capture(spec CaptureSpec) (*ReplayArtifact, error) {
 	if spec.TaskID == "" {
 		return nil, fmt.Errorf("回放工件缺少 task_id")
 	}
+	spec.Workload.Object = spec.Workload.Object.Clone()
 	art := &ReplayArtifact{
 		TaskID:         spec.TaskID,
 		ProgramID:      spec.ProgramID,

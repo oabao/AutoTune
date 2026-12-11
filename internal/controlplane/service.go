@@ -3,6 +3,7 @@ package controlplane
 
 import (
 	"errors"
+	"fmt"
 
 	"rsi-platform/internal/model"
 	"rsi-platform/internal/store"
@@ -43,6 +44,11 @@ func (s *Service) AddProgram(orgID, projectID, name, programType, sourceType str
 func (s *Service) AddWorkload(programID, name, workloadType string,
 	config map[string]interface{}, datasetHash string) (*model.Workload, error) {
 	wl := model.NewWorkload(programID, name, workloadType, config)
+	owner, err := s.programObject(programID)
+	if err != nil {
+		return nil, err
+	}
+	wl.Object = owner
 	wl.DatasetHash = datasetHash
 	return wl, s.repo.Create(wl)
 }
@@ -56,6 +62,11 @@ func (s *Service) AddContract(programID, name, version string,
 func (s *Service) AddGoal(programID, name string, objective, constraint,
 	budget map[string]interface{}) (*model.OptimizationGoal, error) {
 	goal := model.NewGoal(programID, name, objective, constraint, nil, budget)
+	owner, err := s.programObject(programID)
+	if err != nil {
+		return nil, err
+	}
+	goal.Object = owner
 	return goal, s.repo.Create(goal)
 }
 
@@ -103,5 +114,47 @@ func (s *Service) CreateTask(programID, taskName string) (*model.OptimizationTas
 
 	task := model.NewTask(prg.OrganizationID, prg.ProjectID, programID,
 		versions[0].ID, goals[0].ID, workloads[0].ID, contracts[0].ID, taskName)
+	task.Object = prg.ObjectRef()
+	if goals[0].Object != task.Object || workloads[0].Object != task.Object {
+		return nil, fmt.Errorf("task, goal and workload must reference the same object")
+	}
 	return task, s.repo.Create(task)
+}
+
+// resourceProgram resolves the public resource API's foreign key or typed
+// target. A legacy-only write follows the same resource path as before.
+func (s *Service) resourceProgram(legacy string, object *model.ObjectRef, objects model.ObjectRefs) (string, error) {
+	if object == nil && objects == nil {
+		return legacy, nil
+	}
+	if objects == nil {
+		objects = model.ObjectRefs{*object}
+	}
+	id, err := objects.ExecutionProgram("")
+	if err != nil {
+		return "", err
+	}
+	if object != nil && *object != model.ProgramObject(id) {
+		return "", fmt.Errorf("object and objects disagree")
+	}
+	p, err := s.repo.GetProgramByObject(model.ProgramObject(id))
+	if err != nil {
+		return "", err
+	}
+	if legacy != "" && legacy != p.ID {
+		return "", fmt.Errorf("object %q belongs to program_id %q, got %q", id, p.ID, legacy)
+	}
+	return p.ID, nil
+}
+
+func (s *Service) programObject(id string) (model.ObjectRef, error) {
+	p, err := s.repo.GetProgram(id)
+	if errors.Is(err, store.ErrNotFound) {
+		// Legacy workload and goal writes also accept an external program ID.
+		return model.ProgramObject(id), nil
+	}
+	if err != nil {
+		return model.ObjectRef{}, err
+	}
+	return p.ObjectRef(), nil
 }

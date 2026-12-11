@@ -22,6 +22,7 @@ const (
 
 // ResourceRefs 是创建任务所需的程序级资源链 ID（不含 goal，goal 是任务级）。
 type ResourceRefs struct {
+	Object         model.ObjectRef
 	OrganizationID string
 	ProjectID      string
 	ProgramID      string
@@ -60,11 +61,15 @@ func (p *Persister) EnsureBaseResources(programID, programName, programType, sou
 	if err != nil {
 		return nil, err
 	}
+	if wl.ProgramID != prg.ID || wl.Object != prg.ObjectRef() {
+		return nil, fmt.Errorf("%w: workload %s belongs to %v, expected %v", errTaskObjectConflict, wl.ID, wl.Object, prg.ObjectRef())
+	}
 	cc, err := p.ensureContract(prg.ID, programID)
 	if err != nil {
 		return nil, err
 	}
 	return &ResourceRefs{
+		Object:         prg.ObjectRef(),
 		OrganizationID: defaultOrgID,
 		ProjectID:      defaultProjectID,
 		ProgramID:      prg.ID,
@@ -81,14 +86,21 @@ func (p *Persister) CreateTask(refs *ResourceRefs, goal Goal, name string) (*mod
 		map[string]interface{}{"constraints": constraintsToAny(goal.Constraints)},
 		nil,
 		map[string]interface{}{"max_experiments": goal.MaxExperiments})
-	g.ID = "goal_" + refs.ProgramID + "_" + nowID()
-	if err := p.repo.Create(g); err != nil {
-		return nil, err
+	g.Object = refs.Object
+	if goal.Object != nil && *goal.Object != g.Object {
+		return nil, fmt.Errorf("%w: goal object %v differs from task object %v", errTaskObjectConflict, *goal.Object, g.Object)
 	}
-
+	g.ID = "goal_" + refs.ProgramID + "_" + nowID()
 	t := model.NewTask(refs.OrganizationID, refs.ProjectID, refs.ProgramID,
 		refs.VersionID, g.ID, refs.WorkloadID, refs.ContractID, name)
-	if err := p.repo.Create(t); err != nil {
+	t.Object = g.Object
+	err := p.repo.Transaction(func(repo *store.Repository) error {
+		if err := repo.Create(g); err != nil {
+			return err
+		}
+		return repo.Create(t)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -320,12 +332,30 @@ func (p *Persister) ensureProject() error {
 func (p *Persister) ensureProgram(programID, name, programType, sourceType string) (*model.Program, error) {
 	id := "prg_" + programID
 	if prg, err := p.repo.GetProgram(id); err == nil {
+		if prg.RegistryKey != programID {
+			if prg.RegistryKey != "" || prg.OrganizationID != defaultOrgID || prg.ProjectID != defaultProjectID {
+				return nil, fmt.Errorf("%w: program row %s is already owned by %v", errTaskObjectConflict, id, prg.ObjectRef())
+			}
+			if err := p.repo.BindRegistryKey(id, programID); err != nil {
+				return nil, fmt.Errorf("%w: cannot bind program %s to %s: %w", errTaskObjectConflict, id, programID, err)
+			}
+			prg.RegistryKey = programID
+		}
 		return prg, nil
 	}
 	prg := model.NewProgram(defaultOrgID, defaultProjectID, name, programType, sourceType)
 	prg.ID = id
+	prg.RegistryKey = programID
 	prg.Status = "READY"
 	if err := p.repo.Create(prg); err != nil {
+		// Distinguish a duplicate logical identity from the optional store
+		// being unavailable. A different owner must also block in-memory runs.
+		if owner, lookupErr := p.repo.GetProgramByObject(prg.ObjectRef()); lookupErr == nil {
+			if owner.ID == id {
+				return owner, nil
+			}
+			return nil, fmt.Errorf("%w: object %v belongs to program row %s", errTaskObjectConflict, prg.ObjectRef(), owner.ID)
+		}
 		return nil, err
 	}
 	return prg, nil
@@ -352,6 +382,7 @@ func (p *Persister) ensureWorkload(programID, key string) (*model.Workload, erro
 	}
 	wl := model.NewWorkload(programID, "默认负载", "synthetic", map[string]interface{}{"reproducible": true})
 	wl.ID = id
+	wl.Object = model.ProgramObject(key)
 	if err := p.repo.Create(wl); err != nil {
 		return nil, err
 	}
@@ -472,6 +503,7 @@ func (p *Persister) ListHistoricalTasks() ([]Task, error) {
 		task := Task{
 			TaskID:      t.ID,
 			ProgramID:   t.ProgramID,
+			Object:      &t.Object,
 			ProgramName: t.TaskName,
 			Status:      t.Status,
 			StartedAt:   t.CreatedAt.Format(time.RFC3339),
@@ -546,6 +578,7 @@ func (p *Persister) GetHistoricalTask(taskID string) (*Task, error) {
 	task := &Task{
 		TaskID:      t.ID,
 		ProgramID:   t.ProgramID,
+		Object:      &t.Object,
 		ProgramName: t.TaskName,
 		Status:      t.Status,
 		StartedAt:   t.CreatedAt.Format(time.RFC3339),
@@ -570,7 +603,7 @@ func (p *Persister) GetHistoricalTask(taskID string) (*Task, error) {
 
 // goalFromModel 从 model.OptimizationGoal 重建 Goal DTO。
 func goalFromModel(g *model.OptimizationGoal) Goal {
-	goal := Goal{Minimize: []string{}, Constraints: []Constraint{}}
+	goal := Goal{Object: &g.Object, Minimize: []string{}, Constraints: []Constraint{}}
 	if g.ObjectiveSchema != nil {
 		if mm, ok := g.ObjectiveSchema["minimize"].([]interface{}); ok {
 			for _, m := range mm {

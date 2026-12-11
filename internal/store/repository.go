@@ -36,6 +36,11 @@ func (r *Repository) Transaction(fn func(*Repository) error) error {
 // ---- 通用 ----
 
 func (r *Repository) Create(entity interface{}) error {
+	switch entity.(type) {
+	case *model.Workload, *model.OptimizationGoal, *model.OptimizationTask:
+		// Include the compatibility projection filled by the database for old writers.
+		return r.db.Clauses(clause.Returning{}).Create(entity).Error
+	}
 	return r.db.Create(entity).Error
 }
 
@@ -88,6 +93,19 @@ func (r *Repository) GetProgram(id string) (*model.Program, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// GetProgramByObject resolves the logical identity to the original resource row.
+func (r *Repository) GetProgramByObject(ref model.ObjectRef) (*model.Program, error) {
+	if err := ref.MatchProgram(""); err != nil {
+		return nil, err
+	}
+	var p model.Program
+	err := r.db.Where("coalesce(nullif(registry_key, ''), id) = ?", ref.ID).First(&p).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNotFound
+	}
+	return &p, err
 }
 
 func (r *Repository) ListPrograms(projectID string) ([]model.Program, error) {

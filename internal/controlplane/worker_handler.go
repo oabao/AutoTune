@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/worker"
 )
 
@@ -191,10 +192,7 @@ func (h *WorkerHandler) workerJobs(c *gin.Context) {
 		return
 	}
 	jobs := h.dispatcher.ListJobs(c.Param("worker_id"), "")
-	if jobs == nil {
-		jobs = []*worker.Job{}
-	}
-	c.JSON(http.StatusOK, gin.H{"jobs": jobs})
+	writeJobList(c, jobs)
 }
 
 func (h *WorkerHandler) jobs(c *gin.Context) {
@@ -204,10 +202,28 @@ func (h *WorkerHandler) jobs(c *gin.Context) {
 	}
 	status := worker.JobStatus(c.Query("status"))
 	jobs := h.dispatcher.ListJobs("", status)
+	writeJobList(c, jobs)
+}
+
+// The grouped view is opt-in so polling clients keep the original payload size.
+func writeJobList(c *gin.Context, jobs []*worker.Job) {
 	if jobs == nil {
 		jobs = []*worker.Job{}
 	}
-	c.JSON(http.StatusOK, gin.H{"jobs": jobs})
+	response := gin.H{"jobs": jobs}
+	if c.Query("group_by") == "object" {
+		results := make([]*benchmark.BenchmarkResult, 0, len(jobs))
+		for _, job := range jobs {
+			results = append(results, job.Result)
+		}
+		groups, err := benchmark.GroupResults(results)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		response["results_by_object"] = groups
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // workerErrStatus 将 worker 领域错误映射为 HTTP 状态码。

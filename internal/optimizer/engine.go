@@ -533,6 +533,18 @@ func requireSamplable(s Searcher, space *SearchSpace) error {
 // 这批参数根本无法被规则采样（取值域未知），这条路径注定产不出候选 —— 那就不该
 // 先让用户白等一场基线压测。
 func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
+	if goal == nil {
+		return nil, fmt.Errorf("optimization goal missing")
+	}
+	bound, bindErr := e.spec.BindExecution(actx, e.workload, goal.Object)
+	if bindErr != nil {
+		return nil, bindErr
+	}
+	previousSpec := e.spec
+	e.spec = bound
+	defer func() { e.spec = previousSpec }()
+	actx = bound.ExecutionContext(actx)
+
 	if err := goal.Validate(); err != nil {
 		return nil, err
 	}

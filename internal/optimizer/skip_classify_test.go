@@ -9,6 +9,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/model"
 	"rsi-platform/internal/warmup"
 )
 
@@ -20,7 +21,7 @@ import (
 //	TestClassifyMeasureSkipPrioritisesSentinel —— 窗口不足哨兵排第一
 //	TestClassifyServeSkipSplitsThreeWays     —— serve 三态由结构分流（接线/窗口/执行面）
 //	TestWarmupKindMappingCoversEveryKind     —— warmup.Kind 七值全覆盖
-//	TestServeEvaluatorMarksEveryWiringGap    —— 5 处接线缺口都置位（不是靠文案）
+//	TestServeEvaluatorMarksEveryWiringGap    —— 6 处接线缺口都置位（不是靠文案）
 
 // TestClassifyApplySkipOnlyTrustsCodes 断言 apply 阶段只认码。
 func TestClassifyApplySkipOnlyTrustsCodes(t *testing.T) {
@@ -166,12 +167,19 @@ func TestServeEvaluatorMarksEveryWiringGap(t *testing.T) {
 		&adapter.Context{}, benchmark.ServeRunSpec{}); !out.Wiring {
 		t.Fatalf("无句柄提供者必须置 Wiring，实际 %+v", out)
 	}
-	// 结构：源码里恰好有 5 处 Wiring: true（与 Evaluate 的 5 个 return 一一对应）。
+	// 行为：多 Object 的显式执行请求必须在绑定阶段被拒绝（P4 单 Object 执行边界）。
+	multi := benchmark.RunSpec{Objects: model.ObjectRefs{
+		model.ProgramObject("a"), model.ProgramObject("b"),
+	}}
+	if out := (&ServeEvaluator{}).Evaluate(nil, benchmark.ServeRunSpec{RunSpec: multi}); !out.Wiring || out.Err == nil {
+		t.Fatalf("多 Object 必须置 Wiring 并报错，实际 %+v", out)
+	}
+	// 结构：源码里恰好有 6 处 Wiring: true（Evaluate 的 6 个 return）。
 	src, err := os.ReadFile("serve_evaluator.go")
 	if err != nil {
 		t.Fatalf("读取 serve_evaluator.go 失败: %v", err)
 	}
-	if n := strings.Count(string(src), "Wiring: true"); n != 5 {
-		t.Fatalf("接线缺口必须恰好 5 处置位（新增/删除缺口时同步改本断言），实际 %d 处", n)
+	if n := strings.Count(string(src), "Wiring: true"); n != 6 {
+		t.Fatalf("接线缺口必须恰好 6 处置位（新增/删除缺口时同步改本断言），实际 %d 处", n)
 	}
 }

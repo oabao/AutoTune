@@ -86,6 +86,13 @@ type ServeEvaluator struct {
 // 生命周期（不变量 C10-3）：Start 之后的 defer Stop 只在本函数里注册一次，成功 / 正确性失败 /
 // 窗口不足 / 基础设施失败的全部退出路径都经过它，调用方不需要（也不允许）再写清理分支。
 func (s *ServeEvaluator) Evaluate(actx *adapter.Context, spec benchmark.ServeRunSpec) ServeOutcome {
+	bound, err := spec.RunSpec.BindExecution(actx, benchmark.Workload{Object: spec.WorkloadObject}, nil)
+	if err != nil {
+		return ServeOutcome{Err: err, Wiring: true}
+	}
+	spec.RunSpec = bound
+	actx = bound.ExecutionContext(actx)
+
 	if s.Adapter == nil {
 		return ServeOutcome{Err: errors.New("serve 评测拒绝执行：adapter 为空（接线缺陷）"), Wiring: true}
 	}
@@ -227,7 +234,8 @@ func (s *ServeEvaluator) emit(role, typ, stage, msg string) {
 // 填了也会被忽略，而「填了却没用」最容易被误读成「平台没按我的配置打」。
 func ServeRunSpecFor(runSpec benchmark.RunSpec, wl benchmark.Workload, rounds int, actx *adapter.Context) benchmark.ServeRunSpec {
 	spec := benchmark.ServeRunSpec{
-		RunSpec: runSpec,
+		RunSpec:        runSpec,
+		WorkloadObject: wl.Object,
 		Load: adapter.LoadSpec{
 			Concurrency: wl.Concurrency,
 			RequestRate: wl.RequestRate,

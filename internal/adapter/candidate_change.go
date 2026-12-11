@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"rsi-platform/internal/model"
 )
 
 // CandidateChange is the outer candidate binding. The concrete writes remain
@@ -19,7 +21,7 @@ import (
 // RollbackProtocolVersion → 消费点：worker 在执行前核对 AssessRollback 协议。
 // Level → 消费点：Validate 对照 G2 的实际层级。
 // Scopes → 消费点：Validate 对照 G2 的实际作用域。
-// TargetProgramIDs → 消费点：Validate 对照本次执行的 ProgramID。
+// TargetProgramIDs → 消费点：TargetObjects 将冻结字段投影为对象集合，Validate 对照本次执行身份。
 // DependencyPrerequisites → 消费点：CheckDependencies 对照执行端适配器的声明。
 type CandidateChange struct {
 	ContractVersion         *int           `json:"contract_version"`
@@ -51,6 +53,16 @@ func NewCandidateChange(c FrozenContract, facts AdmissionFacts, program, evaluat
 		return nil, err
 	}
 	return change, nil
+}
+
+// TargetObjects decodes the existing signed program-only wire projection.
+func (c CandidateChange) TargetObjects() model.ObjectRefs {
+	ids := normalizeStringSet(c.TargetProgramIDs)
+	refs := make(model.ObjectRefs, len(ids))
+	for i, id := range ids {
+		refs[i] = model.ProgramObject(id)
+	}
+	return refs
 }
 
 // Validate compares a received header with its independent execution context.
@@ -85,8 +97,8 @@ func (c *CandidateChange) Validate(frozen FrozenContract, facts AdmissionFacts, 
 			return fmt.Errorf("scopes contains unknown scope %q", scope)
 		}
 	}
-	targets := normalizeStringSet(c.TargetProgramIDs)
-	if len(targets) != 1 || targets[0] != program || program == "" || strings.TrimSpace(program) != program || !utf8.ValidString(program) {
+	targets := c.TargetObjects()
+	if _, err := targets.ExecutionProgram(program); err != nil || program == "" {
 		return fmt.Errorf("target_program_ids must identify the execution program %q (got %d distinct targets)", program, len(targets))
 	}
 	if c.DependencyPrerequisites == nil {

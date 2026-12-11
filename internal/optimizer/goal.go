@@ -3,7 +3,11 @@
 // 负责优化目标管理、程序分析、搜索空间、搜索算法、候选管理、独立评价与编排闭环。
 package optimizer
 
-import "fmt"
+import (
+	"fmt"
+
+	"rsi-platform/internal/model"
+)
 
 // Constraint 是硬约束（D02 §3.2 constraints）。
 type Constraint struct {
@@ -14,10 +18,11 @@ type Constraint struct {
 
 // Goal 是结构化的优化目标（D02 §3.2）。
 type Goal struct {
-	ID             string       `json:"goal_id"`
-	Minimize       []string     `json:"minimize"`
-	Constraints    []Constraint `json:"constraints"`
-	MaxExperiments int          `json:"max_experiments"`
+	Object         *model.ObjectRef `json:"object,omitempty"`
+	ID             string           `json:"goal_id"`
+	Minimize       []string         `json:"minimize"`
+	Constraints    []Constraint     `json:"constraints"`
+	MaxExperiments int              `json:"max_experiments"`
 
 	// PracticalEffects 是「各指标相对变化达到多少才算实际有意义」（指标名 → 比例，0.10 = 10%）。
 	//
