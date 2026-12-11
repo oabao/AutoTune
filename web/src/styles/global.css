@@ -77,3 +77,100 @@ body,
 .agent-event:last-child {
   border-bottom: none;
 }
+
+.fe0-panel { min-width: 0; }
+.fe0-panel-head, .fe0-record-head, .fe0-replay, .fe0-input-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.fe0-panel-head { justify-content: space-between; margin-bottom: 10px; }
+.fe0-panel-title { font-size: 12px; font-weight: 600; margin: 0; text-transform: uppercase; letter-spacing: 1px; }
+.fe0-subtitle, .fe0-message, .fe0-evidence p { margin: 4px 0; font-size: 12px; color: #93a3bd; }
+.fe0-loading { position: relative; overflow: hidden; padding: 8px; color: #93a3bd; }
+.fe0-loading > span:last-child { position: relative; }
+.fe0-scan {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 32%;
+  background: linear-gradient(90deg, transparent, #22d3ee, transparent);
+  opacity: .16;
+  animation: fe0-glint 2.8s linear infinite;
+}
+.fe0-meter { max-width: 100%; height: auto; display: block; }
+.fe0-center { font-size: 36px; font-weight: 700; letter-spacing: 1px; }
+.fe0-caption { font-size: 10px; letter-spacing: 2.2px; }
+.fe0-flow { animation: fe0-flow 1.4s linear infinite; }
+.fe0-pulse { animation: fe0-pulse 1.5s ease-in-out infinite; }
+@keyframes fe0-glint {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(320%); }
+}
+@keyframes fe0-flow {
+  from { stroke-dashoffset: 52; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes fe0-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .35; }
+}
+.fe0-replay > div { flex: 1 1 360px; min-width: 0; }
+.fe0-disclosure summary { color: #93a3bd; font-size: 12px; cursor: pointer; }
+.fe0-disclosure[open] summary { margin-bottom: 8px; }
+.fe0-evidence-list { margin: 0; padding: 0; list-style: none; }
+.fe0-evidence-list li + li { margin-top: 12px; padding-top: 12px; border-top: 1px solid #1a2540; }
+.fe0-record-head { font-size: 12px; overflow-wrap: anywhere; }
+.fe0-fields { margin: 8px 0 0; }
+.fe0-fields > div { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 8px; padding: 4px 0; }
+.fe0-fields dt { color: #93a3bd; }
+.fe0-fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fe0-link {
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: #38bdf8;
+  font: inherit;
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+.fe0-link:hover { color: #e6edf7; text-decoration: underline; }
+.fe0-link:focus-visible, .fe0-diff:focus-visible, .fe0-disclosure summary:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+.fe0-diff { max-height: 260px; overflow: auto; }
+.fe0-diff-placeholder { height: 36px; border: 1px solid #1a2540; background: #0f172a; border-radius: 8px; }
+.fe0-diff-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.fe0-diff-table th, .fe0-diff-table td { text-align: start; vertical-align: top; padding: 3px 6px; }
+.fe0-diff-table th { position: sticky; top: 0; background: #182238; color: #93a3bd; }
+.fe0-diff-table td { border-bottom: 1px solid #1a2540; }
+.fe0-line-mark { background: transparent; color: inherit; font-weight: 700; text-decoration: underline; }
+.fe0-patch, .fe0-line { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fe0-patch { font-size: 11px; line-height: 1.55; }
+.fe0-patch code, .fe0-line code { font: inherit; }
+.fe0-sign { display: inline-block; width: 1.25em; }
+.fe0-add { color: #22c55e; }
+.fe0-delete { color: #ef4444; }
+.fe0-context { color: #93a3bd; }
+.fe0-ending { margin-left: 8px; color: #93a3bd; }
+.fe0-showcase > section, .fe0-preview-grid { margin-top: 16px; }
+.fe0-preview-grid, .fe0-inputs { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+.fe0-preview-grid .fe0-meter { margin: 0 auto; }
+.fe0-controls fieldset { display: flex; flex-wrap: wrap; gap: 12px; border: 1px solid #22304d; border-radius: 8px; }
+.fe0-controls input { accent-color: #3b82f6; }
+.fe0-input-row { margin: 12px 0; }
+.fe0-input-row label { display: inline-flex; align-items: center; gap: 6px; }
+.fe0-inputs label { display: grid; gap: 4px; }
+.fe0-controls textarea, .fe0-controls select {
+  color: #e6edf7;
+  background: #0f172a;
+  border: 1px solid #22304d;
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+.fe0-controls textarea { min-height: 5em; resize: vertical; }
+@media (prefers-reduced-motion: reduce) {
+  .fe0-flow, .fe0-pulse, .fe0-scan { animation: none; }
+  .fe0-link { transition: none; }
+}

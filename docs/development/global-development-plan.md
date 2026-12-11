@@ -30,7 +30,7 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-11（P2 全部完成（#246/#247/#248/#249）；**P3 ✅ 完成并合并**（PR #250，merge `dfac952`）：`CandidateChange` 八项绑定 + 评价配置身份 + worker 协商。**P4 ✅ 完成**（commit `bb4d520`）：`model.ObjectRef{kind,id}` 六类引用 + 三表迁移/回填/触发器 + 单对象执行边界 + P3 目标投影；20 项可编译变异全红、定向包全绿、全量回归无 P4 新增失败；验收报告 `docs/governance/p4-acceptance-report.md`。PR #251 已合并（merge `4197f86`）。**P5 ✅ 完成**（commit `9733741`）：知识先验六字段 + 来源可信度 + `VerifiedPriors` 已验证隔离 + `PriorContext` 适用/失效匹配；`agent.propose` 真实消费；旧行一律未验证；27 项可编译变异全红、定向包全绿、全量回归无 P5 新增失败；验收报告 `docs/governance/p5-acceptance-report.md`。PR #253 已合并（merge `e0fb9e8`）。**P6 ✅ 完成**（commit `b654f4b`）：L1–L5 验证契约 + 冻结快照/审批 + 候选不可改 + evaluator 契约消费；P6 定点 105 RUN/105 PASS、25/26 可编译变异红（1 项冗余防御）、全量回归无新增失败；验收报告 `docs/governance/p6-acceptance-report.md`。PR #255 已合并（merge `874d00f`）。**FE0-T ✅ 完成**（commit `838e256`）：四组前端测试接入 `npm test`（60 例：coreHygiene 39 / evolution 15 / taskObject 4 / knowledge 2），四态边界 + 失败退出码 + 3 项生产变异；验收报告 `docs/governance/fe0-t-acceptance-report.md`。PR #257 已合并（merge `a51e646`）。**FE0 组件库 🟡 进行中**（GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer + 消费矩阵；设计文档阅读与施工中））。
+> 最后更新时间：2026-12-12（P2 全部完成（#246/#247/#248/#249）；**P3 ✅ 完成并合并**（PR #250，merge `dfac952`）：`CandidateChange` 八项绑定 + 评价配置身份 + worker 协商。**P4 ✅ 完成**（commit `bb4d520`）：`model.ObjectRef{kind,id}` 六类引用 + 三表迁移/回填/触发器 + 单对象执行边界 + P3 目标投影；20 项可编译变异全红、定向包全绿、全量回归无 P4 新增失败；验收报告 `docs/governance/p4-acceptance-report.md`。PR #251 已合并（merge `4197f86`）。**P5 ✅ 完成**（commit `9733741`）：知识先验六字段 + 来源可信度 + `VerifiedPriors` 已验证隔离 + `PriorContext` 适用/失效匹配；`agent.propose` 真实消费；旧行一律未验证；27 项可编译变异全红、定向包全绿、全量回归无 P5 新增失败；验收报告 `docs/governance/p5-acceptance-report.md`。PR #253 已合并（merge `e0fb9e8`）。**P6 ✅ 完成**（commit `b654f4b`）：L1–L5 验证契约 + 冻结快照/审批 + 候选不可改 + evaluator 契约消费；P6 定点 105 RUN/105 PASS、25/26 可编译变异红（1 项冗余防御）、全量回归无新增失败；验收报告 `docs/governance/p6-acceptance-report.md`。PR #255 已合并（merge `874d00f`）。**FE0-T ✅ 完成**（commit `838e256`）：四组前端测试接入 `npm test`（60 例：coreHygiene 39 / evolution 15 / taskObject 4 / knowledge 2），四态边界 + 失败退出码 + 3 项生产变异；验收报告 `docs/governance/fe0-t-acceptance-report.md`。PR #257 已合并（merge `a51e646`）。**FE0 组件库 🟡 进行中**（五组件、任务详情和 Worker 池接线、鉴权陈列页、第五组测试已写入，构建、测试及浏览器验收未运行）。
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
@@ -72,8 +72,8 @@
 | P | P4 优化对象抽象（全链路 6 类型） | ✅ 已完成（2026-12-11，实现 `a7f5489` + 测试补钉 `cf71e34`/`a3159e6`/`bb4d520`）：`model.ObjectRef{kind,id}` 六类引用（Workload/Goal/Task/RunSpec/BenchmarkResult/指标聚合）；三表 `object_kind/object_id` 回填 + 写触发器 + `programs.registry_key`；单对象执行边界（入口/装配/入队/Worker/Agent/Optimizer/once/serve）；P3 `TargetObjects` 投影。验收报告：`docs/governance/p4-acceptance-report.md`。PR #251 已合并（merge `4197f86`）。 | 20 项可编译变异全红（BUILD=0）、基座同组测试绿；定向 10 包全绿；全量回归 2 组失败均在基座 `f49c2a9` 复现（既有 flake / controlplanewiring）；前端 4/4 + 构建 + Chrome 实测 `program_id+objects` 载荷；真实 dev 库三表回填 0 空行、触发器就位。下一项 P5 |
 | P | P5 知识库扩展 + 真实消费点 | ✅ 已完成（2026-12-11，commit `9733741`）：六字段（知识主张/适用条件/进化假设/预期影响/证据链/失效条件）+ 来源可信度（EXPERIMENT/ADAPTER_IMPORT/MODEL_HYPOTHESIS，无生产者的 MODEL_WEB 不定义）+ `VerifiedPriors` 独立查询（ACTIVE+K4+六字段+证据+程序/语言/领域/运行时/版本/参数）+ `agent.propose` 真实消费；旧行一律未验证；`GET /knowledge` 增量字段与知识页展示。验收报告：`docs/governance/p5-acceptance-report.md`。PR #253 已合并（merge `e0fb9e8`）。 | 27 项可编译变异全红（BUILD=0）、基线绿；P5 定点 66 RUN/66 PASS；定向 14 包全绿；全量 47 包 ok、仅 2 组既有失败且在基座 `4e1eb80` 复现；前端 2/2 + 构建 + Chrome 来源/六字段；真实 dev 库 29 条旧行 source 为空、7 条导入行有来源。下一项 P6 |
 | P | P6 层级契约冻结机制 | ✅ 已完成（2026-12-11，实现 `2a1c87d` + 测试补钉 `9012002`/`b654f4b`）：L1–L5 验证契约（ID/层级/变更类型/写对象/证据/正确性/统计方法/最少轮次/阈值）+ 程序级审批与 CAS + 任务冻结快照 + JobSpec/候选绑定 + worker 复核 + evaluator 消费；候选/模型不能改验证标准；旧任务走原协议。验收报告：`docs/governance/p6-acceptance-report.md`。PR #255 已合并（merge `874d00f`）。 | 105 RUN/105 PASS；25/26 可编译变异红（1 项冗余防御）；定向 10 包全绿；全量回归仅 2 组既有失败且基座 `1403a38` 复现；前端 15/15 + 构建 + Chrome 契约详情；真实 dev 库旧任务 77 行快照 NULL、审批 428/400 未改库。下一项 FE0-T |
-| FE0 | **FE0-T** 前端测试入口（四态回归） | ✅ 已完成（2026-12-11，commit `838e256`）：`web/` 的 `npm test` 串行运行四组测试（60 例）；新增 10 条四态边界；任一组失败总退出码非零且其余组继续执行；3 项生产变异全红。报告：`docs/governance/fe0-t-acceptance-report.md`。PR #257 已合并（merge `a51e646`）。仓库仍无 CI。 | 依赖阶段 P，**先于组件库**。下一项组件库 |
-| FE0 | 组件库 GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer | 🟡 进行中（2026-12-11 开工：已读 web-visual-baseline / pages README / 消费矩阵；本轮定义接口、实现组件与真实消费页，未运行验证） | 依赖 FE0-T |
+| FE0 | **FE0-T** 前端测试入口（四态回归） | ✅ 已完成（2026-12-11，commit `838e256`）：FE0-T 验收时 `web/` 的 `npm test` 串行运行原四组测试（60 例）；新增 10 条四态边界；任一组失败总退出码非零且其余组继续执行；3 项生产变异全红。报告：`docs/governance/fe0-t-acceptance-report.md`。PR #257 已合并（merge `a51e646`）。仓库仍无 CI。 | 依赖阶段 P，**先于组件库**。下一项组件库 |
+| FE0 | 组件库 GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer | 🟡 进行中（2026-12-12）。任务详情消费四组件，Worker 池用 TickDial 显示可用 CPU 快照，鉴权陈列页覆盖全部五种，第五组测试已写入。构建、测试和浏览器验收未运行。 | 依赖 FE0-T。[接口与逐格接线](../governance/fe0-components.md) |
 | A | A1 契约全生命周期 → A8 隔离解除 | ⬜ 未开始 | 8 项，依赖 FE0 |
 | G | G1/G2 登记后端 → G3-G7 | ⬜ 未开始 | 7 项 |
 | B | B1 Runner 吃契约 → B7 AgentPlan | ⬜ 未开始 | 7 项，依赖 A |
@@ -273,6 +273,10 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 没有测试入口就等于把「诚实动效」建立在肉眼判断上 —— 而这正是 P7a 已经踩过的坑
 （一条 digest 断言「看起来会红其实不会」，靠变异才发现）。
 
+| 任务 | 接线与判据 | 状态 |
+|---|---|---|
+| **FE0 组件库** | 任务详情消费 GlowRing、EvidencePanel、GlassPanel、DiffViewer。`/resources/workers` 消费 TickDial，`/components` 消费全部五种。第五组 `test:components` 排在 FE0-T 四组之后。四态、真实读数、缺字段、行级配对、减少动效及鉴权布局见[组件设计与消费矩阵](../governance/fe0-components.md)。 | 🟡 进行中。代码和测试已写入，运行验收待执行。 |
+
 以下接口是阶段 0 的冻结契约；所有新页面复用统一玻璃面板、发光 SVG 和动效规则。组件消费矩阵中的“必用”是验收要求；未被页面直接使用的组件仍因后续页面的稳定接口和视觉一致性而定义。
 
 | 组件 | `/contracts` | `/explore` | `/baselines` | `/tasks/:id` | `/candidates/:id` | `/reviews` | `/programs` | `/environments` | `/agents` | `/profiles` | 组件定义理由 |
@@ -418,7 +422,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 
 ## 2.5 组件接口详细冻结契约（前置阶段 0 的接口正文）
 
-以下接口是阶段 0 的冻结契约；所有新页面复用 `rgba(13,20,34,.72)`、`1px #1a2540`、`radius 12`、`backdrop-filter: blur(6px)`。发光 SVG 使用 `feGaussianBlur stdDeviation="3.2"`。动效只允许 `1.4s linear infinite`、`2.8s`、`1.5s`、`160ms`、`.2s`。
+以下为 FE0 的基础调用契约。可空读数、加载/未知状态、原始 patch 输入及各字段默认值见[本期接口表](../governance/fe0-components.md)。所有新页面复用 `rgba(13,20,34,.72)`、`1px #1a2540`、`radius 12`、`backdrop-filter: blur(6px)`。发光 SVG 使用 `feGaussianBlur stdDeviation="3.2"`。动效只允许 `1.4s linear infinite`、`2.8s`、`1.5s`、`160ms`、`.2s`。
 
 ```ts
 interface GlowRingProps {

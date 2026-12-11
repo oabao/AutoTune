@@ -30,10 +30,15 @@ import { api, saveFile } from '../../api/client';
 import type { Candidate, FinalCandidate, OptimizationTask } from '../../api/types';
 import EChart from '../../components/EChart';
 import EvolutionRing, { ReplayBar } from '../../components/EvolutionRing';
+import DiffViewer from '../../components/DiffViewer';
+import EvidencePanel from '../../components/EvidencePanel';
+import GlassPanel from '../../components/GlassPanel';
+import GlowRing from '../../components/GlowRing';
 import StageRings from '../../components/StageRings';
 import StatusTag from '../../components/StatusTag';
 import MarkdownSummary from '../../components/MarkdownSummary';
 import { useAnimatePreference, useTaskEvents } from '../../hooks/useTaskEvents';
+import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 import { chartColors } from '../../theme';
 
 const { Text, Title } = Typography;
@@ -57,6 +62,7 @@ export default function TaskWorkspace() {
   const eventsBoxRef = useRef<HTMLDivElement>(null);
   /** 实时动画开关（性能开关），持久化在 localStorage。 */
   const [animate, setAnimate] = useAnimatePreference();
+  const reducedMotion = usePrefersReducedMotion();
 
   const { data: task, isFetching } = useQuery({
     queryKey: ['task', taskId],
@@ -78,6 +84,7 @@ export default function TaskWorkspace() {
   });
 
   const { visibleEvents, atEnd, live } = timeline;
+  const replayStatus = timeline.error !== null ? 'unknown' : timeline.loading ? 'loading' : timeline.playing ? 'running' : 'idle';
 
   // 事件列表自动跟随最新：只滚动「事件卡片自身」的滚动容器（scrollTop），
   // 绝不调用 scrollIntoView —— 那会连带滚动整个页面，把用户看圆环/图表的视线抢走。
@@ -150,42 +157,34 @@ export default function TaskWorkspace() {
       )}
 
       {/* 进化圆环（主视觉）+ 回放控制条 */}
-      <Card
-        size="small"
-        title="RSI 进化圆环 Evolution Ring"
-        style={{ marginTop: 16 }}
-        extra={
-          <Space size={6}>
-            <Tag color={live ? 'cyan' : 'default'} style={{ marginInlineEnd: 0 }}>
-              {live ? '实时' : '历史'}
-            </Tag>
-            <Tag color={atEnd ? 'green' : 'orange'} style={{ marginInlineEnd: 0 }}>
-              {atEnd ? '已到末尾' : '回放中'}
-            </Tag>
-            <Text type="secondary" style={{ fontSize: 11.5 }}>
-              数据源 {timeline.source}
-            </Text>
-          </Space>
-        }
-      >
-        <EvolutionRing
-          events={visibleEvents}
-          status={ringStatus}
-          animate={animate}
-          atEnd={atEnd}
-          live={live}
-        />
-        <ReplayBar timeline={timeline} />
-        {timeline.error && (
-          <Alert
-            style={{ marginTop: 10 }}
-            type="warning"
-            showIcon
-            message="历史事件加载失败，回放可能不完整"
-            description={timeline.error}
-          />
-        )}
-      </Card>
+      <div style={{ marginTop: 16 }}>
+        <GlassPanel
+          title="RSI 进化圆环 Evolution Ring"
+          actions={
+            <Space size={6}>
+              <Tag color={live ? 'cyan' : 'default'} style={{ marginInlineEnd: 0 }}>
+                {live ? '实时' : '历史'}
+              </Tag>
+              <Tag color={atEnd ? 'green' : 'orange'} style={{ marginInlineEnd: 0 }}>
+                {atEnd ? '已到末尾' : '回放中'}
+              </Tag>
+              <Text type="secondary" style={{ fontSize: 11.5 }}>数据源 {timeline.source}</Text>
+            </Space>
+          }
+        >
+          <EvolutionRing events={visibleEvents} status={ringStatus} animate={animate && !reducedMotion} atEnd={atEnd} live={live} />
+          <div className="fe0-replay">
+            <GlowRing label="事件回放" size={112} tone="blue" status={replayStatus}
+              value={timeline.total > 0 ? visibleEvents.length : null} max={timeline.total}
+              active={timeline.playing && !atEnd} animate={animate} />
+            <div><ReplayBar timeline={timeline} /></div>
+          </div>
+          {timeline.error && (
+            <Alert style={{ marginTop: 10 }} type="warning" showIcon
+              message="历史事件加载失败，回放可能不完整" description={timeline.error} />
+          )}
+        </GlassPanel>
+      </div>
 
       {/*
         四阶段进度（全局口径）：这里回答「平台四个阶段各自做到哪一步」，
@@ -202,7 +201,7 @@ export default function TaskWorkspace() {
           </Text>
         }
       >
-        <StageRings />
+        <StageRings animate={animate} />
       </Card>
 
       {/* 进化曲线 + 事件流（左右分栏） */}
@@ -521,9 +520,13 @@ function FinalPlanCard({ taskId, task }: { taskId: string; task?: OptimizationTa
           </Tag>
           <StatusTag status={data.status} />
           {gain && <Tag color={gain.color}>{`综合${gain.text}`}</Tag>}
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            {data.selection_reason}（共 {data.candidate_count} 个候选）
-          </Text>
+          <details className="fe0-disclosure">
+            <summary>{data.selection_reason || '采纳依据未提供'}（共 {data.candidate_count ?? '—'} 个候选）</summary>
+            <EvidencePanel title="采纳依据" loading={false} hasMore={false}
+              evidence={data.candidate_id && data.selection_reason ? [{
+                id: data.candidate_id, kind: 'assertion', summary: data.selection_reason,
+              }] : null} />
+          </details>
         </Space>
 
         {sourceSummary && (
@@ -676,7 +679,7 @@ function CandidatePanel({ task }: { task?: OptimizationTask }) {
                               {
                                 key: 'diff',
                                 label: '源码改动 diff',
-                                children: <DiffView diff={diffText} />,
+                                children: <DiffViewer patch={diffText} language="diff" mode="unified" loading={false} />,
                               },
                             ]}
                           />
@@ -694,29 +697,6 @@ function CandidatePanel({ task }: { task?: OptimizationTask }) {
         />
       )}
     </Card>
-  );
-}
-
-function DiffView({ diff }: { diff: string }) {
-  const lines = diff.split('\n');
-  return (
-    <pre
-      className="mono"
-      style={{ fontSize: 11, lineHeight: 1.55, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 260, overflow: 'auto' }}
-    >
-      {lines.map((l, i) => {
-        let color = '#94a3b8';
-        if (l.startsWith('+') && !l.startsWith('+++')) color = '#4ade80';
-        else if (l.startsWith('-') && !l.startsWith('---')) color = '#f87171';
-        else if (l.startsWith('@@')) color = '#60a5fa';
-        else if (l.startsWith('diff --git') || l.startsWith('index ')) color = '#64748b';
-        return (
-          <div key={i} style={{ color }}>
-            {l || '\u00a0'}
-          </div>
-        );
-      })}
-    </pre>
   );
 }
 

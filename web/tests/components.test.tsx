@@ -1,0 +1,286 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { renderToStaticMarkup as render } from 'react-dom/server';
+import GlowRing, { type GlowRingProps } from '../src/components/GlowRing';
+import TickDial, { type TickDialProps } from '../src/components/TickDial';
+import EvidencePanel, { type EvidenceItem } from '../src/components/EvidencePanel';
+import GlassPanel from '../src/components/GlassPanel';
+import DiffViewer from '../src/components/DiffViewer';
+import { compareLines, pairLines } from '../src/components/lineDiff';
+import ComponentsPage from '../src/pages/governance/ComponentsPage';
+import { WorkerCapacity } from '../src/pages/resources/WorkerPoolsPage';
+
+const ringProps: GlowRingProps = { label: '回放', value: 4, max: 10, tone: 'blue', status: 'running' };
+const dialProps: TickDialProps = { label: '容量', value: 0, min: -5, max: 5, unit: '项', ticks: 10, status: 'idle' };
+const snapshots = { before: 'A\nB\n', after: 'A\nC\n', language: 'text', changedLines: [], loading: false, mode: 'split' } as const;
+const entry: EvidenceItem = { id: 'entry-1', kind: 'log', summary: '原始记录' };
+
+test('GlowRing 夹紧真实读数，零值和满环不流动', () => {
+  const zero = render(<GlowRing {...ringProps} value={-3} active />);
+  assert.match(zero, /aria-valuenow="0"/);
+  assert.match(zero, />0%</);
+  assert.doesNotMatch(zero, /fe0-(arc|flow|pulse)"/);
+  const full = render(<GlowRing {...ringProps} value={17} active />);
+  assert.match(full, /aria-valuenow="10"/);
+  assert.match(full, />100%</);
+  assert.doesNotMatch(full, /fe0-flow/);
+  assert.match(render(<GlowRing {...ringProps} showPercent={false} />), />4</);
+  assert.doesNotMatch(render(<GlowRing {...ringProps} value={9.999} />), />100%</);
+});
+
+test('GlowRing 只有真实运行段且显式 active 时才流动', () => {
+  assert.match(render(<GlowRing {...ringProps} active />), /class="fe0-flow"/);
+  assert.doesNotMatch(render(<GlowRing {...ringProps} />), /fe0-flow/);
+  for (const props of [
+    { active: false }, { active: true, animate: false },
+    { active: true, status: 'idle' }, { active: true, status: 'completed' }, { active: true, status: 'failed' },
+  ] as const) {
+    assert.doesNotMatch(render(<GlowRing {...ringProps} {...props} />), /fe0-flow/);
+  }
+  assert.match(render(<GlowRing {...ringProps} status="failed" />), /失败/);
+});
+
+test('GlowRing 加载、空、未知与非法量程均无进度；仅空环呼吸', () => {
+  for (const props of [
+    { status: 'loading' }, { status: 'empty' }, { status: 'unknown' }, { value: null },
+    { value: NaN }, { value: Infinity }, { max: 0 }, { max: -1 }, { max: Infinity },
+  ] as const) {
+    const html = render(<GlowRing {...ringProps} {...props} active />);
+    assert.doesNotMatch(html, /aria-valuenow|class="fe0-flow"|>0%</);
+    assert.match(html, />—</);
+  }
+  assert.match(render(<GlowRing {...ringProps} status="loading" />), /加载中/);
+  assert.match(render(<GlowRing {...ringProps} value={NaN} />), /读数未知/);
+  assert.match(render(<GlowRing {...ringProps} status="empty" active />), /fe0-pulse/);
+  assert.doesNotMatch(render(<GlowRing {...ringProps} status="empty" animate={false} />), /fe0-pulse/);
+  const two = render(<><GlowRing {...ringProps} /><GlowRing {...ringProps} /></>);
+  const filters = [...two.matchAll(/<filter id="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(filters).size, 2);
+  for (const id of filters) assert.ok(two.includes('url(#' + id + ')'));
+  assert.match(two, /x="-80%" y="-80%" width="260%" height="260%"/);
+  assert.match(two, /stdDeviation="3.2"/);
+});
+
+test('TickDial 使用实际上下界，只点亮达到的整段，运行中也静止', () => {
+  for (const [value, filled, clamped] of [[-9, 0, -5], [-4.1, 0, -4.1], [-4, 1, -4], [0, 5, 0], [4.99, 9, 4.99], [9, 10, 5]]) {
+    const html = render(<TickDial {...dialProps} value={value} status="running" />);
+    assert.ok(html.includes('aria-valuenow="' + clamped + '"'));
+    const litPath = html.match(/<path class="fe0-ticks-filled"[^>]*>/)?.[0];
+    if (filled > 0) {
+      assert.ok(litPath?.includes('pathLength="' + filled + '"'));
+      assert.ok(litPath.includes('stroke-dasharray=".72 .28"'));
+    } else assert.equal(litPath, undefined);
+    assert.doesNotMatch(html, /fe0-(flow|pulse)|<animate/);
+  }
+  assert.match(render(<TickDial {...dialProps} ticks={1} value={5} />), /class="fe0-ticks-filled"[^>]*pathLength="1"/);
+  assert.match(render(<TickDial {...dialProps} min={0} max={100} ticks={100} value={58} />), /class="fe0-ticks-filled"[^>]*pathLength="58"/);
+});
+
+test('TickDial 四态按输入分流，缺数或非法刻度没有亮段', () => {
+  for (const [props, label] of [
+    [{ status: 'loading' }, '加载中'], [{ status: 'empty' }, '未提供'],
+    [{ status: 'unknown' }, '读数未知'], [{ value: null }, '未提供'], [{ value: NaN }, '读数未知'],
+    [{ ticks: 0 }, '读数未知'], [{ ticks: -2 }, '读数未知'], [{ ticks: 2.5 }, '读数未知'],
+    [{ ticks: Infinity }, '读数未知'], [{ min: 5 }, '读数未知'], [{ min: 6 }, '读数未知'],
+  ] as const) {
+    const html = render(<TickDial {...dialProps} {...props} />);
+    assert.ok(html.includes(label));
+    assert.doesNotMatch(html, /aria-valuenow|fe0-ticks-filled/);
+  }
+});
+
+test('Worker 资源栏用该行总核数和可用核数作刻度，缺数与零可区分', () => {
+  const resources = { cpu_total: 6, cpu_available: 2, memory_available_mb: 512, memory_total_mb: 2048 };
+  const html = render(<WorkerCapacity resources={resources} />);
+  assert.match(html, /aria-valuemax="6"/);
+  assert.match(html, /aria-valuenow="2"/);
+  assert.match(html, /class="fe0-ticks-filled"[^>]*pathLength="2"/);
+  assert.match(html, /512\/2048 MB/);
+  const zero = render(<WorkerCapacity resources={{ ...resources, cpu_available: 0 }} />);
+  assert.match(zero, /aria-valuenow="0"/);
+  for (const missing of [undefined, { cpu_total: 6 }, { cpu_available: 2 }, { cpu_total: 6, cpu_available: 7 }]) {
+    const unknown = render(<WorkerCapacity resources={missing} />);
+    assert.doesNotMatch(unknown, /aria-valuenow|fe0-ticks-filled/);
+  }
+});
+
+test('EvidencePanel 保留原字段、转义原文、区分缺值与 0/false', () => {
+  const html = render(<EvidencePanel title="依据" loading={false} hasMore evidence={[{
+    ...entry, output: '<raw>\n  原样', confidence: 0, humanConfirmed: false,
+    location: 'src/a', hash: 'hash-from-record', command: 'read  file', modelExplanation: '模型原文',
+    href: '/artifacts/entry-1',
+  }]} onOpen={() => {}} />);
+  for (const fact of ['entry-1', '原始记录', '&lt;raw&gt;\n  原样', 'src/a', 'hash-from-record', 'read  file', '模型原文', '>0</dd>', '未确认', '更多', 'href="/artifacts/entry-1"', '<button']) {
+    assert.ok(html.includes(fact), fact);
+  }
+  const partial = render(<EvidencePanel title="依据" loading={false} hasMore={false}
+    evidence={[{ ...entry, confidence: NaN, href: 'javascript:void(0)' }]} />);
+  assert.equal((partial.match(/>—</g) ?? []).length, 7);
+  assert.doesNotMatch(partial, /href=|<button|未确认|0%/);
+  const confirmed = render(<EvidencePanel title="依据" loading={false} hasMore={false} evidence={[{
+    ...entry, confidence: 0.9999999, humanConfirmed: true, output: '  \n', hash: ' ',
+  }]} />);
+  assert.match(confirmed, />已确认</);
+  assert.match(confirmed, />0\.9999999</);
+  assert.match(confirmed, />  \n<\/dd>/);
+});
+
+test('EvidencePanel 区分未返回、已返回空数组、加载和故障，不遗留缓存条目', () => {
+  for (const [evidence, loading, unavailable, message] of [
+    [[], false, undefined, '暂无证据'], [null, false, undefined, '证据未提供'],
+    [[entry], true, undefined, '加载中'], [[entry], true, '读取被拒绝', '读取被拒绝'],
+  ] as const) {
+    const html = render(<EvidencePanel title="依据" evidence={evidence} loading={loading} hasMore={false} unavailable={unavailable} />);
+    assert.ok(html.includes(message));
+    assert.doesNotMatch(html, /<dl|原始记录/);
+  }
+});
+
+test('GlassPanel 标题、操作与内容独立，空、加载和未知都可读', () => {
+  const panel = render(<GlassPanel title="事实" subtitle="来自记录" actions={<button>详情</button>}>{0}</GlassPanel>);
+  for (const s of ['aria-labelledby=', '来自记录', '>详情<', '>0<']) assert.ok(panel.includes(s));
+  assert.match(render(<GlassPanel emptyText="无记录">{[null, false, <></>]}</GlassPanel>), /无记录/);
+  assert.match(render(<GlassPanel>{null}</GlassPanel>), /未提供/);
+  const loading = render(<GlassPanel loading>缓存内容</GlassPanel>);
+  assert.match(loading, /aria-busy="true"/);
+  assert.match(loading, /加载中/);
+  assert.match(loading, /fe0-scan/);
+  assert.doesNotMatch(loading, /缓存内容/);
+  const unknown = render(<GlassPanel unavailable="缺少来源" loading>缓存内容</GlassPanel>);
+  assert.match(unknown, /缺少来源/);
+  assert.doesNotMatch(unknown, /缓存内容|fe0-scan/);
+});
+
+test('减少动态效果时，真实渲染不输出流光、呼吸、扫光，保留静态信息', () => {
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }),
+  } });
+  try {
+    const html = render(<>
+      <GlowRing {...ringProps} active /><GlowRing {...ringProps} status="empty" />
+      <GlassPanel loading>{null}</GlassPanel>
+    </>);
+    assert.doesNotMatch(html, /fe0-(flow|pulse|scan)|<animate/);
+    for (const fact of ['40%', '未提供', '加载中']) assert.ok(html.includes(fact));
+  } finally {
+    if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
+test('快照行对齐保留插入后的上下文、重复行与删除；两列均可还原输入', () => {
+  const before = 'same\nold 1\nold 2\nsame\ntail\n';
+  const after = 'head\nsame\nnew\nsame\ntail\n';
+  const diff = compareLines(before, after);
+  if (diff.state !== 'ready') assert.fail(diff.state);
+  const pairs = pairLines(diff.lines);
+  assert.deepEqual(pairs.map(({ left, right }) => [left?.before, right?.after]), [
+    [undefined, 1], [1, 2], [2, 3], [3, undefined], [4, 4], [5, 5],
+  ]);
+  assert.equal(pairs.map(({ left }) => left?.text ?? '').join(''), before);
+  assert.equal(pairs.map(({ right }) => right?.text ?? '').join(''), after);
+  assert.deepEqual(diff.lines.filter((line) => line.kind === 'context').map((line) => line.text), ['same\n', 'same\n', 'tail\n']);
+});
+
+test('DiffViewer 区分缺侧、已知空文件、相同文本与读失败', () => {
+  for (const [before, after, expected] of [
+    [null, null, '暂无 Diff'], ['', '', '暂无 Diff'], [null, 'x', '未提供'],
+    ['x', null, '未提供'], ['x\n', 'x\n', '无差异'],
+  ] as const) {
+    const html = render(<DiffViewer {...snapshots} before={before} after={after} />);
+    assert.ok(html.includes(expected));
+    assert.doesNotMatch(html, /<tbody/);
+  }
+  for (const [before, after, kind] of [['', 'x\n', 'add'], ['x\n', '', 'delete']]) {
+    const diff = compareLines(before, after);
+    if (diff.state !== 'ready') assert.fail(diff.state);
+    assert.deepEqual(diff.lines.map((line) => line.kind), [kind]);
+  }
+  const loading = render(<DiffViewer {...snapshots} loading />);
+  assert.match(loading, /加载中/);
+  assert.match(loading, /fe0-diff-placeholder/);
+  assert.doesNotMatch(loading, /<tbody/);
+  assert.match(render(<DiffViewer {...snapshots} loading unavailable="版本不可用" />), /版本不可用/);
+});
+
+test('行尾、末尾换行和空白行是可追溯的差异', () => {
+  for (const [before, after] of [['x', 'x\n'], ['x\r\n', 'x\n'], ['a\n\n', 'a\n'], [' a\n', 'a\n']]) {
+    const diff = compareLines(before, after);
+    if (diff.state !== 'ready') assert.fail(diff.state);
+    assert.equal(diff.lines.filter((l) => l.kind !== 'add').map((l) => l.text).join(''), before);
+    assert.equal(diff.lines.filter((l) => l.kind !== 'delete').map((l) => l.text).join(''), after);
+    assert.ok(diff.lines.some((l) => l.kind !== 'context'));
+  }
+  assert.match(render(<DiffViewer {...snapshots} before="x" after={'x\n'} />), /无末尾换行/);
+});
+
+test('双栏与统一视图均展示真实行号，调用方的 changedLines 不能生成差异', () => {
+  for (const mode of ['unified', 'split'] as const) {
+    const html = render(<DiffViewer {...snapshots} mode={mode} changedLines={[1, 2, 99]} onSelectLine={() => {}} />);
+    for (const fact of ['<table', '>A<', '>B<', '>C<', '原第 2 行', '新第 2 行']) assert.ok(html.includes(fact), fact);
+    assert.equal((html.match(/<mark /g) ?? []).length, 1);
+    assert.doesNotMatch(html, /第 99 行/);
+  }
+});
+
+test('已有 patch 原样保留头、hunk 和变更内容，不猜前后文件', () => {
+  const patch = '--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- content\n+++ content\n\\ No newline at end of file';
+  const html = render(<DiffViewer patch={patch} mode="unified" language="diff" loading={false} />);
+  assert.equal(html.slice(html.indexOf('<code>') + 6, html.indexOf('</code>')).replace(/<[^>]*>/g, ''), patch);
+  assert.match(html, /class="fe0-delete">--- content/);
+  assert.match(html, /class="fe0-add">\+\+\+ content/);
+  assert.match(render(<DiffViewer patch="" mode="unified" language="diff" loading={false} />), /暂无 Diff/);
+  assert.match(render(<DiffViewer patch={' \t\n'} mode="unified" language="diff" loading={false} />), /暂无 Diff/);
+});
+
+test('大文件局部改动能对齐；超出差异区预算时只给原文', () => {
+  const prefix = 'context\n'.repeat(1600);
+  const smallEdit = compareLines(prefix + 'A\n', prefix + 'B\n');
+  if (smallEdit.state !== 'ready') assert.fail(smallEdit.state);
+  assert.equal(smallEdit.lines.filter((line) => line.kind !== 'context').length, 2);
+  const before = 'old\n'.repeat(1600);
+  const after = 'new\n'.repeat(1600);
+  const html = render(<DiffViewer {...snapshots} before={before} after={after} />);
+  assert.match(html, /无法逐行对齐（原版 1600 行，新版 1600 行）/);
+  assert.ok(html.includes(before) && html.includes(after));
+  assert.doesNotMatch(html, /<tbody/);
+});
+
+test('陈列页标明来源并组合五种组件，初始 Diff 和证据来自可编辑的文本', () => {
+  const html = render(<ComponentsPage />);
+  assert.match(html, /组件陈列，不是业务数据/);
+  assert.equal((html.match(/role="meter"/g) ?? []).length, 2);
+  assert.match(html, /class="fe0-flow"/);
+  assert.match(html, /当前读数 4 \/ 10/);
+  assert.match(html, /<dd class="mono">GlowRing\nTickDial\nGlassPanel\n<\/dd>/);
+  assert.match(html, /<code>TickDial<\/code>/);
+  for (const label of ['加载中', '已知为空', '来源未知', '有效输入 / active']) assert.ok(html.includes(label));
+});
+
+test('汇总入口依序调度五组并传播首组或新增组的失败退出码', (t) => {
+  const suites = ['test:core-hygiene-verdict', 'test:evolution-admission', 'test:task-object', 'test:knowledge-prior', 'test:components'];
+  const dir = mkdtempSync(join(tmpdir(), 'rsi-suite-order-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const child = join(dir, 'suite.cjs');
+  const calls = join(dir, 'calls');
+  writeFileSync(child, [
+    "const name = process.argv[3];",
+    "require('node:fs').appendFileSync(process.env.FE0_CALLS, name + '\\n');",
+    "process.exitCode = name === process.env.FE0_FAIL ? 1 : 0;",
+  ].join('\n'));
+  for (const failure of ['', suites[0], suites[4]]) {
+    writeFileSync(calls, '');
+    const result = spawnSync(process.execPath, ['tests/run-all.mjs'], {
+      env: { ...process.env, npm_execpath: child, FE0_CALLS: calls, FE0_FAIL: failure },
+      encoding: 'utf8',
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, failure ? 1 : 0, result.stderr);
+    assert.deepEqual(readFileSync(calls, 'utf8').trimEnd().split('\n'), suites);
+  }
+});
