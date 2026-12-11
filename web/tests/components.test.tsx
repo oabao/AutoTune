@@ -259,6 +259,12 @@ test('最终方案摘要渲染缺失 ID/空标题/纯空白理由而不崩溃', 
   }} />);
   assert.equal((kept.match(/fe0-evidence-list/g) ?? []).length, 1);
   assert.match(kept, /<dd>   <\/dd>/);
+  const emptyReason = render(<FinalPlanSummary data={{
+    candidate_id: 'cand-1', candidate_name: 'n', selection_reason: '',
+    candidate_type: 'parameter', status: 'ACCEPTED', candidate_count: 1,
+  }} />);
+  assert.match(emptyReason, /<summary>（共 1 个候选）<\/summary>/);
+  assert.match(emptyReason, /<dd><\/dd>/);
   const missing = render(<FinalPlanSummary data={{
     candidate_id: undefined, candidate_name: '', selection_reason: null,
     candidate_type: 'parameter', status: 'ACCEPTED',
