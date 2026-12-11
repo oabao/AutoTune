@@ -118,20 +118,21 @@ func (b *eventBroker) subscribe() (chan AgentEvent, func()) {
 
 // Runner 是优化任务的编排器：状态机、事件流与结果存储。
 type Runner struct {
-	reg         *Registry
-	resolver    llm.Resolver          // 可选：配置后启用 LLM Agent 自回归，否则规则化搜索
-	persister   *Persister            // 可选：任务/候选/评价落库（nil 时仅内存态）
-	strategies  *meta.Registry        // 可选：Meta-Optimizer 策略回灌
-	knowledge   *KnowledgeService     // 可选：实验后沉淀知识（nil 时跳过）
-	artifacts   *artifact.Manager     // 可选：候选 metrics 产物落盘（nil 时跳过）
-	workerMgr   *worker.Manager       // 可选：实验执行经 Worker 调度（nil 时单机直连 benchmark）
-	workerID    string                // 执行实验的 Worker ID
-	dispatcher  *worker.Dispatcher    // 可选：候选评价分布式分发通道（nil=进程内）
-	codingAgent *codingagent.Client   // 可选：本地 coding agent（源码优化编码环节委托）
-	recorder    *replay.Recorder      // 可选：可回放工件采集（nil 时 no-op，不阻断在线主链路）
-	eventStore  eventStore            // 可选：Agent 事件落库（nil 时仅内存态，回放 API 依赖它）
-	taskStore   taskStore             // 可选：任务台账落库（nil 时仅内存态，启动恢复依赖它）
-	ckptStore   agent.CheckpointStore // 可选：检查点存储（nil 时关闭断点续跑，行为与之前一致）
+	admissionSink adapter.AdmissionSink
+	reg           *Registry
+	resolver      llm.Resolver          // 可选：配置后启用 LLM Agent 自回归，否则规则化搜索
+	persister     *Persister            // 可选：任务/候选/评价落库（nil 时仅内存态）
+	strategies    *meta.Registry        // 可选：Meta-Optimizer 策略回灌
+	knowledge     *KnowledgeService     // 可选：实验后沉淀知识（nil 时跳过）
+	artifacts     *artifact.Manager     // 可选：候选 metrics 产物落盘（nil 时跳过）
+	workerMgr     *worker.Manager       // 可选：实验执行经 Worker 调度（nil 时单机直连 benchmark）
+	workerID      string                // 执行实验的 Worker ID
+	dispatcher    *worker.Dispatcher    // 可选：候选评价分布式分发通道（nil=进程内）
+	codingAgent   *codingagent.Client   // 可选：本地 coding agent（源码优化编码环节委托）
+	recorder      *replay.Recorder      // 可选：可回放工件采集（nil 时 no-op，不阻断在线主链路）
+	eventStore    eventStore            // 可选：Agent 事件落库（nil 时仅内存态，回放 API 依赖它）
+	taskStore     taskStore             // 可选：任务台账落库（nil 时仅内存态，启动恢复依赖它）
+	ckptStore     agent.CheckpointStore // 可选：检查点存储（nil 时关闭断点续跑，行为与之前一致）
 	// execHook 是异步执行入口的测试 seam（nil = 生产路径，真的起 goroutine 跑优化闭环）。
 	// 仅用于单测覆盖 ResumeTask 的状态重置与返回契约，不必拉起真实闭环。
 	execHook func(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoint)
@@ -147,22 +148,25 @@ type Runner struct {
 // persister 非 nil 时同时作为事件落库通道与任务台账落库通道（两者是同一个 DB），
 // 保证「创建任务即有事件回放」与「进程重启后能识别遗留运行中任务」。
 func NewRunner(reg *Registry, resolver llm.Resolver, persister *Persister, strategies *meta.Registry) *Runner {
+	var sink adapter.AdmissionSink
 	var es eventStore
 	var ts taskStore
 	if persister != nil {
+		sink = AdmissionEventSink(persister.repo)
 		es = persister
 		ts = persister
 	}
 	return &Runner{
-		reg:        reg,
-		resolver:   resolver,
-		persister:  persister,
-		strategies: strategies,
-		eventStore: es,
-		taskStore:  ts,
-		tasks:      make(map[string]*Task),
-		brokers:    make(map[string]*eventBroker),
-		progress:   make(map[string]map[string]int),
+		admissionSink: sink,
+		reg:           reg,
+		resolver:      resolver,
+		persister:     persister,
+		strategies:    strategies,
+		eventStore:    es,
+		taskStore:     ts,
+		tasks:         make(map[string]*Task),
+		brokers:       make(map[string]*eventBroker),
+		progress:      make(map[string]map[string]int),
 	}
 }
 
@@ -195,7 +199,12 @@ func (r *Runner) SetWorkerScheduler(mgr *worker.Manager, workerID string) {
 }
 
 // SetDispatcher 注入候选评价分布式分发通道（nil=进程内执行）。
-func (r *Runner) SetDispatcher(d *worker.Dispatcher) { r.dispatcher = d }
+func (r *Runner) SetDispatcher(d *worker.Dispatcher) {
+	r.dispatcher = d
+	if d != nil {
+		d.AdmissionSink = r.admissionSink
+	}
+}
 
 // SetCodingAgent 注入本地 coding agent（源码优化「编码」环节委托给它自主改码）。
 func (r *Runner) SetCodingAgent(c *codingagent.Client) { r.codingAgent = c }
@@ -210,9 +219,11 @@ func (r *Runner) nextID() string {
 
 // Create 校验并创建优化任务，异步启动执行。
 func (r *Runner) Create(req CreateTaskRequest) (*Task, error) {
-	if !r.reg.Exists(req.ProgramID) {
+	body, exists := r.reg.GetEvolutionContract(req.ProgramID)
+	if !exists {
 		return nil, fmt.Errorf("未知程序: %s", req.ProgramID)
 	}
+	req.frozenContract = adapter.FreezeContract(body)
 	goal := goalToOptimizer(req.Goal)
 	if err := goal.Validate(); err != nil {
 		return nil, err
@@ -485,6 +496,7 @@ func (r *Runner) persistEvent(taskID string, e AgentEvent) {
 		return
 	}
 	row := model.NewTaskEvent(taskID, e.Seq, e.Round, e.Role, e.Type, e.Stage, e.Message, e.At)
+	row.Visibility = e.Visibility
 	if err := r.eventStore.CreateTaskEvent(row); err != nil {
 		// 绝不因事件丢失而让优化任务失败：仅记日志，继续推 SSE。
 		log.Printf("警告：任务 %s 事件 seq=%d 落库失败（不影响优化主流程）: %v", taskID, e.Seq, err)
@@ -507,7 +519,10 @@ func (r *Runner) EventHistory(taskID string) ([]AgentEvent, bool) {
 // observer 把引擎事件桥接到 Runner 事件通道（Round 透传，0 表示非轮次阶段）。
 func (r *Runner) observer(taskID string) optimizer.Observer {
 	return func(ev optimizer.Event) {
-		r.emit(taskID, AgentEvent{Role: ev.Role, Type: ev.Type, Stage: ev.Stage, Round: ev.Round, Message: ev.Message})
+		r.emit(taskID, AgentEvent{
+			Role: ev.Role, Type: ev.Type, Stage: ev.Stage, Round: ev.Round, Message: ev.Message,
+			Visibility: (*model.CandidateVisibility)(ev.Visibility),
+		})
 	}
 }
 
@@ -598,7 +613,8 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 	if r.resolver != nil && r.resolver.Enabled() {
 		// LLM 多 Agent 自回归（D02 §5/§6）。
 		r.emit(task.TaskID, AgentEvent{Role: "planner", Type: "status", Stage: "CREATED", Message: "已启用 LLM 多 Agent 自回归模式"})
-		ar := agent.New(r.resolver, a, be, wl, spec)
+		ar := agent.New(r.resolver, a, be, wl, spec, req.frozenContract)
+		ar.Admission.Sink = r.admissionSink
 		ar.SetObserver(r.observer(task.TaskID))
 		ar.SetStrategyRegistry(r.strategies)
 		// req.Rounds 同时是两个东西：压测引擎的采样轮数（已在上面 NewEngineWithRounds 设过）
@@ -661,7 +677,8 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 					req.GenerationLimits.Describe(), goal.MaxExperiments)})
 		}
 		searcher := optimizer.NewSearcher(alg, time.Now().UnixNano())
-		engine := optimizer.NewEngine(a, be, searcher, wl, spec)
+		engine := optimizer.NewEngine(a, be, searcher, wl, spec, req.frozenContract)
+		engine.Admission.Sink = r.admissionSink
 		engine.SetObserver(r.observer(task.TaskID))
 		if evalDecision.IsServe() {
 			// serve 必须进程内执行：判定为 serve 时 dispatcher 必为 nil（第四道闸），
@@ -792,6 +809,10 @@ func (r *Runner) distributedBenchRunner(taskID string, a adapter.Adapter, be *be
 		}
 		res, err := r.dispatcher.DispatchAndWait(context.Background(), js)
 		if err != nil {
+			var denied *adapter.AdmissionRejection
+			if errors.As(err, &denied) {
+				return nil, denied
+			}
 			r.emit(taskID, AgentEvent{Role: "experiment", Type: "status", Stage: "EXPERIMENTING",
 				Message: "分布式执行失败，回退进程内: " + err.Error()})
 			return be.RunBenchmark(a, actx, wl, spec)
@@ -802,9 +823,8 @@ func (r *Runner) distributedBenchRunner(taskID string, a adapter.Adapter, be *be
 
 // remoteJobSpec 组装远程分发的 JobSpec（③ Runner 场景）。
 //
-// 本函数**只做委托**：JobSpec 的构造规则唯一实现在
-// RegistryJobSpecSource.BuildJobSpecForRun（与 ④ 的 BuildJobSpec 共用同一套
-// 「AdapterID / AdapterVersion / Capabilities」口径，见 N26）。
+// RegistryJobSpecSource.BuildJobSpecForRun 装配基础任务并解析适配器身份；
+// 本入口把 G2 冻结的候选执行输入与准入证据一起交给该任务。
 //
 // 保留这一层而不是在调用点直接构造 source，是为了把两件 Runner 特有的事固定在
 // 一处：资源需求用 defaultRunRequirements()，AdapterID 的兜底来自本 Runner 的注册表。
@@ -812,8 +832,20 @@ func (r *Runner) distributedBenchRunner(taskID string, a adapter.Adapter, be *be
 // 注意 AdapterID 的取值顺序：真实适配器 Describe() 优先（调用方手里的实例比
 // 注册表声明更权威），取不到才回落到 RunSpec / 注册表声明。
 func remoteJobSpec(reg *Registry, actx *adapter.Context, spec benchmark.RunSpec, wl benchmark.Workload, rounds int, a adapter.Adapter) (worker.JobSpec, error) {
+	jobCtx, candidate := worker.SplitJobCandidate(actx)
 	src := &RegistryJobSpecSource{Registry: reg}
-	return src.BuildJobSpecForRun(actx, spec, wl, rounds, defaultRunRequirements(), a)
+	job, err := src.BuildJobSpecForRun(jobCtx, spec, wl, rounds, defaultRunRequirements(), a)
+	if err != nil {
+		return job, err
+	}
+	if candidate != nil {
+		job.BindCandidateExecution(candidate, worker.JobAdmission{
+			FrozenContract: candidate.Request.Contract,
+			AdmissionFacts: candidate.Request.Facts,
+			PayloadBinding: candidate.Request.Binding,
+		})
+	}
+	return job, nil
 }
 
 // persistKnowledgeAndArtifacts 在任务完成后沉淀知识并落盘候选 metrics 产物（可选，不阻断主流程）。
@@ -1180,6 +1212,8 @@ func (r *Runner) ResumeTask(ctx context.Context, taskID string) (*Task, error) {
 	if task.GenerationLimits != nil {
 		req.GenerationLimits = *task.GenerationLimits
 	}
+
+	req.frozenContract = ckpt.ContractSnapshot()
 
 	// 重置内存态为可运行：Get 可能返回 DB 历史任务（不在 r.tasks 里），需要先落进内存表，
 	// 否则 goroutine 里 emit 找不到任务、事件流会整段丢失。

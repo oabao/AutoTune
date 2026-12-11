@@ -55,7 +55,7 @@ type rejectingDomainAdapter struct {
 
 func (a *rejectingDomainAdapter) DiscoverParameters(*adapter.Context) (*adapter.Result, error) {
 	return &adapter.Result{Status: adapter.StatusSuccess, Parameters: []adapter.ParameterSchema{
-		{Name: "compaction_threads", Type: "integer", Default: "8", Description: "BE 配置", Scope: "be"},
+		{Name: "compaction_threads", Type: "integer", Default: "8", Description: "BE 配置", Scope: "runtime"},
 	}}, nil
 }
 

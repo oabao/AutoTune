@@ -1,6 +1,8 @@
 package workerwiring
 
 import (
+	"rsi-platform/tests/admissioninput/jobfixture"
+
 	"fmt"
 	"os"
 	"os/exec"
@@ -119,7 +121,7 @@ func TestExecutorRunOrchestratesAdapter(t *testing.T) {
 		return fa, nil
 	})
 
-	spec := worker.JobSpec{
+	spec := jobfixture.WithAdmission(worker.JobSpec{
 		JobID:         "job-1",
 		ProgramID:     "go-demo",
 		AdapterID:     "go-adapter",
@@ -128,7 +130,7 @@ func TestExecutorRunOrchestratesAdapter(t *testing.T) {
 		Rounds:        3,
 		SandboxLimits: sandbox.Limits{TimeoutSeconds: 15},
 		Source:        worker.SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/go-demo"},
-	}
+	})
 
 	res, err := ex.Run(spec)
 	if err != nil {
@@ -200,7 +202,7 @@ func TestExecutorRunWithRealGoDemo(t *testing.T) {
 		return ga, nil
 	})
 
-	spec := worker.JobSpec{
+	spec := jobfixture.WithAdmission(worker.JobSpec{
 		JobID:         "job-real",
 		ProgramID:     "go-demo",
 		AdapterID:     "go-adapter",
@@ -209,7 +211,7 @@ func TestExecutorRunWithRealGoDemo(t *testing.T) {
 		Rounds:        2,
 		SandboxLimits: sandbox.Limits{TimeoutSeconds: 30},
 		Source:        worker.SourceRef{Type: "local", WorkDir: t.TempDir(), Command: bin},
-	}
+	})
 
 	res, err := ex.Run(spec)
 	if err != nil {
@@ -314,7 +316,7 @@ func TestRunWithRollbackReturnsRollbackFailure(t *testing.T) {
 	fa.rollbackErr = fmt.Errorf("restore failed: permission denied")
 	ex := worker.NewExecutor(func(string) (adapter.Adapter, error) { return fa, nil })
 
-	spec := worker.JobSpec{
+	spec := jobfixture.WithAdmission(worker.JobSpec{
 		JobID:         "job-rb",
 		ProgramID:     "go-demo",
 		AdapterID:     "go-adapter",
@@ -322,7 +324,7 @@ func TestRunWithRollbackReturnsRollbackFailure(t *testing.T) {
 		Workload:      benchmark.Workload{ID: "wl-1"},
 		Rounds:        2,
 		Source:        worker.SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/go-demo"},
-	}
+	})
 
 	res, st, err := ex.RunWithRollback(spec)
 	if err != nil {
@@ -350,13 +352,13 @@ func TestRunWithRollbackSuccessIsClean(t *testing.T) {
 	fa := newFakeAdapter()
 	ex := worker.NewExecutor(func(string) (adapter.Adapter, error) { return fa, nil })
 
-	spec := worker.JobSpec{
+	spec := jobfixture.WithAdmission(worker.JobSpec{
 		JobID: "job-ok", ProgramID: "go-demo", AdapterID: "go-adapter",
 		Configuration: map[string]interface{}{"workers": 4},
 		Workload:      benchmark.Workload{ID: "wl-1"},
 		Rounds:        1,
 		Source:        worker.SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/go-demo"},
-	}
+	})
 	res, st, err := ex.RunWithRollback(spec)
 	if err != nil {
 		t.Fatalf("RunWithRollback: %v", err)
@@ -379,13 +381,13 @@ func TestRunWithRollbackApplyFailureStillRollsBack(t *testing.T) {
 	fa.applyErr = fmt.Errorf("apply failed: read-only file")
 	ex := worker.NewExecutor(func(string) (adapter.Adapter, error) { return fa, nil })
 
-	spec := worker.JobSpec{
+	spec := jobfixture.WithAdmission(worker.JobSpec{
 		JobID: "job-apply-fail", ProgramID: "go-demo", AdapterID: "go-adapter",
 		Configuration: map[string]interface{}{"workers": 4},
 		Workload:      benchmark.Workload{ID: "wl-1"},
 		Rounds:        1,
 		Source:        worker.SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/go-demo"},
-	}
+	})
 	_, _, err := ex.RunWithRollback(spec)
 	if err == nil {
 		t.Fatal("应用失败应报错")
@@ -424,14 +426,14 @@ func TestAllEntryPointsInjectSandboxLimits(t *testing.T) {
 		return &sandboxRecordingAdapter{fakeAdapter: newFakeAdapter()}
 	}
 	limits := sandbox.Limits{TimeoutSeconds: 42}
-	spec := worker.JobSpec{
+	spec := jobfixture.WithAdmission(worker.JobSpec{
 		JobID: "job-lim", ProgramID: "go-demo", AdapterID: "go-adapter",
 		Configuration: map[string]interface{}{"workers": 4},
 		Workload:      benchmark.Workload{ID: "wl-1"},
 		Rounds:        1,
 		SandboxLimits: limits,
 		Source:        worker.SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/go-demo"},
-	}
+	})
 
 	t.Run("Run", func(t *testing.T) {
 		a := mk()
@@ -475,13 +477,13 @@ func TestAllEntryPointsInjectCommand(t *testing.T) {
 	mk := func() *commandCapturingAdapter {
 		return &commandCapturingAdapter{fakeAdapter: newFakeAdapter()}
 	}
-	spec := worker.JobSpec{
+	spec := jobfixture.WithAdmission(worker.JobSpec{
 		JobID: "job-cmd", ProgramID: "go-demo", AdapterID: "go-adapter",
 		Configuration: map[string]interface{}{"workers": 4},
 		Workload:      benchmark.Workload{ID: "wl-1"},
 		Rounds:        1,
 		Source:        worker.SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/go-demo"},
-	}
+	})
 
 	check := func(t *testing.T, name string, got string) {
 		if got != "/bin/go-demo" {
@@ -535,11 +537,11 @@ func TestExecuteAlwaysFillsRollback(t *testing.T) {
 	t.Run("正常完成", func(t *testing.T) {
 		fa := newFakeAdapter()
 		ex := worker.NewExecutor(func(string) (adapter.Adapter, error) { return fa, nil })
-		res := ex.Execute(worker.JobSpec{
+		res := ex.Execute(jobfixture.WithAdmission(worker.JobSpec{
 			ProgramID: "go-demo", AdapterID: "go-adapter", Rounds: 1,
 			Workload: benchmark.Workload{ID: "wl"},
 			Source:   worker.SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/x"},
-		})
+		}))
 		if !res.Rollback.Attempted {
 			t.Fatal("正常路径未尝试回滚")
 		}
@@ -552,11 +554,11 @@ func TestExecuteAlwaysFillsRollback(t *testing.T) {
 		fa := newFakeAdapter()
 		fa.applyErr = fmt.Errorf("apply failed")
 		ex := worker.NewExecutor(func(string) (adapter.Adapter, error) { return fa, nil })
-		res := ex.Execute(worker.JobSpec{
+		res := ex.Execute(jobfixture.WithAdmission(worker.JobSpec{
 			ProgramID: "go-demo", AdapterID: "go-adapter", Rounds: 1,
 			Workload: benchmark.Workload{ID: "wl"},
 			Source:   worker.SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/x"},
-		})
+		}))
 		if res.Err() == nil {
 			t.Fatal("应用失败未报错")
 		}

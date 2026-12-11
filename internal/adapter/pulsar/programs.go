@@ -23,5 +23,16 @@ func DefaultProgram() adapter.ProgramDecl {
 		Minimize:      []string{"latency_ms", "msg_backlog"},
 		ProgramType:   "distributed",
 		SourceType:    "docker",
+		Evolution: adapter.EvolutionContract{
+			Version:            1,
+			Declared:           true,
+			MaxLevel:           adapter.LevelL1,
+			Scopes:             []string{"runtime", "env", "jvm", "build", "dynamic"},
+			AllowedChangeTypes: []string{"PARAMETER", "CONFIG", "RUNTIME"},
+			VerificationByLevel: map[string]string{
+				"L1": "verification.l1.default",
+			},
+			ApprovalLevel: "create_program",
+		},
 	}
 }

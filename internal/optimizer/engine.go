@@ -156,6 +156,8 @@ const maxCandidateNotes = 5
 
 // Engine 是 Optimization Engine 编排（D02 §6.2 协作流程的规则化实现）。
 type Engine struct {
+	contract    adapter.FrozenContract
+	Admission   *adapter.AdmissionMonitor
 	adapter     adapter.Adapter
 	benchmark   *benchmark.Engine
 	searcher    Searcher
@@ -194,8 +196,12 @@ type Engine struct {
 }
 
 // NewEngine 创建优化引擎。
-func NewEngine(a adapter.Adapter, be *benchmark.Engine, s Searcher, wl benchmark.Workload, spec benchmark.RunSpec) *Engine {
-	return &Engine{adapter: a, benchmark: be, searcher: s, workload: wl, spec: spec}
+func NewEngine(a adapter.Adapter, be *benchmark.Engine, s Searcher, wl benchmark.Workload, spec benchmark.RunSpec, frozen ...adapter.FrozenContract) *Engine {
+	return &Engine{adapter: a, benchmark: be, searcher: s, workload: wl, spec: spec, contract: adapter.TaskContract(frozen), Admission: &adapter.AdmissionMonitor{}}
+}
+
+func (e *Engine) admit(role string, req adapter.GateRequest) *adapter.AdmissionRejection {
+	return e.Admission.Check(role, req)
 }
 
 // SetBenchRunner 注入候选评价执行 seam（分布式分发）；nil 表示进程内执行。
@@ -574,6 +580,8 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// 「未指定的参数保持程序当前值」会悄悄变成「保持上一个候选的值」，
 	// 于是候选之间的差异被稀释，回归判定与改善率都不可信。
 	baselineConfig := adapter.CloneConfiguration(actx.Configuration)
+	actx.Candidate = nil
+	defer func() { actx.Candidate = nil }()
 
 	// 1. 分析程序 + 发现参数（D07 §3.3）。
 	e.emit("planner", "status", "DISCOVERING", "正在分析程序并发现可调参数…")
@@ -651,6 +659,12 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 	// 规则采样会跳过取值域未知参数（见 Searcher.Propose）；requireSamplable 已保证
 	// 至少有一个参数可采样，因此这里正常会得到 >=1 个候选。空结果只可能来自
 	// 「注入的 Searcher 自己不产候选」这类接线问题 —— 同样不许往下跑出空报告。
+	scopes := adapter.ParameterScopes(program.Parameters)
+	req := adapter.BranchRequest(e.contract, adapter.ChangeParameter, "F1", adapter.AdmissionCandidateID(actx.ProgramID))
+	if denied := e.admit("G1-engine-pregen", req); denied != nil {
+		return nil, denied
+	}
+	e.Admission.Propose.Add(1)
 	configs := Dedup(e.searcher.Propose(space, goal.MaxExperiments))
 	if len(configs) == 0 {
 		return nil, fmt.Errorf("规则采样没有产出任何候选（可采样参数 %d 个，搜索算法 %T）："+
@@ -696,7 +710,19 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 		//
 		// 前移不改变任何既有语义：cm 只是登记与父子关系，不参与应用过程；
 		// 而「登记了但没测」正是本次要如实记录的东西。
-		c := cm.Add(cfg, "")
+		execution := adapter.ParameterInputs(actx.ProgramID, actx.WorkDir, baselineConfig, cfg)
+		execution.AdapterID, execution.AdapterVersion = e.adapter.Describe().ExecutionIdentity(e.spec.AdapterID, e.spec.AdapterVersion)
+		payload := adapter.FreezeParameters(adapter.AdmissionCandidateID(actx.ProgramID), e.contract, scopes, execution)
+		req := adapter.GateRequest{AdmissionRequest: payload.Request, CandidateID: payload.ID, FormID: "F1"}
+		if denied := e.admit("G2-engine-loop", req); denied != nil {
+			skips = append(skips, AdmissionSkip(denied, cfg))
+			e.emit("optimizer", "status", "OPTIMIZING", denied.Error())
+			continue
+		}
+		actx.Candidate = &payload
+		e.Admission.Register.Add(1)
+		c := cm.AddWithID(payload.ID, cfg, "")
+		e.Admission.Apply.Add(1)
 		applied, err := e.adapter.ApplyConfiguration(actx, cfg)
 		if err != nil || (applied != nil && applied.Status != adapter.StatusSuccess) {
 			// 应用失败也要回滚：适配器可能在报告失败前已经动过工程文件。
@@ -785,10 +811,14 @@ func (e *Engine) Run(goal *Goal, actx *adapter.Context) (*Report, error) {
 			if rerr := e.rollback.Rollback(e.adapter, actx); rerr != nil {
 				return nil, e.abortByRollbackFailure(rerr)
 			}
+			stage := SkipStageMeasure
+			if run.skipCause.IsAdmissionDenied() {
+				stage = SkipStageAdmission
+			}
 			skips = append(skips, SkipRecord{
 				CandidateID: c.ID,
 				Config:      cfg,
-				Stage:       SkipStageMeasure,
+				Stage:       stage,
 				Cause:       run.skipCause,
 				Reason:      run.skipReason,
 			})

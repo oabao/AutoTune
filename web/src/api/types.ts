@@ -134,6 +134,48 @@ export interface UpsertProgramRequest {
   load_matrix?: LoadMatrix;
 }
 
+export interface EvolutionTarget {
+  kind: 'PARAM' | 'PATH' | 'MODULE' | 'TOPOLOGY';
+  value: string;
+}
+
+export interface EvolutionContract {
+  version: number;
+  hash: string;
+  declared: boolean;
+  max_level: string;
+  scopes: string[] | null;
+  allowed_change_types: string[] | null;
+  forbidden_targets: EvolutionTarget[] | null;
+  verification_by_level: Record<string, string> | null;
+  priors: Array<{ level: string; change_types: string[] | null; items: string[] | null }> | null;
+  approval_level: string;
+  approval_roles: string[] | null;
+}
+
+export interface EvolutionContractResponse {
+  declared: boolean;
+  contract: EvolutionContract;
+  evolution_version: number;
+  /** 原样保留 HTTP ETag，供下次 If-Match 使用。 */
+  etag: string | null;
+}
+
+export interface CandidateAdmissionRequest {
+  stage: 'STAGE_BRANCH' | 'STAGE_PRESCREEN' | 'STAGE_EXECUTION';
+  facts: { kind: string; level: string; touched_scopes: string[]; targets: EvolutionTarget[] };
+  binding?: { writes: EvolutionTarget[]; contract_hash?: string; facts_hash?: string; payload_hash?: string };
+}
+
+export interface AdmissionResult {
+  verdict: 'PASS' | 'REJECTED' | 'INVALID';
+  code: string;
+  reason: string;
+  effective_level: string;
+  declared: boolean;
+  contract: EvolutionContract;
+}
+
 export interface Program {
   id: string;
   name: string;
@@ -151,6 +193,7 @@ export interface Program {
   environments?: ProgramEnvironments;
   /** 构建 / 测试 / 验证契约 */
   build_spec?: BuildSpec;
+  evolution_contract?: EvolutionContract;
   /** 用户配置的负载矩阵（未配置时字段省略） */
   load_matrix?: LoadMatrix;
   /** 该程序 Adapter 声明的负载维度（未声明时字段省略） */
@@ -258,7 +301,14 @@ export interface Report {
   classification_count: Record<string, number>;
 }
 
+export interface CandidateVisibility {
+  candidate_id: string;
+  stage: 'FILTERED' | 'TRUNCATED';
+  count: number;
+}
+
 export interface AgentEvent {
+  candidate_visibility?: CandidateVisibility;
   seq: number;
   role: string;
   type: 'status' | 'finding' | 'hypothesis' | 'candidate' | 'experiment' | 'evaluation';

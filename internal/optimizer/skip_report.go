@@ -31,7 +31,8 @@ type SkipStage string
 
 const (
 	// SkipStageApply 配置未生效（工程/集群未被本候选改动，或已回滚）。
-	SkipStageApply SkipStage = "APPLY"
+	SkipStageApply     SkipStage = "APPLY"
+	SkipStageAdmission SkipStage = "ADMISSION"
 	// SkipStagePrecheck 配置已生效、测量未开始（当前唯一来源：依赖门禁）。
 	SkipStagePrecheck SkipStage = "PRECHECK"
 	// SkipStageMeasure 测量已开始、未产出可比数据。
@@ -41,7 +42,7 @@ const (
 // Known 报告本阶段取值是否是登记过的。
 func (s SkipStage) Known() bool {
 	switch s {
-	case SkipStageApply, SkipStagePrecheck, SkipStageMeasure:
+	case SkipStageApply, SkipStagePrecheck, SkipStageMeasure, SkipStageAdmission:
 		return true
 	default:
 		return false

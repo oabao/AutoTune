@@ -77,7 +77,7 @@ func (a *fakeServeAdapter) DiscoverParameters(ctx *adapter.Context) (*adapter.Re
 	return &adapter.Result{
 		Status: adapter.StatusSuccess,
 		Parameters: []adapter.ParameterSchema{{
-			Name: "workers", Type: "integer", Minimum: 1, Maximum: 8, Default: 2,
+			Name: "workers", Type: "integer", Scope: "runtime", Minimum: 1, Maximum: 8, Default: 2,
 		}},
 	}, nil
 }

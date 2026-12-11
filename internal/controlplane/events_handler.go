@@ -169,13 +169,14 @@ func taskEventsToDTO(rows []model.TaskEvent) []AgentEvent {
 	out := make([]AgentEvent, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, AgentEvent{
-			Seq:     r.Seq,
-			Round:   r.Round,
-			Role:    r.Role,
-			Type:    r.Type,
-			Stage:   r.Stage,
-			Message: r.Message,
-			At:      r.At,
+			Seq:        r.Seq,
+			Round:      r.Round,
+			Role:       r.Role,
+			Type:       r.Type,
+			Stage:      r.Stage,
+			Message:    r.Message,
+			At:         r.At,
+			Visibility: r.Visibility,
 		})
 	}
 	return out

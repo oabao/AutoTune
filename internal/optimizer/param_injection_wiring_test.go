@@ -30,8 +30,8 @@ type injectionAdapter struct {
 
 func (a *injectionAdapter) DiscoverParameters(*adapter.Context) (*adapter.Result, error) {
 	return &adapter.Result{Status: adapter.StatusSuccess, Parameters: []adapter.ParameterSchema{
-		{Name: "workers", Type: "integer", Default: 4, Minimum: 1, Maximum: 64},
-		{Name: "gc_threads", Type: "integer", Default: 2, Minimum: 1, Maximum: 64},
+		{Name: "workers", Type: "integer", Scope: "runtime", Default: 4, Minimum: 1, Maximum: 64},
+		{Name: "gc_threads", Type: "integer", Scope: "runtime", Default: 2, Minimum: 1, Maximum: 64},
 	}}, nil
 }
 
@@ -189,7 +189,7 @@ type warningAdapter struct {
 
 func (a *warningAdapter) DiscoverParameters(*adapter.Context) (*adapter.Result, error) {
 	return &adapter.Result{Status: adapter.StatusSuccess, Parameters: []adapter.ParameterSchema{
-		{Name: "workers", Type: "integer", Default: 4, Minimum: 1, Maximum: 64},
+		{Name: "workers", Type: "integer", Scope: "runtime", Default: 4, Minimum: 1, Maximum: 64},
 	}}, nil
 }
 

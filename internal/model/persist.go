@@ -68,6 +68,7 @@ func (ArtifactRecord) TableName() string { return "artifact_index" }
 // 只存注册信息 + 最后心跳 + 状态快照，不持久化 lease（活体概念）。
 type WorkerRecord struct {
 	ID            string            `gorm:"primaryKey" json:"id"`
+	WorkerVersion int               `gorm:"not null;default:0" json:"worker_version,omitempty"`
 	Status        string            `gorm:"size:32;not null;default:OFFLINE;index" json:"status"`
 	Resources     WorkerResources   `gorm:"type:jsonb;serializer:json" json:"resources"`
 	Capabilities  []string          `gorm:"type:jsonb;serializer:json" json:"capabilities"`
@@ -79,6 +80,13 @@ type WorkerRecord struct {
 
 // TableName 固定表名为 worker_registry。
 func (WorkerRecord) TableName() string { return "worker_registry" }
+
+// CandidateVisibility mirrors the optimizer's proposal record in task event history.
+type CandidateVisibility struct {
+	CandidateID string `json:"candidate_id"`
+	Stage       string `json:"stage"`
+	Count       int    `json:"count"`
+}
 
 // TaskEvent 是任务 Agent 事件的持久化实体（表 task_events）。
 //
@@ -98,6 +106,8 @@ type TaskEvent struct {
 	Stage   string `gorm:"size:64" json:"stage,omitempty"`
 	Message string `gorm:"type:text" json:"message"`
 	At      string `gorm:"size:64" json:"at"`
+
+	Visibility *CandidateVisibility `gorm:"column:candidate_visibility;type:jsonb;serializer:json" json:"candidate_visibility,omitempty"`
 }
 
 // TableName 固定表名为 task_events。

@@ -56,6 +56,9 @@ type Program struct {
 	Environments *adapter.ProgramEnvironments `json:"environments,omitempty"`
 	// BuildSpec 是构建/测试/验证契约（用户声明）。
 	BuildSpec *adapter.BuildSpec `json:"build_spec,omitempty"`
+
+	EvolutionContract adapter.EvolutionContract `json:"evolution_contract"`
+	rowVersion        int64
 	// LoadMatrix 是负载矩阵配置（nil = 未配置，走单场景 Benchmark 历史路径）。
 	LoadMatrix *benchmark.LoadMatrix `json:"load_matrix,omitempty"`
 	// LoadDimensions 是 Adapter Manifest 声明的负载维度（null/省略 = 该 Adapter 不支持矩阵）。
@@ -452,6 +455,8 @@ type AgentEvent struct {
 	Stage   string `json:"stage,omitempty"`
 	Message string `json:"message"`
 	At      string `json:"at"`
+
+	Visibility *model.CandidateVisibility `json:"candidate_visibility,omitempty"`
 }
 
 // Task 是优化任务的完整状态。
@@ -488,6 +493,7 @@ type Task struct {
 
 // CreateTaskRequest 是创建任务的请求体。
 type CreateTaskRequest struct {
+	frozenContract adapter.FrozenContract
 	ProgramID      string `json:"program_id"`
 	Goal           Goal   `json:"goal"`
 	SearchStrategy string `json:"search_strategy"` // grid / random / auto（空 = auto）

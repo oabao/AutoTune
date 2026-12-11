@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -29,10 +30,8 @@ import (
 //	PUT    /programs/:id    全量更新（内置程序的 Builtin 标记不可变）
 //	DELETE /programs/:id    删除（内置程序不可删）
 //
-// 持久化策略：内置程序以代码为唯一事实源（启动时 EnsureRegistryProgram 幂等插入，
-// 绝不覆盖用户在内置程序上配置的 environments / build_spec）；用户程序全量写库，
-// 启动时由 SyncPrograms 回载。DB 不可用（repo == nil）时退化为纯内存态，
-// 响应头 X-RSI-Persisted: false 告知调用方重启后会丢失。
+// 内置声明用于首次插入和历史空值回填，演进契约以 DB 为准。持久化成功后发布
+// 到注册表；未配置 DB 时，普通程序编辑保留内存模式并返回 X-RSI-Persisted: false。
 
 // 合法程序类型 / 来源类型（与 programDef 的声明式取值一致）。
 var (
@@ -111,6 +110,8 @@ func (h *ProgramHandler) Create(c *gin.Context) {
 		return
 	}
 
+	h.reg.writeMu.Lock()
+	defer h.reg.writeMu.Unlock()
 	id, err := h.resolveNewProgramID(req.ID, req.Name)
 	if err != nil {
 		writeProgramError(c, err)
@@ -121,24 +122,25 @@ func (h *ProgramHandler) Create(c *gin.Context) {
 		writeProgramError(c, err)
 		return
 	}
-	if err := h.reg.RegisterProgram(def); err != nil {
-		writeProgramError(c, err)
-		return
-	}
-	if spec != nil {
-		h.reg.SetBuildSpec(def.ID, spec)
-	}
-
-	persisted := h.persist(def, spec, false)
-	if !persisted {
+	def.CreatedAt = time.Now().UTC()
+	def.UpdatedAt = def.CreatedAt
+	if h.repo != nil {
+		rec, err := programRecordFromDef(def, spec, def.UpdatedAt)
+		if err == nil {
+			err = h.repo.CreateRegistryProgram(rec)
+		}
+		if err != nil {
+			var dbErr interface{ SQLState() string }
+			if errors.As(err, &dbErr) && dbErr.SQLState() == "23505" {
+				err = fmt.Errorf("%w: %s", ErrProgramExists, id)
+			}
+			writeProgramError(c, err)
+			return
+		}
+	} else {
 		c.Header("X-RSI-Persisted", "false")
 	}
-	info, ok := h.reg.ProgramInfo(def.ID)
-	if !ok {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "程序注册后读取失败: " + def.ID})
-		return
-	}
-	c.JSON(http.StatusCreated, info)
+	c.JSON(http.StatusCreated, h.reg.publishProgram(def, spec))
 }
 
 // Get 处理 GET /programs/:id。
@@ -149,18 +151,19 @@ func (h *ProgramHandler) Get(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "未知程序: " + id})
 		return
 	}
+	if h.repo != nil {
+		c.Header("ETag", fmt.Sprintf(`"%d"`, info.rowVersion))
+	}
 	c.JSON(http.StatusOK, info)
 }
 
 // Update 处理 PUT /programs/:id（全量替换，Builtin 标记与创建时间保持不变）。
 func (h *ProgramHandler) Update(c *gin.Context) {
 	id := c.Param("id")
-	existing := h.reg.find(id)
-	if existing == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "未知程序: " + id})
-		return
+	var req struct {
+		ProgramRequest
+		Contract json.RawMessage `json:"evolution_contract"`
 	}
-	var req ProgramRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体解析失败: " + err.Error()})
 		return
@@ -169,26 +172,26 @@ func (h *ProgramHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体 id 与路径 id 不一致: " + req.ID + " != " + id})
 		return
 	}
-	def, spec, err := h.buildDef(req, id, existing)
+	edit := func(current programDef, _ *adapter.BuildSpec) (programDef, *adapter.BuildSpec, error) {
+		def, spec, err := h.buildDef(req.ProgramRequest, id, &current)
+		if err != nil {
+			return def, nil, err
+		}
+		def.Evolution = current.Evolution
+		if req.Contract != nil {
+			def.Evolution, err = mergeEvolutionContract(current.Evolution, req.Contract, c.GetString(ctxUserRole))
+		}
+		return def, spec, err
+	}
+	info, err := h.updateProgram(id, c.GetHeader("If-Match"), req.Contract != nil, edit)
 	if err != nil {
 		writeProgramError(c, err)
 		return
 	}
-	if err := h.reg.UpdateProgram(id, def); err != nil {
-		writeProgramError(c, err)
-		return
-	}
-	// spec 为 nil 表示请求显式清空构建契约。
-	h.reg.SetBuildSpec(id, spec)
-
-	persisted := h.persist(def, spec, true)
-	if !persisted {
+	if h.repo == nil {
 		c.Header("X-RSI-Persisted", "false")
-	}
-	info, ok := h.reg.ProgramInfo(id)
-	if !ok {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "程序更新后读取失败: " + id})
-		return
+	} else {
+		c.Header("ETag", fmt.Sprintf(`"%d"`, info.rowVersion))
 	}
 	c.JSON(http.StatusOK, info)
 }
@@ -196,15 +199,25 @@ func (h *ProgramHandler) Update(c *gin.Context) {
 // Delete 处理 DELETE /programs/:id（内置程序不可删除）。
 func (h *ProgramHandler) Delete(c *gin.Context) {
 	id := c.Param("id")
-	if err := h.reg.DeleteProgram(id); err != nil {
-		writeProgramError(c, err)
+	h.reg.writeMu.Lock()
+	defer h.reg.writeMu.Unlock()
+	if !h.reg.Exists(id) {
+		writeProgramError(c, fmt.Errorf("%w: %s", ErrProgramNotFound, id))
+		return
+	}
+	if h.reg.Builtin(id) {
+		writeProgramError(c, fmt.Errorf("%w: %s", ErrBuiltinProgram, id))
 		return
 	}
 	if h.repo != nil {
 		if err := h.repo.DeleteRegistryProgram(id); err != nil && !errors.Is(err, store.ErrNotFound) {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "程序已从内存移除，但数据库删除失败: " + err.Error()})
+			writeProgramError(c, err)
 			return
 		}
+	}
+	if err := h.reg.DeleteProgram(id); err != nil {
+		writeProgramError(c, err)
+		return
 	}
 	// 204 No Content：与前端 requestVoid（DELETE 无响应体）契约一致。
 	c.Status(http.StatusNoContent)
@@ -373,19 +386,75 @@ func (h *ProgramHandler) normalizeLoadMatrix(m *benchmark.LoadMatrix, def progra
 	return &out, nil
 }
 
-// persist 将程序写入 DB（repo 为 nil 时返回 false：内存态，重启丢失）。
-func (h *ProgramHandler) persist(def programDef, spec *adapter.BuildSpec, update bool) bool {
-	if h.repo == nil {
-		return false
+var (
+	errIfMatchRequired  = errors.New("需要 If-Match")
+	errCreatePermission = errors.New("权限不足")
+	errContractNeedsDB  = errors.New("契约写入需要数据库")
+)
+
+// updateProgram commits an edit against the authoritative row before publishing
+// it. The callback receives the DB's program and build spec in the CAS transaction.
+func (h *ProgramHandler) updateProgram(id, ifMatch string, contractWrite bool, edit func(programDef, *adapter.BuildSpec) (programDef, *adapter.BuildSpec, error)) (Program, error) {
+	h.reg.writeMu.Lock()
+	defer h.reg.writeMu.Unlock()
+	if err := requireProgramWriteTag(ifMatch, contractWrite); err != nil {
+		return Program{}, err
 	}
-	rec := programRecordFromDef(def, spec, time.Now().UTC())
+	apply := func(def programDef, spec *adapter.BuildSpec) (programDef, *adapter.BuildSpec, error) {
+		if !matchesProgramVersion(ifMatch, def.EvolutionVersion) {
+			return def, nil, store.ErrVersionConflict
+		}
+		return edit(def, spec)
+	}
+	var next programDef
+	var spec *adapter.BuildSpec
 	var err error
-	if update {
-		err = h.repo.SaveRegistryProgram(rec)
+	if h.repo == nil {
+		current := h.reg.find(id)
+		if current == nil {
+			return Program{}, fmt.Errorf("%w: %s", ErrProgramNotFound, id)
+		}
+		if contractWrite || ifMatch != "" {
+			return Program{}, errContractNeedsDB
+		}
+		next, spec, err = apply(*current, h.reg.GetBuildSpec(id))
+		next.UpdatedAt = time.Now().UTC()
 	} else {
-		err = h.repo.CreateRegistryProgram(rec)
+		err = h.repo.Transaction(func(tx *store.Repository) error {
+			row, err := tx.GetRegistryProgram(id)
+			if err != nil {
+				return err
+			}
+			def, oldSpec, err := programDefFromRecord(row)
+			if err != nil {
+				return err
+			}
+			next, spec, err = apply(def, oldSpec)
+			if err != nil {
+				return err
+			}
+			next.EvolutionVersion = row.EvolutionVersion
+			rec, err := programRecordFromDef(next, spec, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if reflect.DeepEqual(next.Evolution, def.Evolution) {
+				// Preserve SQL NULL and any JSON fields introduced by a newer writer.
+				rec.EvolutionContract = row.EvolutionContract
+			}
+			rec.Status = row.Status
+			if err := tx.SaveRegistryProgram(rec); err != nil {
+				return err
+			}
+			next.EvolutionVersion = rec.EvolutionVersion
+			next.UpdatedAt = rec.UpdatedAt
+			return nil
+		})
 	}
-	return err == nil
+	if err != nil {
+		return Program{}, err
+	}
+	return h.reg.publishProgram(next, spec), nil
 }
 
 // validateEnvironments 校验三类环境配置。
@@ -432,19 +501,24 @@ func writeProgramError(c *gin.Context, err error) {
 	switch {
 	case err == nil:
 		return
-	case errors.Is(err, ErrProgramNotFound):
+	case errors.Is(err, ErrProgramNotFound), errors.Is(err, store.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-	case errors.Is(err, ErrBuiltinProgram):
+	case errors.Is(err, ErrBuiltinProgram), errors.Is(err, errCreatePermission), errors.Is(err, errApprovalRequired):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+	case errors.Is(err, errContractNeedsDB):
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
 	case errors.Is(err, ErrProgramExists):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 	default:
+		if writeEvolutionError(c, err) {
+			return
+		}
 		var ve *validationError
 		if errors.As(err, &ve) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": ve.Error()})
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 	}
 }
 
@@ -516,7 +590,7 @@ func randomHex(n int) string {
 // ---- 持久化转换（programDef ↔ model.ProgramRegistry）----
 
 // programRecordFromDef 组装持久化实体（environments / build_spec 序列化为 JSON map）。
-func programRecordFromDef(def programDef, spec *adapter.BuildSpec, now time.Time) *model.ProgramRegistry {
+func programRecordFromDef(def programDef, spec *adapter.BuildSpec, now time.Time) (*model.ProgramRegistry, error) {
 	rec := model.NewProgramRegistry(def.ID, def.Name)
 	rec.Language = def.Language
 	rec.AdapterID = def.AdapterID
@@ -535,17 +609,29 @@ func programRecordFromDef(def programDef, spec *adapter.BuildSpec, now time.Time
 	}
 	rec.Environments = environmentsToMap(def.Environments)
 	rec.BuildSpec = buildSpecToAny(spec)
+	if !reflect.ValueOf(def.Evolution).IsZero() {
+		contract, err := adapter.EvolutionContractToMap(def.Evolution)
+		if err != nil {
+			return nil, fmt.Errorf("encode evolution contract for %s: %w", def.ID, err)
+		}
+		rec.EvolutionContract = contract
+	}
+	rec.EvolutionVersion = def.EvolutionVersion
 	rec.LoadMatrix = loadMatrixToMap(def.LoadMatrix)
 	rec.Builtin = def.Builtin
 	if !def.CreatedAt.IsZero() {
 		rec.CreatedAt = def.CreatedAt
 	}
 	rec.UpdatedAt = now
-	return rec
+	return rec, nil
 }
 
 // programDefFromRecord 把持久化实体还原为内存 programDef + 构建契约。
-func programDefFromRecord(rec *model.ProgramRegistry) (programDef, *adapter.BuildSpec) {
+func programDefFromRecord(rec *model.ProgramRegistry) (programDef, *adapter.BuildSpec, error) {
+	evolution, err := adapter.EvolutionContractFromMap(rec.EvolutionContract)
+	if err != nil {
+		return programDef{}, nil, fmt.Errorf("decode evolution contract for %s: %w", rec.ID, err)
+	}
 	def := programDef{
 		ID:            rec.ID,
 		Name:          rec.Name,
@@ -563,6 +649,9 @@ func programDefFromRecord(rec *model.ProgramRegistry) (programDef, *adapter.Buil
 		Builtin:       rec.Builtin,
 		CreatedAt:     rec.CreatedAt,
 		UpdatedAt:     rec.UpdatedAt,
+
+		Evolution:        evolution,
+		EvolutionVersion: rec.EvolutionVersion,
 	}
 	if def.ProgramType == "" {
 		def.ProgramType = "service"
@@ -570,7 +659,7 @@ func programDefFromRecord(rec *model.ProgramRegistry) (programDef, *adapter.Buil
 	if def.SourceType == "" {
 		def.SourceType = "source"
 	}
-	return def, buildSpecFromAnyOrNil(rec.BuildSpec)
+	return def, buildSpecFromAnyOrNil(rec.BuildSpec), nil
 }
 
 // environmentsToMap 将环境配置序列化为 JSONB 友好的 map（nil 保持 nil）。
@@ -651,80 +740,96 @@ func loadMatrixFromMap(m map[string]interface{}) *benchmark.LoadMatrix {
 	return &matrix
 }
 
-// SyncPrograms 启动时同步程序注册表（Composition Root 调用）。
-//
-// 语义：
-//  1. 内置程序以代码为唯一事实源 —— 幂等插入（已存在不动），绝不覆盖用户配置；
-//  2. 从 DB 回读全部记录：内置记录里的 environments / build_spec 回填到内存
-//     （用户可以为内置 demo 配容器环境），用户记录整体加载为程序定义；
-//  3. 用户记录与内置程序重名时跳过（内置优先，保证 6 个 demo 零回归）。
-//
-// repo 为 nil（DB 不可用）时直接返回 nil：保持内置程序可用。
+// SyncPrograms seeds missing rows, repairs legacy NULLs and publishes a snapshot
+// only after all DB writes (including drift warnings) have committed.
 func SyncPrograms(reg *Registry, repo *store.Repository) error {
 	if reg == nil || repo == nil {
 		return nil
 	}
-	now := time.Now().UTC()
-	for _, def := range reg.builtinDefs() {
-		def.Builtin = true
-		def.CreatedAt = now
-		// 第二个参数是 BuildSpec，必须传 def.BuildSpec（不能传 nil）：
-		// 传 nil 会让 DB 里的 build_spec 为空，而「DB 是程序注册表的唯一事实源」——
-		// 任何从 DB 重建内存的路径（重启、SyncPrograms 回读、集群内其它实例）都会丢
-		// SourceDir。丢了 SourceDir 的直接后果是 adapter.ContractWorkDir 退回 WorkDir，
-		// 源码优化拼出的目标文件路径整体错位（真实事故：创建 worktree 失败）。
-		// 之前没炸，只是因为同一次进程内还留着代码里的默认值兜底，属于巧合而非设计。
-		rec := programRecordFromDef(def, def.BuildSpec, now)
-		if err := repo.EnsureRegistryProgram(rec); err != nil {
-			return fmt.Errorf("内置程序 %s 落库失败: %w", def.ID, err)
-		}
-	}
-
-	records, err := repo.ListRegistryPrograms()
-	if err != nil {
-		return fmt.Errorf("读取程序注册表失败: %w", err)
-	}
-	builtinSpecs := make(map[string]*adapter.BuildSpec, len(records))
-	for _, def := range reg.builtinDefs() {
-		if def.BuildSpec != nil {
-			builtinSpecs[def.ID] = def.BuildSpec
-		}
-	}
-	users := make([]programDef, 0, len(records))
-	userSpecs := make(map[string]*adapter.BuildSpec, len(records))
-	for i := range records {
-		def, spec := programDefFromRecord(&records[i])
-		if def.Builtin {
-			if def.Environments != nil {
-				reg.SetProgramEnvironments(def.ID, def.Environments)
+	reg.writeMu.Lock()
+	defer reg.writeMu.Unlock()
+	programs := append([]programDef(nil), reg.builtinSeeds...)
+	specs := make(map[string]*adapter.BuildSpec)
+	err := repo.Transaction(func(tx *store.Repository) error {
+		now := time.Now().UTC()
+		seedIndex := make(map[string]int, len(reg.builtinSeeds))
+		for i, seed := range reg.builtinSeeds {
+			seedIndex[seed.ID] = i
+			row, err := programRecordFromDef(seed, seed.BuildSpec, now)
+			if err != nil {
+				return err
 			}
-			// 内置程序的构建契约以代码为事实源：DB 里为空（历史遗留的 nil 写入）
-			// 就按代码补齐，否则「DB 是唯一事实源」不成立 —— 一旦内存是从 DB 重建的，
-			// SourceDir 就丢了，源码优化的目标文件路径会整体错位。
-			//
-			// 只补空值、不覆盖已有值：用户可以给内置程序改构建契约（例如换构建命令），
-			// 那属于用户配置，代码不得覆盖（与上面 environments 的处理一致）。
-			if len(buildSpecToAny(spec)) == 0 {
-				if filled := builtinSpecs[def.ID]; filled != nil {
-					if uerr := repo.UpdateRegistryProgramBuildSpec(def.ID, buildSpecToAny(filled)); uerr != nil {
-						return fmt.Errorf("内置程序 %s 构建契约回填失败: %w", def.ID, uerr)
+			if err := tx.EnsureRegistryProgram(row); err != nil {
+				return fmt.Errorf("内置程序 %s 落库失败: %w", seed.ID, err)
+			}
+			if seed.BuildSpec != nil {
+				specs[seed.ID] = seed.BuildSpec
+			}
+		}
+		rows, err := tx.ListRegistryPrograms()
+		if err != nil {
+			return err
+		}
+		admin := NewAdminService(tx)
+		for i := range rows {
+			row := &rows[i]
+			def, spec, err := programDefFromRecord(row)
+			if err != nil {
+				return err
+			}
+			index, builtin := seedIndex[row.ID]
+			if builtin {
+				seed := reg.builtinSeeds[index]
+				dirty := false
+				if row.EvolutionContract == nil {
+					if !reflect.ValueOf(seed.Evolution).IsZero() {
+						row.EvolutionContract, err = adapter.EvolutionContractToMap(seed.Evolution)
+						if err != nil {
+							return err
+						}
+						def.Evolution = seed.Evolution
+						dirty = true
 					}
-					spec = filled
+				} else if codeHash, dbHash := adapter.ContractHash(seed.Evolution), adapter.ContractHash(def.Evolution); codeHash != dbHash {
+					detail := fmt.Sprintf("代码与 DB 的演进契约不同: code_hash=%s db_hash=%s row_version=%d", codeHash, dbHash, row.EvolutionVersion)
+					if err := admin.Audit("system", "sync_evolution_contract", row.ID, "WARN", detail); err != nil {
+						return err
+					}
 				}
+				if len(row.BuildSpec) == 0 && seed.BuildSpec != nil {
+					spec = seed.BuildSpec
+					row.BuildSpec = buildSpecToAny(spec)
+					dirty = true
+				}
+				if dirty {
+					if err := tx.SaveRegistryProgram(row); err != nil {
+						return fmt.Errorf("回填程序 %s 失败: %w", row.ID, err)
+					}
+				}
+				live := &programs[index]
+				live.Evolution = def.Evolution
+				live.EvolutionVersion = row.EvolutionVersion
+				if def.Environments != nil {
+					live.Environments = def.Environments
+				}
+			} else if !def.Builtin {
+				programs = append(programs, def)
+			} else {
+				continue
 			}
 			if spec != nil {
-				reg.SetBuildSpec(def.ID, spec)
+				specs[def.ID] = spec
 			}
-			continue
 		}
-		users = append(users, def)
-		if spec != nil {
-			userSpecs[def.ID] = spec
-		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	reg.LoadUserPrograms(users)
-	for id, spec := range userSpecs {
-		reg.SetBuildSpec(id, spec)
-	}
+	reg.mu.Lock()
+	reg.programs = programs
+	reg.buildSpecs = specs
+	reg.mu.Unlock()
+	reg.InvalidateResolutions()
 	return nil
 }

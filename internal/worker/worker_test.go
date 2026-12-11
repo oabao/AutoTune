@@ -2,21 +2,23 @@ package worker
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
 
 func testWorker(id string) *Worker {
 	return &Worker{
-		ID:     id,
-		Status: StatusReady,
+		ID:            id,
+		WorkerVersion: CurrentWorkerVersion,
+		Status:        StatusReady,
 		Resources: Resources{
 			CPUTotal:          8,
 			CPUAvailable:      8,
 			MemoryTotalMB:     16384,
 			MemoryAvailableMB: 16384,
 		},
-		Capabilities: []string{"GO_BUILD", "BENCHMARK"},
+		Capabilities: ExecutorCapabilities("GO_BUILD", "BENCHMARK"),
 		Labels:       map[string]string{"os": "darwin", "arch": "arm64"},
 	}
 }
@@ -103,9 +105,9 @@ func TestListByCapability(t *testing.T) {
 
 func TestAssignCapabilityMismatch(t *testing.T) {
 	m := NewManager(time.Minute)
-	_ = m.Register(testWorker("w1")) // 只有 GO_BUILD/BENCHMARK
+	_ = m.Register(testWorker("w1")) // 未声明 PERF
 	_, err := m.Assign("w1", "job1", Requirements{CPU: 1, MemoryMB: 100, Capabilities: []string{"PERF"}})
-	if !errors.Is(err, ErrCapabilityMismatch) {
+	if !errors.Is(err, ErrCapabilityMismatch) || !strings.Contains(err.Error(), "PERF") {
 		t.Errorf("能力不匹配应返回 ErrCapabilityMismatch，实际: %v", err)
 	}
 }

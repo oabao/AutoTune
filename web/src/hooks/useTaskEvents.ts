@@ -14,6 +14,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { subscribeTaskEvents } from '../api/client';
+import type { AgentEvent } from '../api/types';
 import { getToken } from '../auth/auth';
 
 const API_BASE = '/api/v1';
@@ -27,29 +28,9 @@ const BASE_STEP_MS = 720;
 /** 回放速度倍率。 */
 export type ReplaySpeed = 1 | 2 | 4;
 
-/**
- * 前端消费的事件结构。
- *
- * 独立声明而不 `extends AgentEvent`：后端 AgentEvent 的 `stage` / `round` 为 omitempty，
- * 而 `api/types.ts` 里的 AgentEvent 尚未收敛这两个字段。独立声明让本模块可以先行消费，
- * 且结构兼容（`AgentEvent` 可无痛赋值给 `RingEvent`），待 types.ts 补齐后可无缝互换，
- * 也不会因为对方加字段而破坏构建。
- */
-export interface RingEvent {
-  /** 单调递增序号，用于去重与排序。 */
-  seq: number;
-  /** 产出该事件的 Agent 角色（planner / analyst / optimizer / experiment / evaluator …）。 */
-  role: string;
-  /** 事件类型：status / finding / hypothesis / candidate / experiment / evaluation。 */
+/** 回放保留完整任务事件，包括 candidate_visibility，也接受历史事件的自由类型名。 */
+export interface RingEvent extends Omit<AgentEvent, 'type'> {
   type: string;
-  /** 所属流水线阶段；缺省表示后端未标注。 */
-  stage?: string;
-  /** 自回归轮次：0 / 缺省 = 非轮次阶段，>0 = 第 N 轮。 */
-  round?: number;
-  /** 人类可读描述。 */
-  message: string;
-  /** 事件时间（RFC3339）。 */
-  at: string;
 }
 
 /** useTaskEvents 的可选参数。 */

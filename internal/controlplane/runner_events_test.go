@@ -180,7 +180,10 @@ func TestRunnerEmitToDBAndReplay(t *testing.T) {
 	r.mu.Unlock()
 
 	r.emit(task.ID, AgentEvent{Role: "planner", Type: "status", Stage: "DISCOVERING", Message: "开始"})
-	r.emit(task.ID, AgentEvent{Role: "optimizer", Type: "status", Stage: "OPTIMIZING", Round: 1, Message: "第 1 轮"})
+	r.observer(task.ID)(optimizer.Event{
+		Role: "optimizer", Type: "status", Stage: "OPTIMIZING", Round: 1, Message: "第 1 轮",
+		Visibility: &optimizer.CandidateVisibility{CandidateID: "proposal-2", Stage: "TRUNCATED", Count: 1},
+	})
 	r.emit(task.ID, AgentEvent{Role: "evaluator", Type: "evaluation", Stage: "EVALUATING", Round: 1, Message: "评价完成"})
 
 	rows, err := repo.ListTaskEvents(task.ID)
@@ -220,6 +223,13 @@ func TestRunnerEmitToDBAndReplay(t *testing.T) {
 	second, _ := events[1].(map[string]interface{})
 	if round, _ := second["round"].(float64); round != 1 {
 		t.Errorf("第 2 条事件 round 应为 1，实际 %v", second["round"])
+	}
+	v, ok := second["candidate_visibility"].(map[string]interface{})
+	if !ok || v["candidate_id"] != "proposal-2" || v["stage"] != "TRUNCATED" || v["count"] != float64(1) {
+		t.Fatalf("database replay lost the proposal record: %+v", second)
+	}
+	if _, ok := first["candidate_visibility"]; ok {
+		t.Fatalf("ordinary event unexpectedly contains a proposal record: %+v", first)
 	}
 }
 

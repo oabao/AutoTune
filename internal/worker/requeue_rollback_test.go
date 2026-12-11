@@ -125,8 +125,8 @@ func TestRequeueDoesNotRecordWhenAlreadyCompleted(t *testing.T) {
 // 存储故障不应让调度停摆：重排是「让实验继续」的动作，
 // 而落库是记账。记账失败要看得见（日志），但不能因此卡住队列。
 func TestPersistFailureDoesNotBreakRequeue(t *testing.T) {
-	mgr := NewManager(30*time.Second)
-	_ = mgr.Register(&Worker{ID: "w1", Status: StatusReady})
+	mgr := NewManager(30 * time.Second)
+	_ = mgr.Register(testWorker("w1"))
 	d := NewDispatcher(mgr)
 
 	if _, err := d.Enqueue(JobSpec{ExperimentID: "exp-1", TaskID: "t1", AdapterID: "go-adapter"}); err != nil {

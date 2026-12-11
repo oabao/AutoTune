@@ -137,9 +137,11 @@ func TestFailureFactsIsZero(t *testing.T) {
 //
 // 这条测的不是行为，而是**防「顺手补全」**：这个仓库里「为了让字段看起来完整而编一个值」
 // 造成的事故已经够多了。硬塞一个 Stage 只有两条路 ——
-//   ① 走 ClassifyApplySkip ⇒ `SkipRecord.Stage` 记成 apply，但错误发生在前置装配期，
-//      而 `SkipStage` 没有 dispatch 取值（只有 Apply/Precheck/Measure）；
-//   ② 在传输层判 ENVIRONMENT_NOT_READY ⇒ 改 ClassifyMeasureSkip 的映射（违反 §7-3）。
+//
+//	① 走 ClassifyApplySkip ⇒ `SkipRecord.Stage` 记成 apply，但错误发生在前置装配期，
+//	   而 `SkipStage` 没有 dispatch 取值（只有 Apply/Precheck/Measure）；
+//	② 在传输层判 ENVIRONMENT_NOT_READY ⇒ 改 ClassifyMeasureSkip 的映射（违反 §7-3）。
+//
 // 两条都比「留零值」更糟：零值 = 按 measure 分类 = 今天的行为。
 func TestInfraFailureExitsCarryNoFacts(t *testing.T) {
 	cases := []struct {
@@ -152,7 +154,7 @@ func TestInfraFailureExitsCarryNoFacts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		ex := NewExecutor(tc.resolve)
-		res := ex.Execute(JobSpec{JobID: "j", AdapterID: "missing"})
+		res := ex.Execute(admittedJob(JobSpec{JobID: "j", AdapterID: "missing"}))
 		if res.Err() == nil {
 			t.Fatalf("%s：应返回错误", tc.name)
 		}

@@ -58,10 +58,11 @@ func NewAgent(cfg AgentConfig) *Agent {
 // Run 执行 worker 主循环，直到 ctx 取消（返回 ctx.Err()）或注册失败（返回 error）。
 func (a *Agent) Run(ctx context.Context) error {
 	reg, err := a.client.Register(RegisterRequest{
-		WorkerID:     a.cfg.WorkerID,
-		Resources:    a.cfg.Resources,
-		Capabilities: a.cfg.Capabilities,
-		Labels:       a.cfg.Labels,
+		WorkerID:      a.cfg.WorkerID,
+		WorkerVersion: CurrentWorkerVersion,
+		Resources:     a.cfg.Resources,
+		Capabilities:  ExecutorCapabilities(a.cfg.Capabilities...),
+		Labels:        a.cfg.Labels,
 	})
 	if err != nil {
 		return fmt.Errorf("注册失败: %w", err)
@@ -131,6 +132,7 @@ func buildResultReport(workerID string, spec *JobSpec, lease *Lease, result Exec
 		Attempt:        spec.Attempt,
 		IdempotencyKey: spec.IdempotencyKey,
 		Rollback:       result.Rollback,
+		Rejection:      result.Rejection,
 	}
 	if lease != nil {
 		rep.LeaseID = lease.LeaseID

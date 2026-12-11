@@ -123,6 +123,12 @@ func checkpointToRow(ckpt *agent.Checkpoint) (*model.TaskCheckpoint, error) {
 	row.Tested = tested
 	row.Baseline = baseline
 	row.GoalHash = ckpt.GoalHash
+	if ckpt.FrozenContract != nil {
+		row.FrozenContract, err = json.Marshal(ckpt.FrozenContract)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return row, nil
 }
 
@@ -132,6 +138,11 @@ func checkpointFromRow(row *model.TaskCheckpoint) (*agent.Checkpoint, error) {
 		return nil, nil
 	}
 	ckpt := &agent.Checkpoint{TaskID: row.TaskID, Round: row.Round, GoalHash: row.GoalHash}
+	if len(row.FrozenContract) > 0 {
+		if err := json.Unmarshal(row.FrozenContract, &ckpt.FrozenContract); err != nil {
+			return nil, fmt.Errorf("解析冻结契约失败: %w", err)
+		}
+	}
 	if len(row.Evals) > 0 {
 		if err := json.Unmarshal(row.Evals, &ckpt.Evals); err != nil {
 			return nil, fmt.Errorf("解析检查点候选快照失败: %w", err)

@@ -199,7 +199,7 @@ func (a *Adapter) assembleDiscoveredParams(feParams []feConfig, feErr error,
 				Mutability:      map[bool]string{true: "dynamic", false: "static"}[p.IsMutable],
 				Risk:            "medium",
 				RestartRequired: !p.IsMutable,
-				Scope:           "fe",
+				Scope:           "runtime",
 			})
 		}
 	}
@@ -217,7 +217,7 @@ func (a *Adapter) assembleDiscoveredParams(feParams []feConfig, feErr error,
 				Description: "BE 配置",
 				Default:     kv.value,
 				Risk:        "medium",
-				Scope:       "be",
+				Scope:       "runtime",
 			})
 		}
 	}

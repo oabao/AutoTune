@@ -1,6 +1,26 @@
 package model
 
-import "time"
+import (
+	"bytes"
+	"encoding/json"
+	"time"
+)
+
+// ContractJSON keeps JSONB numbers exact when GORM's JSON serializer reads a row.
+type ContractJSON map[string]interface{}
+
+func (m *ContractJSON) UnmarshalJSON(data []byte) error {
+	var value map[string]interface{}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&value); err != nil {
+		return err
+	}
+	*m = value
+	return nil
+}
+
+const ProgramRegistryVersionColumn = "evolution_version"
 
 // ProgramRegistry 是「可优化程序注册表」的持久化实体（表 program_registry）。
 //
@@ -42,6 +62,9 @@ type ProgramRegistry struct {
 	Environments map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"environments"`
 	// BuildSpec 是构建/测试/验证契约的 JSON 快照（adapter.BuildSpec）。
 	BuildSpec map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"build_spec"`
+	// EvolutionContract is nil on pre-migration rows. An explicit declaration may be empty.
+	EvolutionContract ContractJSON `gorm:"type:jsonb;serializer:json" json:"evolution_contract"`
+	EvolutionVersion  int64        `gorm:"not null;default:0" json:"evolution_version"`
 	// LoadMatrix 是负载矩阵的 JSON 快照（benchmark.LoadMatrix；空表示未配置）。
 	LoadMatrix map[string]interface{} `gorm:"type:jsonb;serializer:json" json:"load_matrix"`
 	// Builtin 标记内置程序（每次启动按代码声明同步；不可删除）。

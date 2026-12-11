@@ -9,15 +9,16 @@ import (
 
 func newTestWorker(id string) *worker.Worker {
 	return &worker.Worker{
-		ID:     id,
-		Status: worker.StatusReady,
+		ID:            id,
+		WorkerVersion: worker.CurrentWorkerVersion,
+		Status:        worker.StatusReady,
 		Resources: worker.Resources{
 			CPUTotal:          8,
 			CPUAvailable:      8,
 			MemoryTotalMB:     16384,
 			MemoryAvailableMB: 16384,
 		},
-		Capabilities: []string{"BENCHMARK"},
+		Capabilities: worker.ExecutorCapabilities("BENCHMARK"),
 	}
 }
 

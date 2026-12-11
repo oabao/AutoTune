@@ -7,6 +7,7 @@ import (
 
 // Context 是 Adapter 调用的结构化输入（D03 §3.3 原则一：接口输入必须是结构化数据）。
 type Context struct {
+	Candidate *CandidatePayload `json:"-"`
 	// ProgramID 是目标程序在 RSI 中的唯一标识。
 	ProgramID string `json:"program_id,omitempty"`
 	// TaskID 是本次调优任务 ID（可选）。serve 容器的 rsi.task 标签与按任务回收

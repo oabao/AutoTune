@@ -58,6 +58,7 @@ export default function App() {
               旧书签会落到下面的 "*" 兜底规则 → 重定向回 / */}
           <Route path="/" element={<OverviewPage />} />
           <Route path="/projects" element={<ProjectsPage />} />
+          <Route path="/programs/:programId" element={<ProgramPage />} />
           <Route path="/projects/:projectId/programs/:programId" element={<ProgramPage />} />
           <Route path="/optimization/tasks" element={<TasksPage />} />
           <Route path="/optimization/tasks/:taskId" element={<TaskWorkspace />} />

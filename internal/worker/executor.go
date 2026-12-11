@@ -24,12 +24,13 @@ type sandboxLimitSetter interface {
 
 // Executor 在 worker 进程内执行 JobSpec。
 type Executor struct {
-	resolve func(adapterID string) (adapter.Adapter, error)
+	Admission *adapter.AdmissionMonitor
+	resolve   func(adapterID string) (adapter.Adapter, error)
 }
 
 // NewExecutor 创建执行器。resolve 用于按 JobSpec.AdapterID 解析 adapter 实例。
 func NewExecutor(resolve func(adapterID string) (adapter.Adapter, error)) *Executor {
-	return &Executor{resolve: resolve}
+	return &Executor{resolve: resolve, Admission: &adapter.AdmissionMonitor{}}
 }
 
 // RollbackStatus 是一次回滚的结果摘要。
@@ -39,12 +40,13 @@ func NewExecutor(resolve func(adapterID string) (adapter.Adapter, error)) *Execu
 //
 //  1. **每个字段都要 json tag**。原实现五个字段全无 tag ⇒ wire key 是 Go 字段名
 //     （`Attempted`…），**重命名字段就是破坏协议**，而它看起来只是一次重构。
+//
 //  2. **协议层不许出现 `error` 类型**。`Err error` 在 JSON 里会编成 `{}`，反解回
 //     `error` 接口直接失败 —— 实测（真实类型 round-trip）：
 //
-//		wire : "rollback":{"Attempted":true,…,"Err":{}}
-//		控制面: json: cannot unmarshal object into Go struct field RollbackStatus.rollback.Err of type error
-//		      ⇒ worker_handler.bindJSON 失败 ⇒ **HTTP 400，整份 ResultReport 被丢掉**
+//     wire : "rollback":{"Attempted":true,…,"Err":{}}
+//     控制面: json: cannot unmarshal object into Go struct field RollbackStatus.rollback.Err of type error
+//     ⇒ worker_handler.bindJSON 失败 ⇒ **HTTP 400，整份 ResultReport 被丢掉**
 //
 //     触发链是「回滚函数报错 ⇒ Err 非 nil」，也就是**在最需要这份事实的那一秒，
 //     报告送不进来**（N41/N32 关心的正是这个场景）。
@@ -104,6 +106,7 @@ func (r RollbackStatus) Dirty() bool {
 //	而那份指标仍会被送去评价。绑在一起后，忽略回滚事实
 //	不再是「顺手」，而是显式的字段丢弃。
 type ExecuteResult struct {
+	Rejection *adapter.AdmissionRejection
 	// Benchmark 是指标结果（失败时为 nil）。
 	Benchmark *benchmark.BenchmarkResult
 	// Rollback 是回滚事实，**任何路径都填充**。
@@ -119,6 +122,22 @@ type ExecuteResult struct {
 	// err 是非导出字段：执行错误只通过 Err() 暴露，
 	// 避免调用方直接读字段而绕过未来可能的分类逻辑。
 	err error
+}
+
+func (e *Executor) admit(role string, spec JobSpec) *adapter.AdmissionRejection {
+	req := adapter.AdmissionRequest{
+		Contract: spec.FrozenContract,
+		Facts:    spec.AdmissionFacts,
+		Binding:  spec.PayloadBinding,
+	}
+	execution := adapter.ParameterExecution{
+		CandidateID: spec.CandidateID, ProgramID: spec.ProgramID, WorkDir: spec.Source.WorkDir,
+		AdapterID: spec.AdapterID, AdapterVersion: spec.AdapterVersion, Command: spec.Source.Command,
+		Baseline: adapter.CloneConfiguration(spec.Source.Baseline), Configuration: spec.Configuration,
+	}
+	actual := adapter.VerifyPayload(req, adapter.ConfigWrites(spec.Configuration), execution)
+	return e.Admission.Check(role, adapter.GateRequest{AdmissionRequest: actual,
+		FormID: "F3", CandidateID: spec.CandidateID})
 }
 
 // Run 执行一个 JobSpec，产出 BenchmarkResult。
@@ -163,6 +182,9 @@ func (r ExecuteResult) Err() error { return r.err }
 // 失败原因同时写日志（供不可改返回值的路径排障）。
 func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	out := ExecuteResult{}
+	if spec.CandidateID == "" {
+		spec.CandidateID = adapter.AdmissionCandidateID(spec.ProgramID)
+	}
 
 	if e.resolve == nil {
 		// ★ N36 §7-9：这三个基础设施出口**不填 Facts**。
@@ -178,6 +200,13 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 		out.err = fmt.Errorf("executor 未配置 adapter 解析器")
 		return out
 	}
+	req := spec
+	if denied := e.admit("G3-worker-boundary", req); denied != nil {
+		out.err = denied
+		out.Rejection = denied
+		return out
+	}
+	e.Admission.Resolve.Add(1)
 	a, err := e.resolve(spec.AdapterID)
 	if err != nil {
 		out.err = fmt.Errorf("解析 adapter %s 失败: %w", spec.AdapterID, err)
@@ -194,11 +223,8 @@ func (e *Executor) Execute(spec JobSpec) ExecuteResult {
 	}
 
 	// 重建 worker 侧执行上下文：command 放回 Configuration，供 adapter 解析目标二进制。
-	cfg := make(map[string]interface{}, len(spec.Configuration)+1)
+	cfg := adapter.CloneConfiguration(spec.Source.Baseline)
 	cfg["command"] = spec.Source.Command
-	for k, v := range spec.Configuration {
-		cfg[k] = v
-	}
 	actx := &adapter.Context{
 		ProgramID: spec.ProgramID,
 		// TaskID 必须带上：容器 serve 的 rsi.task 标签与「任务结束回收」（ReapServe{TaskID}）

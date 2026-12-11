@@ -15,18 +15,23 @@ import (
 
 // agentTestServer 是 Agent 单测的 httptest 服务端（实现 worker 协议四端点）。
 type agentTestServer struct {
-	mu         sync.Mutex
-	registered bool
-	heartbeats int
-	claims     int
-	result     *ResultReport
+	mu           sync.Mutex
+	registration RegisterRequest
+	heartbeats   int
+	claims       int
+	result       *ResultReport
 }
 
 func (s *agentTestServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/workers/register", func(w http.ResponseWriter, r *http.Request) {
+		var registration RegisterRequest
+		if err := json.NewDecoder(r.Body).Decode(&registration); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		s.mu.Lock()
-		s.registered = true
+		s.registration = registration
 		s.mu.Unlock()
 		writeJSON(w, RegisterResponse{Status: "OK", WorkerID: "w-1", LeaseTTLSeconds: 60})
 	})
@@ -52,6 +57,7 @@ func (s *agentTestServer) handler() http.Handler {
 				Source:        SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/true"},
 				Requirements:  Requirements{CPU: 1, MemoryMB: 512, Capabilities: []string{"go"}},
 			}
+			spec = admittedJob(spec)
 			writeJSON(w, ClaimResponse{Assigned: true, Spec: &spec, Lease: &Lease{LeaseID: "lease-1", JobID: "job-1", WorkerID: "w-1"}})
 			return
 		}
@@ -118,8 +124,10 @@ func TestAgentRunFullLoop(t *testing.T) {
 
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
-	if !srv.registered {
-		t.Fatalf("未注册")
+	if srv.registration.WorkerVersion != CurrentWorkerVersion ||
+		!hasCapability(srv.registration.Capabilities, prerecheckCapability) ||
+		!hasCapability(srv.registration.Capabilities, CapRemoteExec) {
+		t.Fatalf("注册协议与执行器能力不符: %+v", srv.registration)
 	}
 	if srv.heartbeats == 0 {
 		t.Fatalf("未心跳")

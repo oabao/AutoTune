@@ -23,6 +23,7 @@ import (
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/optimizer"
+	"rsi-platform/tests/admissioninput"
 )
 
 // missingDepAdapter 包装 js-adapter：声明一条必然缺失的依赖（其它照常转发）。
@@ -73,7 +74,7 @@ func TestSourceCandidateBlockedWhenDeclaredDependencyMissing(t *testing.T) {
 
 	ad := &missingDepAdapter{Adapter: jsadapter.New()}
 	r := agent.New(resolver, ad, benchmark.NewEngineWithRounds(2), benchmark.Workload{},
-		benchmark.RunSpec{TaskID: "task-src-dep", ProgramID: "js-demo-copy"})
+		benchmark.RunSpec{TaskID: "task-src-dep", ProgramID: "js-demo-copy"}, admissioninput.SourceContract())
 	var events []string
 	r.SetObserver(func(e optimizer.Event) { events = append(events, e.Message) })
 

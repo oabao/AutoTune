@@ -275,6 +275,10 @@ func (r *Runner) emitNotes(round int, subject string, notes []string) {
 // 未知一律走 measure 而不是「猜一个」：旧 worker 的报告里没有任何阶段信息，
 // 猜 apply 会把一次测量期崩溃归成「换候选」，方向指反。
 func classifyRemoteFailure(err error) (adapter.SkipCause, optimizer.SkipStage) {
+	var denied *adapter.AdmissionRejection
+	if errors.As(err, &denied) {
+		return denied.SkipCause(), optimizer.SkipStageAdmission
+	}
 	if rf, ok := worker.RemoteFailureOf(err); ok {
 		switch rf.FailureStage() {
 		case worker.FailureStageApply:

@@ -22,6 +22,8 @@ package worker_test
 //	③ 旧 worker（Facts 零值）⇒ 结论与今天逐字一致（Unclassified、不带 SkipCauser）
 
 import (
+	"rsi-platform/tests/admissioninput/jobfixture"
+
 	"context"
 	"errors"
 	"net/http/httptest"
@@ -141,7 +143,7 @@ func newDispatchHarness(t *testing.T, ad adapter.Adapter) *dispatchHarness {
 
 // specFor 构造一个「能匹配到上述 worker 能力」的 JobSpec。
 func specFor(jobID string) worker.JobSpec {
-	return worker.JobSpec{
+	return jobfixture.WithAdmission(worker.JobSpec{
 		JobID:          jobID,
 		ExperimentID:   "exp-" + jobID,
 		CandidateID:    "cand-" + jobID,
@@ -155,7 +157,7 @@ func specFor(jobID string) worker.JobSpec {
 		SandboxLimits:  sandbox.Limits{TimeoutSeconds: 30},
 		Source:         worker.SourceRef{Type: "local", WorkDir: "/tmp", Command: "/bin/true"},
 		Requirements:   worker.Requirements{CPU: 1, MemoryMB: 128, Capabilities: []string{"go"}},
-	}
+	})
 }
 
 // dispatchOnce 入队并等结果（返回控制面拿到的错误）。

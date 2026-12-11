@@ -63,6 +63,7 @@ var allModels = []interface{}{
 	&model.WorkerRecord{},
 	&model.TaskEvent{},
 	&model.ProgramRegistry{},
+	&model.AdmissionEvent{},
 	&model.MetaIteration{},
 	&model.TaskCheckpoint{},
 	&model.EvolutionGroupApplication{},
@@ -74,7 +75,12 @@ var allModels = []interface{}{
 
 // Migrate 执行数据库迁移，创建/更新全部核心表。
 func Migrate(db *gorm.DB) error {
-	return db.AutoMigrate(allModels...)
+	if err := db.AutoMigrate(allModels...); err != nil {
+		return err
+	}
+	// §9.1 reads "version" directly in SQL. Only evolution_version is writable.
+	return db.Exec(`ALTER TABLE program_registry ADD COLUMN IF NOT EXISTS version bigint
+		GENERATED ALWAYS AS (evolution_version) STORED`).Error
 }
 
 // ResetDB 清空全部核心表数据（保留表结构），供测试隔离使用。

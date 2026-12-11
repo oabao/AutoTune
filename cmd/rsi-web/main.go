@@ -431,11 +431,12 @@ func main() {
 	hydrateRuntime(knowledgeSvc, artifactManager, workerManager)
 
 	_ = workerManager.Register(&worker.Worker{
-		ID:           "local-worker",
-		Status:       worker.StatusReady,
-		Resources:    worker.Resources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 8192, MemoryAvailableMB: 8192},
-		Capabilities: []string{"go", "cpp", "java"},
-		Labels:       map[string]string{"host": "local"},
+		ID:            "local-worker",
+		WorkerVersion: worker.CurrentWorkerVersion,
+		Status:        worker.StatusReady,
+		Resources:     worker.Resources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 8192, MemoryAvailableMB: 8192},
+		Capabilities:  worker.ExecutorCapabilities("go", "cpp", "java"),
+		Labels:        map[string]string{"host": "local"},
 	})
 	_ = workerManager.Heartbeat("local-worker")
 	// 持续心跳，避免 local-worker 因 leaseTTL 超时被判离线（D04 §5.3）。
@@ -455,11 +456,12 @@ func main() {
 	// 影子回放执行器（P0 规则化回放进程内同步执行，独立 worker 池预置、P1 LLM 回放才真正消费）。
 	replayWorkerManager := worker.NewManager(time.Minute)
 	_ = replayWorkerManager.Register(&worker.Worker{
-		ID:           "replay-worker",
-		Status:       worker.StatusReady,
-		Resources:    worker.Resources{CPUTotal: 1, CPUAvailable: 1, MemoryTotalMB: 512, MemoryAvailableMB: 512},
-		Capabilities: []string{"go", "cpp", "java"},
-		Labels:       map[string]string{"host": "local", "role": "replay"},
+		ID:            "replay-worker",
+		WorkerVersion: worker.CurrentWorkerVersion,
+		Status:        worker.StatusReady,
+		Resources:     worker.Resources{CPUTotal: 1, CPUAvailable: 1, MemoryTotalMB: 512, MemoryAvailableMB: 512},
+		Capabilities:  worker.ExecutorCapabilities("go", "cpp", "java"),
+		Labels:        map[string]string{"host": "local", "role": "replay"},
 	})
 	replayExecutor := replay.NewReplayExecutor(replay.ExecutorOpts{
 		Worker:   replayWorkerManager,
@@ -885,6 +887,7 @@ func main() {
 	//   PUT    /programs/:id  全量更新
 	//   DELETE /programs/:id  删除（内置程序不可删）
 	programHandler := controlplane.NewProgramHandler(reg, repo)
+	programHandler.RegisterEvolutionRoutes(api)
 	api.POST("/programs", controlplane.RequirePermission(rbac.ActionCreateProgram), programHandler.Create)
 	api.GET("/programs/:id", programHandler.Get)
 	api.PUT("/programs/:id", controlplane.RequirePermission(rbac.ActionCreateProgram), programHandler.Update)

@@ -52,10 +52,11 @@ func postJSON(t *testing.T, ts *httptest.Server, path, token string, body interf
 func registerRemote(t *testing.T, ts *httptest.Server, id string) {
 	t.Helper()
 	resp, m := postJSON(t, ts, "/api/v1/workers/register", "", worker.RegisterRequest{
-		WorkerID:     id,
-		Resources:    worker.Resources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 8192, MemoryAvailableMB: 8192},
-		Capabilities: []string{"go", worker.CapRemoteExec},
-		Labels:       map[string]string{"host": "m1"},
+		WorkerID:      id,
+		WorkerVersion: worker.CurrentWorkerVersion,
+		Resources:     worker.Resources{CPUTotal: 4, CPUAvailable: 4, MemoryTotalMB: 8192, MemoryAvailableMB: 8192},
+		Capabilities:  worker.ExecutorCapabilities("go", worker.CapRemoteExec),
+		Labels:        map[string]string{"host": "m1"},
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("register status = %d body=%v", resp.StatusCode, m)

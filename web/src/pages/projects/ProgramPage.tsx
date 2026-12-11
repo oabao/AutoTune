@@ -4,7 +4,11 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useState } from 'react';
 import { CheckCircleOutlined, MinusCircleOutlined, ExperimentOutlined, SaveOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
-import type { Parameter, BuildSpec, FunctionInfo, DomainCapability, ComponentOpResult } from '../../api/types';
+import type {
+  AdmissionResult, Parameter, BuildSpec, FunctionInfo, DomainCapability, ComponentOpResult, EvolutionContractResponse,
+} from '../../api/types';
+import { contractBadges, contractFields, decideAdmissionView, prescreenRequest } from './evolutionAdmission';
+import type { AdmissionFormValues } from './evolutionAdmission';
 
 const { Text } = Typography;
 
@@ -62,6 +66,8 @@ export default function ProgramPage() {
       <p className="page-subtitle" style={{ marginTop: 8 }}>
         Program Discovery Report（ControlPlane §4.4 自动发现）。
       </p>
+
+      <EvolutionAdmissionPanel key={programId} programId={programId} />
 
       <Card loading={isLoading}>
         <Descriptions column={2} size="small" bordered>
@@ -269,6 +275,108 @@ export default function ProgramPage() {
         </Form>
       </Card>
     </div>
+  );
+}
+
+function EvolutionAdmissionPanel({ programId }: { programId: string }) {
+  const contract = useQuery({
+    queryKey: ['evolution-contract', programId],
+    queryFn: () => api.getEvolutionContract(programId),
+    enabled: !!programId,
+  });
+  return (
+    <Card title="进化能力声明" loading={contract.isLoading} style={{ marginBottom: 16 }}>
+      {contract.isError ? (
+        <Alert type="error" showIcon message="契约读取失败" description={contract.error.message}
+          action={<Button size="small" onClick={() => contract.refetch()}>重试</Button>} />
+      ) : contract.data && (
+        <>
+          <EvolutionContractDetails projection={contract.data} />
+          <CandidateAdmissionForm key={contract.data.evolution_version} programId={programId} declared={contract.data.declared} />
+        </>
+      )}
+    </Card>
+  );
+}
+
+export function EvolutionContractDetails({ projection }: { projection: EvolutionContractResponse }) {
+  const { declaration, feasibility } = contractBadges(projection.declared);
+  return (
+    <>
+      <Space wrap style={{ marginBottom: 12 }}>
+        <Tag color={declaration.color}>
+          <span data-testid="contract-badge" data-state={declaration.state}>{declaration.text}</span>
+        </Tag>
+        <Tag data-state={feasibility.state} color={feasibility.color}>{feasibility.text}</Tag>
+        {!projection.declared && projection.contract.declared && (
+          <Text type="secondary">路由拦截构造，不冒充真实后端</Text>
+        )}
+      </Space>
+      <Descriptions column={1} size="small" bordered>
+        {contractFields(projection).map(([label, value]) => (
+          <Descriptions.Item key={label} label={label}>{value}</Descriptions.Item>
+        ))}
+      </Descriptions>
+    </>
+  );
+}
+
+function CandidateAdmissionForm({ programId, declared }: { programId: string; declared: boolean }) {
+  const admission = useMutation({
+    mutationFn: (values: AdmissionFormValues) => api.checkCandidateAdmission(programId, prescreenRequest(values)),
+  });
+  return (
+    <>
+      <Typography.Title level={5}>候选准入校验</Typography.Title>
+      <Form<AdmissionFormValues>
+        name="candidate-admission" layout="vertical" disabled={admission.isPending}
+        initialValues={{ kind: 'PARAMETER', level: 'L1', scopes: 'runtime', targetKind: 'PARAM', targetValue: 'workers' }}
+        onValuesChange={() => admission.reset()} onFinish={values => admission.mutate(values)}
+      >
+        <Space wrap align="start">
+          <Form.Item name="kind" label="kind"><Input list="admission-kinds" /></Form.Item>
+          <Form.Item name="level" label="level"><Input list="admission-levels" /></Form.Item>
+          <Form.Item name="scopes" label="触及的作用域"><Input placeholder="多个作用域用逗号分隔" /></Form.Item>
+          <Form.Item name="targetKind" label="写入目标类型">
+            <Select options={['PARAM', 'PATH', 'MODULE', 'TOPOLOGY'].map(value => ({ value }))} />
+          </Form.Item>
+          <Form.Item name="targetValue" label="写入目标"><Input /></Form.Item>
+        </Space>
+        <datalist id="admission-kinds">
+          {['PARAMETER', 'CONFIG', 'RUNTIME', 'SOURCE', 'ARTIFACT'].map(value => <option key={value} value={value} />)}
+        </datalist>
+        <datalist id="admission-levels">
+          {['L1', 'L2', 'L3', 'L4', 'L5'].map(value => <option key={value} value={value} />)}
+        </datalist>
+        <Form.Item>
+          <Button htmlType="submit" type="primary" loading={admission.isPending}>候选准入校验</Button>
+        </Form.Item>
+      </Form>
+      <div aria-live="polite">
+        {admission.isError ? (
+          <Alert type="error" showIcon message="准入请求失败" description={admission.error.message} />
+        ) : admission.isPending ? (
+          <Text type="secondary">校验中…</Text>
+        ) : (
+          <AdmissionDecision declared={declared} result={admission.data} />
+        )}
+      </div>
+    </>
+  );
+}
+
+export function AdmissionDecision({ declared, result }: { declared: boolean; result?: AdmissionResult }) {
+  const view = decideAdmissionView(declared, result);
+  return (
+    <Descriptions column={1} size="small" bordered>
+      <Descriptions.Item label="verdict">
+        <Tag data-state={view.state} color={view.color}>{view.text}</Tag>
+      </Descriptions.Item>
+      {result && <Descriptions.Item label="code">{result.code || '—'}</Descriptions.Item>}
+      {result && <Descriptions.Item label="reason">{result.reason || '—'}</Descriptions.Item>}
+      {result && <Descriptions.Item label="effective_level">{result.effective_level || '—'}</Descriptions.Item>}
+      {result && <Descriptions.Item label="declared">{String(result.declared)}</Descriptions.Item>}
+    </Descriptions>
   );
 }
 

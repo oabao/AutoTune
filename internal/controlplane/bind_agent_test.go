@@ -32,30 +32,32 @@ func newTestWorkerManager(t *testing.T) *worker.Manager {
 	workers := []*worker.Worker{
 		{
 			ID: "w-small", Status: worker.StatusReady,
-			Resources: worker.Resources{CPUTotal: 2, CPUAvailable: 2, MemoryTotalMB: 2048, MemoryAvailableMB: 2048},
+			Resources:    worker.Resources{CPUTotal: 2, CPUAvailable: 2, MemoryTotalMB: 2048, MemoryAvailableMB: 2048},
 			Capabilities: []string{"build", "bench"},
 			Labels:       map[string]string{"zone": "a"},
 		},
 		{
 			ID: "w-big", Status: worker.StatusReady,
-			Resources: worker.Resources{CPUTotal: 16, CPUAvailable: 16, MemoryTotalMB: 32768, MemoryAvailableMB: 32768},
+			Resources:    worker.Resources{CPUTotal: 16, CPUAvailable: 16, MemoryTotalMB: 32768, MemoryAvailableMB: 32768},
 			Capabilities: []string{"build", "bench", "sandbox"},
 			Labels:       map[string]string{"zone": "b"},
 		},
 		{
 			ID: "w-offline", Status: worker.StatusOffline,
-			Resources: worker.Resources{CPUTotal: 32, CPUAvailable: 32, MemoryTotalMB: 65536, MemoryAvailableMB: 65536},
+			Resources:    worker.Resources{CPUTotal: 32, CPUAvailable: 32, MemoryTotalMB: 65536, MemoryAvailableMB: 65536},
 			Capabilities: []string{"build", "bench", "sandbox"},
 			Labels:       map[string]string{"zone": "a"},
 		},
 		{
 			ID: "w-nocap", Status: worker.StatusReady,
-			Resources: worker.Resources{CPUTotal: 32, CPUAvailable: 32, MemoryTotalMB: 65536, MemoryAvailableMB: 65536},
+			Resources:    worker.Resources{CPUTotal: 32, CPUAvailable: 32, MemoryTotalMB: 65536, MemoryAvailableMB: 65536},
 			Capabilities: []string{"build"}, // 缺 bench
 			Labels:       map[string]string{"zone": "a"},
 		},
 	}
 	for _, w := range workers {
+		w.WorkerVersion = worker.CurrentWorkerVersion
+		w.Capabilities = worker.ExecutorCapabilities(w.Capabilities...)
 		w.LastHeartbeat = now
 		if err := m.Register(w); err != nil {
 			t.Fatalf("注册 %s 失败：%v", w.ID, err)
@@ -63,7 +65,6 @@ func newTestWorkerManager(t *testing.T) *worker.Manager {
 	}
 	return m
 }
-
 
 // registerTestEnv 先跑节点 2，让上下文具备环境指纹。
 //
@@ -75,7 +76,7 @@ func registerTestEnv(t *testing.T, r *accessRun) {
 	t.Helper()
 	if _, err := r.Step(AccessNodeRegisterEnvironment, &RegisterEnvironmentInput{
 		OS: "linux", Kernel: "6.1.0", MemoryMB: 65536,
-		CPU:      CPUDescription{Model: "epyc", Arch: "amd64", Logical: 32},
+		CPU: CPUDescription{Model: "epyc", Arch: "amd64", Logical: 32},
 		ResourcePolicy: ResourcePolicy{
 			CPU: 16, MemoryMB: 32768, DiskMB: 102400,
 			NetworkMode: "bridge", TimeoutSeconds: 1800,
@@ -97,10 +98,10 @@ func registerTestEnvAndBind(t *testing.T, r *accessRun) {
 	mgr := worker.NewManager(time.Hour)
 	now := time.Now()
 	if err := mgr.Register(&worker.Worker{
-		ID: "w-default", Status: worker.StatusReady,
-		Resources:    worker.Resources{CPUTotal: 32, CPUAvailable: 32, MemoryTotalMB: 65536, MemoryAvailableMB: 65536},
-		Capabilities: []string{"build", "bench", "sandbox"},
-		Labels:       map[string]string{"zone": "a"},
+		ID: "w-default", Status: worker.StatusReady, WorkerVersion: worker.CurrentWorkerVersion,
+		Resources:     worker.Resources{CPUTotal: 32, CPUAvailable: 32, MemoryTotalMB: 65536, MemoryAvailableMB: 65536},
+		Capabilities:  worker.ExecutorCapabilities("build", "bench", "sandbox"),
+		Labels:        map[string]string{"zone": "a"},
 		LastHeartbeat: now,
 	}); err != nil {
 		t.Fatalf("注册默认 Worker 失败：%v", err)
@@ -315,7 +316,7 @@ func TestBindAgent_ConcurrentNotOversell(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		go func() {
 			r := NewAccessRunWithBuiltinNodes()
-	registerTestEnv(t, r)
+			registerTestEnv(t, r)
 			_, err := r.Step(AccessNodeBindAgent, &BindAgentInput{
 				Manager: mgr,
 				// 只要 build 能力；资源要求 2 核，w-small 正好够一份
@@ -383,6 +384,8 @@ func TestBindAgent_AffinityRespected(t *testing.T) {
 			Labels:       map[string]string{"zone": "a"},
 		},
 	} {
+		w.WorkerVersion = worker.CurrentWorkerVersion
+		w.Capabilities = worker.ExecutorCapabilities(w.Capabilities...)
 		w.LastHeartbeat = now
 		if err := mgr.Register(w); err != nil {
 			t.Fatalf("注册 %s 失败：%v", w.ID, err)
