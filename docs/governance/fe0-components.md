@@ -78,4 +78,4 @@ Worker 池展开资源栏时，`<TickDial label="可用 CPU 快照" unit="核" m
 
 本期范围为组件、任务详情和 Worker 池的接线、鉴权陈列和 FE0-T 的第五组测试。StageRings 继续展示阶段节点数、接线状态和专用刻度，两个环共用系统动效偏好。3D 和星图改造、业务数据生产、后端/API 以及 A 阶段页面由各自阶段负责。
 
-测试入口为 `web/` 下的 `npm run test:components` 和 `npm test`。第五组复用已有 esbuild，在内存中打包后将退出码传给汇总入口。用例包含组件四态、渲染判定、减少动效、两侧行还原及首组/末组失败的调度对照。仓库计划记载的执行者为人工调用；本机已运行 `npm test`（84/84）、`npm run build`、6 项组件变异与 Chrome 三页验收（`/components`、`/resources/workers`、任务工作台），报告见 `docs/governance/fe0-components-acceptance.md`。
+测试入口为 `web/` 下的 `npm run test:components` 和 `npm test`。第五组复用已有 esbuild，在内存中打包后将退出码传给汇总入口。用例包含组件四态、渲染判定、减少动效、两侧行还原、消费方空串保留及首组/末组失败的调度对照。仓库计划记载的执行者为人工调用；本机已运行 `npm test`（86/86）、`npm run build`、11 项组件变异与 Chrome 三页验收（`/components`、`/resources/workers`、任务工作台），报告见 `docs/governance/fe0-components-acceptance.md`。
