@@ -1,6 +1,6 @@
 # P5 知识先验与候选生成
 
-状态为 🟡 进行中。本文是施工设计。构建、测试、数据库迁移与变异均未运行。M6 扫描中 P2-R16、P2-fix2 的状态列已完成，正文含历史标记。P5 是当前项，P6 在其后。
+状态为 ✅ 已完成。本文是施工设计；本机验收对象 `9733741`（批次基座 `4e1eb80`），构建/测试/迁移/变异结果见 `docs/governance/p5-acceptance-report.md`。
 
 ## 六字段与来源
 
@@ -82,12 +82,12 @@ HTTP 的 pattern/issue 参数继续筛选历史类型；页面展示历史证据
 
 ## 验收记录
 
-| 层次 | 已写入的判据 | 本次执行结果 |
+| 层次 | 判据 | 验收结果 |
 |---|---|---|
-| 后端字段、来源、适用性 | TestPriorQuery 每个损坏维度各自有具名子用例；TestPriorSourceCeilings 覆盖真实来源及越级；TestExperimentPriorRequiresMeasuredInputs、TestDiscoveredPriorContext、TestPriorExactLists、TestVerifiedPriorSnapshots 覆盖缺证据、发现冲突、精确名单与可变引用 | 未运行 |
-| 真实消费 | TestKnowledgePriorChangesEvaluatedCandidate 经两次 Runner.run、真实 Store、Worker 租约、Agent 和 Evaluator。第一轮实测配置 6 并读回制品；第二轮的预期配置分别为适用 7、不同版本 6、不同域 6、已废弃 6。TestPriorDoesNotPublishDisqualifiedMeasurement 走资格过滤、前沿、报告和发布链 | 未运行 |
-| 迁移、写穿及导入 | TestPriorLegacyMigrationAndHydrate 在事务隔离的 schema 建旧表，调用两次 store.Migrate，检查旧 K4、冲突更新、JSONB 往返、重复导入保留废弃状态。TestPriorImportPreservesDeprecation 覆盖无 DB 模式 | 未运行 |
-| API 与前端 | TestKnowledgeCatalogHTTP 检查空数组、类型筛选、六字段及旧行。web/tests/knowledgePrior.test.ts 检查旧 K4 展示与实测差值、证据和失效参数 | 未运行 |
-| 编译、格式、静态检查、P1–P4 回归和独立变异 | 实施约束禁止执行构建或测试；本次没有通过结果、RUN 计数或变异杀死数 | 未运行 |
+| 后端字段、来源、适用性 | TestPriorQuery 每个损坏维度各自有具名子用例；TestPriorSourceCeilings 覆盖真实来源及越级；TestExperimentPriorRequiresMeasuredInputs、TestDiscoveredPriorContext、TestPriorExactLists、TestVerifiedPriorSnapshots 覆盖缺证据、发现冲突、精确名单与可变引用 | ✅ P5 定点 66 RUN / 66 PASS；关键判据由 27 项可编译变异逐项证伪 |
+| 真实消费 | TestKnowledgePriorChangesEvaluatedCandidate 经两次 Runner.run、真实 Store、Worker 租约、Agent 和 Evaluator。第一轮实测配置 6 并读回制品；第二轮的预期配置分别为适用 7、不同版本 6、不同域 6、已废弃 6。TestPriorDoesNotPublishDisqualifiedMeasurement 走资格过滤、前沿、报告和发布链 | ✅ 5 RUN PASS；去掉消费注入后次轮仍为 6（变异红） |
+| 迁移、写穿及导入 | TestPriorLegacyMigrationAndHydrate 在事务隔离的 schema 建旧表，调用两次 store.Migrate，检查旧 K4、冲突更新、JSONB 往返、重复导入保留废弃状态。TestPriorImportPreservesDeprecation 覆盖无 DB 模式 | ✅ PASS；真实 dev 库 29 条旧行 source 为空、7 条导入行有来源 |
+| API 与前端 | TestKnowledgeCatalogHTTP 检查空数组、类型筛选、六字段及旧行。web/tests/knowledgePrior.test.ts 检查旧 K4 展示与实测差值、证据和失效参数 | ✅ HTTP 测试 PASS；`npm run test:knowledge-prior` 2/2；Chrome 历史页实测来源列与展开六字段 |
+| 编译、格式、静态检查、P1–P4 回归和独立变异 | 构建 / gofmt / vet / 定向与全量回归 / 独立 worktree 变异 | ✅ build/vet/gofmt 全 0；定向 14 包全绿；全量 47 包 ok、仅 2 组既有失败且在基座复现；27/27 变异红、基线绿 |
 
-建议验收执行者分别选取上述 Go 测试名，PG 用例需要可连接的 TestDSNDomain。前端测试采用 web/tests 的既有 TypeScript / node:test 形式。变异在独立 worktree 内逐个移除来源、证据、版本、失效及消费接线，与原版同名子用例配对。当前未确认自动执行者。P5 状态维持进行中，验收待执行。
+验收由主理人在本机执行：Go 测试使用 `-p 1 -count=1`，PG 用例连 `TestDSNDomain`，前端测试入口为 `npm run test:knowledge-prior`（本次补入 `web/package.json`），变异在独立 worktree `/Users/zmb/study/rsip-p5-mut` 内逐项还原。仓库仍无 CI，未安排周期执行者；原始回执见 `docs/governance/p5-acceptance-report.md`。
