@@ -30,7 +30,7 @@ export default function TickDial({ value, min, max, unit, ticks, status, label }
       {filled > 0 && <path className="fe0-ticks-filled" d={meterArc(filled / ticks)} fill="none"
         stroke={chartColors.cyan} strokeWidth="9" pathLength={filled} strokeDasharray=".72 .28" />}
       <g textAnchor="middle">
-        <text className="mono fe0-center" x="80" y="81" fontSize={centerFontSize(center)} fill="#e6edf7">{center}</text>
+        <text className="mono fe0-center" x="80" y="81" style={{ fontSize: centerFontSize(center) }} fill="#e6edf7">{center}</text>
         <text className="fe0-caption" x="80" y="100" fill={chartColors.axis}>{label}{known && unit ? ' · ' + unit : ''}</text>
         <text x="80" y="117" fontSize="11" fill={chartColors.axis}>{reading.description}</text>
       </g>

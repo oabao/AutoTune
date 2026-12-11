@@ -25,12 +25,14 @@ export default function FinalPlanSummary({ data, gain }: {
   gain?: { color: string; text: string };
 }) {
   const adoption = adoptionEvidence(data.candidate_id, data.selection_reason);
+  const type = data.candidate_type;
+  const typeLabel = type == null ? '类型未提供'
+    : type === 'source' ? '源码优化' : type === 'parameter' ? '配置优化' : '类型未知';
+  const typeColor = type === 'source' ? 'purple' : type === 'parameter' ? 'blue' : 'default';
   return (
     <Space size={12} wrap>
       <Text strong style={{ fontSize: 14 }}>{candidateTitle(data.candidate_name, data.candidate_id)}</Text>
-      <Tag color={data.candidate_type === 'source' ? 'purple' : 'blue'}>
-        {data.candidate_type === 'source' ? '源码优化' : '配置优化'}
-      </Tag>
+      <Tag color={typeColor}>{typeLabel}</Tag>
       <StatusTag status={data.status ?? ''} />
       {gain && <Tag color={gain.color}>{`综合${gain.text}`}</Tag>}
       <details className="fe0-disclosure">

@@ -15,6 +15,9 @@ import { centerFontSize, filledTicks, readMeter } from '../src/components/meter'
 import { previewEvidence } from '../src/pages/governance/previewEvidence';
 import { adoptionEvidence } from '../src/pages/optimization/adoptionEvidence';
 import FinalPlanSummary, { candidateTitle } from '../src/pages/optimization/FinalPlanSummary';
+import FinalPlanCard from '../src/pages/optimization/FinalPlanCard';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { OptimizationTask } from '../src/api/types';
 import ComponentsPage, { ShowcaseEvidence } from '../src/pages/governance/ComponentsPage';
 import { WorkerCapacity } from '../src/pages/resources/WorkerPoolsPage';
 
@@ -142,8 +145,8 @@ test('TickDial 按原单位绝对边界点亮整段，浮点比值不越界', ()
 test('TickDial 长读数按长度缩小中心字号，完整原值仍在可视区内', () => {
   const long = render(<TickDial {...dialProps} min={1} max={1 + Number.EPSILON} ticks={2} value={1 + Number.EPSILON} />);
   assert.match(long, />1\.0000000000000002</);
-  assert.match(long, /font-size="12"/);
-  assert.equal(centerFontSize('1.0000000000000002'), 12);
+  assert.match(long, /style="font-size:11px"/);
+  assert.equal(centerFontSize('1.0000000000000002'), 11);
   assert.equal(centerFontSize('4'), 36);
 });
 
@@ -243,6 +246,37 @@ test('陈列页消费方渲染：空串保留条目，未知来源才缺失，�
   const missing = render(<ShowcaseEvidence scenario="unknown" after="" loading={false} />);
   assert.match(missing, /证据未提供/);
   assert.doesNotMatch(missing, /fe0-evidence-list/);
+});
+
+test('陈列页整页渲染空串文本框时保留证据条目', () => {
+  const html = render(<ComponentsPage initialAfter="" />);
+  assert.equal((html.match(/fe0-evidence-list/g) ?? []).length, 1);
+  assert.match(html, /<dd class="mono"><\/dd>/);
+});
+
+function renderFinalPlan(selectionReason: string | null, candidateType?: string | null) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(['final-candidate', 't1'], {
+    task_id: 't1', candidate_id: 'cand-1', candidate_name: '', candidate_type: candidateType,
+    status: 'ACCEPTED', selection_reason: selectionReason, improvement: {}, config: {},
+    candidate_count: 2, has_patch: false,
+  });
+  return render(<QueryClientProvider client={client}>
+    <FinalPlanCard taskId="t1" task={{ status: 'COMPLETED' } as unknown as OptimizationTask} />
+  </QueryClientProvider>);
+}
+
+test('最终方案卡消费空串/纯空白理由与缺失/未知类型', () => {
+  const empty = renderFinalPlan('');
+  assert.equal((empty.match(/fe0-evidence-list/g) ?? []).length, 1);
+  assert.match(empty, /<dd><\/dd>/);
+  const blank = renderFinalPlan('   ');
+  assert.match(blank, /<dd>   <\/dd>/);
+  const missingType = renderFinalPlan('reason', null);
+  assert.match(missingType, /类型未提供/);
+  const unknownType = renderFinalPlan('reason', 'gpu');
+  assert.match(unknownType, /类型未知/);
+  assert.match(renderFinalPlan('reason', 'parameter'), /配置优化/);
 });
 
 test('最终方案摘要渲染缺失 ID/空标题/纯空白理由而不崩溃', () => {
@@ -389,7 +423,7 @@ test('大文件局部改动能对齐；超出差异区预算时只给原文', ()
 test('陈列页标明来源并组合五种组件，初始 Diff 和证据来自可编辑的文本', () => {
   const html = render(<ComponentsPage />);
   assert.match(html, /组件陈列，不是业务数据/);
-  assert.equal((html.match(/role="meter"/g) ?? []).length, 2);
+  assert.equal((html.match(/role="meter"/g) ?? []).length, 3);
   assert.match(html, /class="fe0-flow"/);
   assert.match(html, /当前读数 4 \/ 10/);
   assert.match(html, /<dd class="mono">GlowRing\nTickDial\nGlassPanel\n<\/dd>/);

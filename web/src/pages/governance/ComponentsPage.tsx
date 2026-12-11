@@ -20,11 +20,14 @@ export function ShowcaseEvidence({ scenario, after, loading, unavailable }: {
     evidence={previewEvidence(scenario, after)} />;
 }
 
-export default function ComponentsPage() {
-  const [scenario, setScenario] = useState<Scenario>('active');
+export default function ComponentsPage({ initialScenario = 'active', initialAfter }: {
+  initialScenario?: Scenario;
+  initialAfter?: string;
+} = {}) {
+  const [scenario, setScenario] = useState<Scenario>(initialScenario);
   const [value, setValue] = useState(4);
   const [before, setBefore] = useState('GlowRing\nGlassPanel\n');
-  const [after, setAfter] = useState('GlowRing\nTickDial\nGlassPanel\n');
+  const [after, setAfter] = useState(initialAfter ?? 'GlowRing\nTickDial\nGlassPanel\n');
   const [mode, setMode] = useState<'split' | 'unified'>('split');
   const [active, setActive] = useState(true);
   const reading = scenario === 'active' ? value : null;
@@ -66,6 +69,8 @@ export default function ComponentsPage() {
         </GlassPanel>
         <GlassPanel title="TickDial">
           <TickDial label="刻度读数" unit="格" ticks={10} min={0} max={10} value={reading} status={status} />
+          <TickDial label="长读数" unit="格" ticks={2} min={1} max={1 + Number.EPSILON}
+            value={1 + Number.EPSILON} status="idle" />
         </GlassPanel>
         <GlassPanel title="GlassPanel" loading={loading} unavailable={unavailable} emptyText="未提供正文">
           {scenario === 'active' && <output className="mono">当前读数 {value} / 10</output>}
