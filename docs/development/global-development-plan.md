@@ -74,7 +74,7 @@
 | P | P6 层级契约冻结机制 | ✅ 已完成（2026-12-11，实现 `2a1c87d` + 测试补钉 `9012002`/`b654f4b`）：L1–L5 验证契约（ID/层级/变更类型/写对象/证据/正确性/统计方法/最少轮次/阈值）+ 程序级审批与 CAS + 任务冻结快照 + JobSpec/候选绑定 + worker 复核 + evaluator 消费；候选/模型不能改验证标准；旧任务走原协议。验收报告：`docs/governance/p6-acceptance-report.md`。PR #255 已合并（merge `874d00f`）。 | 105 RUN/105 PASS；25/26 可编译变异红（1 项冗余防御）；定向 10 包全绿；全量回归仅 2 组既有失败且基座 `1403a38` 复现；前端 15/15 + 构建 + Chrome 契约详情；真实 dev 库旧任务 77 行快照 NULL、审批 428/400 未改库。下一项 FE0-T |
 | FE0 | **FE0-T** 前端测试入口（四态回归） | ✅ 已完成（2026-12-11，commit `838e256`）：FE0-T 验收时 `web/` 的 `npm test` 串行运行原四组测试（60 例）；新增 10 条四态边界；任一组失败总退出码非零且其余组继续执行；3 项生产变异全红。报告：`docs/governance/fe0-t-acceptance-report.md`。PR #257 已合并（merge `a51e646`）。仓库仍无 CI。 | 依赖阶段 P，**先于组件库**。随后 FE0 组件库（见下行） |
 | FE0 | 组件库 GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer | ✅ 已完成（2026-12-12，codex `MERGE_APPROVED`；实现 `634e7a5` + 修复 `5bab5b6`；PR #259 已合并，merge `4b0721e`）：五组件 + `/components` + TaskWorkspace/WorkerPools 接线；TickDial 精确取整、长读数/极值/原值内联字号 + `textLength`（生产 CSS bbox ∈ [0,160]，单撤前景层适配即 RC=1）、缺数态隐藏预览且无亮段/弧，EvidencePanel 与父调用点真实渲染，GlowRing 极小正值 `<1%`，最终方案缺失 ID 不崩溃、类型显式 null/省略键均「未提供」；组件 36 例、总 96 例、27 项变异全红；构建 0、Chrome 三页无报错。报告：`docs/governance/fe0-components-acceptance.md`。 | 依赖 FE0-T；已完成，下一项 A1 |
-| A | A1 契约全生命周期 → A8 隔离解除 | 🟡 进行中（A1） | 8 项，FE0 已完成；A1 开工 |
+| A | A1 契约全生命周期 → A8 隔离解除 | 🟡 进行中（A1 待审阅） | 8 项，FE0 已完成；A1 实现/测试完成，待 codex 合并审阅 |
 | G | G1/G2 登记后端 → G3-G7 | ⬜ 未开始 | 7 项 |
 | B | B1 Runner 吃契约 → B7 AgentPlan | ⬜ 未开始 | 7 项，依赖 A |
 | C | C0 候选 DSL → C1-C8（含 5 Adapter） | ⬜ 未开始 | 8 项 |
@@ -295,7 +295,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 
 | # | 任务 | 需求依据 | 依赖 | 关键交付 | 现状 |
 |---|---|---|---|---|---|
-| **A1** | 契约全生命周期 | §3.4、原则 5–10 | — | `DRAFT→VALIDATED→PENDING_APPROVAL→FROZEN→UNFROZEN→REGENERATING` 状态机 + 解冻创建新版本 | 🟡 进行中（开工前读设计/代码）。只有 `PENDING/APPROVED/REJECTED` **审批态**；`UNFROZEN/REGENERATING` 零命中 |
+| **A1** | 契约全生命周期 | §3.4、原则 5–10 | — | `DRAFT→VALIDATED→PENDING_APPROVAL→FROZEN→UNFROZEN→REGENERATING` 状态机 + 解冻创建新版本 | 🟡 待审阅（实现 `0bb5aa2`）：六态状态机 + `(contract_id,version)` 唯一 + FROZEN DB 触发器 + 解冻 patch+1/原因/授权 + CAS/If-Match + 审计 + 十区块证据 + `/api/v1/contract-lifecycles`；构建/vet/gofmt 干净、受影响包全绿、30/30 变异红；报告 `docs/governance/a1-acceptance-report.md` |
 | **A2** | 契约页 §12.7 | §12.7 | A1 | 10 项完整度环（静态）+ 页签 + 冻结/解冻 | 页面不存在 |
 | **A3** | 参数 Renderer | §3.4、§6 | A1 | 12 类绑定逐类渲染规则 + 受控渲染 + 冻结不可变 + 渲染留痕 | `Renderer` 类型零命中 |
 | **A4** | 探索页 §12.5 | §12.5、§14 | — | 圆环 + 证据链 + 重放入口 | 页面不存在 |

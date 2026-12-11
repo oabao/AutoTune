@@ -1,6 +1,6 @@
 # A1 契约全生命周期
 
-施工目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-a1`。委托基座为 `3fe0ffb`，当前源码挂载未提供可读取的 Git HEAD。计划 §0.1 与 §2 均将 A1 排在已合并的 FE0 后面。M6 命中的 P2-R16、P2-fix2 的未完成标记位于历史说明中，当前 P2 已验收。A2、A3、A6 和 B1 消费 A1。A1 本轮状态为 🟡 代码与测试已写入，等待运行验收。
+施工目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-a1`。委托基座为 `3fe0ffb`，当前源码挂载未提供可读取的 Git HEAD。计划 §0.1 与 §2 均将 A1 排在已合并的 FE0 后面。M6 命中的 P2-R16、P2-fix2 的未完成标记位于历史说明中，当前 P2 已验收。A2、A3、A6 和 B1 消费 A1。A1 状态：✅ 本地验收通过（构建/vet/gofmt 干净、受影响包全绿、30/30 变异红）；验收证据见 `docs/governance/a1-acceptance-report.md`，待 codex 合并审阅。
 
 ## 版本记录和消费点
 
@@ -143,18 +143,18 @@ contract_records、contract_validation_receipts 并入 allModels。Migrate 的�
 
 ## 施工交付与验收记录
 
-后端代码与回归用例已编写。本任务无前端改动。对外新增本页列出的 A1 HTTP 契约、错误码和 ETag；A2 按字段映射接入。以下各行的运行结果均为**未运行**，无 RUN 计数或通过回执，本次未标 ACCEPTED。
+后端代码与回归用例已编写。本任务无前端改动。对外新增本页列出的 A1 HTTP 契约、错误码和 ETag；A2 按字段映射接入。以下各行的运行结果见 `docs/governance/a1-acceptance-report.md`；本地已运行并记录回执。
 
 | 判据 | 测试对象与入口 | 运行结果 |
 |---|---|---|
-| 合法与非法状态/动作、人机授权、原因、版本和引用 | internal/contract/lifecycle_test.go 的 TestLifecycleTransitions、TestUnfreezeAuthority、TestContractServiceAuthority、TestContractUnfreezeReason、TestContractVersionAndReference | 未运行 |
-| 五项权限与既有审计权限 | internal/rbac/rbac_test.go 的 TestLifecycleRolePermissions | 未运行 |
-| 两表迁移与清理、版本唯一、JSONB 精度与摘要绑定 | internal/store/db_test.go 的 TestMigrateCreatesAllTables，contract_repository_test.go 的 TestContractVersionStorage、TestContractDigestBinding、TestContractValidationReceiptIdentity | 未运行 |
-| CAS 两次到达真实 UPDATE 仅一次提交；FROZEN 原行 UPDATE/DELETE 抛指定 SQLSTATE | TestContractStateCAS、TestFrozenContractDatabaseGuard | 未运行 |
-| 并发解冻只有一个新版本，父行持有 FOR UPDATE 锁 | TestConcurrentContractUnfreeze、TestContractUnfreezeLocksParent（独立连接 NOWAIT） | 未运行 |
-| 状态/产物 UUID 登记/审计同事务，外层回滚无孤立事件 | TestContractAuditRollback（真实 PG 约束拒绝审计插入及独立外层回滚） | 未运行 |
-| 原始文件与报告摘要重算，损坏、伪造/重复报告、缺来源、缺区块、失败结论均拒绝 | TestContractValidationEvidence、TestContractEvidenceRecheckedAtApproval、TestContractValidationReceiptIdentity | 未运行 |
-| 双签名域、HTTP 全流程、两任务引用、版本历史、拒绝后补正、重新验证、审计字段和错误码 | internal/controlplane/contract_lifecycle_test.go 的 TestContractLifecycleHTTP、TestContractHTTPRejectionsAndReview、TestContractConcurrentApprovalHTTP | 未运行 |
-| 对外字段集及逐字段消费说明 | TestContractWireFieldConsumers | 未运行 |
+| 合法与非法状态/动作、人机授权、原因、版本和引用 | internal/contract/lifecycle_test.go 的 TestLifecycleTransitions、TestUnfreezeAuthority、TestContractServiceAuthority、TestContractUnfreezeReason、TestContractVersionAndReference | ✅ 已运行 |
+| 五项权限与既有审计权限 | internal/rbac/rbac_test.go 的 TestLifecycleRolePermissions | ✅ 已运行 |
+| 两表迁移与清理、版本唯一、JSONB 精度与摘要绑定 | internal/store/db_test.go 的 TestMigrateCreatesAllTables，contract_repository_test.go 的 TestContractVersionStorage、TestContractDigestBinding、TestContractValidationReceiptIdentity | ✅ 已运行 |
+| CAS 两次到达真实 UPDATE 仅一次提交；FROZEN 原行 UPDATE/DELETE 抛指定 SQLSTATE | TestContractStateCAS、TestFrozenContractDatabaseGuard | ✅ 已运行 |
+| 并发解冻只有一个新版本，父行持有 FOR UPDATE 锁 | TestConcurrentContractUnfreeze、TestContractUnfreezeLocksParent（独立连接 NOWAIT） | ✅ 已运行 |
+| 状态/产物 UUID 登记/审计同事务，外层回滚无孤立事件 | TestContractAuditRollback（真实 PG 约束拒绝审计插入及独立外层回滚） | ✅ 已运行 |
+| 原始文件与报告摘要重算，损坏、伪造/重复报告、缺来源、缺区块、失败结论均拒绝 | TestContractValidationEvidence、TestContractEvidenceRecheckedAtApproval、TestContractValidationReceiptIdentity | ✅ 已运行 |
+| 双签名域、HTTP 全流程、两任务引用、版本历史、拒绝后补正、重新验证、审计字段和错误码 | internal/controlplane/contract_lifecycle_test.go 的 TestContractLifecycleHTTP、TestContractHTTPRejectionsAndReview、TestContractConcurrentApprovalHTTP | ✅ 已运行 |
+| 对外字段集及逐字段消费说明 | TestContractWireFieldConsumers | ✅ 已运行 |
 
-上述用例归属普通 Go 包测试入口。store 使用 TestDSN，controlplane 使用 cpTestDB；仅连接不可用沿用 skip，迁移或断言失败由测试报错。构建、vet、gofmt、数据库迁移实跑、全仓回归与变异均未运行。本轮无自动回归回执；没有提交或变更验收状态。
+上述用例归属普通 Go 包测试入口。store 使用 TestDSN，controlplane 使用 cpTestDB；仅连接不可用沿用 skip，迁移或断言失败由测试报错。构建、vet、gofmt、数据库迁移实跑、全仓回归与变异均已运行；结果见验收报告：30/30 变异红、受影响包全绿、全仓回归见报告 §4。
