@@ -545,11 +545,19 @@ func TestContractEvidenceRejectsForeignArtifacts(t *testing.T) {
 	archive := artifact.NewManager(t.TempDir(), repo)
 	row := newDraft(t, repo)
 
-	foreignRow := *row
-	foreignRow.ContractID = "ctr_foreign"
-	foreignReports := contractfixture.Reports(t, archive, &foreignRow, func(a *contract.ValidationArtifact) {
-		a.ContractID, a.Version, a.InputHash = row.ContractID, row.Version, row.ContractHash
-	})
+	targetReports := contractfixture.Reports(t, archive, row, nil)
+	var foreignReports []string
+	for _, id := range targetReports {
+		data, err := archive.Read(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied, err := archive.Save("validation-foreign", "", artifact.ArtifactTestReport, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foreignReports = append(foreignReports, copied.ID)
+	}
 	_, err := repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
 		store.ContractChange{ValidationArtifacts: foreignReports})
 	if !errors.Is(err, contract.ValidationFailed) {
