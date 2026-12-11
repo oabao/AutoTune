@@ -4,6 +4,9 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { KnowledgeItem } from '../../api/types';
 
+import { knowledgeSource } from './priorDetails';
+import { renderKnowledgeDetails } from './KnowledgeDetails';
+
 const { Text } = Typography;
 
 function formatTime(t: string): string {
@@ -20,11 +23,12 @@ export default function PatternsPage() {
   const items = data?.items ?? [];
 
   const columns = [
+    { title: '来源', key: 'source', render: (_: unknown, row: KnowledgeItem) => knowledgeSource(row.source) },
     { title: '标题', dataIndex: 'title', render: (t: string) => <Text strong>{t}</Text> },
     {
       title: '可信度',
       dataIndex: 'confidence',
-      render: (c: KnowledgeItem['confidence']) => <Tag color="green">{c?.level}</Tag>,
+      render: (c: KnowledgeItem['confidence']) => <Tag>{c?.level}</Tag>,
     },
     {
       title: '状态',
@@ -49,7 +53,7 @@ export default function PatternsPage() {
         <div>
           <h2 className="page-title">优化模式 Patterns</h2>
           <p className="page-subtitle">
-            已验证模式（VALIDATED_PATTERN，D05 §3.1 L4）：由优化实验抽取的有效参数组合。知识当前为进程内存储，重启后清空（生产接 PostgreSQL，D05 §9）。
+            实验记录按历史分类展示。生成候选时，平台再按当前程序版本、参数和证据判断能否复用。
           </p>
         </div>
         <Space>
@@ -65,8 +69,9 @@ export default function PatternsPage() {
           loading={isLoading}
           columns={columns}
           dataSource={items}
+          expandable={{ expandedRowRender: renderKnowledgeDetails }}
           pagination={false}
-          locale={{ emptyText: '暂无已验证模式（运行优化任务后自动沉淀）' }}
+          locale={{ emptyText: '暂无实验模式' }}
         />
       </Card>
     </div>

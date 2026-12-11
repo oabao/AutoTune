@@ -101,6 +101,7 @@ func nodePersistEvidence(
 	}
 
 	k := &knowledge.Knowledge{
+		Source:      knowledge.SourceExperiment,
 		ID:          "raw:" + d.ExperimentID,
 		Type:        knowledge.TypeRawEvidence,
 		Title:       "实验原始证据 " + d.ExperimentID,

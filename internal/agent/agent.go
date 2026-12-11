@@ -14,6 +14,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"rsi-platform/internal/artifact"
 	"rsi-platform/internal/benchmark"
 	"rsi-platform/internal/codingagent"
+	"rsi-platform/internal/knowledge"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/meta"
 	"rsi-platform/internal/optimizer"
@@ -37,22 +39,24 @@ import (
 
 // Runner 是 LLM 驱动的优化 Agent 编排器。
 type Runner struct {
-	sourceID    string
-	contract    adapter.FrozenContract
-	Admission   *adapter.AdmissionMonitor
-	resolver    llm.Resolver
-	adapter     adapter.Adapter
-	bench       *benchmark.Engine
-	workload    benchmark.Workload
-	spec        benchmark.RunSpec
-	observer    optimizer.Observer
-	strategies  *meta.Registry      // 可选：ACTIVE 策略回灌（prompt 等）
-	workerMgr   *worker.Manager     // 可选：Worker 调度（领取/租约/归还/故障检测）
-	workerID    string              // 执行实验的 Worker ID
-	dispatcher  *worker.Dispatcher  // 可选：分布式分发通道（nil=进程内执行）
-	codingAgent *codingagent.Client // 可选：本地 coding agent（源码优化「编码」环节委托给它）
-	artifactMgr *artifact.Manager   // 可选：构建制品/日志/源码 patch 归档（D03 §6.2 Step 10）
-	rounds      int                 // 自回归轮数上限
+	knowledge    *knowledge.Store
+	priorContext knowledge.PriorContext
+	sourceID     string
+	contract     adapter.FrozenContract
+	Admission    *adapter.AdmissionMonitor
+	resolver     llm.Resolver
+	adapter      adapter.Adapter
+	bench        *benchmark.Engine
+	workload     benchmark.Workload
+	spec         benchmark.RunSpec
+	observer     optimizer.Observer
+	strategies   *meta.Registry      // 可选：ACTIVE 策略回灌（prompt 等）
+	workerMgr    *worker.Manager     // 可选：Worker 调度（领取/租约/归还/故障检测）
+	workerID     string              // 执行实验的 Worker ID
+	dispatcher   *worker.Dispatcher  // 可选：分布式分发通道（nil=进程内执行）
+	codingAgent  *codingagent.Client // 可选：本地 coding agent（源码优化「编码」环节委托给它）
+	artifactMgr  *artifact.Manager   // 可选：构建制品/日志/源码 patch 归档（D03 §6.2 Step 10）
+	rounds       int                 // 自回归轮数上限
 
 	// rollback 累计本次任务对用户工程文件的回滚情况（结束时统一告知用户，见 Run 的 defer）。
 	rollback adapter.RollbackTracker
@@ -112,6 +116,9 @@ func New(resolver llm.Resolver, a adapter.Adapter, be *benchmark.Engine, wl benc
 func (r *Runner) admit(role string, req adapter.GateRequest) *adapter.AdmissionRejection {
 	return r.Admission.Check(role, req)
 }
+
+// SetKnowledgeStore shares the service cache for hypothesis history and prior retrieval.
+func (r *Runner) SetKnowledgeStore(s *knowledge.Store) { r.knowledge = s }
 
 // SetObserver 注入进度事件观察者。
 func (r *Runner) SetObserver(o optimizer.Observer) { r.observer = o }
@@ -399,6 +406,11 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	}
 	r.emit("planner", "status", "DISCOVERING", 0, fmt.Sprintf("程序分析完成：语言=%s，发现 %d 个可调参数", program.Language, len(space.Parameters)))
 
+	r.priorContext = program.PriorContext(actx, space)
+	if resume != nil {
+		// Historical checkpoints have no measured program version for the restored baseline.
+		r.priorContext.Version = ""
+	}
 	plan := planStages(goal)
 	r.emit("planner", "status", "PLANNING", 0, fmt.Sprintf("优化计划：%s", strings.Join(stageNames(plan), " → ")))
 
@@ -472,6 +484,7 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	if err != nil {
 		return nil, fmt.Errorf("Hypothesis 生成失败: %w", err)
 	}
+	r.recordHypotheses(actx.TaskID, hyps)
 	for _, h := range hyps {
 		r.emit("hypothesis", "hypothesis", "ANALYZING", 0, fmt.Sprintf("假设[%s]：%s（预期 %s）", h.Confidence, h.Hypothesis, h.Expected))
 	}
@@ -893,6 +906,8 @@ func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Re
 	// 原样提交的那份（用户端未开放阈值声明，见 optimizer.Goal.PracticalEffects），
 	// 只有 evalGoal 知道这次判定实际按什么门槛判的（含回落的平台缺省）。
 	report := optimizer.BuildReport(goal, baseline, evals, front)
+	report.ExperimentID = r.spec.ExperimentID
+	report.PriorContext = r.priorContext
 	report.PracticalEffects = evalGoal.EffectivePracticalEffects()
 	// 跳过记录的唯一写入口（N45）：明细/计数/总数一次落定。
 	// 与 report.PracticalEffects 同一做法 —— BuildReport 签名保持不变。
@@ -1350,6 +1365,16 @@ func (r *Runner) propose(ctx context.Context, actx *adapter.Context, goal *optim
 	// 它可以少给、平台会替它补 —— 正是要防的那种偷懒。
 	user := fmt.Sprintf("优化目标：最小化 %s。\n基线指标：%s\n可调参数：%s\n优化假设：%s\n历史实验结果：%s\n请提出 %d 个新的候选配置（少于 %d 个视为未完成）。",
 		strings.Join(goal.Minimize, "、"), formatMetrics(baseline), formatSpace(space), formatHypotheses(hyps), formatEvals(evals), n, lim.CandidateFloor(n))
+	if r.knowledge != nil {
+		priors := r.knowledge.VerifiedPriors(r.priorContext)
+		if len(priors) > 0 {
+			data, err := json.Marshal(priors)
+			if err != nil {
+				return nil, fmt.Errorf("encode experiment priors: %w", err)
+			}
+			user += "\n适用于当前程序的历史实验证据（用于提出待验证候选）：\n" + string(data)
+		}
+	}
 	workDir := workDirForAgent(actx)
 
 	batch := proposalBatch{id: adapter.AdmissionCandidateID(actx.ProgramID), source: "agent", round: round, observer: r.observer}

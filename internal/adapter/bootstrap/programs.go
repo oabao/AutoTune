@@ -4,6 +4,7 @@ import (
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/adapter/pulsar"
 	"rsi-platform/internal/adapter/starrocks"
+	"rsi-platform/internal/knowledge"
 )
 
 // Programs 返回随平台出厂的内置程序声明（领域型）。
@@ -23,4 +24,9 @@ func Programs() []adapter.ProgramDecl {
 		starrocks.DefaultProgram(),
 		pulsar.DefaultProgram(),
 	}
+}
+
+// Knowledge returns the static declarations of the built-in domain adapters.
+func Knowledge() []*knowledge.Knowledge {
+	return append(starrocks.StarRocksKnowledge(), pulsar.PulsarKnowledge()...)
 }

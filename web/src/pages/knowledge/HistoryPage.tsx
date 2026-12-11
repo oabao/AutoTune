@@ -4,13 +4,16 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { KnowledgeItem } from '../../api/types';
 
+import { knowledgeSource } from './priorDetails';
+import { renderKnowledgeDetails } from './KnowledgeDetails';
+
 const { Text } = Typography;
 
 const TYPE_LABEL: Record<string, string> = {
   RAW_EVIDENCE: '原始证据',
   STRUCTURED_FACT: '结构化事实',
   HYPOTHESIS: '优化假设',
-  VALIDATED_PATTERN: '已验证模式',
+  VALIDATED_PATTERN: '实验模式',
   GENERALIZED_KNOWLEDGE: '通用知识',
 };
 
@@ -18,7 +21,7 @@ const TYPE_COLOR: Record<string, string> = {
   RAW_EVIDENCE: 'default',
   STRUCTURED_FACT: 'orange',
   HYPOTHESIS: 'purple',
-  VALIDATED_PATTERN: 'green',
+  VALIDATED_PATTERN: 'blue',
   GENERALIZED_KNOWLEDGE: 'cyan',
 };
 
@@ -38,6 +41,7 @@ export default function HistoryPage() {
   );
 
   const columns = [
+    { title: '来源', key: 'source', render: (_: unknown, row: KnowledgeItem) => knowledgeSource(row.source) },
     {
       title: '类型',
       dataIndex: 'knowledge_type',
@@ -69,7 +73,7 @@ export default function HistoryPage() {
         <div>
           <h2 className="page-title">实验历史 History</h2>
           <p className="page-subtitle">
-            全部知识按时间倒序（D05 §10.3 检索维度）。知识为进程内存储，重启后清空（生产接 PostgreSQL，D05 §9）。
+            按时间查看实验、导入记录和模型假设。展开条目可查看证据和版本范围。
           </p>
         </div>
         <Space>
@@ -85,6 +89,7 @@ export default function HistoryPage() {
           loading={isLoading}
           columns={columns}
           dataSource={items}
+          expandable={{ expandedRowRender: renderKnowledgeDetails }}
           pagination={{ pageSize: 20 }}
           locale={{ emptyText: '暂无知识（运行优化任务后自动沉淀）' }}
         />

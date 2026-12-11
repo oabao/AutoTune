@@ -4,6 +4,9 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { KnowledgeItem } from '../../api/types';
 
+import { knowledgeSource } from './priorDetails';
+import { renderKnowledgeDetails } from './KnowledgeDetails';
+
 const { Text } = Typography;
 
 function formatTime(t: string): string {
@@ -20,6 +23,7 @@ export default function IssuesPage() {
   const items = data?.items ?? [];
 
   const columns = [
+    { title: '来源', key: 'source', render: (_: unknown, row: KnowledgeItem) => knowledgeSource(row.source) },
     { title: '标题', dataIndex: 'title', render: (t: string) => <Text strong>{t}</Text> },
     {
       title: '描述',
@@ -49,7 +53,7 @@ export default function IssuesPage() {
         <div>
           <h2 className="page-title">性能问题 Issues</h2>
           <p className="page-subtitle">
-            结构化事实（STRUCTURED_FACT，D05 §3.1 L2）：由失败/退化候选抽取的负向知识，避免重复踩坑。知识为进程内存储，重启后清空（生产接 PostgreSQL，D05 §9）。
+            查看实验失败、性能退化和适配器导入的观察记录。
           </p>
         </div>
         <Space>
@@ -65,6 +69,7 @@ export default function IssuesPage() {
           loading={isLoading}
           columns={columns}
           dataSource={items}
+          expandable={{ expandedRowRender: renderKnowledgeDetails }}
           pagination={false}
           locale={{ emptyText: '暂无性能问题记录' }}
         />

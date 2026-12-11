@@ -38,7 +38,6 @@ import (
 	"rsi-platform/internal/controlplane"
 	"rsi-platform/internal/gateway"
 	"rsi-platform/internal/global"
-	"rsi-platform/internal/knowledge"
 	"rsi-platform/internal/llm"
 	"rsi-platform/internal/meta"
 	"rsi-platform/internal/rbac"
@@ -429,6 +428,9 @@ func main() {
 	// 启动重建：在注册 local-worker 之前，从 DB 恢复三包内存态（worker 先标记 OFFLINE 再加载）。
 	// 重建失败仅告警并降级内存态，不阻断启动。
 	hydrateRuntime(knowledgeSvc, artifactManager, workerManager)
+	if err := knowledgeSvc.Import(bootstrap.Knowledge()); err != nil {
+		log.Printf("适配器知识导入失败: %v", err)
+	}
 
 	_ = workerManager.Register(&worker.Worker{
 		ID:            "local-worker",
@@ -1315,21 +1317,7 @@ func main() {
 
 	// ---- 知识库（D05 §10.3 检索维度：pattern/issue/history）----
 
-	api.GET("/knowledge", func(c *gin.Context) {
-		var items []*knowledge.Knowledge
-		switch c.Query("type") {
-		case "pattern":
-			items = knowledgeSvc.ListByType(knowledge.TypeValidatedPattern)
-		case "issue":
-			items = knowledgeSvc.ListByType(knowledge.TypeStructuredFact)
-		default:
-			items = knowledgeSvc.ListAll()
-		}
-		if items == nil {
-			items = []*knowledge.Knowledge{}
-		}
-		c.JSON(http.StatusOK, gin.H{"items": items})
-	})
+	api.GET("/knowledge", knowledgeSvc.ListHTTP)
 
 	// ---- 资源中心（Worker 池/计算配额/产物存储）----
 

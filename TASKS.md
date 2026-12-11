@@ -74,6 +74,10 @@ ACCEPTED（2026-12-11）。P2 发布门禁补齐：判据 1 BASE 侧双份 vet +
 | P4-11 | **`memory_bytes` 的双峰分布问题**：go-demo 的内存指标只有 2840 / 6040 两个取值（相差 3200B ≈ 分配器整块粒度 3.1KB），是双峰而非连续噪声 ⇒ 比例阈值（现 50%，高于实测噪声带 42.5%）只能压住噪声、**几乎无法区分真实退化**。方向：按分配块粒度做量化判定，或换更小粒度的测量方式。**已知缺陷，不是已解决**（见 DEC-014 补充第 2 条 / DEC-014-b） | TODO |
 | P4-12 | **其余 8 个 Adapter 的指标阈值**（py/java/cpp/rust/php/csharp/pulsar/starrocks）：仍是 0（回落 5% 缺省）。pulsar/starrocks 是**领域指标**（topic 积压、compaction 等），噪声结构与语言 Adapter 不同，需单独一轮实测（客户已明确本轮不做，见 DEC-014-a） | TODO |
 
+## 治理计划 P5 知识库扩展（先验六字段 + 真实消费点）
+
+✅ 已完成（2026-12-11，commit `9733741`）。六字段、来源可信度（实验/导入/模型假设）、`VerifiedPriors` 已验证隔离、`PriorContext` 适用版本/条件/失效匹配与 `agent.propose` 真实消费均已验收：P5 定点 66 RUN/66 PASS、27 项可编译变异全红、全量回归无新增失败。ClickHouse/pgvector/模型联网检索/人工上传入口不在本次范围。[设计](docs/governance/p5-knowledge-prior.md) · [验收报告](docs/governance/p5-acceptance-report.md)
+
 ## P5：Knowledge & Data Plane
 
 | Task ID | 任务 | 状态 |

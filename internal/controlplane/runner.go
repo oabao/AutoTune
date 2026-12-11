@@ -627,6 +627,9 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 		// LLM 多 Agent 自回归（D02 §5/§6）。
 		r.emit(task.TaskID, AgentEvent{Role: "planner", Type: "status", Stage: "CREATED", Message: "已启用 LLM 多 Agent 自回归模式"})
 		ar := agent.New(r.resolver, a, be, wl, spec, req.frozenContract)
+		if r.knowledge != nil {
+			ar.SetKnowledgeStore(r.knowledge.store)
+		}
 		ar.Admission.Sink = r.admissionSink
 		ar.SetObserver(r.observer(task.TaskID))
 		ar.SetStrategyRegistry(r.strategies)
@@ -715,6 +718,10 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 	// 采集可回放工件（report 产出后、任务置 COMPLETED 前；best-effort，失败不阻断主链路）。
 	r.captureReplayArtifact(task, req, a, goal, wl, rounds, report, initSnapshot)
 
+	// Publish measurements before exposing completion. A task started in
+	// response to COMPLETED can immediately retrieve this run's usable priors.
+	r.persistKnowledgeAndArtifacts(task.TaskID, req.ProgramID, report)
+
 	r.mu.Lock()
 	t := r.tasks[task.TaskID]
 	t.Report = dto
@@ -725,17 +732,11 @@ func (r *Runner) execute(task *Task, req CreateTaskRequest, ckpt *agent.Checkpoi
 	t.Status = "COMPLETED"
 	r.mu.Unlock()
 
-	// 落库候选/评价 + 结果摘要 + 终态（可选，失败不影响内存态结果）。
+	// 结果摘要与终态落库（可选，失败不影响内存态结果）。
 	if r.persister != nil {
-		if err := r.persister.SaveOutcome(task.TaskID, report); err != nil {
-			r.emit(task.TaskID, AgentEvent{Role: "planner", Type: "status", Stage: "COMPLETED", Message: "产物落库失败: " + err.Error()})
-		}
 		_ = r.persister.SaveTaskResult(task.TaskID, report.Baseline, report.Improvement, hypothesis)
 		_ = r.persister.FinishTask(task.TaskID, "COMPLETED")
 	}
-
-	// 知识沉淀 + 候选 metrics 产物落盘（可选，均不阻断主流程）。
-	r.persistKnowledgeAndArtifacts(task.TaskID, req.ProgramID, report)
 
 	r.emit(task.TaskID, AgentEvent{Role: "evaluator", Type: "status", Stage: "COMPLETED",
 		Message: fmt.Sprintf("优化完成：%d 个候选，%d 个 Pareto 最优", len(dto.Candidates), len(dto.ParetoFront))})
@@ -866,17 +867,41 @@ func (r *Runner) persistKnowledgeAndArtifacts(taskID, programID string, report *
 	if report == nil {
 		return
 	}
-	if r.knowledge != nil {
-		r.knowledge.PersistTaskKnowledge(taskID, r.reg.Language(programID), report)
+	var outcomeErr error
+	if r.persister != nil {
+		outcomeErr = r.persister.SaveOutcome(taskID, report)
+		if outcomeErr != nil {
+			r.emit(taskID, AgentEvent{Role: "planner", Type: "status", Message: "产物落库失败: " + outcomeErr.Error()})
+		}
 	}
-	if r.artifacts != nil {
-		for _, ec := range report.Candidates {
-			if ec == nil || ec.Candidate == nil || ec.Evaluation == nil {
-				continue
+	for _, ec := range report.Candidates {
+		if ec == nil || ec.Candidate == nil || ec.Evaluation == nil {
+			continue
+		}
+		experimentID := report.ExperimentID
+		if r.persister != nil && outcomeErr == nil {
+			experimentID = candidateExperimentID(ec.Candidate.ID)
+		}
+		archiveID := experimentID
+		if archiveID == "" {
+			archiveID = taskID // historical grouping only
+		}
+		var artifactIDs []string
+		if r.artifacts != nil {
+			b, err := json.Marshal(ec.Evaluation.Metrics)
+			if err == nil {
+				var art *artifact.Artifact
+				art, err = r.artifacts.Save(archiveID, ec.Candidate.ID, artifact.ArtifactMetrics, b)
+				if err == nil && experimentID != "" {
+					artifactIDs = []string{art.ID}
+				}
 			}
-			if b, err := json.Marshal(ec.Evaluation.Metrics); err == nil {
-				_, _ = r.artifacts.Save(taskID, ec.Candidate.ID, artifact.ArtifactMetrics, b)
+			if err != nil {
+				log.Printf("候选 %s 指标制品写入失败: %v", ec.Candidate.ID, err)
 			}
+		}
+		if r.knowledge != nil && outcomeErr == nil {
+			r.knowledge.persistCandidate(taskID, experimentID, r.reg.Language(programID), report, ec, artifactIDs)
 		}
 	}
 }

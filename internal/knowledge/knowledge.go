@@ -6,6 +6,8 @@ package knowledge
 import (
 	"fmt"
 	"time"
+
+	"rsi-platform/internal/model"
 )
 
 // KnowledgeType 是五层知识类型（D05 §3.1）。
@@ -43,14 +45,14 @@ const (
 )
 
 // Scope 是知识适用范围（D05 §3.3）。
-type Scope struct {
-	Language []string `json:"language,omitempty"`
-	Domain   []string `json:"domain,omitempty"`
-	Runtime  []string `json:"runtime,omitempty"`
-}
+type Scope = model.KnowledgeScope
+
+// Validity describes the versions and parameter surface of the measured program.
+type Validity = model.KnowledgeValidity
 
 // Evidence 是知识证据来源（D05 §3.3，禁止只存结论不存证据）。
 type Evidence struct {
+	SourceTaskID        string   `json:"source_task_id,omitempty"`
 	SourceExperimentIDs []string `json:"source_experiment_ids,omitempty"`
 	ArtifactIDs         []string `json:"artifact_ids,omitempty"`
 }
@@ -63,15 +65,19 @@ type Confidence struct {
 
 // Knowledge 是统一知识对象（D05 §3.3）。
 type Knowledge struct {
-	ID          string          `json:"knowledge_id"`
-	Type        KnowledgeType   `json:"knowledge_type"`
-	Title       string          `json:"title"`
-	Description string          `json:"description,omitempty"`
-	Scope       Scope           `json:"scope,omitempty"`
-	Evidence    Evidence        `json:"evidence"`
-	Confidence  Confidence      `json:"confidence"`
-	Status      KnowledgeStatus `json:"status"`
-	CreatedAt   time.Time       `json:"created_at"`
+	Source        Source             `json:"source,omitempty"`
+	Hypothesis    string             `json:"hypothesis,omitempty"`
+	ExpectedDelta map[string]float64 `json:"expected_delta,omitempty"`
+	Validity      *Validity          `json:"validity,omitempty"`
+	ID            string             `json:"knowledge_id"`
+	Type          KnowledgeType      `json:"knowledge_type"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description,omitempty"`
+	Scope         Scope              `json:"scope,omitempty"`
+	Evidence      Evidence           `json:"evidence"`
+	Confidence    Confidence         `json:"confidence"`
+	Status        KnowledgeStatus    `json:"status"`
+	CreatedAt     time.Time          `json:"created_at"`
 }
 
 // allowedLevels 定义每个知识类型允许的可信度级别（D05 §3.1/§3.2：五层与可信度不可混淆）。
@@ -99,9 +105,19 @@ func (k *Knowledge) Validate() error {
 	if !levelAllowed(k.Type, k.Confidence.Level) {
 		return fmt.Errorf("知识类型 %s 不允许可信度 %s", k.Type, k.Confidence.Level)
 	}
+	if len(k.ExpectedDelta) > 0 && !validDeltas(k.ExpectedDelta) {
+		return fmt.Errorf("expected_delta 必须包含具名、有限的实测差值")
+	}
+	if k.Source != "" && !k.sourceAllowsLevel() {
+		return fmt.Errorf("知识来源 %s 不允许类型 %s 和可信度 %s", k.Source, k.Type, k.Confidence.Level)
+	}
 	// 已验证/通用知识必须有实验证据（D05 §11.3：不能把 LLM 推测当已验证知识）。
 	if k.Type == TypeValidatedPattern || k.Type == TypeGeneralized {
-		if len(k.Evidence.SourceExperimentIDs) == 0 {
+		// Older report callers can identify the task but not the experiment.
+		// Keep that trace only as a K3 record explicitly requiring revalidation.
+		taskHistory := k.Type == TypeValidatedPattern && k.Source == SourceExperiment &&
+			k.Confidence.Level == K3Experimented && k.Status == StatusNeedsRevalidation && k.Evidence.SourceTaskID != ""
+		if !validNames(k.Evidence.SourceExperimentIDs) && !taskHistory {
 			return fmt.Errorf("%s 必须有实验证据来源", k.Type)
 		}
 	}
