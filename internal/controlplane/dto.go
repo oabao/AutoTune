@@ -22,10 +22,11 @@ type Constraint struct {
 
 // Goal 是结构化的优化目标。
 type Goal struct {
-	GoalID         string       `json:"goal_id,omitempty"`
-	Minimize       []string     `json:"minimize"`
-	Constraints    []Constraint `json:"constraints"`
-	MaxExperiments int          `json:"max_experiments"`
+	Object         *model.ObjectRef `json:"object,omitempty"`
+	GoalID         string           `json:"goal_id,omitempty"`
+	Minimize       []string         `json:"minimize"`
+	Constraints    []Constraint     `json:"constraints"`
+	MaxExperiments int              `json:"max_experiments"`
 }
 
 // Program 是前端展示的程序元数据。
@@ -461,6 +462,7 @@ type AgentEvent struct {
 
 // Task 是优化任务的完整状态。
 type Task struct {
+	Object      *model.ObjectRef   `json:"object,omitempty"`
 	TaskID      string             `json:"task_id"`
 	ProgramID   string             `json:"program_id"`
 	ProgramName string             `json:"program_name"`
@@ -493,6 +495,7 @@ type Task struct {
 
 // CreateTaskRequest 是创建任务的请求体。
 type CreateTaskRequest struct {
+	Objects        model.ObjectRefs `json:"objects"`
 	frozenContract adapter.FrozenContract
 	ProgramID      string `json:"program_id"`
 	Goal           Goal   `json:"goal"`
@@ -509,6 +512,7 @@ type CreateTaskRequest struct {
 // goalFromOptimizer 将 optimizer.Goal 转换为 DTO。
 func goalFromOptimizer(g *optimizer.Goal) Goal {
 	goal := Goal{
+		Object:         g.Object,
 		GoalID:         g.ID,
 		Minimize:       g.Minimize,
 		MaxExperiments: g.MaxExperiments,
@@ -523,6 +527,7 @@ func goalFromOptimizer(g *optimizer.Goal) Goal {
 // goalToOptimizer 将 DTO 转换为 optimizer.Goal。
 func goalToOptimizer(g Goal) *optimizer.Goal {
 	goal := &optimizer.Goal{
+		Object:         g.Object,
 		ID:             g.GoalID,
 		Minimize:       g.Minimize,
 		MaxExperiments: g.MaxExperiments,

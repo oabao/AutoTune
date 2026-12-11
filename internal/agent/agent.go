@@ -291,9 +291,21 @@ func (r *Runner) rankingMetric() string {
 
 // Run 执行完整的多 Agent 优化闭环。
 func (r *Runner) Run(goal *optimizer.Goal, actx *adapter.Context) (*optimizer.Report, error) {
+	if goal == nil {
+		return nil, fmt.Errorf("optimization goal missing")
+	}
+	bound, bindErr := r.spec.BindExecution(actx, r.workload, goal.Object)
+	if bindErr != nil {
+		return nil, bindErr
+	}
 	if !r.enabled() {
 		return nil, fmt.Errorf("agent: 未配置模型，无法执行 LLM 驱动优化")
 	}
+	previousSpec := r.spec
+	r.spec = bound
+	defer func() { r.spec = previousSpec }()
+	actx = bound.ExecutionContext(actx)
+
 	if err := goal.Validate(); err != nil {
 		return nil, err
 	}
@@ -1522,6 +1534,18 @@ func (r *Runner) proposeSource(ctx context.Context, goal *optimizer.Goal, baseli
 // 仍走 once 自测量，它的指标名（latency_ms / memory_bytes）与基线（latency_p99_ms 等）
 // 完全对不上，evaluator 的回归判定会整段跳过 —— 一个明显变慢的源码候选会被判 VALID。
 func (r *Runner) RunSourceOptimization(ctx context.Context, goal *optimizer.Goal, baseline map[string]float64, baselineStats map[string]benchmark.MetricStats, baselineConfig map[string]interface{}, actx *adapter.Context, cm *optimizer.CandidateManager, evals *[]*optimizer.EvaluatedCandidate, mode benchmark.EvalMode, skipSink ...*[]optimizer.SkipRecord) error {
+	if goal == nil {
+		return fmt.Errorf("optimization goal missing")
+	}
+	bound, bindErr := r.spec.BindExecution(actx, r.workload, goal.Object)
+	if bindErr != nil {
+		return bindErr
+	}
+	previousSpec := r.spec
+	r.spec = bound
+	defer func() { r.spec = previousSpec }()
+	actx = bound.ExecutionContext(actx)
+
 	// recordSkip 是本路径的「跳过记录」出口（N45）。
 	//
 	// # 为什么是变参而不是必选参数

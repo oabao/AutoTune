@@ -19,7 +19,13 @@ export interface Constraint {
   value: number;
 }
 
+export interface ObjectRef {
+  kind: string;
+  id: string;
+}
+
 export interface Goal {
+  object?: ObjectRef;
   goal_id?: string;
   minimize: string[];
   constraints: Constraint[];
@@ -341,6 +347,7 @@ export type TaskStatus =
   | 'ENVIRONMENT_UNSTABLE';
 
 export interface OptimizationTask {
+  object?: ObjectRef;
   task_id: string;
   program_id: string;
   program_name: string;
@@ -363,8 +370,10 @@ export interface OptimizationTask {
   events?: AgentEvent[];
 }
 
-export interface CreateTaskRequest {
-  program_id: string;
+export type CreateTaskRequest = (
+  | { program_id: string; objects?: [ObjectRef] }
+  | { program_id?: string; objects: [ObjectRef] }
+) & {
   goal: Goal;
   /**
    * 搜索策略：
@@ -380,7 +389,7 @@ export interface CreateTaskRequest {
   rounds?: number;
   /** 模型产出量配置：不传（或字段留 0）时后端用默认值（每轮 2~8 个候选、2~4 条假设）。 */
   generation_limits?: GenerationLimits;
-}
+};
 
 export type SearchStrategy = 'grid' | 'random' | 'auto';
 

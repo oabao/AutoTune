@@ -75,12 +75,17 @@ var allModels = []interface{}{
 
 // Migrate 执行数据库迁移，创建/更新全部核心表。
 func Migrate(db *gorm.DB) error {
-	if err := db.AutoMigrate(allModels...); err != nil {
-		return err
-	}
-	// §9.1 reads "version" directly in SQL. Only evolution_version is writable.
-	return db.Exec(`ALTER TABLE program_registry ADD COLUMN IF NOT EXISTS version bigint
-		GENERATED ALWAYS AS (evolution_version) STORED`).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(allModels...); err != nil {
+			return err
+		}
+		// §9.1 reads version directly in SQL.
+		if err := tx.Exec(`ALTER TABLE program_registry ADD COLUMN IF NOT EXISTS version bigint
+			GENERATED ALWAYS AS (evolution_version) STORED`).Error; err != nil {
+			return err
+		}
+		return migrateObjects(tx)
+	})
 }
 
 // ResetDB 清空全部核心表数据（保留表结构），供测试隔离使用。

@@ -24,6 +24,7 @@ import type {
   Program,
   SearchStrategy,
 } from '../../api/types';
+import { programTarget, taskObjectLabel } from './taskObject';
 import StatusTag from '../../components/StatusTag';
 
 const { Text } = Typography;
@@ -121,7 +122,7 @@ export default function TasksPage() {
 
   const columns = [
     { title: '任务 ID', dataIndex: 'task_id', render: (v: string) => <Text className="mono">{v}</Text> },
-    { title: '程序', dataIndex: 'program_name' },
+    { title: '程序', dataIndex: 'program_name', render: (_: string, task: OptimizationTask) => taskObjectLabel(task) },
     { title: '优化目标', dataIndex: 'goal', render: (g: OptimizationTask['goal']) => (g?.minimize ?? []).join(' + ') },
     {
       title: '状态',
@@ -246,7 +247,7 @@ function CreateTaskDrawer({
       return;
     }
     onSubmit({
-      program_id: program.id,
+      ...programTarget(program.id),
       goal: {
         minimize,
         constraints: [

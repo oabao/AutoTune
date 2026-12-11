@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"rsi-platform/internal/model"
 	"rsi-platform/internal/store"
 )
 
@@ -39,7 +40,9 @@ type programReq struct {
 }
 
 type workloadReq struct {
-	ProgramID      string                 `json:"program_id" binding:"required"`
+	Object         *model.ObjectRef       `json:"object"`
+	Objects        model.ObjectRefs       `json:"objects"`
+	ProgramID      string                 `json:"program_id" binding:"required_without_all=Object Objects"`
 	Name           string                 `json:"name" binding:"required"`
 	WorkloadType   string                 `json:"workload_type" binding:"required"`
 	WorkloadConfig map[string]interface{} `json:"workload_config"`
@@ -54,7 +57,9 @@ type contractReq struct {
 }
 
 type goalReq struct {
-	ProgramID        string                 `json:"program_id" binding:"required"`
+	Object           *model.ObjectRef       `json:"object"`
+	Objects          model.ObjectRefs       `json:"objects"`
+	ProgramID        string                 `json:"program_id" binding:"required_without_all=Object Objects"`
 	GoalName         string                 `json:"goal_name" binding:"required"`
 	ObjectiveSchema  map[string]interface{} `json:"objective_schema"`
 	ConstraintSchema map[string]interface{} `json:"constraint_schema"`
@@ -62,8 +67,10 @@ type goalReq struct {
 }
 
 type taskReq struct {
-	ProgramID string `json:"program_id" binding:"required"`
-	TaskName  string `json:"task_name" binding:"required"`
+	Object    *model.ObjectRef `json:"object"`
+	Objects   model.ObjectRefs `json:"objects"`
+	ProgramID string           `json:"program_id" binding:"required_without_all=Object Objects"`
+	TaskName  string           `json:"task_name" binding:"required"`
 }
 
 // ---- 处理器 ----
@@ -137,7 +144,12 @@ func (h *Handler) AddWorkload(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	wl, err := h.svc.AddWorkload(req.ProgramID, req.Name, req.WorkloadType,
+	programID, err := h.svc.resourceProgram(req.ProgramID, req.Object, req.Objects)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	wl, err := h.svc.AddWorkload(programID, req.Name, req.WorkloadType,
 		req.WorkloadConfig, req.DatasetHash)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -166,7 +178,12 @@ func (h *Handler) AddGoal(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	goal, err := h.svc.AddGoal(req.ProgramID, req.GoalName, req.ObjectiveSchema,
+	programID, err := h.svc.resourceProgram(req.ProgramID, req.Object, req.Objects)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	goal, err := h.svc.AddGoal(programID, req.GoalName, req.ObjectiveSchema,
 		req.ConstraintSchema, req.SearchBudget)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -181,7 +198,12 @@ func (h *Handler) CreateTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	task, err := h.svc.CreateTask(req.ProgramID, req.TaskName)
+	programID, err := h.svc.resourceProgram(req.ProgramID, req.Object, req.Objects)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	task, err := h.svc.CreateTask(programID, req.TaskName)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return

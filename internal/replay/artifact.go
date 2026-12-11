@@ -185,6 +185,7 @@ func CloneGoal(g *optimizer.Goal) *optimizer.Goal {
 	b, err := json.Marshal(g)
 	if err != nil {
 		clone := *g
+		clone.Object = g.Object.Clone()
 		clone.Minimize = append([]string(nil), g.Minimize...)
 		clone.Constraints = append([]optimizer.Constraint(nil), g.Constraints...)
 		return &clone
@@ -192,6 +193,7 @@ func CloneGoal(g *optimizer.Goal) *optimizer.Goal {
 	var out optimizer.Goal
 	if err := json.Unmarshal(b, &out); err != nil {
 		clone := *g
+		clone.Object = g.Object.Clone()
 		clone.Minimize = append([]string(nil), g.Minimize...)
 		clone.Constraints = append([]optimizer.Constraint(nil), g.Constraints...)
 		return &clone

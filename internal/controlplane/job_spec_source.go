@@ -5,6 +5,7 @@ import (
 
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/model"
 	"rsi-platform/internal/worker"
 )
 
@@ -139,6 +140,7 @@ func (s *RegistryJobSpecSource) BuildJobSpec(req ExperimentRequest) (worker.JobS
 		CandidateID:  req.CandidateID,
 		TaskID:       s.TaskID,
 		ProgramID:    s.ProgramID,
+		Objects:      model.ObjectRefs{model.ProgramObject(s.ProgramID)},
 		AdapterID:    info.AdapterID,
 	}
 
@@ -195,6 +197,17 @@ func (s *RegistryJobSpecSource) BuildJobSpecForRun(
 	// 唯一权威实现在 worker.ResolveAdapterIdentity（N27），agent 的
 	// runCandidate 走的是同一个函数。本函数只做 controlplane 独有的一件事 ——
 	// 身份里的 AdapterID 为空时回退到注册表声明（agent 手里没有注册表）。
+	source := actx
+	if rs.Objects == nil && wl.Object == nil {
+		// Legacy JobSpecSource resolves the adapter from the declared program.
+		// The supplied context contributes the workspace and command.
+		source = nil
+	}
+	bound, err := rs.BindExecution(source, wl, nil)
+	if err != nil {
+		return worker.JobSpec{}, err
+	}
+	rs = bound
 	ident := worker.ResolveAdapterIdentity(a, rs.AdapterID, rs.AdapterVersion)
 	if ident.AdapterID == "" {
 		// 回退注册表声明：③ 的 RunSpec 由 optimizer 组装，不保证带 AdapterID。
@@ -214,6 +227,9 @@ func (s *RegistryJobSpecSource) BuildJobSpecForRun(
 	spec := worker.NewJobSpec(jobCtx, rs, wl, rounds, req)
 	worker.ApplyAdapterIdentity(&spec, ident)
 	if candidate != nil {
+		if rs.ProgramID != "" && rs.ProgramID != candidate.Execution.ProgramID {
+			return worker.JobSpec{}, fmt.Errorf("job object %q differs from candidate program %q", rs.ProgramID, candidate.Execution.ProgramID)
+		}
 		spec.BindCandidateExecution(candidate, worker.JobAdmission{
 			FrozenContract: candidate.Request.Contract,
 			AdmissionFacts: candidate.Request.Facts,

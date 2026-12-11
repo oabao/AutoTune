@@ -1369,7 +1369,7 @@ func main() {
 		// 无告警时返回空数组，前端可按 warnings 长度决定是否提示。
 		c.JSON(http.StatusAccepted, gin.H{
 			"task_id":  task.TaskID,
-			"warnings": reg.EnvironmentWarnings(req.ProgramID),
+			"warnings": reg.EnvironmentWarnings(task.ProgramID),
 		})
 	})
 

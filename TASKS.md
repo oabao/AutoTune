@@ -53,6 +53,10 @@ ACCEPTED（2026-12-11）。P2 发布门禁补齐：判据 1 BASE 侧双份 vet +
 | P3-04 | Benchmark Engine（Dataset/Workload/Warmup/Benchmark/Metrics/Result/Reproduction） | IMPLEMENTED |
 | P3-05 | Artifact Manager（程序版本/配置/补丁/构建产物/日志/Profile/结果） | ACCEPTED |
 
+## 治理计划 P4 优化对象抽象
+
+🟡 进行中。六类引用、三表迁移、单对象执行边界与前端投影的源码及测试已交付，运行验收未开始。[设计与判据](docs/governance/p4-object-abstraction.md)
+
 ## P4：RSI Core 与 Optimization Engine（MVP 验收里程碑）
 
 | Task ID | 任务 | 状态 |

@@ -60,6 +60,8 @@ func NewProject(orgID, name string) *Project {
 
 // Program 目标程序（文档 3.4）。
 type Program struct {
+	// RegistryKey maps the workbench execution identity to this program row.
+	RegistryKey     string                 `json:"-" gorm:"index"`
 	ID              string                 `gorm:"primaryKey" json:"id"`
 	OrganizationID  string                 `gorm:"index;not null" json:"organization_id"`
 	ProjectID       string                 `gorm:"index;not null" json:"project_id"`
@@ -108,6 +110,7 @@ func NewProgramVersion(programID string) *ProgramVersion {
 
 // Workload 工作负载/测试集（文档 3.6）。
 type Workload struct {
+	Object         ObjectRef              `gorm:"embedded;embeddedPrefix:object_" json:"object"`
 	ID             string                 `gorm:"primaryKey" json:"id"`
 	ProgramID      string                 `gorm:"index;not null" json:"program_id"`
 	Name           string                 `gorm:"size:128;not null" json:"name"`
@@ -122,7 +125,7 @@ func NewWorkload(programID, name, workloadType string, config map[string]interfa
 	if config == nil {
 		config = map[string]interface{}{}
 	}
-	return &Workload{ID: newID("wl_"), ProgramID: programID, Name: name,
+	return &Workload{ID: newID("wl_"), Object: ProgramObject(programID), ProgramID: programID, Name: name,
 		WorkloadType: workloadType, WorkloadConfig: config, CreatedAt: now()}
 }
 
@@ -147,6 +150,7 @@ func NewContract(programID, name, version string, schema map[string]interface{})
 
 // OptimizationGoal 优化目标（文档 4.1）。
 type OptimizationGoal struct {
+	Object            ObjectRef              `gorm:"embedded;embeddedPrefix:object_" json:"object"`
 	ID                string                 `gorm:"primaryKey" json:"id"`
 	ProgramID         string                 `gorm:"index;not null" json:"program_id"`
 	GoalName          string                 `gorm:"size:128;not null" json:"goal_name"`
@@ -171,7 +175,7 @@ func NewGoal(programID, name string, objective, constraint, scope, budget map[st
 	if budget == nil {
 		budget = map[string]interface{}{}
 	}
-	return &OptimizationGoal{ID: newID("goal_"), ProgramID: programID, GoalName: name,
+	return &OptimizationGoal{ID: newID("goal_"), Object: ProgramObject(programID), ProgramID: programID, GoalName: name,
 		ObjectiveSchema: objective, ConstraintSchema: constraint,
 		OptimizationScope: scope, SearchBudget: budget,
 		ApprovalPolicy: map[string]interface{}{}, CreatedAt: now()}
@@ -179,18 +183,19 @@ func NewGoal(programID, name string, objective, constraint, scope, budget map[st
 
 // OptimizationTask 优化任务（文档 4.2）。
 type OptimizationTask struct {
-	ID                    string `gorm:"primaryKey" json:"id"`
-	OrganizationID        string `gorm:"index;not null" json:"organization_id"`
-	ProjectID             string `gorm:"index;not null" json:"project_id"`
-	ProgramID             string `gorm:"index;not null" json:"program_id"`
-	ProgramVersionID      string `gorm:"not null" json:"program_version_id"`
-	GoalID                string `gorm:"not null" json:"goal_id"`
-	WorkloadID            string `gorm:"not null" json:"workload_id"`
-	CorrectnessContractID string `gorm:"not null" json:"correctness_contract_id"`
-	TaskName              string `gorm:"size:128;not null" json:"task_name"`
-	Status                string `gorm:"size:32;not null;default:CREATED" json:"status"`
-	ExecutionMode         string `gorm:"size:32;not null" json:"execution_mode"`
-	StrategyVersionID     string `json:"strategy_version_id"`
+	Object                ObjectRef `gorm:"embedded;embeddedPrefix:object_" json:"object"`
+	ID                    string    `gorm:"primaryKey" json:"id"`
+	OrganizationID        string    `gorm:"index;not null" json:"organization_id"`
+	ProjectID             string    `gorm:"index;not null" json:"project_id"`
+	ProgramID             string    `gorm:"index;not null" json:"program_id"`
+	ProgramVersionID      string    `gorm:"not null" json:"program_version_id"`
+	GoalID                string    `gorm:"not null" json:"goal_id"`
+	WorkloadID            string    `gorm:"not null" json:"workload_id"`
+	CorrectnessContractID string    `gorm:"not null" json:"correctness_contract_id"`
+	TaskName              string    `gorm:"size:128;not null" json:"task_name"`
+	Status                string    `gorm:"size:32;not null;default:CREATED" json:"status"`
+	ExecutionMode         string    `gorm:"size:32;not null" json:"execution_mode"`
+	StrategyVersionID     string    `json:"strategy_version_id"`
 	// SearchStrategy / Rounds 是任务的**运行参数**（用户创建任务时选的搜索策略与迭代轮数）。
 	//
 	// 为什么必须落库：两者此前都只活在内存态里，「一键重跑」（Runner.Rerun）从任务行重建
@@ -261,7 +266,7 @@ func IsTerminalTaskStatus(status string) bool {
 func NewTask(orgID, prjID, prgID, pvrID, goalID, wlID, ccID, name string) *OptimizationTask {
 	n := now()
 	return &OptimizationTask{ID: newID("task_"), OrganizationID: orgID, ProjectID: prjID,
-		ProgramID: prgID, ProgramVersionID: pvrID, GoalID: goalID, WorkloadID: wlID,
+		Object: ProgramObject(prgID), ProgramID: prgID, ProgramVersionID: pvrID, GoalID: goalID, WorkloadID: wlID,
 		CorrectnessContractID: ccID, TaskName: name, Status: "CREATED",
 		ExecutionMode: "EXPERIMENT", SearchBudget: map[string]interface{}{},
 		BudgetConsumed: map[string]interface{}{}, CreatedAt: n, UpdatedAt: n, Version: 1}

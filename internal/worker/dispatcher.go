@@ -136,6 +136,9 @@ func (d *Dispatcher) enqueueLocked(spec JobSpec) (*Job, error) {
 func (d *Dispatcher) Enqueue(spec JobSpec) (*Job, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if err := spec.bindObjects(); err != nil {
+		return nil, err
+	}
 	return d.enqueueLocked(spec)
 }
 
@@ -143,8 +146,20 @@ func (d *Dispatcher) Enqueue(spec JobSpec) (*Job, error) {
 func (d *Dispatcher) EnqueueBatch(specs []JobSpec) ([]*Job, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	prepared := make([]JobSpec, len(specs))
+	seen := make(map[string]bool, len(specs))
+	for i, spec := range specs {
+		if err := spec.bindObjects(); err != nil {
+			return nil, err
+		}
+		if spec.JobID != "" && (d.jobs[spec.JobID] != nil || seen[spec.JobID]) {
+			return nil, fmt.Errorf("job %s 已存在", spec.JobID)
+		}
+		seen[spec.JobID] = true
+		prepared[i] = spec
+	}
 	out := make([]*Job, 0, len(specs))
-	for _, spec := range specs {
+	for _, spec := range prepared {
 		job, err := d.enqueueLocked(spec)
 		if err != nil {
 			return nil, err
@@ -248,8 +263,12 @@ func (d *Dispatcher) Complete(rep ResultReport) (ResultAck, error) {
 		job.Err = "worker 未回传结果（result 为空）"
 		job.Facts = rep.Facts
 	default:
-		job.Status = JobSucceeded
-		job.Result = rep.Result
+		result, err := rep.Result.ForProgram(job.Spec.ProgramID)
+		if err != nil {
+			job.Status, job.Err = JobFailed, err.Error()
+		} else {
+			job.Status, job.Result = JobSucceeded, result
+		}
 	}
 
 	// 回滚事实落库 + 影响终态（backlog B5）。

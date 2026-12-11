@@ -30,7 +30,7 @@
 
 > 规则：**做一个更新一个**。状态更新时必须同时纠正该任务的「关键交付 / 现状」描述，
 > 有新任务按**依赖顺序**插入 §2，**不许堆到计划末尾**。遗留项须与 codex 一起重排位置。
-> 最后更新时间：2026-12-11（P2 全部完成（#246/#247/#248/#249）；**P3 ✅ 完成并合并**（PR #250，merge `dfac952`）：`CandidateChange` 八项绑定 + 评价配置身份 + worker 协商。**P4 🟡 进行中**：优化对象抽象（全链路 6 类型），只改引用关系、不实现系统级能力；codex 施工中，未运行验证。）
+> 最后更新时间：2026-12-11（P2 全部完成（#246/#247/#248/#249）；**P3 ✅ 完成并合并**（PR #250，merge `dfac952`）：`CandidateChange` 八项绑定 + 评价配置身份 + worker 协商。**P4 🟡 进行中**（六类对象引用、前后端和测试源码已交付，按任务约束未运行构建、测试或变异））。
 
 | 阶段 | 任务 | 状态 | 备注 |
 |---|---|---|---|
@@ -69,7 +69,7 @@
 | P | ~~**P2-fix2** worker 协议版本协商 / 强制最低版本~~ | ✅ 已并入 P2（随 P2 ACCEPTED 交付；不单独结项） | 原为独立任务，codex Q1 判定「旧 worker 阻断属于 P2 正确性前提，不能留到 P2 ACCEPTED 之后」⇒ 并入 P2 施工范围、从执行顺序中移除。R4 已核实协议向后兼容（无 `DisallowUnknownFields`），但**存量老 worker 不执行执行前复校**；可用 `worker.go:225` 分配时逐项检查能力来强制带版本的准入能力。**P2 结项四问必须单独给出这一条的验收结果** |
 | P | **P2-release** P2 发布门禁补齐 | ✅ 已完成（2026-12-11；PR #249 已合并，merge `bdd47e3`）：判据 1 BASE/AFTER 双份 vet + `NEW_DIAG=0` + 坏/好样本；判据 5 Chrome 有头三态 `STATE_CHECKS=PASS`；判据 6 428/412/409/403 + ETag/行版本同 DSN 直查；判据 7 三 key + 收紧 200 + 负样本 A/B/C；判据 8 18 字段/三组 diff=0/4 入口/T36/T15/T37。报告：`docs/governance/p2-release-gates-report.md` | 依据 p2-design §9.1/§9.2；证据：三态 Chrome、428/412/409/403、判据 7 三 key、JobSpec 四入口 + 8-B、BASE/AFTER vet 与 NEW_DIAG；产物落到 `docs/governance/p2-release-gates-report.md`
 | P | P3 候选协议骨架 | ✅ 已完成（2026-12-11，commit `28761e0`）：`CandidateChange` 八项绑定（契约版本/Hash、evaluator_config_id、回滚协议版本、层级、作用域、目标程序集合、依赖前置）+ Fingerprint/Clone/Validate；G2 绑定、评价前复核、worker 校验 + `candidate_change.v1` 协商；八项绑定 + 五个消费者变异全红，对照绿。验收报告：`docs/governance/p3-acceptance-report.md` PR #250 已合并（merge `dfac952`）。 | 外层协议八项绑定；具体变更类型 DSL 归 C0 |
-| P | P4 优化对象抽象（全链路 6 类型） | 🟡 进行中（2026-12-11 开工：已读 positioning §7.5/§10.7 与现有 `ProgramID` 硬绑链路；codex 施工中：Object 引用关系全链路改造；未运行验证） | — |
+| P | P4 优化对象抽象（全链路 6 类型） | 🟡 进行中（后端、前端及测试源码已交付。单程序执行守卫、旧数据兼容与多对象分组待运行验收） | [字段与判据](../governance/p4-object-abstraction.md) |
 | P | P5 知识库扩展 + 真实消费点 | ⬜ 未开始 | — |
 | P | P6 层级契约冻结机制 | ⬜ 未开始 | — |
 | FE0 | **FE0-T** 前端测试入口（六态自动回归） | ⬜ 未开始 | 依赖阶段 P；**先于组件库** |
@@ -229,7 +229,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 | **P2-fix2** | **worker 协议版本协商 / 强制最低 worker 版本** | `docs/governance/p2-design.md` §10 R4 / **codex Q1（§12.3）** | **⛔ 已并入 P2，不再是独立任务；不得当作独立任务结项**（2026-12-09 codex Q1 唯一结论）。理由：老 worker 永远不执行第三门禁，是 **P2 正确性前提**，不能留到 P2 ACCEPTED 之后；`P2-fix1` 仍可后置，因「能力自检 UNVERIFIED」与「准入门禁实际未执行」性质不同。已核实协议**向后兼容**（`git grep -n "DisallowUnknownFields" internal/worker/*.go internal/controlplane/worker_handler.go` → 无输出；`client.go:97-103` 标准 `json` 解码）；可用 `worker.go:225` 分配时逐项检查能力来强制带版本的准入能力。**P2 结项四问里必须单独回答这一条的验收结果**（claim 时拒绝低于 `min_worker_version` 的 worker） | ✅ **已并入 P2（随 P2 ACCEPTED 交付；不单独结项）**（2026-12-11 闭环）：codex Q1 的「不得标已完成」是指**不得当作独立任务结项**，不是让它永远停在 🟡。交付证据：`internal/worker/protocol.go:10` `MinWorkerVersion=2`；`internal/worker/worker.go:218` claim 时拒绝低版本；T37 `TestOldWorkerClaimRejected/below_min_worker_version` 与 `.../missing_prerecheck_capability`；P2 验收判据 8 的 M-AI 变异红（`docs/governance/p2-acceptance-report.md` §4 行 8）。 |
 | **P2-release** | **P2 发布门禁补齐（判据 1 BASE 侧 vet + 判据 5/6/7/8）** | `docs/governance/p2-design.md` §9.1 判据 1/5/6/7/8 与 §9.2 结果口径；P2 验收报告 §4 的「未在本批重取」 | 对 P2 验收对象 `36b98e6` 按 §9.1 原命令补齐：判据 1 的 BASE/AFTER 双份 vet -json + 诊断身份比较 + 坏/好样本；判据 5 Chrome 有头三态（三图 + 三份 innerText + badge JSON + 逐态断言）；判据 6 独立库 `rsi_test_p2` 上 428/412/409/403 与 ETag/行版本 psql 直查；判据 7 三 key（db_unchanged / no_auto_retry / memory_not_published）+ 收紧 200；判据 8 JobSpec 字段集合 + 三组新结构 + 4 入口 + JSON 往返 + 8-B 旧 worker 两子用例。**判据**：每条都有原始输出且断言行通过；完成并验收后 P3 才可恢复 | ✅ 已完成（2026-12-11）：判据 1 BASE `7c9a400` / AFTER `36b98e6` 双份 build+vet 全 0、改动集 gofmt 0、`BASE_DIAG=0 AFTER_DIAG=0 NEW_DIAG=0`、坏/好样本通过；判据 5 三图+三份 innerText+badge JSON，`STATE1/2/3=OK`、`STATE_CHECKS=PASS`、PASS 0/0/0；判据 6 428/412/409/403 全独立且 `ETAG_V0=ROW_VERSION_V0=0`、`ETAG_V1=ROW_VERSION_AFTER=1`；判据 7 三 key 全 PASS、收紧 200（diff 289B、`ETAG_V2=ROW_VERSION_B4B=2`）、负样本 A/B/C 各红目标 key；判据 8 18 字段/三组 `diff=0`/4 入口/T36/T15/T37 全 PASS。原始输出：`docs/governance/p2-release-gates-report.md`。**P3 自此可开工（待本分支合并）**。 **PR #249 已合并（merge `bdd47e3`）**。 |
 | **P3** | **候选协议骨架**（**只做骨架，不做具体变更类型**） | positioning §9、§10.5 | 定义 `CandidateChange` **外层协议**：绑定冻结契约版本+Hash+Evaluator ID+回滚协议版本+层级+作用域+目标 Object 集合+依赖前置。**具体变更类型的 DSL 归 C0** | ✅ 已完成（2026-12-11，commit `28761e0`；验收报告 `docs/governance/p3-acceptance-report.md`）。**后端**：新增 `adapter.CandidateChange` 八项绑定 + `NewCandidateChange`/`Validate`/`CheckDependencies`/`Clone`/`Fingerprint`；G2 在预算前绑定、`EvaluateBoundCandidate` 评价前复核 `evaluator_config_id`；`JobSpec` 携带信封并要求 `candidate_change.v1`，worker apply 前 `Validate` + 依赖核对。**前端**：本任务无前端改动。**契约**：JobSpec JSON 新增可选 `candidate_change`（omitempty），HTTP API 不变；旧 worker 不能领取带信封作业。**判据**：八项绑定 missing/invalid 8/8 PASS；指纹/快照/损坏载荷拒绝 PASS；worker 往返/篡改/依赖漂移/未知回滚版本 PASS；协商 PASS；四入口 PASS；八项绑定变异 8/8 红、消费者变异 5/5 红、对照绿。全量回归 3 组失败均归属既有/环境问题（llm 环境变量、agentwiring flake、controlplanewiring e2e 在基线 `bdd47e3` 同样失败）。 **PR #250 已合并（merge `dfac952`）**。 |
-| **P4** | **优化对象抽象（全链路）** | positioning §7.5、§10.7 | `Program` 上提为 Object；**同时改** `Workload`/`Goal`/`Task`/`RunSpec`/`BenchmarkResult`/指标聚合 全部改为引用 Object（`model.go:109-118,148-157`、`benchmark.go:61-85`）。**只改引用关系，不实现系统级能力** | 🟡 进行中（2026-12-11 开工：已读 positioning §7.5/§10.7 与现有硬绑链路；codex 施工中，构建/测试/变异未运行）。**范围**：`Program` 上提为 Object；`Workload`/`Goal`/`Task`/`RunSpec`/`BenchmarkResult`/指标聚合改为引用 Object；**只改引用关系，不实现系统级能力**。**现状订正（M2）**：`ProgramID` 实际位于 `internal/model/model.go:92`（ProgramVersion）、`:112`（Workload）、`:132`（CorrectnessContract）、`:151`（OptimizationGoal）、`:185`（Task），以及 `internal/benchmark/benchmark.go:66`（RunSpec）、`:77`（BenchmarkResult）；计划旧写的 `model.go:109-118,148-157` / `benchmark.go:61-85` 已漂移。 |
+| **P4** | **优化对象抽象（全链路）** | positioning §7.5、§10.7；已合并 P3 | Workload、Goal、Task 关联 ObjectRef；RunSpec 表达对象集合；BenchmarkResult 按对象归集；指标按对象和名称统计。保留 program_id、三表回填、P3 冻结线格式。执行限一个 program。 | 🟡 进行中（2026-12-11）。后端与前端源码已接线，任务 API 增加对象引用、jobs 可选对象分组。单元、HTTP、数据库及前端测试已编写；构建、格式、vet、测试、变异均未运行，待验收。[字段、兼容与逐项判据](../governance/p4-object-abstraction.md) |
 | **P5** | **知识库扩展（先验六字段 + 真实消费点）** | positioning §3.2、§10.3 | 六字段 + 来源可信度 + 已验证/未验证隔离；**验收必须证明「一条已验证知识被候选生成或预筛实际读取，并限制适用版本/条件/失效状态」** | ⬜ 未开始。`internal/knowledge` 仅 8 个文件；无消费点 |
 | **P6** | **层级契约冻结机制** | positioning §4.1 | L1–L5 各自预绑定验证契约；候选不能改验证标准；需新验证方式时必须新建契约+人工审批 | ⬜ 未开始 |
 
@@ -251,7 +251,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
    P7b 完成及阶段 P 最终验收时，全部 11 个 Core 目录按既定扫描范围达到产品名违规 **0**、禁止依赖边 **0**，
    且**不再依赖存量基线放行**。
 2. **第三组件反证**：接入任一未见过的新程序，**Core 目录变更文件数 = 0**
-3. **P4 全链路**：`grep -rn "ProgramID" internal/model/*.go internal/benchmark/*.go` 中，`Workload`/`Goal`/`Task`/`RunSpec`/`BenchmarkResult` 均改为引用 Object
+3. **P4 全链路**：核对六类引用的真实生产与消费，分别验收旧客户端及旧行、集合往返、跨对象隔离统计、P3 绑定和多对象执行拒绝。旧 program_id 是兼容投影。[验收入口](../governance/p4-object-abstraction.md)
 4. **P5 消费点**：一条已验证知识被候选预筛实际读取（有测试证明）
 5. **P2 三处门禁**：超天花板候选在生成/预筛/执行三处都被拒绝，且拒绝原因可见
 

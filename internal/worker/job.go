@@ -5,8 +5,12 @@
 package worker
 
 import (
+	"fmt"
+	"slices"
+
 	"rsi-platform/internal/adapter"
 	"rsi-platform/internal/benchmark"
+	"rsi-platform/internal/model"
 	"rsi-platform/internal/sandbox"
 )
 
@@ -31,6 +35,7 @@ type SourceRef struct {
 
 // JobSpec 是分发单元：包含执行一个候选 benchmark 所需的全部上下文。
 type JobSpec struct {
+	Objects model.ObjectRefs `json:"objects"`
 	// CandidateChange is bound by the producer and rechecked before worker apply.
 	CandidateChange *adapter.CandidateChange `json:"candidate_change,omitempty"`
 	FrozenContract  adapter.FrozenContract   `json:"frozen_contract"`
@@ -146,11 +151,20 @@ type ResultAck struct {
 // command 从 actx.Configuration["command"] 提取并写入 Source.Command（目标程序
 // 可执行绝对路径），其余配置克隆进 JobSpec.Configuration（幂等快照，不含 command）。
 func NewJobSpec(actx *adapter.Context, rs benchmark.RunSpec, wl benchmark.Workload, rounds int, req Requirements) JobSpec {
+	objects := slices.Clone(rs.Objects)
+	if objects == nil && rs.ProgramID != "" {
+		objects = model.ObjectRefs{model.ProgramObject(rs.ProgramID)}
+	}
+	programID := rs.ProgramID
+	if programID == "" && len(objects) == 1 && objects[0].Kind == model.ProgramKind {
+		programID = objects[0].ID
+	}
 	spec := JobSpec{
+		Objects:        objects,
 		ExperimentID:   rs.ExperimentID,
 		CandidateID:    rs.CandidateID,
 		TaskID:         rs.TaskID,
-		ProgramID:      rs.ProgramID,
+		ProgramID:      programID,
 		AdapterID:      rs.AdapterID,
 		AdapterVersion: rs.AdapterVersion,
 		Workload:       wl,
@@ -183,6 +197,8 @@ func NewJobSpec(actx *adapter.Context, rs benchmark.RunSpec, wl benchmark.Worklo
 
 // snapshot detaches the queued evidence from both the producer and the claimer.
 func (s JobSpec) snapshot() JobSpec {
+	s.Objects = slices.Clone(s.Objects)
+	s.Workload.Object = s.Workload.Object.Clone()
 	if s.Source.Baseline != nil {
 		s.Source.Baseline = adapter.CloneConfiguration(s.Source.Baseline)
 	}
@@ -217,7 +233,11 @@ func (spec *JobSpec) BindCandidateExecution(p *adapter.CandidatePayload, admissi
 		spec.Requirements = spec.Requirements.ForCandidateChange()
 	}
 	spec.CandidateID = p.ID
-	spec.ProgramID = p.Execution.ProgramID
+	// Keep an independently supplied job target for the G3 digest check.
+	// An older caller may supply the program only inside the frozen payload.
+	if spec.ProgramID == "" && spec.Objects == nil {
+		spec.ProgramID = p.Execution.ProgramID
+	}
 	spec.Configuration = adapter.CloneConfiguration(p.Execution.Configuration)
 	spec.Source.WorkDir = p.Execution.WorkDir
 	spec.Source.Command = p.Execution.Command
@@ -225,4 +245,18 @@ func (spec *JobSpec) BindCandidateExecution(p *adapter.CandidatePayload, admissi
 	spec.FrozenContract = admission.FrozenContract.Clone()
 	spec.AdmissionFacts = admission.AdmissionFacts.Clone()
 	spec.PayloadBinding = admission.PayloadBinding.Clone()
+}
+
+// bindObjects checks the independent job and workload bindings before scheduling.
+func (s *JobSpec) bindObjects() error {
+	if s.PayloadBinding.PayloadHash != "" && s.ProgramID == "" && (len(s.Objects) > 0 || s.Workload.Object != nil) {
+		return fmt.Errorf("signed job is missing program_id")
+	}
+	spec := benchmark.RunSpec{Objects: s.Objects, ProgramID: s.ProgramID}
+	bound, err := spec.BindExecution(nil, s.Workload, nil)
+	if err != nil {
+		return err
+	}
+	s.ProgramID, s.Objects = bound.ProgramID, bound.Objects
+	return nil
 }

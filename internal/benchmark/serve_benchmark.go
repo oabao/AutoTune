@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"rsi-platform/internal/adapter"
+	"rsi-platform/internal/model"
 )
 
 // 本文件是 serve 模式的采样引擎（设计 Part C7 / B5 / B6）。
@@ -131,7 +132,8 @@ const MetricCPUSeconds = metricCPUSeconds
 // 也不销毁任何容器。
 type ServeRunSpec struct {
 	// RunSpec 复用既有输入上下文（ExperimentID / CandidateID / TaskID / ProgramID / ...）。
-	RunSpec
+	RunSpec        RunSpec          `json:"-"`
+	WorkloadObject *model.ObjectRef `json:"workload_object,omitempty"`
 	// Load 是本次压测的负载参数；Concurrency / RequestRate 由 Workload 填。
 	//
 	// Target / WorkDir / DurationSeconds 会被 RunServe 覆盖成解析后的值
@@ -286,6 +288,12 @@ var serveResourceSampler = adapter.SampleServeResources
 //
 // ★ Rounds < 3 直接返回 error（C10-2），错误信息里说明 Pareto 后果。
 func (e *Engine) RunServe(ctx context.Context, a adapter.Adapter, actx *adapter.Context, h *adapter.ServeHandle, spec ServeRunSpec) (*ServeRunSummary, error) {
+	bound, err := spec.RunSpec.BindExecution(actx, Workload{Object: spec.WorkloadObject}, nil)
+	if err != nil {
+		return nil, err
+	}
+	spec.RunSpec = bound
+	actx = bound.ExecutionContext(actx)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -315,13 +323,14 @@ func (e *Engine) RunServe(ctx context.Context, a adapter.Adapter, actx *adapter.
 
 	summary := &ServeRunSummary{
 		Benchmark: &BenchmarkResult{
+			Object:         spec.RunSpec.resultObject(),
 			ID:             newID("bench-"),
-			ExperimentID:   spec.ExperimentID,
-			CandidateID:    spec.CandidateID,
-			TaskID:         spec.TaskID,
-			ProgramID:      spec.ProgramID,
-			AdapterID:      spec.AdapterID,
-			AdapterVersion: spec.AdapterVersion,
+			ExperimentID:   spec.RunSpec.ExperimentID,
+			CandidateID:    spec.RunSpec.CandidateID,
+			TaskID:         spec.RunSpec.TaskID,
+			ProgramID:      spec.RunSpec.ProgramID,
+			AdapterID:      spec.RunSpec.AdapterID,
+			AdapterVersion: spec.RunSpec.AdapterVersion,
 			WorkloadID:     serveWorkloadID,
 			Status:         StatusCompleted,
 			Metrics:        map[string]*MetricStats{},
@@ -554,7 +563,11 @@ func (e *Engine) sampleServeWindows(ctx context.Context, h *adapter.ServeHandle,
 	}
 
 	out := &serveWindows{metrics: map[string]*MetricStats{}}
-	series := make(map[string][]float64, 16)
+	var owner model.ObjectRef
+	if ref := spec.RunSpec.resultObject(); ref != nil {
+		owner = *ref
+	}
+	series := MetricSamples{owner: {}}
 	windowDur := time.Duration(plan.windowSeconds) * time.Second
 	consecutive := 0
 
@@ -597,7 +610,7 @@ func (e *Engine) sampleServeWindows(ctx context.Context, h *adapter.ServeHandle,
 		}
 		mergeResourceSample(values, res, out)
 		for name, value := range values {
-			series[name] = append(series[name], value)
+			series.Add(owner, name, value)
 		}
 	}
 
@@ -607,9 +620,7 @@ func (e *Engine) sampleServeWindows(ctx context.Context, h *adapter.ServeHandle,
 				"而 Pareto 前沿只收 VALID 候选，硬凑一个结果只会污染报告。请检查压测客户端与 serve 的连通性 / 超时配置",
 			ErrInsufficientWindows, out.valid, minServeRounds)
 	}
-	for name, values := range series {
-		out.metrics[name] = computeStats(values)
-	}
+	out.metrics = series.Stats()[owner]
 	return out, nil
 }
 
