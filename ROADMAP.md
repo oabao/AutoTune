@@ -20,7 +20,7 @@
 
 治理计划 P2-fix1 位于治理阶段 P2 与 P3 之间，2026-12-11 ACCEPTED（commit `f7df1cf`）。10 个内置 Adapter 的十项分级与契约能力可实现性检查（VERIFIED/UNVERIFIED）已落地，契约 GET 新增 `feasibility.status` / `reason` 并接前端；11/11 内置程序 VERIFIED。[验收报告](docs/governance/p2-fix1-acceptance-report.md) · [治理任务看板](docs/development/global-development-plan.md)
 
-治理计划 P4 优化对象抽象为 🟡 进行中。各对象可独立归集结果，执行支持一个程序对象；本轮按施工约束未运行验证。[全局计划](docs/development/global-development-plan.md)
+治理计划 P4 优化对象抽象已完成（2026-12-11，commit `bb4d520`）。六类引用全链路接线，三表迁移与旧数据兼容、单对象执行边界、按对象归集结果与指标均已验收；20 项可编译变异全红、全量回归无新增失败。[验收报告](docs/governance/p4-acceptance-report.md) · [全局计划](docs/development/global-development-plan.md)
 
 ## 深度补强（MVP 已跑通，但仍有欠深度项）
 

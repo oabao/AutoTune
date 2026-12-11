@@ -39,21 +39,21 @@
 - JobSpec 增加 objects；ServeRunSpec 平铺传输原选项，并可带 workload_object。GET /api/v1/jobs 及 worker 的 jobs 列表支持 group_by=object，额外返回 results_by_object。默认仍返回原 jobs 列表。
 - 前端 `web/src/api/types.ts` 声明类型，`web/src/pages/optimization/taskObject.ts` 从单选结果构造同值的新旧字段。任务列表显示程序名，其次为逻辑对象 ID，再回退到旧 program_id。页面接线见 `web/src/pages/optimization/TasksPage.tsx:125`、`:250`。
 
-## 交付状态与待验收判据
+## 交付状态与验收结果
 
-工作目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-p4`。任务给定基座为 dfac952，快照的 .git 目录不含可解析的 HEAD。后端、前端、迁移与测试源码已交付。以下每项均为**未运行**，没有运行输出、通过数或变异证据。
+施工目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-p4`；任务给定基座为 dfac952。后端、前端、迁移与测试源码已交付。本机验收对象 `bb4d520`（实现 `a7f5489` + 测试补钉 `cf71e34`/`a3159e6`/`bb4d520`），批次基座 `f49c2a9`。
 
-| 判据 | 测试入口（路径相对仓库根） | 本轮结果 |
+| 判据 | 测试入口（路径相对仓库根） | 验收结果 |
 |---|---|---|
-| 工作负载、目标、任务的字段与 JSON 往返 | internal/model/object_test.go、internal/benchmark/object_test.go、internal/optimizer/object_test.go | 未运行 |
-| 旧库三表回填、重复迁移、老写入者、类型化写入、冲突 | internal/store/object_migration_test.go，在隔离 PostgreSQL schema 内从旧列结构迁移 | 未运行 |
-| 工作台历史、资源 HTTP、重建执行身份、外部负载 | internal/controlplane/object_test.go | 未运行 |
-| RunSpec 集合与旧 JSON、once/serve 拒绝、结果兼容和分组、单对象统计、多对象同名指标 | internal/benchmark/object_test.go | 未运行 |
-| 多对象装配、入队与批次原子性、Worker 解析前拒绝、Optimizer/Agent 执行前拒绝 | internal/controlplane/object_test.go、internal/worker/object_test.go、internal/optimizer/object_test.go、internal/agent/object_test.go | 未运行 |
-| P3 投影、独立目标与 G3 摘要、回放快照与 jobs 分组 HTTP | internal/adapter/object_test.go、internal/worker/object_test.go、internal/replay/object_test.go、internal/controlplane/object_test.go | 未运行 |
-| 页面双写、历史显示与旧响应回退 | web/tests/taskObject.test.ts，入口 test:task-object | 未运行 |
+| 工作负载、目标、任务的字段与 JSON 往返 | internal/model/object_test.go、internal/benchmark/object_test.go、internal/optimizer/object_test.go | ✅ `TestObjectReferences`、`TestObjectRunSpec`、`TestOptimizerGoalObjectJSON`、`TestBenchmarkWorkloadObjectJSON` 全 PASS |
+| 旧库三表回填、重复迁移、老写入者、类型化写入、冲突 | internal/store/object_migration_test.go，在隔离 PostgreSQL schema 内从旧列结构迁移 | ✅ `TestObjectMigrationFromProgramRows` 9 子例 PASS；真实 dev 库三表空对象 0 行、触发器 3 表就位 |
+| 工作台历史、资源 HTTP、重建执行身份、外部负载 | internal/controlplane/object_test.go | ✅ `TestWorkbenchObjectSurvivesPersistence`、`TestTaskObjectAdmission`、`TestResourceTaskRejectsTwoObjectsHTTP`、两个 Workbench 拒绝用例 PASS |
+| RunSpec 集合与旧 JSON、once/serve 拒绝、结果兼容和分组、单对象统计、多对象同名指标 | internal/benchmark/object_test.go | ✅ `TestRunSpecWireProjection` 9 子例、`TestObjectRunSpec` 8 子例、`TestMetricSamplesByObject`、`TestMetricGroupsIncludeObjectKind`、`TestGroupMeasuredResults` PASS |
+| 多对象装配、入队与批次原子性、Worker 解析前拒绝、Optimizer/Agent 执行前拒绝 | internal/controlplane/object_test.go、internal/worker/object_test.go、internal/optimizer/object_test.go、internal/agent/object_test.go | ✅ `TestJobAssemblyRejectsMultiObject`、`TestWorkerObjectBoundary` 6 子例、`TestServeObjectsCheckedBeforeStart`、`TestAgentObjectAdmission` PASS |
+| P3 投影、独立目标与 G3 摘要、回放快照与 jobs 分组 HTTP | internal/adapter/object_test.go、internal/worker/object_test.go、internal/replay/object_test.go、internal/controlplane/object_test.go | ✅ `TestCandidateTargetObjectProjection`、`TestJobCandidateCannotReplaceDeclaredObject`、`TestCaptureDetachesObjectReferences`、`TestJobResultsByObjectHTTP` PASS |
+| 页面双写、历史显示与旧响应回退 | web/tests/taskObject.test.ts，入口 test:task-object | ✅ 4/4 PASS；`npm run build` exit 0；Chrome 有头实测请求体同时含 `program_id` 与 `objects` |
 
-以上为人工验收入口。待运行 Go 构建、格式、vet、P1–P3 回归、P4 单元及集成、前端构建与测试、独立变异正反对照。未安排周期执行者。
+以上为人工验收入口。本机已完成 Go 构建、格式、vet、P1–P3 定向回归、P4 单元及集成、前端构建与测试、独立 worktree 20 项可编译变异正反对照；全量回归的 2 组失败均在基座 `f49c2a9` 逐字复现（既有 flake / controlplanewiring 既有缺陷）。原始回执与逐项变异见 `docs/governance/p4-acceptance-report.md`。仓库仍无 CI，**未安排周期执行者**；本批为人工执行。
 
 ## 范围
 

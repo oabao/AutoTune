@@ -55,7 +55,7 @@ ACCEPTED（2026-12-11）。P2 发布门禁补齐：判据 1 BASE 侧双份 vet +
 
 ## 治理计划 P4 优化对象抽象
 
-🟡 进行中。六类引用、三表迁移、单对象执行边界与前端投影的源码及测试已交付，运行验收未开始。[设计与判据](docs/governance/p4-object-abstraction.md)
+✅ 已完成（2026-12-11，commit `bb4d520`）。六类对象引用、三表迁移（回填 + 触发器 + registry_key）、单对象执行边界与前端双写均已验收：20 项可编译变异全红、定向包全绿、全量回归无新增失败。[设计与判据](docs/governance/p4-object-abstraction.md) · [验收报告](docs/governance/p4-acceptance-report.md)
 
 ## P4：RSI Core 与 Optimization Engine（MVP 验收里程碑）
 
