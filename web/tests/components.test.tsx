@@ -267,7 +267,7 @@ test('陈列页整页渲染纯空白文本框时保留三个空格原文', () =>
 test('陈列页缺数/未知/加载态不显示任何亮段或读数', () => {
   for (const scenario of ['empty', 'unknown', 'loading'] as const) {
     const html = render(<ComponentsPage initialScenario={scenario} />);
-    assert.doesNotMatch(html, /aria-valuenow|fe0-ticks-filled/);
+    assert.doesNotMatch(html, /aria-valuenow|fe0-ticks-filled|fe0-arc/);
   }
 });
 
@@ -301,6 +301,18 @@ test('最终方案整卡缺 ID 时标题为「—」且证据缺失', () => {
   const html = renderFinalPlan('reason', 'parameter', { candidate_id: undefined, candidate_name: '' });
   assert.match(html, />—</);
   assert.match(html, /证据未提供/);
+});
+
+test('最终方案整卡对省略 candidate_type 键显示类型未提供', () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(['final-candidate', 't1'], {
+    task_id: 't1', candidate_id: 'cand-1', candidate_name: 'n', status: 'ACCEPTED',
+    selection_reason: 'reason', improvement: {}, config: {}, candidate_count: 1, has_patch: false,
+  });
+  const html = render(<QueryClientProvider client={client}>
+    <FinalPlanCard taskId="t1" task={{ status: 'COMPLETED' } as unknown as OptimizationTask} />
+  </QueryClientProvider>);
+  assert.match(html, /类型未提供/);
 });
 
 test('最终方案摘要渲染缺失 ID/空标题/纯空白理由而不崩溃', () => {
