@@ -73,7 +73,7 @@
 | P | P5 知识库扩展 + 真实消费点 | ✅ 已完成（2026-12-11，commit `9733741`）：六字段（知识主张/适用条件/进化假设/预期影响/证据链/失效条件）+ 来源可信度（EXPERIMENT/ADAPTER_IMPORT/MODEL_HYPOTHESIS，无生产者的 MODEL_WEB 不定义）+ `VerifiedPriors` 独立查询（ACTIVE+K4+六字段+证据+程序/语言/领域/运行时/版本/参数）+ `agent.propose` 真实消费；旧行一律未验证；`GET /knowledge` 增量字段与知识页展示。验收报告：`docs/governance/p5-acceptance-report.md`。PR #253 已合并（merge `e0fb9e8`）。 | 27 项可编译变异全红（BUILD=0）、基线绿；P5 定点 66 RUN/66 PASS；定向 14 包全绿；全量 47 包 ok、仅 2 组既有失败且在基座 `4e1eb80` 复现；前端 2/2 + 构建 + Chrome 来源/六字段；真实 dev 库 29 条旧行 source 为空、7 条导入行有来源。下一项 P6 |
 | P | P6 层级契约冻结机制 | ✅ 已完成（2026-12-11，实现 `2a1c87d` + 测试补钉 `9012002`/`b654f4b`）：L1–L5 验证契约（ID/层级/变更类型/写对象/证据/正确性/统计方法/最少轮次/阈值）+ 程序级审批与 CAS + 任务冻结快照 + JobSpec/候选绑定 + worker 复核 + evaluator 消费；候选/模型不能改验证标准；旧任务走原协议。验收报告：`docs/governance/p6-acceptance-report.md`。PR #255 已合并（merge `874d00f`）。 | 105 RUN/105 PASS；25/26 可编译变异红（1 项冗余防御）；定向 10 包全绿；全量回归仅 2 组既有失败且基座 `1403a38` 复现；前端 15/15 + 构建 + Chrome 契约详情；真实 dev 库旧任务 77 行快照 NULL、审批 428/400 未改库。下一项 FE0-T |
 | FE0 | **FE0-T** 前端测试入口（四态回归） | ✅ 已完成（2026-12-11，commit `838e256`）：FE0-T 验收时 `web/` 的 `npm test` 串行运行原四组测试（60 例）；新增 10 条四态边界；任一组失败总退出码非零且其余组继续执行；3 项生产变异全红。报告：`docs/governance/fe0-t-acceptance-report.md`。PR #257 已合并（merge `a51e646`）。仓库仍无 CI。 | 依赖阶段 P，**先于组件库**。下一项组件库 |
-| FE0 | 组件库 GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer | ✅ 已完成（2026-12-12，commit `634e7a5`）：五组件 + meter/lineDiff + reduced-motion；`/components` 陈列页；TaskWorkspace 接四组件、WorkerPools 接 TickDial；测试 18 例并入 `npm test`（78/78）；构建 0、3 项变异全红、Chrome 无报错。报告：`docs/governance/fe0-components-acceptance.md`。 | 依赖 FE0-T；下一项 A1 |
+| FE0 | 组件库 GlowRing/TickDial/EvidencePanel/GlassPanel/DiffViewer | 🟡 进行中（2026-12-12，codex 审阅返回 `MERGE_REJECTED`）：实现 `634e7a5` 已具备五组件 + `/components` + TaskWorkspace/WorkerPools 接线，但① TickDial 浮点边界会多亮一格（`value-min` 先舍入，`0.9999999999999999` 越过第 6 格边界 `1`）；② 验收报告「共 5 个失败断言」与变异日志 `fail 2` 不符；③ 本看板与任务表状态互相矛盾。修复 + 复验 + 重审后更新。报告：`docs/governance/fe0-components-acceptance.md`。 | 依赖 FE0-T；**阻塞 A1**（未获合并批准前不得开工） |
 | A | A1 契约全生命周期 → A8 隔离解除 | ⬜ 未开始 | 8 项，依赖 FE0 |
 | G | G1/G2 登记后端 → G3-G7 | ⬜ 未开始 | 7 项 |
 | B | B1 Runner 吃契约 → B7 AgentPlan | ⬜ 未开始 | 7 项，依赖 A |
@@ -275,7 +275,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 
 | 任务 | 接线与判据 | 状态 |
 |---|---|---|
-| **FE0 组件库** | 任务详情消费 GlowRing、EvidencePanel、GlassPanel、DiffViewer。`/resources/workers` 消费 TickDial，`/components` 消费全部五种。第五组 `test:components` 排在 FE0-T 四组之后。四态、真实读数、缺字段、行级配对、减少动效及鉴权布局见[组件设计与消费矩阵](../governance/fe0-components.md)。 | 🟡 进行中。代码和测试已写入，运行验收待执行。 |
+| **FE0 组件库** | 任务详情消费 GlowRing、EvidencePanel、GlassPanel、DiffViewer。`/resources/workers` 消费 TickDial，`/components` 消费全部五种。第五组 `test:components` 排在 FE0-T 四组之后。四态、真实读数、缺字段、行级配对、减少动效及鉴权布局见[组件设计与消费矩阵](../governance/fe0-components.md)。 | 🟡 进行中（codex `MERGE_REJECTED`）：修复 TickDial 浮点刻度边界（按原单位绝对边界核对并允许向下修正，补 `0.9999999999999999`→5 格 / `1`→6 格用例）；按原始 TAP 回执更正变异计数并拆独立上下界用例；同步本表与 §0.1 看板状态。复验通过并获重审批准后转 ✅。 |
 
 以下接口是阶段 0 的冻结契约；所有新页面复用统一玻璃面板、发光 SVG 和动效规则。组件消费矩阵中的“必用”是验收要求；未被页面直接使用的组件仍因后续页面的稳定接口和视觉一致性而定义。
 

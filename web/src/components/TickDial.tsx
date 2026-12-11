@@ -16,12 +16,17 @@ export default function TickDial({ value, min, max, unit, ticks, status, label }
   const displayStatus = validTicks || status === 'loading' || status === 'empty' ? status : 'unknown';
   const reading = readMeter(value, min, max, displayStatus);
   const known = reading.state === 'ready';
-  // 用原单位与下一刻度比对，避免 58/100*100 的浮点误差漏亮已到达的一格。
-  let filled = known ? Math.floor(reading.ratio * ticks) : 0;
-  if (known && reading.value > min && filled < ticks) {
-    const next = (filled + 1) * (max - min);
-    const threshold = Number.isFinite(next) ? next / ticks : ((filled + 1) / ticks) * (max - min);
-    if (reading.value - min >= threshold) filled++;
+  // 比值先算再取整会在边界处上入或下舍（如 value=0.9999999999999999 时 value-min 舍入为 6）。
+  // 因此以原单位重算每一格的绝对边界，允许向下/向上校正到真实跨过的整格数。
+  let filled = 0;
+  if (known) {
+    const span = max - min;
+    const boundary = (n: number) => min + (span * n) / ticks;
+    filled = Math.floor(reading.ratio * ticks);
+    if (!Number.isSafeInteger(filled) || filled < 0) filled = 0;
+    if (filled > ticks) filled = ticks;
+    while (filled > 0 && reading.value < boundary(filled)) filled--;
+    while (filled < ticks && reading.value >= boundary(filled + 1)) filled++;
   }
   const center = known ? String(reading.value) : '—';
   const description = known ? center + ' ' + unit + ' · ' + reading.description : reading.description;

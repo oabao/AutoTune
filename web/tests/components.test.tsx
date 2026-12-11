@@ -19,15 +19,21 @@ const dialProps: TickDialProps = { label: '容量', value: 0, min: -5, max: 5, u
 const snapshots = { before: 'A\nB\n', after: 'A\nC\n', language: 'text', changedLines: [], loading: false, mode: 'split' } as const;
 const entry: EvidenceItem = { id: 'entry-1', kind: 'log', summary: '原始记录' };
 
-test('GlowRing 夹紧真实读数，零值和满环不流动', () => {
+test('GlowRing 下界夹紧：负值显示最小读数，零值不流动', () => {
   const zero = render(<GlowRing {...ringProps} value={-3} active />);
   assert.match(zero, /aria-valuenow="0"/);
   assert.match(zero, />0%</);
   assert.doesNotMatch(zero, /fe0-(arc|flow|pulse)"/);
+});
+
+test('GlowRing 上界夹紧：超出最大值显示最大读数，满环不流动', () => {
   const full = render(<GlowRing {...ringProps} value={17} active />);
   assert.match(full, /aria-valuenow="10"/);
   assert.match(full, />100%</);
   assert.doesNotMatch(full, /fe0-flow/);
+});
+
+test('GlowRing 非百分比模式显示原读数，未到达最大值不显示 100%', () => {
   assert.match(render(<GlowRing {...ringProps} showPercent={false} />), />4</);
   assert.doesNotMatch(render(<GlowRing {...ringProps} value={9.999} />), />100%</);
 });
@@ -65,8 +71,22 @@ test('GlowRing 加载、空、未知与非法量程均无进度；仅空环呼�
   assert.match(two, /stdDeviation="3.2"/);
 });
 
-test('TickDial 使用实际上下界，只点亮达到的整段，运行中也静止', () => {
-  for (const [value, filled, clamped] of [[-9, 0, -5], [-4.1, 0, -4.1], [-4, 1, -4], [0, 5, 0], [4.99, 9, 4.99], [9, 10, 5]]) {
+test('TickDial 下界夹紧：低于最小值不点亮并显示最小值', () => {
+  const html = render(<TickDial {...dialProps} value={-9} status="running" />);
+  assert.ok(html.includes('aria-valuenow="-5"'));
+  assert.equal(html.match(/<path class="fe0-ticks-filled"[^>]*>/)?.[0], undefined);
+});
+
+test('TickDial 上界夹紧：高于最大值点亮满格并显示最大值', () => {
+  const html = render(<TickDial {...dialProps} value={9} status="running" />);
+  assert.ok(html.includes('aria-valuenow="5"'));
+  const litPath = html.match(/<path class="fe0-ticks-filled"[^>]*>/)?.[0];
+  assert.ok(litPath?.includes('pathLength="10"'));
+  assert.ok(litPath.includes('stroke-dasharray=".72 .28"'));
+});
+
+test('TickDial 按原单位绝对边界点亮整段，浮点比值不越界', () => {
+  for (const [value, filled, clamped] of [[-4.1, 0, -4.1], [-4, 1, -4], [0, 5, 0], [4.99, 9, 4.99], [1, 6, 1], [0.9999999999999999, 5, 0.9999999999999999]]) {
     const html = render(<TickDial {...dialProps} value={value} status="running" />);
     assert.ok(html.includes('aria-valuenow="' + clamped + '"'));
     const litPath = html.match(/<path class="fe0-ticks-filled"[^>]*>/)?.[0];
