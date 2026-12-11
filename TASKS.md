@@ -37,7 +37,7 @@
 
 ## 治理计划 P2-fix1
 
-后端与前端已接线，GET 新增 `feasibility.status` / `reason`。10 个 Adapter、11 个程序及逐维度验收均未运行，状态为 IN_PROGRESS。[施工报告](docs/governance/p2-fix1-implementation-report.md)
+ACCEPTED（2026-12-11，commit `f7df1cf`）。10 个内置 Adapter 的十项分级按真实实现填写；新增 `CheckCapabilityFeasibility`（VERIFIED/UNVERIFIED）；契约 GET 新增 `feasibility.status` / `reason` 并接前端。11/11 内置程序 VERIFIED，十维度独立变异 10/10 红、未变异对照绿；前端 14/14；Chrome 有头两程序 VERIFIED。证据：[验收报告](docs/governance/p2-fix1-acceptance-report.md)；施工记录：[施工报告](docs/governance/p2-fix1-implementation-report.md)。
 
 ## P3：Experiment Plane 与 Worker 执行体系
 

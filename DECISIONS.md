@@ -15,10 +15,11 @@
 | DEC-012 | 新增任务级「产出量上下限」配置：`generation_limits{candidates_per_round_min/max, hypotheses_min/max}`，默认 2~8 个候选/轮、2~4 条假设；**候选少于下限→规则采样补足**，**假设少于下限→重试一次**，两者都必须 emit；落库并随重跑/续跑沿用 | 客户要求「top-k 候选数可配置、假设数量上下限可配置，避免模型偷懒」。候选可补（规则采样是确定性机制，补出来的候选照样跑完整实验与评价），假设不可补（那是平台编造分析结论，违反 D02「不要臆造证据」）；只告警不处理则下限形同虚设，重试候选又太贵且不可靠 —— 详见 DEC-012 正文 | RSI Core 生成质量（P4-03/P4-05） |
 | DEC-013 | Evaluator 的退化判定从固定 30% 阈值改为**统计显著判定**：Bootstrap（固定种子、10000 次）+ Welch t 检验交叉验证，结论不一致取更保守的一方；**不显著⇒PROMISING**；30% 阈值改为「最小实际效应量 5%」；矩阵路径用**用例内部方差传播**（不跨用例拼样本）；基线分布线程化到评价与检查点 | D02 §9.4 要求的欠账（代码注释原文写着「后续接入 Bootstrap CI 后收紧」）。固定阈值既不看待方差也不看待样本数：噪声大放过真退化、噪声小放过 29% 的退化。矩阵路径原实现 `StdDev=0` 把方差抹平，统计检验无从下手 —— 详见 DEC-013 正文 | Evaluator（P4-07）/ 报告可解释性 |
 | DEC-014 | 「最小实际效应量」从全局常量 `minimalPracticalEffect=0.05` **下放到指标契约**：新增 `MetricSchema.PracticalEffectThreshold`（json `practical_effect_threshold,omitempty`），由 Adapter 为每个指标声明「相对变化达到多少才算实际有意义」；未声明回落平台缺省 `defaultPracticalEffect=5%`，且**回落这件事必须写进判定原因**（`阈值来源：平台缺省` / `阈值来源：指标声明`）。链路：`Manifest.PracticalEffects()` → `Goal.PracticalEffects`（副本，不改写出参）→ `Evaluate`；`judgeMetricChange` 多收一个 `practicalEffect` 参数（纯函数，不做查表）。`SignificanceAlpha=0.05` / `BootstrapResamples=10000` / `minRoundsForStatisticalVerdict=3` **明确不开放配置** | 客户问「硬编码都是可以配置的吗」，核查结论是**这一个必须下放**：原注释把「改代码重编译」当成扩展点，那是错的；且这个值是**指标级客观属性**（P99 延迟与吞吐的「有意义变化」不是一个量级），压成全平台数字在指标之间不可比。另外三个是客观约定/实现细节/已被别的旋钮覆盖，开放只会让用户配错且**静默**产出错误结论 —— 详见 DEC-014 正文 | Evaluator（P4-07）/ Adapter SDK（P2-01）/ 报告可解释性 |
+| DEC-015 | 契约能力可实现性检查作为**独立读取投影**：按 Registry 选择的主 Adapter（领域优先）对 `CapabilityProfile` 做完整性与一致性校验，nil/缺项/非法/交叉矛盾 ⇒ `UNVERIFIED`，完整合法 ⇒ `VERIFIED`；该状态不参与 `AdmissionVerdict` 三态，GET 响应新增 `feasibility {status, reason}` 并接前端；`DetermineChangeType` 改用 `Effective*`、`ValidateHypothesis` 先分流未知/非法 | P2 的 `CapabilityProfile` 全 nil 使「可实现性」只能返回 UNVERIFIED（p2-design §3.3.3 / §10 R2）；零值 `""` ≠ `"NONE"` 会把 PARAMETER/CONFIG/RUNTIME 错误放行（假绿方向）。P2-fix1 补齐 10 个内置 Adapter 的十项分级，并把「可判定/不可判定」变成读取侧可展示的事实，与准入、冻结契约、行版本分离 | P2-fix1 / 契约页 / 假设校验；验收：`docs/governance/p2-fix1-acceptance-report.md` |
 
-### 治理 P2-fix1 的可实现性检查
+### DEC-015 治理 P2-fix1 的契约能力可实现性检查
 
-契约 GET 根据 Registry 选择的主 Adapter 独立投影能力声明的完整性与一致性。必填维度先读原始值，Warmup 允许按生命周期推导。该投影与行版本、冻结契约及候选准入分别计算。前端使用 status 选择能力徽标、展示 reason。JS 的程序级双模式与领域六项对账的范围见[施工报告](docs/governance/p2-fix1-implementation-report.md)。
+契约 GET 根据 Registry 选择的主 Adapter（领域优先）独立投影能力声明的完整性与一致性。九个必填维度先读**原始值**（`""` 不等价于 `NONE`），Warmup 允许按生命周期推导后校验合法值；交叉校验复用 `ValidateCapabilityProfile`。该投影与行版本、冻结契约及候选准入分别计算，`UNVERIFIED` 不参与准入三态、不当 PASS。前端使用 `status` 选择能力徽标并展示 `reason`。施工与逐格证据见[施工报告](docs/governance/p2-fix1-implementation-report.md)；运行验收（11/11 程序、十维度变异、Chrome）见[验收报告](docs/governance/p2-fix1-acceptance-report.md)。JS 的程序级 once/serve 双模式投影与 Pulsar 六项窗口对账列为遗留。
 
 ### DEC-009 模型网关与按角色路由（补充设计，原文档留白）
 
