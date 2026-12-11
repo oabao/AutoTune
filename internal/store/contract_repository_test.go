@@ -385,6 +385,38 @@ func TestContractEvidenceRecheckedAtApproval(t *testing.T) {
 	}
 }
 
+func TestContractEvidenceRecheckedAtSubmit(t *testing.T) {
+	repo := store.NewTestRepository(t)
+	archive := artifact.NewManager(t.TempDir(), repo)
+	row := newDraft(t, repo)
+	ids := contractfixture.Reports(t, archive, row, nil)
+	row, err := repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate, store.ContractChange{ValidationArtifacts: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := archive.Get(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := archive.Read(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file.StorageURI, append(original, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.SubmitApproval, store.ContractChange{})
+	if !errors.Is(err, contract.ValidationFailed) || !strings.Contains(err.Error(), "digest") {
+		t.Fatalf("submitted changed evidence: %v", err)
+	}
+	if err := os.WriteFile(file.StorageURI, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.SubmitApproval, store.ContractChange{}); err != nil {
+		t.Fatalf("submit after restoring identical evidence: %v", err)
+	}
+}
+
 func TestContractValidationReceiptIdentity(t *testing.T) {
 	repo := store.NewTestRepository(t)
 	archive := artifact.NewManager(t.TempDir(), repo)
