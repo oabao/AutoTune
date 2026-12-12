@@ -109,8 +109,20 @@ func migrateContractFreeze(tx *gorm.DB) error {
 	if err := tx.Exec("DROP TRIGGER IF EXISTS rsi_contract_freeze ON contract_records").Error; err != nil {
 		return err
 	}
-	return tx.Exec(`CREATE TRIGGER rsi_contract_freeze BEFORE UPDATE OR DELETE ON contract_records
-		FOR EACH ROW EXECUTE FUNCTION rsi_keep_frozen_contract()`).Error
+	if err := tx.Exec(`CREATE TRIGGER rsi_contract_freeze BEFORE UPDATE OR DELETE ON contract_records
+		FOR EACH ROW EXECUTE FUNCTION rsi_keep_frozen_contract()`).Error; err != nil {
+		return err
+	}
+	// A1 初版以 artifact_id 单列为主键；回执必须按契约隔离，同一 UUID 在不
+	// 同契约下各自登记。AutoMigrate 不会改主键，这里显式重建复合主键。
+	// 旧行没有契约归属，不能安全复用；本任务尚未发布，直接清掉未绑定行。
+	if err := tx.Exec("DELETE FROM contract_validation_receipts WHERE contract_id IS NULL").Error; err != nil {
+		return err
+	}
+	if err := tx.Exec("ALTER TABLE contract_validation_receipts DROP CONSTRAINT IF EXISTS contract_validation_receipts_pkey").Error; err != nil {
+		return err
+	}
+	return tx.Exec("ALTER TABLE contract_validation_receipts ADD PRIMARY KEY (contract_id, artifact_id)").Error
 }
 
 // ResetDB 清空全部核心表数据（保留表结构），供测试隔离使用。

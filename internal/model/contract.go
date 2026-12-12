@@ -33,6 +33,7 @@ type ContractUnfreezeReason struct {
 // ContractValidationReceipt binds a producer UUID to one original report,
 // including after its first validated draft is revised.
 type ContractValidationReceipt struct {
+	ContractID string `gorm:"type:text;primaryKey"`
 	ArtifactID string `gorm:"type:uuid;primaryKey"`
 	ReportHash string `gorm:"not null"`
 }

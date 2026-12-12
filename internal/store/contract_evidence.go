@@ -18,6 +18,13 @@ import (
 	"rsi-platform/internal/model"
 )
 
+// contractOriginalTypes are the artifact kinds that may serve as a section's
+// original observation. Everything else (including a TEST_REPORT) is rejected
+// with the same generic error as a missing original.
+var contractOriginalTypes = map[string]bool{
+	"METRICS": true, "PROFILE": true, "BENCHMARK": true, "BUILD_LOG": true, "ENVIRONMENT": true,
+}
+
 // Resolve storage paths exclusively from the trusted Artifact Manager index.
 // The client supplies index IDs. Only the original TEST_REPORT supplies a verdict.
 func (r *Repository) contractEvidence(row *model.ContractRecord, ids []string) ([]contract.ValidationArtifact, error) {
@@ -63,26 +70,22 @@ func (r *Repository) contractEvidence(row *model.ContractRecord, ids []string) (
 	}
 	for _, report := range ordered {
 		if err := r.checkOriginalEvidence(report.EvidenceURI, row.ContractID, row.Version, report.Section, row.ContractHash, row.Content[report.Section]); err != nil {
-			if !errors.Is(err, contract.ValidationFailed) {
-				return nil, err
-			}
-			issues = append(issues, fmt.Errorf("%s: %w", report.Section, err))
+			// Return immediately: a PostgreSQL JSONB cast error aborts the
+			// transaction; continuing would surface a misleading 500.
+			return nil, err
 		}
-	}
-	if len(issues) != 0 {
-		return nil, errors.Join(issues...)
 	}
 	return ordered, nil
 }
 
-func (r *Repository) bindContractReceipts(reports []contract.ValidationArtifact) error {
+func (r *Repository) bindContractReceipts(contractID string, reports []contract.ValidationArtifact) error {
 	receipts := make([]model.ContractValidationReceipt, 0, len(reports))
 	for _, report := range reports {
 		_, hash, err := contractArtifactAddress(report.ReportURI)
 		if err != nil {
 			return err
 		}
-		receipts = append(receipts, model.ContractValidationReceipt{ArtifactID: strings.ToLower(report.ArtifactID), ReportHash: hash})
+		receipts = append(receipts, model.ContractValidationReceipt{ContractID: contractID, ArtifactID: strings.ToLower(report.ArtifactID), ReportHash: hash})
 	}
 	// Acquire UUIDs in a common order even for overlapping report batches.
 	sort.Slice(receipts, func(i, j int) bool { return receipts[i].ArtifactID < receipts[j].ArtifactID })
@@ -93,7 +96,7 @@ func (r *Repository) bindContractReceipts(reports []contract.ValidationArtifact)
 		}
 		if res.RowsAffected == 0 {
 			var saved model.ContractValidationReceipt
-			if err := r.db.Take(&saved, "artifact_id = ?", receipt.ArtifactID).Error; err != nil {
+			if err := r.db.Take(&saved, "contract_id = ? AND artifact_id = ?", receipt.ContractID, receipt.ArtifactID).Error; err != nil {
 				return err
 			}
 			if saved.ReportHash != receipt.ReportHash {
@@ -125,8 +128,8 @@ func (r *Repository) checkOriginalEvidence(uri, contractID, version, section, in
 	if err != nil {
 		return err
 	}
-	if len(files) != 1 || files[0].Hash != sum {
-		// A foreign or missing original must look identical to the caller.
+	if len(files) != 1 || files[0].Hash != sum || !contractOriginalTypes[files[0].Type] {
+		// A foreign, missing or wrong-type original must look identical to the caller.
 		return fmt.Errorf("%w: validation evidence unavailable", contract.ValidationFailed)
 	}
 	data, err := readArtifactBytes(files[0])

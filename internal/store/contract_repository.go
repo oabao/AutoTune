@@ -277,7 +277,7 @@ func (r *Repository) UpdateStateCAS(actor contract.Actor, id string, expected in
 			return ErrVersionConflict
 		}
 		if op == contract.Validate {
-			if err := tx.bindContractReceipts(row.ValidationArtifacts); err != nil {
+			if err := tx.bindContractReceipts(row.ContractID, row.ValidationArtifacts); err != nil {
 				return err
 			}
 		}

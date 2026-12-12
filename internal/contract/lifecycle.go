@@ -229,7 +229,10 @@ func (r UnfreezeReason) Check() error {
 	text := strings.TrimSpace(r.Text)
 	n := utf8.RuneCountInString(text)
 	hasText := strings.IndexFunc(text, func(c rune) bool {
-		return unicode.IsGraphic(c) && !unicode.IsSpace(c) && !unicode.IsPunct(c)
+		// Mn/Me are combining/enclosing marks; Cf includes zero-width
+		// joiners. A reason made only of those renders empty.
+		return unicode.IsGraphic(c) && !unicode.IsSpace(c) && !unicode.IsPunct(c) &&
+			!unicode.Is(unicode.Mn, c) && !unicode.Is(unicode.Me, c) && !unicode.Is(unicode.Cf, c)
 	}) >= 0
 	if n < minimum || n > 500 || !utf8.ValidString(text) || !hasText {
 		return fmt.Errorf("%w: %s reason has %d characters, requires %d–500 including non-punctuation text", UnfreezeReasonInvalid, r.Category, n, minimum)

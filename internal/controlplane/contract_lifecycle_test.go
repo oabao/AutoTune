@@ -354,6 +354,15 @@ func TestContractHTTPRejectionsAndReview(t *testing.T) {
 	validated := client.validate(t, draft)
 	lifecycleError(t, client.post(t, draft, "validate", dev, gin.H{}), 412, "VERSION_CONFLICT")
 	pending := client.submit(t, validated)
+	foreignApprover := lifecycleUser(rbac.RoleApprover)
+	foreignApprover.ID, foreignApprover.Org = "foreign-approver", "another-org"
+	beforeForeignAudit := lifecycleBody[struct{ Items []model.AuditLog }](t, client.request(t, "GET", path+"/audit", admin, "", nil), 200)
+	lifecycleError(t, client.post(t, pending, "approve", foreignApprover, review(pending, foreignApprover)), 404, "CONTRACT_NOT_FOUND")
+	afterForeign := lifecycleRow(t, client.request(t, "GET", path, admin, "", nil), 200, contract.PendingApproval)
+	afterForeignAudit := lifecycleBody[struct{ Items []model.AuditLog }](t, client.request(t, "GET", path+"/audit", admin, "", nil), 200)
+	if afterForeign.RowVersion != pending.RowVersion || len(afterForeignAudit.Items) != len(beforeForeignAudit.Items) {
+		t.Fatalf("foreign approval changed the pending row or audit: %+v %d/%d", afterForeign, len(beforeForeignAudit.Items), len(afterForeignAudit.Items))
+	}
 	lifecycleError(t, client.request(t, "POST", path+"/approve", reviewer, "", review(pending, reviewer)), 428, "PRECONDITION_REQUIRED")
 	lifecycleError(t, client.post(t, pending, "approve", dev, review(pending, dev)), 403, "CONTRACT_FORBIDDEN")
 	lifecycleError(t, client.post(t, pending, "approve", reviewer, review(pending, admin)), 403, "CONTRACT_FORBIDDEN")
@@ -458,5 +467,31 @@ func TestContractConcurrentApprovalHTTP(t *testing.T) {
 		client.request(t, "GET", lifecyclePath+"/"+pending.ContractID+"/audit", lifecycleUser(rbac.RoleAuditor), "", nil), 200)
 	if len(events.Items) != 4 || row.Approval == nil || events.Items[3].Actor != row.Approval.ApprovedBy || events.Items[3].Action != "contract.approve" {
 		t.Fatalf("concurrent approval lost or duplicated review: %+v %+v", row, events)
+	}
+}
+
+func TestContractInvalidEvidenceJSONReturns400(t *testing.T) {
+	client := newLifecycleClient(t)
+	dev := lifecycleUser(rbac.RoleDeveloper)
+	draft := client.draft(t)
+	for _, section := range []string{"program_profile", "topology"} {
+		t.Run(section, func(t *testing.T) {
+			invalid, err := client.archive.Save(
+				contract.ValidationEvidenceNamespace(draft.ContractID, draft.Version, section, draft.ContractHash),
+				"", artifact.ArtifactMetrics, []byte("{invalid"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := contractfixture.Reports(t, client.archive, draft, func(a *contract.ValidationArtifact) {
+				if a.Section == section {
+					a.EvidenceURI = "artifact://" + invalid.ID + "/sha256:" + invalid.Hash
+				}
+			})
+			res := client.post(t, draft, "validate", dev, gin.H{"validation_artifacts": ids})
+			if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "VALIDATION_FAILED") ||
+				strings.Contains(res.Body.String(), "CONTRACT_STORE_ERROR") {
+				t.Fatalf("invalid JSON evidence mapped to %d %s", res.Code, res.Body.String())
+			}
+		})
 	}
 }

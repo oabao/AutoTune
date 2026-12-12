@@ -712,3 +712,121 @@ func TestContractEvidenceCanonicalizesJSONBNumbers(t *testing.T) {
 		t.Fatalf("adjacent large integers accepted: %v", err)
 	}
 }
+
+func TestContractValidationReceiptsAreContractScoped(t *testing.T) {
+	repo := store.NewTestRepository(t)
+	archive := artifact.NewManager(t.TempDir(), repo)
+	rowA := newDraft(t, repo)
+	rowB := newDraft(t, repo)
+	idsA := contractfixture.Reports(t, archive, rowA, nil)
+	dataA, err := archive.Read(idsA[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reportA contract.ValidationArtifact
+	if err := json.Unmarshal(dataA, &reportA); err != nil {
+		t.Fatal(err)
+	}
+	idsB := contractfixture.Reports(t, archive, rowB, func(a *contract.ValidationArtifact) {
+		if a.Section == reportA.Section {
+			a.ArtifactID = reportA.ArtifactID
+		}
+	})
+	for _, step := range []struct {
+		row *model.ContractRecord
+		ids []string
+	}{{rowA, idsA}, {rowB, idsB}} {
+		if _, err := repo.UpdateStateCAS(verifier, step.row.ContractID, step.row.RowVersion, contract.Validate,
+			store.ContractChange{ValidationArtifacts: step.ids}); err != nil {
+			t.Fatalf("validation %s: %v", step.row.ContractID, err)
+		}
+	}
+	var count int64
+	if err := repo.DB().Model(&model.ContractValidationReceipt{}).Count(&count).Error; err != nil || count != 20 {
+		t.Fatalf("receipts are not contract-scoped: count=%d err=%v", count, err)
+	}
+	var shared int64
+	if err := repo.DB().Model(&model.ContractValidationReceipt{}).
+		Where("artifact_id = ?", strings.ToLower(reportA.ArtifactID)).Count(&shared).Error; err != nil || shared != 2 {
+		t.Fatalf("same UUID must be registered per contract: %d %v", shared, err)
+	}
+}
+
+func TestContractEvidenceOriginalTypeIsBound(t *testing.T) {
+	repo := store.NewTestRepository(t)
+	archive := artifact.NewManager(t.TempDir(), repo)
+	row := newDraft(t, repo)
+	ids := contractfixture.Reports(t, archive, row, nil)
+	reportData, err := archive.Read(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report contract.ValidationArtifact
+	if err := json.Unmarshal(reportData, &report); err != nil {
+		t.Fatal(err)
+	}
+	wrongType, err := archive.Save(
+		contract.ValidationEvidenceNamespace(row.ContractID, row.Version, report.Section, row.ContractHash),
+		"", artifact.ArtifactSource, []byte(reportSection(t, row, report.Section)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongTypeIDs := contractfixture.Reports(t, archive, row, func(a *contract.ValidationArtifact) {
+		if a.Section == report.Section {
+			a.EvidenceURI = "artifact://" + wrongType.ID + "/sha256:" + wrongType.Hash
+		}
+	})
+	_, wrongErr := repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+		store.ContractChange{ValidationArtifacts: wrongTypeIDs})
+	missingIDs := contractfixture.Reports(t, archive, row, func(a *contract.ValidationArtifact) {
+		if a.Section == report.Section {
+			a.EvidenceURI = "artifact://missing/sha256:" + strings.Repeat("0", 64)
+		}
+	})
+	_, missingErr := repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+		store.ContractChange{ValidationArtifacts: missingIDs})
+	if !errors.Is(wrongErr, contract.ValidationFailed) || !errors.Is(missingErr, contract.ValidationFailed) ||
+		wrongErr.Error() != missingErr.Error() {
+		t.Fatalf("wrong-type original distinguishable: %v / %v", wrongErr, missingErr)
+	}
+}
+
+func reportSection(t *testing.T, row *model.ContractRecord, section string) []byte {
+	t.Helper()
+	raw, ok := row.Content[section]
+	if !ok {
+		t.Fatalf("missing section %s", section)
+	}
+	return raw
+}
+
+func TestContractEvidenceInvalidJSONIsValidationFailure(t *testing.T) {
+	for _, section := range []string{"program_profile", "topology"} {
+		t.Run(section, func(t *testing.T) {
+			repo := store.NewTestRepository(t)
+			archive := artifact.NewManager(t.TempDir(), repo)
+			row := newDraft(t, repo)
+			ids := contractfixture.Reports(t, archive, row, nil)
+			invalid, err := archive.Save(
+				contract.ValidationEvidenceNamespace(row.ContractID, row.Version, section, row.ContractHash),
+				"", artifact.ArtifactMetrics, []byte("{invalid"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			badIDs := contractfixture.Reports(t, archive, row, func(a *contract.ValidationArtifact) {
+				if a.Section == section {
+					a.EvidenceURI = "artifact://" + invalid.ID + "/sha256:" + invalid.Hash
+				}
+			})
+			_, err = repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+				store.ContractChange{ValidationArtifacts: badIDs})
+			if !errors.Is(err, contract.ValidationFailed) {
+				t.Fatalf("invalid JSON not a validation failure: %v", err)
+			}
+			if _, err := repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+				store.ContractChange{ValidationArtifacts: ids}); err != nil {
+				t.Fatalf("transaction did not recover after invalid JSON: %v", err)
+			}
+		})
+	}
+}
