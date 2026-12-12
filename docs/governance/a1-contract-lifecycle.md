@@ -1,6 +1,6 @@
 # A1 契约全生命周期
 
-施工目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-a1`。委托基座为 `3fe0ffb`，当前源码挂载未提供可读取的 Git HEAD。计划 §0.1 与 §2 均将 A1 排在已合并的 FE0 后面。M6 命中的 P2-R16、P2-fix2 的未完成标记位于历史说明中，当前 P2 已验收。A2、A3、A6 和 B1 消费 A1。A1 状态：✅ 本地验收通过（构建/vet/gofmt 干净、受影响包全绿、34/34 变异红（逐项 `--- FAIL`，独立 GOCACHE））；验收证据见 `docs/governance/a1-acceptance-report.md`，待 codex 合并审阅。
+施工目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-a1`。委托基座为 `3fe0ffb`，当前源码挂载未提供可读取的 Git HEAD。计划 §0.1 与 §2 均将 A1 排在已合并的 FE0 后面。M6 命中的 P2-R16、P2-fix2 的未完成标记位于历史说明中，当前 P2 已验收。A2、A3、A6 和 B1 消费 A1。A1 状态：✅ 本地验收通过（构建/vet/gofmt 干净、受影响包全绿、35/35 变异红（逐项 `--- FAIL`，独立 GOCACHE；证据绑定 v2））；验收证据见 `docs/governance/a1-acceptance-report.md`，待 codex 合并审阅。
 
 ## 版本记录和消费点
 
@@ -161,4 +161,4 @@ contract_records、contract_validation_receipts 并入 allModels。Migrate 的�
 | 双签名域、HTTP 全流程、两任务引用、版本历史、拒绝后补正、重新验证、审计字段和错误码 | internal/controlplane/contract_lifecycle_test.go 的 TestContractLifecycleHTTP、TestContractHTTPRejectionsAndReview、TestContractConcurrentApprovalHTTP | ✅ 已运行 |
 | 对外字段集及逐字段消费说明 | TestContractWireFieldConsumers | ✅ 已运行 |
 
-上述用例归属普通 Go 包测试入口。store 使用 TestDSN，controlplane 使用 cpTestDB；仅连接不可用沿用 skip，迁移或断言失败由测试报错。构建、vet、gofmt、数据库迁移实跑、全仓回归与变异均已运行；结果见验收报告：34/34 变异红、受影响包全绿、全仓回归见报告 §4。
+上述用例归属普通 Go 包测试入口。store 使用 TestDSN，controlplane 使用 cpTestDB；仅连接不可用沿用 skip，迁移或断言失败由测试报错。构建、vet、gofmt、数据库迁移实跑、全仓回归与变异均已运行；结果见验收报告：35/35 变异红、受影响包全绿、全仓回归见报告 §4。

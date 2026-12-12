@@ -295,7 +295,7 @@ P1 全部清零后执行 **P7b**：同时切换判定实现**并删除基线**�
 
 | # | 任务 | 需求依据 | 依赖 | 关键交付 | 现状 |
 |---|---|---|---|---|---|
-| **A1** | 契约全生命周期 | §3.4、原则 5–10 | — | `DRAFT→VALIDATED→PENDING_APPROVAL→FROZEN→UNFROZEN→REGENERATING` 状态机 + 解冻创建新版本 | 🟡 待审阅（实现 `16b06a5`）：六态状态机 + `(contract_id,version)` 唯一 + FROZEN DB 触发器 + 解冻 patch+1/原因/授权 + CAS/If-Match + 审计 + 十区块证据（报告/原件契约命名空间 + 原件内容绑定）+ `/api/v1/contract-lifecycles`；构建/vet/gofmt 干净、受影响包全绿、34/34 变异真实 `--- FAIL`；报告 `docs/governance/a1-acceptance-report.md` |
+| **A1** | 契约全生命周期 | §3.4、原则 5–10 | — | `DRAFT→VALIDATED→PENDING_APPROVAL→FROZEN→UNFROZEN→REGENERATING` 状态机 + 解冻创建新版本 | 🟡 待审阅（实现 `c55c0ba`）：六态状态机 + `(contract_id,version)` 唯一 + FROZEN DB 触发器 + 解冻 patch+1/原因/授权 + CAS/If-Match + 审计 + 十区块证据（报告/原件命名空间绑定 contract/version/section/input_hash、错误同体、JSONB 数字规范化）+ `/api/v1/contract-lifecycles`；构建/vet/gofmt 干净、受影响包全绿、35/35 变异真实 `--- FAIL`；报告 `docs/governance/a1-acceptance-report.md` |
 | **A2** | 契约页 §12.7 | §12.7 | A1 | 10 项完整度环（静态）+ 页签 + 冻结/解冻 | 页面不存在 |
 | **A3** | 参数 Renderer | §3.4、§6 | A1 | 12 类绑定逐类渲染规则 + 受控渲染 + 冻结不可变 + 渲染留痕 | `Renderer` 类型零命中 |
 | **A4** | 探索页 §12.5 | §12.5、§14 | — | 圆环 + 证据链 + 重放入口 | 页面不存在 |
