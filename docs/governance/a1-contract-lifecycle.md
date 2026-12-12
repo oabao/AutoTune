@@ -1,6 +1,6 @@
 # A1 契约全生命周期
 
-施工目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-a1`。委托基座为 `3fe0ffb`，当前源码挂载未提供可读取的 Git HEAD。计划 §0.1 与 §2 均将 A1 排在已合并的 FE0 后面。M6 命中的 P2-R16、P2-fix2 的未完成标记位于历史说明中，当前 P2 已验收。A2、A3、A6 和 B1 消费 A1。A1 状态：✅ 本地验收通过（构建/vet/gofmt 干净、受影响包全绿、35/35 变异红（逐项 `--- FAIL`，独立 GOCACHE；证据绑定 v2））；验收证据见 `docs/governance/a1-acceptance-report.md`，待 codex 合并审阅。
+施工目录为 `/home/ubuntu/zmb/x/x1/xx/xx1/rsi-platform-a1`。委托基座为 `3fe0ffb`，当前源码挂载未提供可读取的 Git HEAD。计划 §0.1 与 §2 均将 A1 排在已合并的 FE0 后面。M6 命中的 P2-R16、P2-fix2 的未完成标记位于历史说明中，当前 P2 已验收。A2、A3、A6 和 B1 消费 A1。A1 状态：✅ 本地验收通过（构建/vet/gofmt 干净、受影响包全绿、38/38 变异红（逐项 `--- FAIL`，独立 GOCACHE；证据绑定 v2 + 回执按契约隔离））；验收证据见 `docs/governance/a1-acceptance-report.md`，待 codex 合并审阅。
 
 ## 版本记录和消费点
 
@@ -56,6 +56,8 @@
 **入库绑定（v2）**：报告制品必须存放在 `contract.ValidationReportNamespace(contract_id,version,input_hash)` 命名空间，原始观测必须存放在 `contract.ValidationEvidenceNamespace(contract_id,version,section,input_hash)`。两个命名空间都是这四个/五个值的 SHA-256 前缀串，由可信 Artifact 索引在打开文件前核对；仅改 `source_commit` 也会改变 input hash，旧原件因此不能为新修订作证。索引查询把命名空间条件下推，越界、缺失、错误类型统一返回 `VALIDATION_FAILED: validation evidence unavailable`，不向调用方区分。
 
 **内容规范**：原件内容与契约区块输入都经 PostgreSQL `CAST(... AS jsonb)::text` 规范化后比较，因此 `1e2` 与 `100` 等价、相邻大整数仍不等；原始文件 SHA-256 仍独立校验。区块/重复/信封字段等结构检查先于原件内容检查，保持原拒绝语义。
+
+**回执隔离**：`contract_validation_receipts` 复合主键 `(contract_id, artifact_id)`；同一全局 UUID 可在不同契约各自登记，同一契约跨修订换件仍拒绝。原件类型仅允许 METRICS/PROFILE/BENCHMARK/BUILD_LOG/ENVIRONMENT，错类型与缺失同错误体。JSONB 转换失败立即返回 `VALIDATION_FAILED`（不再在已中止事务上继续查询），HTTP 首/末区块均为 400。解冻原因至少含一个基础可显示字符（排除 Mn/Me/Cf，如变体选择符/纯组合符）。
 
 | 信封字段 | 生产者 → 消费点 |
 |---|---|
@@ -161,4 +163,4 @@ contract_records、contract_validation_receipts 并入 allModels。Migrate 的�
 | 双签名域、HTTP 全流程、两任务引用、版本历史、拒绝后补正、重新验证、审计字段和错误码 | internal/controlplane/contract_lifecycle_test.go 的 TestContractLifecycleHTTP、TestContractHTTPRejectionsAndReview、TestContractConcurrentApprovalHTTP | ✅ 已运行 |
 | 对外字段集及逐字段消费说明 | TestContractWireFieldConsumers | ✅ 已运行 |
 
-上述用例归属普通 Go 包测试入口。store 使用 TestDSN，controlplane 使用 cpTestDB；仅连接不可用沿用 skip，迁移或断言失败由测试报错。构建、vet、gofmt、数据库迁移实跑、全仓回归与变异均已运行；结果见验收报告：35/35 变异红、受影响包全绿、全仓回归见报告 §4。
+上述用例归属普通 Go 包测试入口。store 使用 TestDSN，controlplane 使用 cpTestDB；仅连接不可用沿用 skip，迁移或断言失败由测试报错。构建、vet、gofmt、数据库迁移实跑、全仓回归与变异均已运行；结果见验收报告：38/38 变异红、受影响包全绿、全仓回归见报告 §4。

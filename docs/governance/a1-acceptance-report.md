@@ -1,7 +1,7 @@
 # A1 契约全生命周期验收报告
 
 - 日期：2026-12-12
-- 代码验收对象：`c55c0ba`（基座 `3fe0ffb` = FE0 合并后的 main；文档 commit 只改 `docs/`）
+- 代码验收对象：`e48fa32`（基座 `3fe0ffb` = FE0 合并后的 main；文档 commit 只改 `docs/`）
 - 设计：`docs/design/contract-lifecycle.md`、`docs/governance/a1-contract-lifecycle.md`
 - 环境：Go 1.22（`/Users/zmb/rsi-toolchain/go/bin/go`，`CGO_ENABLED=0`）；PostgreSQL（`rsi_test`/`rsi_test_cp` 真实测试库）；`go test` 标准库
 
@@ -48,9 +48,9 @@
 | 6 | CAS/If-Match：缺 = 428、过期 = 412、并发审批一个 200 一个 412 | ✅ | `TestContractStateCAS`、`TestContractConcurrentApprovalHTTP`、`TestContractHTTPRejectionsAndReview`；`MUT_cas_precheck`/`MUT_cas_predicate`/`MUT_ifmatch` 红 |
 | 7 | 解冻并发只有一个后继；父行 FOR UPDATE；重复解冻 409 | ✅ | `TestConcurrentContractUnfreeze`、`TestContractUnfreezeLocksParent`、HTTP 409 |
 | 8 | 十项内容 + 十份 PASS 报告；原件/报告 SHA-256 重算；提审/批准前复验 | ✅ | `TestContractValidationEvidence`、`TestContractEvidenceRecheckedAtApproval`、`TestContractEvidenceRecheckedAtSubmit`；`MUT_populated`/`MUT_input_hash`/`MUT_original_digest`/`MUT_evidence_sections`/`MUT_submit_evidence`/`MUT_approve_evidence` 红 |
-| 9 | 证据归属与输入绑定：报告/原件必须在 `contract/version/input_hash` 命名空间；旧输入原件（含仅改 source_commit）不能复用；越界与缺失错误不可区分；JSON 数字按 JSONB 规范化 | ✅ | `TestContractValidationReceiptIdentity`、`TestContractEvidenceRejectsForeignArtifacts`、`TestContractEvidenceRejectsStaleOriginal`、`TestContractEvidenceBindsOldOriginalToInput`、`TestContractEvidenceCanonicalizesJSONBNumbers`；HTTP foreign/missing 同体断言；对应变异红 |
+| 9 | 证据归属与输入绑定：报告/原件必须在 `contract/version/input_hash` 命名空间；旧输入原件不能复用；错类型/缺失同错误；无效 JSON 为 400；回执按契约隔离；原因含基础字符 | ✅ | `TestContractEvidenceRejectsForeignArtifacts`、`...StaleOriginal`、`...BindsOldOriginalToInput`、`...CanonicalizesJSONBNumbers`、`TestContractValidationReceiptsAreContractScoped`、`TestContractEvidenceOriginalTypeIsBound`、`TestContractEvidenceInvalidJSONIsValidationFailure`、`TestContractInvalidEvidenceJSONReturns400`、`TestContractUnfreezeReason`；对应变异红 |
 | 10 | 审计与状态同事务；拒绝意见保留；解冻记录 previous/category/actor | ✅ | `TestContractAuditRollback`、`TestContractLifecycleHTTP` 审计 7 条逐字段断言；`MUT_audit` 红 |
-| 11 | 租户隔离：跨组织 GET/审核/解冻 404 | ✅ | `TestContractHTTPRejectionsAndReview`；`MUT_tenant` 红 |
+| 11 | 租户隔离：跨组织 GET/审核/解冻 404，待审核行不被外组织改动 | ✅ | `TestContractHTTPRejectionsAndReview`（含真实 PENDING_APPROVAL 外组织审批 404 + 行版本/审计不变）；`MUT_tenant` 红 |
 | 12 | 服务凭证不能冒充登录凭证 | ✅ | `TestContractHTTPRejectionsAndReview`（服务 token 访问 `/api/v1/projects` → 401） |
 | 13 | 迁移/清理包含两张 A1 表与冻结触发器 | ✅ | `TestMigrateCreatesAllTables`；真实 PG 测试库 |
 | 14 | 既有包回归 | ✅ | `go test ./internal/contract ./internal/rbac ./internal/auth`、`go test ./internal/store ./internal/controlplane` 全部 ok |
@@ -86,36 +86,37 @@ CGO_ENABLED=0 go test ./internal/store ./internal/controlplane -count=1
 → ok internal/controlplane 85.474s
 ```
 
-A1 新增测试（25 个顶层用例 + 子用例）：
+A1 新增测试（29 个顶层用例 + 子用例）：
 
 - `internal/contract`：`TestLifecycleTransitions`、`TestUnfreezeAuthority`、`TestContractServiceAuthority`、`TestContractUnfreezeReason`、`TestContractVersionAndReference`
 - `internal/rbac`：`TestLifecycleRolePermissions`
-- `internal/store`：`TestContractVersionStorage`、`TestContractDigestBinding`、`TestContractStateCAS`、`TestFrozenContractDatabaseGuard`、`TestConcurrentContractUnfreeze`、`TestContractUnfreezeLocksParent`、`TestContractAuditRollback`、`TestContractValidationEvidence`、`TestContractEvidenceRecheckedAtApproval`、`TestContractEvidenceRecheckedAtSubmit`、`TestContractValidationReceiptIdentity`、`TestContractEvidenceRejectsForeignArtifacts`、`TestContractEvidenceRejectsStaleOriginal`、`TestContractEvidenceBindsOldOriginalToInput`、`TestContractEvidenceCanonicalizesJSONBNumbers`
-- `internal/controlplane`：`TestContractLifecycleHTTP`、`TestContractHTTPRejectionsAndReview`、`TestContractConcurrentApprovalHTTP`、`TestContractWireFieldConsumers`
+- `internal/store`：`TestContractVersionStorage`、`TestContractDigestBinding`、`TestContractStateCAS`、`TestFrozenContractDatabaseGuard`、`TestConcurrentContractUnfreeze`、`TestContractUnfreezeLocksParent`、`TestContractAuditRollback`、`TestContractValidationEvidence`、`TestContractEvidenceRecheckedAtApproval`、`TestContractEvidenceRecheckedAtSubmit`、`TestContractValidationReceiptIdentity`、`TestContractEvidenceRejectsForeignArtifacts`、`TestContractEvidenceRejectsStaleOriginal`、`TestContractEvidenceBindsOldOriginalToInput`、`TestContractEvidenceCanonicalizesJSONBNumbers`、`TestContractValidationReceiptsAreContractScoped`、`TestContractEvidenceOriginalTypeIsBound`、`TestContractEvidenceInvalidJSONIsValidationFailure`
+- `internal/controlplane`：`TestContractLifecycleHTTP`、`TestContractHTTPRejectionsAndReview`、`TestContractConcurrentApprovalHTTP`、`TestContractWireFieldConsumers`、`TestContractInvalidEvidenceJSONReturns400`
 
 测试使用真实 PostgreSQL（store 用 `TestDSN`、controlplane 用 `cpTestDB`），验证报告/原件由真实 `artifact.Manager` 落盘并重算 SHA-256。
 
-A1 定点 `-v` 回执（/tmp/a1-targeted-v3.log）：
+A1 定点 `-v` 回执（/tmp/a1-targeted-v4.log）：
 
 ```text
-=== RUN 174   （25 个顶层用例 + 子用例）
---- PASS 25   （顶层全过）
+=== RUN 185   （29 个顶层用例 + 子用例）
+--- PASS 29   （顶层全过）
 --- FAIL 0
-ok internal/contract 0.428s
-ok internal/rbac 0.401s
-ok internal/store 24.875s
-ok internal/controlplane 3.490s
+ok internal/contract 0.537s
+ok internal/rbac 0.420s
+ok internal/store 24.815s
+ok internal/controlplane 7.939s
 ```
 
-## 3. 变异验证（最终轮，独立 worktree `/tmp/a1-mut`，detach `c55c0ba`）
+## 3. 变异验证（最终轮，独立 worktree `/tmp/a1-mut`，detach `e48fa32`）
 
-> **首轮日志作废声明**：第一次批量变异时，store/controlplane 测试二进制出现 `dyld: missing LC_UUID` 与 `build failed`，其中 20 条没有 `--- FAIL`，不能作为证据。该批结论全部废弃。最终轮每项使用**独立 `GOCACHE`** + `-v`，逐条确认 `--- FAIL: <测试名>` 且无 `dyld`/`build failed`；**35/35 全部为真实断言失败**。日志：`/tmp/a1mut3-*.log`。
+> **首轮日志作废声明**：第一次批量变异时，store/controlplane 测试二进制出现 `dyld: missing LC_UUID` 与 `build failed`，其中 20 条没有 `--- FAIL`，不能作为证据。该批结论全部废弃。最终轮每项使用**独立 `GOCACHE`** + `-v`，逐条确认 `--- FAIL: <测试名>` 且无 `dyld`/`build failed`；**38/38 全部为真实断言失败**。日志：`/tmp/a1mut4-*.log`。
 
 | 变异 | 目标守卫 | `--- FAIL` 用例 |
 |---|---|---|
 | `MUT_frozen_validate` | 冻结行只允许解冻 | `TestLifecycleTransitions` |
 | `MUT_reason_boundary` | 原因 10/500 边界 | `TestContractUnfreezeReason` |
 | `MUT_reason_other` | OTHER 30 字下限 | `TestContractUnfreezeReason` |
+| `MUT_reason_marks` | 原因必须含基础可显示字符（排除 Mn/Me/Cf） | `TestContractUnfreezeReason` |
 | `MUT_patch` | patch+1 | `TestContractVersionAndReference` |
 | `MUT_version_zero` | 拒绝前导零版本 | `TestContractVersionAndReference` |
 | `MUT_reference_state` | 引用必须 FROZEN | `TestContractVersionAndReference` |
@@ -130,7 +131,9 @@ ok internal/controlplane 3.490s
 | `MUT_trigger` | FROZEN 行 DB 不可变 | `TestFrozenContractDatabaseGuard` |
 | `MUT_populated` | 十项内容非空 | `TestContractValidationEvidence` |
 | `MUT_input_hash` | 报告绑定版本/输入摘要 | `TestContractValidationEvidence` |
-| `MUT_receipt` | artifact UUID 不可换件 | `TestContractValidationReceiptIdentity` |
+| `MUT_receipt` | 同契约 artifact UUID 不可换件 | `TestContractValidationReceiptIdentity` |
+| `MUT_receipt_pk_scope` | 回执主键必须包含 contract_id | `TestContractValidationReceiptsAreContractScoped` |
+| `MUT_original_type` | 原件类型必须在允许集合 | `TestContractEvidenceOriginalTypeIsBound` |
 | `MUT_evidence_sections` | 十项齐全 | `TestContractValidationEvidence` |
 | `MUT_version_unique` | 唯一版本冲突映射 | `TestConcurrentContractUnfreeze` |
 | `MUT_submit_evidence` | 提审前复验证据 | `TestContractEvidenceRecheckedAtSubmit` |
@@ -149,6 +152,8 @@ ok internal/controlplane 3.490s
 | `MUT_viewer_read` | 只读角色 GET | `TestContractHTTPRejectionsAndReview` |
 | `MUT_confirm` | 解冻显式确认 | `TestContractHTTPRejectionsAndReview` |
 
+> 回执查询的 `contract_id` 过滤与复合主键是双保险：复合主键变异 `MUT_receipt_pk_scope` 红；仅删除查询过滤时，两契约用例受行序影响仍绿，已识别为防御性重复并在 §5 披露。
+
 > 两个守卫在变异中暴露：① 解冻显式 `project_owner/org_admin` 判断与 RBAC 重复（删掉后测试仍绿）→ 删除，由 `contract_unfreeze` 单一授权；② 行版本预检一度被误判为与 UPDATE 谓词重复，全量测试证明它承担 412/409 优先级 → 恢复并纳入 `MUT_cas_precheck`。
 
 ## 4. 全仓回归
@@ -163,19 +168,19 @@ CGO_ENABLED=0 go test ./... -count=1 -p 1 → RC=1
   tests/controlplanewiring 2 例
 ```
 
-逐组对照（head = `16b06a5`，base = `3fe0ffb`）：
+逐组对照（head = `e48fa32`，最终全仓日志 `/tmp/a1-broad-final.log`；base = `3fe0ffb`）：
 
 | 失败组 | head | base | 归因 |
 |---|---|---|---|
 | `internal/llm TestConfigFromEnv_Unset` | `llm_test.go:32 未设置 BASE_URL 时应返回 ok=false` | 同样失败（`/tmp/a1-base-llm.log`） | 既有环境用例 |
-| `internal/adapter/pulsar TestPulsarValidateCorrectness` | `pulsar_test.go:110 消费失败: 工具 docker 执行超时（5m0s）`（319.74s） | 同一错误（328.20s，`/tmp/a1-base-pulsar.log`） | 既有环境 |
-| `tests TestP6PulsarEndToEnd` | `p6_pulsar_e2e_test.go:72 基线正确性应通过`（325.17s） | 同一错误（332.13s，`/tmp/a1-base-p6pulsar.log`） | 既有环境 |
-| `tests/agentwiring TestSourceOptimizationMetricsIndependentOfCandidatePollution` | 5/5 轮失败（0.88–302.77s），`config_isolation_test.go:154 profile 未命中目标程序自身的代码` | 5/5 轮失败（0.20–1.91s），同一错误 | 既有 profile flake |
+| `internal/adapter/pulsar TestPulsarValidateCorrectness` | `pulsar_test.go:110 消费失败: 工具 docker 执行超时（5m0s）`（349.78s） | 同一错误（328.20s，`/tmp/a1-base-pulsar.log`） | 既有环境 |
+| `tests TestP6PulsarEndToEnd` | `p6_pulsar_e2e_test.go:72 基线正确性应通过`（340.76s） | 同一错误（332.13s，`/tmp/a1-base-p6pulsar.log`） | 既有环境 |
+| `tests/agentwiring TestSourceOptimizationMetricsIndependentOfCandidatePollution` | 最终全仓失败（1.75s）；矩阵 5 轮中 4 轮失败（0.88–302.77s），`config_isolation_test.go:154 profile 未命中目标程序自身的代码` | 5/5 轮失败（0.20–1.91s），同一错误 | 既有 profile flake |
 | `tests/agentwiring TestSourceCandidateBlockedWhenDeclaredDependencyMissing` | 5 轮中 2 轮失败（0.55–0.67s），同 profile 错误 | 5 轮中 2 轮失败（0.36–0.40s），同一 profile 错误 | 既有负载/顺序敏感 flake |
 | `tests/agentwiring TestRunSourceOptimizationOnSourceDirProject` | 5 轮单跑全 PASS；早前 agent3/全量时同 profile 错误 | 5 轮中 1 轮失败（0.09s，base3）；单跑 PASS 0.26s | 同一 profile flake，base 也能复现 |
 | `tests/controlplanewiring` 两例 | `DECLARATION_INVALID: 冻结契约 Version/Hash 与契约正文不一致` | 把 `bin/go-demo` 复制到 base worktree 后复现同样两例（`/tmp/a1-base-cpw2.log`） | 既有 e2e 环境问题 |
 
-- A1 受影响包 `internal/contract`、`internal/rbac`、`internal/auth`、`internal/store`、`internal/controlplane` 在全仓回归中全部 `ok`（store 61.272s、controlplane 50.625s）。
+- A1 受影响包 `internal/contract`、`internal/rbac`、`internal/auth`、`internal/store`、`internal/controlplane` 在最终全仓回归中全部 `ok`（store 133.966s、controlplane 81.040s）。
 - 未发现 A1 新增失败。上述失败均与 head/base 同错误特征对应，或属于项目已登记的既有环境/负载失败。
 
 ## 5. 遗留与边界
@@ -191,11 +196,12 @@ CGO_ENABLED=0 go test ./... -count=1 -p 1 → RC=1
 
 | 文件 | 内容 |
 |---|---|
-| `/tmp/a1-final-unit.log` | contract/rbac/auth 全绿 |
-| `/tmp/a1-targeted-v2.log` | A1 定点 `-v`：172 RUN / 23 PASS / 0 FAIL |
-| `/tmp/a1-final-cp2.log` | store/controlplane 全绿（恢复 412 预检后） |
+| `/tmp/a1-final5-unit.log` | contract/rbac/auth 全绿（最终代码） |
+| `/tmp/a1-targeted-v4.log` | A1 定点 `-v`：185 RUN / 29 PASS / 0 FAIL |
+| `/tmp/a1-final5-cp.log` | store/controlplane 全绿（最终代码） |
 | `/tmp/a1-broad.log`、`/tmp/a1-broad.rc` | 全仓回归 |
-| `/tmp/a1mut2-*.log` | 34 项变异逐条日志（每项含 `--- FAIL: <测试名>`，34/34 红；首轮作废日志不引用） |
+| `/tmp/a1mut4-*.log` | 38 项变异逐条日志（每项含 `--- FAIL: <测试名>`，38/38 红；首轮/中途作废日志不引用） |
+| `/tmp/a1-broad-final.log` | e48fa32 最终全仓回归原始日志 |
 | `/tmp/a1-head-matrix-1..5.log`、`/tmp/a1-base-matrix-1..5.log` | agentwiring 三例 head/base 各 5 轮同条件矩阵 |
 | `/tmp/a1-base-pulsar.log`、`/tmp/a1-base-p6pulsar.log` | 基座两个 Pulsar 用例同错误签名 |
 | `/tmp/a1-head-llm.log`、`/tmp/a1-base-llm.log`、`/tmp/a1-base-cpw2.log` | LLM/controlplanewiring 的基座对照 |
