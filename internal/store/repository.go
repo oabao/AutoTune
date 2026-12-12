@@ -747,6 +747,14 @@ func (r *Repository) ArtifactRecordsByID(ids []string) ([]model.ArtifactRecord, 
 	return rows, err
 }
 
+// ArtifactRecordsInNamespace resolves only artifacts owned by the expected
+// contract binding. Missing and foreign references are indistinguishable.
+func (r *Repository) ArtifactRecordsInNamespace(ids []string, namespace string) ([]model.ArtifactRecord, error) {
+	var rows []model.ArtifactRecord
+	err := r.db.Where("id IN ? AND experiment_id = ?", ids, namespace).Order("id").Find(&rows).Error
+	return rows, err
+}
+
 // ListArtifactRecords 返回全量产物索引（启动 Hydrate 用）。
 func (r *Repository) ListArtifactRecords() ([]model.ArtifactRecord, error) {
 	var list []model.ArtifactRecord

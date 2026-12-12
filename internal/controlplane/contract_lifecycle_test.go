@@ -316,6 +316,19 @@ func TestContractHTTPRejectionsAndReview(t *testing.T) {
 	lifecycleError(t, client.request(t, "POST", lifecyclePath, dev, "", gin.H{"freeze_state": "FROZEN"}), 400, "INVALID_REQUEST")
 	draft := client.draft(t)
 	path := lifecyclePath + "/" + draft.ContractID
+	foreignReport, err := client.archive.Save("validation-foreign", "", artifact.ArtifactTestReport, []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignResp := client.post(t, draft, "validate", dev, gin.H{"validation_artifacts": []string{foreignReport.ID}})
+	missingResp := client.post(t, draft, "validate", dev, gin.H{"validation_artifacts": []string{"missing"}})
+	if foreignResp.Code != 400 || missingResp.Code != 400 || foreignResp.Body.String() != missingResp.Body.String() {
+		t.Fatalf("foreign/missing evidence distinguishable: %d %s / %d %s",
+			foreignResp.Code, foreignResp.Body.String(), missingResp.Code, missingResp.Body.String())
+	}
+	if strings.Contains(foreignResp.Body.String(), foreignReport.ID) || strings.Contains(foreignResp.Body.String(), "owned") {
+		t.Fatalf("evidence error leaks ownership: %s", foreignResp.Body.String())
+	}
 	for _, actor := range []contract.Actor{viewer, lifecycleUser(rbac.RoleAuditor), lifecycleUser(rbac.RolePerfEngineer)} {
 		lifecycleError(t, client.post(t, draft, "validate", actor, nil), 403, "CONTRACT_FORBIDDEN")
 	}

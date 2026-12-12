@@ -2,6 +2,8 @@ package contract
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -17,10 +19,25 @@ var sections = [...]string{
 	"renderers", "test_correctness_benchmark", "dependency_baseline", "rollback", "topology",
 }
 
-// ValidationNamespace is the artifact-index namespace a contract's validation
-// reports and original observations must live under. Ownership is checked from
-// the trusted index before any file is opened.
-func ValidationNamespace(contractID string) string { return "validation-" + contractID }
+// ValidationReportNamespace binds a TEST_REPORT artifact to the exact contract
+// version and input hash it was produced for. The namespace is checked from the
+// trusted artifact index before the report file is opened.
+func ValidationReportNamespace(contractID, version, inputHash string) string {
+	return validationNamespace("report", contractID, version, "", inputHash)
+}
+
+// ValidationEvidenceNamespace binds a section's original observation to the
+// same contract version/input hash and section. An observation saved for an
+// older input therefore cannot vouch for a revised draft even when the section
+// bytes are unchanged (e.g. a source_commit-only edit).
+func ValidationEvidenceNamespace(contractID, version, section, inputHash string) string {
+	return validationNamespace("evidence", contractID, version, section, inputHash)
+}
+
+func validationNamespace(kind, contractID, version, section, inputHash string) string {
+	sum := sha256.Sum256([]byte(kind + "\x00" + contractID + "\x00" + version + "\x00" + section + "\x00" + inputHash))
+	return "contract-validation-" + hex.EncodeToString(sum[:])
+}
 
 var artifactUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)

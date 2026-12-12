@@ -53,6 +53,10 @@
 
 验证端点接收 `validation_artifacts` 数组，每个元素为已有 Artifact Manager 的 TEST_REPORT 索引 ID。验证器先用 Save 保存原始观测，再将其内容地址 evidence_uri 写入 JSON 信封，以 TEST_REPORT 保存。地址格式为 `artifact://<索引 ID>/sha256:<64 位小写 hex>`。版本服务仅从索引解析文件位置，分别重算原始观测和报告文件的 SHA-256，要求观测摘要同时符合报告声明和索引。提审、批准时重新读取两者。原始制品必须在执行这些操作的服务实例上可读。A1 消费验证器结果，目标程序的运行留在 Worker/Sandbox。
 
+**入库绑定（v2）**：报告制品必须存放在 `contract.ValidationReportNamespace(contract_id,version,input_hash)` 命名空间，原始观测必须存放在 `contract.ValidationEvidenceNamespace(contract_id,version,section,input_hash)`。两个命名空间都是这四个/五个值的 SHA-256 前缀串，由可信 Artifact 索引在打开文件前核对；仅改 `source_commit` 也会改变 input hash，旧原件因此不能为新修订作证。索引查询把命名空间条件下推，越界、缺失、错误类型统一返回 `VALIDATION_FAILED: validation evidence unavailable`，不向调用方区分。
+
+**内容规范**：原件内容与契约区块输入都经 PostgreSQL `CAST(... AS jsonb)::text` 规范化后比较，因此 `1e2` 与 `100` 等价、相邻大整数仍不等；原始文件 SHA-256 仍独立校验。区块/重复/信封字段等结构检查先于原件内容检查，保持原拒绝语义。
+
 | 信封字段 | 生产者 → 消费点 |
 |---|---|
 | section | 验证器 → 依次核对 program_profile、environment_resource、dependency_hashes、lifecycle_checks、parameters、renderers、test_correctness_benchmark、dependency_baseline、rollback、topology；每项内容和证据均须存在 |

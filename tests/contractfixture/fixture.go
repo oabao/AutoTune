@@ -60,7 +60,7 @@ func Reports(t testing.TB, archive *artifact.Manager, row *model.ContractRecord,
 		if len(bytes.TrimSpace(originalContent)) == 0 {
 			originalContent = json.RawMessage(section.content)
 		}
-		original, err := archive.Save(contract.ValidationNamespace(row.ContractID), "", artifact.ArtifactMetrics, []byte(originalContent))
+		original, err := archive.Save(contract.ValidationEvidenceNamespace(row.ContractID, row.Version, section.name, row.ContractHash), "", artifact.ArtifactMetrics, []byte(originalContent))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,7 +77,7 @@ func Reports(t testing.TB, archive *artifact.Manager, row *model.ContractRecord,
 		if err != nil {
 			t.Fatal(err)
 		}
-		file, err := archive.Save(contract.ValidationNamespace(row.ContractID), "", artifact.ArtifactTestReport, data)
+		file, err := archive.Save(contract.ValidationReportNamespace(row.ContractID, row.Version, row.ContractHash), "", artifact.ArtifactTestReport, data)
 		if err != nil {
 			t.Fatal(err)
 		}

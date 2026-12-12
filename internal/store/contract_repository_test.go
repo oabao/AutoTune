@@ -443,7 +443,7 @@ func TestContractValidationReceiptIdentity(t *testing.T) {
 	}
 	// Same UUID, status, section and contract. The new bytes have a valid
 	// independent index digest, so only the persisted UUID binding can reject it.
-	changed, err := archive.Save("validation-"+row.ContractID, "", artifact.ArtifactTestReport, append(original, '\n'))
+	changed, err := archive.Save(contract.ValidationReportNamespace(row.ContractID, row.Version, row.ContractHash), "", artifact.ArtifactTestReport, append(original, '\n'))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,10 +483,10 @@ func TestContractValidationEvidence(t *testing.T) {
 		{"wrong_version", "does not identify", func(a *contract.ValidationArtifact) { a.Version = "1.0.1" }},
 		{"stale_input", "does not identify", func(a *contract.ValidationArtifact) { a.InputHash = "stale" }},
 		{"invalid_uuid", "does not identify", func(a *contract.ValidationArtifact) { a.ArtifactID = "unindexed" }},
-		{"unindexed_original", "no indexed original", func(a *contract.ValidationArtifact) {
+		{"unindexed_original", "validation evidence unavailable", func(a *contract.ValidationArtifact) {
 			a.EvidenceURI = "artifact://missing/sha256:" + strings.Repeat("0", 64)
 		}},
-		{"wrong_original_digest", "reviewed digest", func(a *contract.ValidationArtifact) {
+		{"wrong_original_digest", "validation evidence unavailable", func(a *contract.ValidationArtifact) {
 			prefix, _, _ := strings.Cut(a.EvidenceURI, "/sha256:")
 			a.EvidenceURI = prefix + "/sha256:" + strings.Repeat("0", 64)
 		}},
@@ -624,5 +624,91 @@ func TestContractEvidenceRejectsStaleOriginal(t *testing.T) {
 	after, err := repo.GetContractRecord(owner, row.ContractID, "")
 	if err != nil || after.FreezeState != contract.Draft || len(after.ValidationArtifacts) != 0 {
 		t.Fatalf("stale original advanced state: %+v %v", after, err)
+	}
+}
+
+func TestContractEvidenceBindsOldOriginalToInput(t *testing.T) {
+	repo := store.NewTestRepository(t)
+	archive := artifact.NewManager(t.TempDir(), repo)
+	row := newDraft(t, repo)
+	oldIDs := contractfixture.Reports(t, archive, row, nil)
+	oldReportBytes, err := archive.Read(oldIDs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldReport contract.ValidationArtifact
+	if err := json.Unmarshal(oldReportBytes, &oldReport); err != nil {
+		t.Fatal(err)
+	}
+
+	edited := contractfixture.Draft()
+	edited.SourceCommit = "a-new-source-commit"
+	row, err = repo.UpdateStateCAS(owner, row.ContractID, row.RowVersion, contract.EditDraft,
+		store.ContractChange{Draft: &edited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := contractfixture.Reports(t, archive, row, func(a *contract.ValidationArtifact) {
+		if a.Section == oldReport.Section {
+			a.EvidenceURI = oldReport.EvidenceURI
+		}
+	})
+	_, err = repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+		store.ContractChange{ValidationArtifacts: ids})
+	if !errors.Is(err, contract.ValidationFailed) {
+		t.Fatalf("old original accepted for new input hash: %v", err)
+	}
+	after, err := repo.GetContractRecord(owner, row.ContractID, "")
+	if err != nil || after.FreezeState != contract.Draft || after.RowVersion != row.RowVersion || len(after.ValidationArtifacts) != 0 {
+		t.Fatalf("stale original advanced state: %+v %v", after, err)
+	}
+	events, err := repo.ListContractAudit(owner, row.ContractID)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("stale original wrote audit: %+v %v", events, err)
+	}
+	var receipts int64
+	if err := repo.DB().Model(&model.ContractValidationReceipt{}).Count(&receipts).Error; err != nil || receipts != 0 {
+		t.Fatalf("stale original wrote receipts: %d %v", receipts, err)
+	}
+}
+
+func TestContractEvidenceCanonicalizesJSONBNumbers(t *testing.T) {
+	repo := store.NewTestRepository(t)
+	archive := artifact.NewManager(t.TempDir(), repo)
+	draft := contractfixture.Draft()
+	draft.Content["program_profile"] = json.RawMessage(`{"value":100}`)
+	row, err := repo.CreateDraft(owner, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportRow := *row
+	reportRow.Content = map[string]json.RawMessage{}
+	for name, raw := range row.Content {
+		reportRow.Content[name] = raw
+	}
+	reportRow.Content["program_profile"] = json.RawMessage(`{"value":1e2}`)
+	ids := contractfixture.Reports(t, archive, &reportRow, nil)
+	if _, err := repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+		store.ContractChange{ValidationArtifacts: ids}); err != nil {
+		t.Fatalf("equivalent JSONB number rejected: %v", err)
+	}
+
+	large := contractfixture.Draft()
+	large.Content["program_profile"] = json.RawMessage(`{"value":9007199254740993}`)
+	row, err = repo.CreateDraft(owner, large)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportRow = *row
+	reportRow.Content = map[string]json.RawMessage{}
+	for name, raw := range row.Content {
+		reportRow.Content[name] = raw
+	}
+	reportRow.Content["program_profile"] = json.RawMessage(`{"value":9007199254740992}`)
+	ids = contractfixture.Reports(t, archive, &reportRow, nil)
+	_, err = repo.UpdateStateCAS(verifier, row.ContractID, row.RowVersion, contract.Validate,
+		store.ContractChange{ValidationArtifacts: ids})
+	if !errors.Is(err, contract.ValidationFailed) || !strings.Contains(err.Error(), "section input") {
+		t.Fatalf("adjacent large integers accepted: %v", err)
 	}
 }

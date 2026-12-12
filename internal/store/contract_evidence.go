@@ -27,23 +27,20 @@ func (r *Repository) contractEvidence(row *model.ContractRecord, ids []string) (
 		return nil, fmt.Errorf("%w: received %d report references, require ten", contract.ValidationFailed, len(ids))
 	}
 	if len(ids) != 0 {
-		rows, err := r.ArtifactRecordsByID(ids)
+		rows, err := r.ArtifactRecordsInNamespace(ids, contract.ValidationReportNamespace(row.ContractID, row.Version, row.ContractHash))
 		if err != nil {
 			return nil, err
 		}
 		for _, file := range rows {
-			if file.Type != "TEST_REPORT" {
-				continue
+			if file.Type == "TEST_REPORT" {
+				files = append(files, file)
 			}
-			if file.ExperimentID != contract.ValidationNamespace(row.ContractID) {
-				issues = append(issues, fmt.Errorf("%w: report %s is not owned by contract %s", contract.ValidationFailed, file.ID, row.ContractID))
-				continue
-			}
-			files = append(files, file)
 		}
 	}
 	if len(files) != len(ids) {
-		issues = append(issues, fmt.Errorf("%w: resolved %d distinct TEST_REPORT files from %d references", contract.ValidationFailed, len(files), len(ids)))
+		// Missing, foreign and wrong-type references must be indistinguishable
+		// to the caller; otherwise the error body becomes an existence oracle.
+		return nil, fmt.Errorf("%w: validation evidence unavailable", contract.ValidationFailed)
 	}
 	reports := make([]contract.ValidationArtifact, 0, len(files))
 	for _, file := range files {
@@ -65,7 +62,7 @@ func (r *Repository) contractEvidence(row *model.ContractRecord, ids []string) (
 		return nil, err
 	}
 	for _, report := range ordered {
-		if err := r.checkOriginalEvidence(report.EvidenceURI, row.ContractID, row.Content[report.Section]); err != nil {
+		if err := r.checkOriginalEvidence(report.EvidenceURI, row.ContractID, row.Version, report.Section, row.ContractHash, row.Content[report.Section]); err != nil {
 			if !errors.Is(err, contract.ValidationFailed) {
 				return nil, err
 			}
@@ -119,35 +116,45 @@ func contractArtifactAddress(uri string) (string, string, error) {
 	return id, sum, nil
 }
 
-func (r *Repository) checkOriginalEvidence(uri, contractID string, expected json.RawMessage) error {
+func (r *Repository) checkOriginalEvidence(uri, contractID, version, section, inputHash string, expected json.RawMessage) error {
 	id, sum, err := contractArtifactAddress(uri)
 	if err != nil {
 		return err
 	}
-	files, err := r.ArtifactRecordsByID([]string{id})
+	files, err := r.ArtifactRecordsInNamespace([]string{id}, contract.ValidationEvidenceNamespace(contractID, version, section, inputHash))
 	if err != nil {
 		return err
 	}
 	if len(files) != 1 || files[0].Hash != sum {
-		return fmt.Errorf("%w: no indexed original %s with reviewed digest", contract.ValidationFailed, id)
+		// A foreign or missing original must look identical to the caller.
+		return fmt.Errorf("%w: validation evidence unavailable", contract.ValidationFailed)
 	}
-	file := files[0]
-	if file.ExperimentID != contract.ValidationNamespace(contractID) {
-		return fmt.Errorf("%w: original %s is not owned by contract %s", contract.ValidationFailed, id, contractID)
-	}
-	data, err := readArtifactBytes(file)
+	data, err := readArtifactBytes(files[0])
 	if err != nil {
 		return fmt.Errorf("%w: original %s: %v", contract.ValidationFailed, id, err)
 	}
-	actual, err := canonicalJSON(data)
+	actual, err := r.canonicalJSONB(data)
 	if err != nil {
-		return fmt.Errorf("%w: original %s is not a JSON observation: %v", contract.ValidationFailed, id, err)
+		return fmt.Errorf("%w: original %s is not a JSON observation", contract.ValidationFailed, id)
 	}
-	want, err := canonicalJSON(expected)
-	if err != nil || !bytes.Equal(actual, want) {
+	want, err := r.canonicalJSONB(expected)
+	if err != nil || actual != want {
 		return fmt.Errorf("%w: original %s does not match the section input", contract.ValidationFailed, id)
 	}
 	return nil
+}
+
+// canonicalJSONB uses the same PostgreSQL JSONB representation as the contract
+// digest, so 1e2 and 100 compare equal while distinct large integers do not.
+func (r *Repository) canonicalJSONB(raw []byte) (string, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", errors.New("empty JSON")
+	}
+	var out string
+	if err := r.db.Raw(`SELECT CAST(CAST(? AS jsonb) AS text)`, string(raw)).Scan(&out).Error; err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 func readArtifactBytes(file model.ArtifactRecord) ([]byte, error) {
@@ -162,19 +169,6 @@ func readArtifactBytes(file model.ArtifactRecord) ([]byte, error) {
 	return data, nil
 }
 
-func canonicalJSON(raw []byte) ([]byte, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var value any
-	if err := dec.Decode(&value); err != nil {
-		return nil, err
-	}
-	if err := dec.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
-		return nil, errors.New("expected one JSON value")
-	}
-	return json.Marshal(value)
-}
-
 func readContractArtifact(file model.ArtifactRecord, report *contract.ValidationArtifact) error {
 	f, err := os.Open(file.StorageURI)
 	if err != nil {
@@ -182,18 +176,12 @@ func readContractArtifact(file model.ArtifactRecord, report *contract.Validation
 	}
 	defer f.Close()
 	digest := sha256.New()
-	if report == nil {
-		if _, err := io.Copy(digest, f); err != nil {
-			return err
-		}
-	} else {
-		dec := json.NewDecoder(io.TeeReader(f, digest))
-		if err := dec.Decode(report); err != nil {
-			return fmt.Errorf("invalid original report: %w", err)
-		}
-		if err := dec.Decode(&json.RawMessage{}); err != io.EOF {
-			return errors.New("expected one complete JSON report")
-		}
+	dec := json.NewDecoder(io.TeeReader(f, digest))
+	if err := dec.Decode(report); err != nil {
+		return fmt.Errorf("invalid original report: %w", err)
+	}
+	if err := dec.Decode(&json.RawMessage{}); err != io.EOF {
+		return errors.New("expected one complete JSON report")
 	}
 	sum := hex.EncodeToString(digest.Sum(nil))
 	if sum != file.Hash {
